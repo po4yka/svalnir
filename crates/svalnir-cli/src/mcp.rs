@@ -727,22 +727,19 @@ pub(crate) fn plan_summary(result: &Value) -> Value {
         return Value::Null;
     }
     let first = |list: &Value| -> Vec<Value> {
-        list.as_array()
-            .map(|items| items.iter().take(MAX_SUMMARY_ITEMS).cloned().collect())
-            .unwrap_or_default()
+        list.as_array().map_or_else(Vec::new, |items| {
+            items.iter().take(MAX_SUMMARY_ITEMS).cloned().collect()
+        })
     };
     let count = |list: &Value| -> usize { list.as_array().map_or(0, Vec::len) };
     let targets: &Value = &explanation["targets"];
-    let paths: Vec<Value> = targets
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .take(MAX_SUMMARY_ITEMS)
-                .map(|target| target["path"].clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let paths: Vec<Value> = targets.as_array().map_or_else(Vec::new, |items| {
+        items
+            .iter()
+            .take(MAX_SUMMARY_ITEMS)
+            .map(|target| target["path"].clone())
+            .collect()
+    });
     json!({
         "mode": explanation["mode"],
         "consequence_statement": explanation["consequence_statement"],

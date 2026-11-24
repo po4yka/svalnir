@@ -698,8 +698,9 @@ impl Server<'_> {
             text = json!({
                 "exit_status": status.code(),
                 "approval": summary,
+                "plan_summary": plan_summary(&structured["response"]["result"]),
                 "error": structured["response"]["error"],
-                "note": "The result is large; the full result is in `structuredContent`.",
+                "note": "The result is large; the full result is in `structuredContent`. Show the user each target of the full result, or the number of targets and the largest targets, before an approval.",
             })
             .to_string();
         }
@@ -709,6 +710,51 @@ impl Server<'_> {
             "isError": failed,
         }))
     }
+}
+
+/// The largest number of targets and of warnings in the summary of a large
+/// plan result.
+const MAX_SUMMARY_ITEMS: usize = 20;
+
+/// The parts of a large `plan` or `show` result that a user must see
+/// before an approval: the mode and its consequence, the sums, the expiry,
+/// the number of targets with the first ones, and the warnings. A client
+/// that gives the model the text only thus never has the approval with no
+/// content of the plan. `Null` when the result has no plan explanation.
+pub(crate) fn plan_summary(result: &Value) -> Value {
+    let explanation: &Value = &result["explanation"];
+    if !explanation.is_object() {
+        return Value::Null;
+    }
+    let first = |list: &Value| -> Vec<Value> {
+        list.as_array()
+            .map(|items| items.iter().take(MAX_SUMMARY_ITEMS).cloned().collect())
+            .unwrap_or_default()
+    };
+    let count = |list: &Value| -> usize { list.as_array().map_or(0, Vec::len) };
+    let targets: &Value = &explanation["targets"];
+    let paths: Vec<Value> = targets
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .take(MAX_SUMMARY_ITEMS)
+                .map(|target| target["path"].clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "mode": explanation["mode"],
+        "consequence_statement": explanation["consequence_statement"],
+        "totals": explanation["totals"],
+        "expiry": explanation["plan"]["expiry"],
+        "target_count": count(targets),
+        "first_target_paths": paths,
+        "omitted_count": count(&explanation["omitted"]),
+        "stale_entry_count": count(&result["stale_entries"]),
+        "repository_warning_count": count(&result["repository_warnings"]),
+        "first_repository_warnings": first(&result["repository_warnings"]),
+    })
 }
 
 fn tool_error(message: &str) -> Map<String, Value> {

@@ -1006,3 +1006,36 @@ fn a_stop_signal_ends_the_wait_of_a_queued_request() {
     );
     assert!(tree.join("build/b.bin").exists());
 }
+
+#[test]
+fn the_summary_of_a_large_plan_has_the_content_that_an_approval_needs() {
+    // A stored plan with its real explanation: the summary names the mode,
+    // the sums, the expiry, and the targets.
+    let (world, _tree, plan, _digest) = stored_plan("trash");
+    let shown = run(
+        &world.environment,
+        &["clean", "show", "--plan", &plan, "--format", "json"],
+    );
+    let envelope: Value = serde_json::from_str(&shown.stdout).unwrap();
+    let summary: Value = crate::mcp::plan_summary(&envelope["result"]);
+    let targets: usize = envelope["result"]["explanation"]["targets"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(targets > 0);
+    assert_eq!(summary["target_count"], targets);
+    assert_eq!(
+        summary["first_target_paths"].as_array().unwrap().len(),
+        targets
+    );
+    assert!(
+        summary["first_target_paths"][0].is_object()
+            || summary["first_target_paths"][0].is_string(),
+        "{summary}"
+    );
+    assert_eq!(summary["mode"], envelope["result"]["explanation"]["mode"]);
+    assert!(!summary["expiry"].is_null(), "{summary}");
+    assert!(!summary["totals"].is_null(), "{summary}");
+    // A result with no explanation has no summary.
+    assert!(crate::mcp::plan_summary(&json!({"candidates": []})).is_null());
+}

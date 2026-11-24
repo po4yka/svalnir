@@ -22,6 +22,9 @@ const TAIL_BYTES_PER_STREAM: usize = 2048;
 
 /// The interval of the readings of the exit of the command.
 const EXIT_POLL: Duration = Duration::from_millis(10);
+/// The bound of the wait for the collection of a suspended command after
+/// `SIGKILL`.
+const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// The time that the readers of the output have to read the end of their
 /// streams after the end of the command.
@@ -170,7 +173,7 @@ impl Reader {
 /// The processes of one command: the leader, its process group, the
 /// descendants that the worker saw, and the processes for which the
 /// leader is responsible.
-struct Family {
+pub(super) struct Family {
     leader: libc::pid_t,
     leader_started: ProcessStartTime,
     responsibility: Responsibility,
@@ -191,13 +194,44 @@ struct Family {
     gone: Vec<ProcessRecord>,
     /// True after the worker reported the truncation.
     truncation_reported: bool,
+    /// True after `waitpid` collected the leader. Its process ID can then
+    /// belong to another process.
+    leader_collected: bool,
 }
 
 impl Family {
+    pub(super) fn new(
+        leader: libc::pid_t,
+        leader_started: ProcessStartTime,
+        responsibility: Responsibility,
+        owner: u32,
+        limit: usize,
+    ) -> Self {
+        Self {
+            leader,
+            leader_started,
+            responsibility,
+            owner,
+            tracked: BTreeMap::new(),
+            limit,
+            truncated: false,
+            listed: BTreeSet::new(),
+            unreported: Vec::new(),
+            gone: Vec::new(),
+            truncation_reported: false,
+            leader_collected: false,
+        }
+    }
+
     /// Adds `pid` to the set when it is new. When the set is full, the
     /// dead descendants go first; when it is full of live ones, the set is
     /// truncated.
-    fn add(&mut self, pid: libc::pid_t, started: ProcessStartTime) -> bool {
+    pub(super) fn add(&mut self, pid: libc::pid_t, started: ProcessStartTime) -> bool {
+        // A process that started before the leader is not its descendant:
+        // the process ID of a dead parent was given again.
+        if started < self.leader_started {
+            return false;
+        }
         match self.tracked.get(&pid) {
             Some(known) if *known == started => return false,
             // The process ID was given again: the earlier process ended.
@@ -268,8 +302,18 @@ impl Family {
     /// Returns whether a descendant was new.
     fn track(&mut self) -> bool {
         let mut grew: bool = false;
-        let mut queue: Vec<libc::pid_t> = vec![self.leader];
-        queue.extend(self.tracked.keys().copied());
+        // The leader is expanded only while it is not collected, and a
+        // tracked process only while it has its recorded start time.
+        let mut queue: Vec<libc::pid_t> = Vec::new();
+        if !self.leader_collected {
+            queue.push(self.leader);
+        }
+        queue.extend(
+            self.tracked
+                .iter()
+                .filter(|(pid, started)| native::lives(**pid, **started))
+                .map(|(pid, _)| *pid),
+        );
         while let Some(parent) = queue.pop() {
             for child in native::children(parent) {
                 if let Some(started) = native::start_time(child)
@@ -359,8 +403,11 @@ impl Family {
 
     /// Stops each process of the command: `SIGTERM`, a wait of at most
     /// `grace`, a new reading, then `SIGKILL` to each process that is left.
-    /// Collects the leader when it ran.
-    fn stop(&mut self, grace: Duration, mut collected: bool) {
+    /// Collects the leader when it ran. Returns false when the leader was
+    /// not collected within `grace` after `SIGKILL`: the recovery then
+    /// handles the process.
+    fn stop(&mut self, grace: Duration, mut collected: bool) -> bool {
+        self.leader_collected |= collected;
         self.track();
         let survivors = self.survivors();
         self.signal_each(libc::SIGTERM, &survivors);
@@ -368,9 +415,10 @@ impl Family {
         while Instant::now() < until {
             if !collected {
                 collected = !matches!(native::try_wait(self.leader), Wait::Running);
+                self.leader_collected |= collected;
             }
             if collected && !self.group_has_process() && self.survivors().is_empty() {
-                return;
+                return true;
             }
             thread::sleep(EXIT_POLL);
         }
@@ -382,11 +430,29 @@ impl Family {
         }
         if !collected {
             native::signal(self.leader, libc::SIGKILL);
-            while matches!(native::try_wait(self.leader), Wait::Running) {
-                thread::sleep(EXIT_POLL);
-            }
+            let leader: libc::pid_t = self.leader;
+            collected = wait_collected(|| native::try_wait(leader), grace, EXIT_POLL);
+            self.leader_collected |= collected;
         }
+        collected
     }
+}
+
+/// Polls `wait` until it reports something other than `Running`, for at
+/// most `bound`. Returns false at the bound.
+pub(super) fn wait_collected(
+    mut wait: impl FnMut() -> Wait,
+    bound: Duration,
+    poll: Duration,
+) -> bool {
+    let until: Instant = Instant::now() + bound;
+    while matches!(wait(), Wait::Running) {
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(poll);
+    }
+    true
 }
 
 /// The command after its suspended start.
@@ -402,9 +468,8 @@ pub(super) struct Command {
 pub(super) fn kill_suspended(pid: libc::pid_t) {
     native::signal(-pid, libc::SIGKILL);
     native::signal(pid, libc::SIGKILL);
-    while matches!(native::try_wait(pid), Wait::Running) {
-        thread::sleep(EXIT_POLL);
-    }
+    // At the bound the process stays for the recovery.
+    wait_collected(|| native::try_wait(pid), KILL_WAIT, EXIT_POLL);
 }
 
 /// Resumes the suspended `command` and supervises it under `limits` until
@@ -424,19 +489,13 @@ pub(super) fn run(
     } = command;
     let stdout: Reader = Reader::start(stdout);
     let stderr: Reader = Reader::start(stderr);
-    let mut family = Family {
-        leader: pid,
-        leader_started: started,
+    let mut family = Family::new(
+        pid,
+        started,
         responsibility,
-        owner: native::owner_of(pid).unwrap_or(u32::MAX),
-        tracked: BTreeMap::new(),
-        limit: limits.max_tracked,
-        truncated: false,
-        listed: BTreeSet::new(),
-        unreported: Vec::new(),
-        gone: Vec::new(),
-        truncation_reported: false,
-    };
+        native::owner_of(pid).unwrap_or(u32::MAX),
+        limits.max_tracked,
+    );
     native::signal(pid, libc::SIGCONT);
     let begun: Instant = Instant::now();
     let deadline: Instant = begun + limits.deadline;
@@ -444,6 +503,7 @@ pub(super) fn run(
     let ending: Ending = loop {
         match native::try_wait(pid) {
             Wait::Ended(status) => {
+                family.leader_collected = true;
                 family.track();
                 if let Some(change) = family.change() {
                     report(&change);
@@ -478,12 +538,16 @@ pub(super) fn run(
         }
         let now: Instant = Instant::now();
         if now >= deadline {
-            family.stop(limits.stop_grace, false);
+            if !family.stop(limits.stop_grace, false) {
+                break Ending::Lost;
+            }
             break Ending::Deadline;
         }
         if now >= next_stop {
             if let Some(halt) = requested(stop) {
-                family.stop(limits.stop_grace, false);
+                if !family.stop(limits.stop_grace, false) {
+                    break Ending::Lost;
+                }
                 break Ending::Stopped(halt);
             }
             next_stop = now + limits.stop_poll;

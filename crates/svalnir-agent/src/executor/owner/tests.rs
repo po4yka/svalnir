@@ -716,3 +716,31 @@ fn a_truncated_record_counts_as_live_after_its_processes_ended() {
     };
     assert!(!process_lives(&complete));
 }
+
+#[test]
+fn a_child_that_started_before_the_leader_is_not_added() {
+    use svalnir_core::process::ProcessStartTime;
+    let leader_started = ProcessStartTime::from_timeval(1_794_830_400, 0).unwrap();
+    let earlier = ProcessStartTime::from_timeval(1_794_830_399, 999_999).unwrap();
+    let later = ProcessStartTime::from_timeval(1_794_830_401, 0).unwrap();
+    let mut family = supervise::Family::new(4242, leader_started, responsibility(), 0, 8);
+    assert!(!family.add(4243, earlier));
+    assert!(family.add(4244, later));
+}
+
+#[test]
+fn the_wait_bound_returns_when_the_exit_is_never_reported() {
+    let begun = Instant::now();
+    let ended = supervise::wait_collected(
+        || native::Wait::Running,
+        Duration::from_millis(100),
+        Duration::from_millis(5),
+    );
+    assert!(!ended);
+    assert!(begun.elapsed() < Duration::from_secs(3));
+    assert!(supervise::wait_collected(
+        || native::Wait::Failed,
+        Duration::from_millis(100),
+        Duration::from_millis(5),
+    ));
+}

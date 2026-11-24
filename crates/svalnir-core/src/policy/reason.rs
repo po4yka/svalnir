@@ -164,6 +164,9 @@ pub enum ReasonDetail {
     MembershipUnverified,
     /// The processes do not belong to one application instance.
     MembersInconsistent,
+    /// The candidate has more processes than the limit of a membership, so
+    /// its membership is not checked.
+    MembershipTooLarge,
     /// The foreground status is not known.
     ForegroundUnknown,
     /// The list of applications can be stale, so the attribution of the

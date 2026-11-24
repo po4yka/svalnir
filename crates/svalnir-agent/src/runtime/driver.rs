@@ -45,7 +45,7 @@ use crate::coordinator::{
 use crate::executor::fs::ApprovedRoots;
 use crate::journal::{
     AgentRecord, CoordinatorRole, JournalOptions, OperationJournal, OperationJournalError,
-    RequestCompletion,
+    RequestCompletion, StoredAgentRecord,
 };
 use crate::protection::ProtectedLocations;
 use crate::rules::{SharedEnvironment, automatic_roots};
@@ -149,6 +149,10 @@ pub enum DriverError {
     /// The coordinator did not start.
     #[error("the coordinator did not start: {0}")]
     Coordinator(#[source] StartError),
+    /// A read of the lifecycle record or of the controller record failed.
+    /// The records are not replaced. A new start reads them again.
+    #[error("a record of the earlier lifetime could not be read: {0}")]
+    Records(#[source] OperationJournalError),
     /// A clock gave no value.
     #[error("a clock gave no value")]
     Clock,
@@ -359,29 +363,46 @@ impl Persisted {
 }
 
 /// The records of the lifetime before this one, as a start finds them.
-struct Restored {
-    lifecycle: LifecycleRecord,
-    state: ControllerState,
+pub(super) struct Restored {
+    pub(super) lifecycle: LifecycleRecord,
+    pub(super) state: ControllerState,
     /// The durable view that the journal has.
-    stored: Option<ControllerState>,
-    journal_unavailable: bool,
+    pub(super) stored: Option<ControllerState>,
+    pub(super) journal_unavailable: bool,
 }
 
 impl Restored {
     /// Reads the lifecycle record and the state of the controller, and
     /// writes the two records of the new lifetime.
-    fn read(records: &mut OperationJournal, time: &TimeReading) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a read that failed. The two records are read
+    /// before either one is written, so a failed read leaves the stored
+    /// records as they were. Only a record that is present and cannot be
+    /// decoded is replaced.
+    pub(super) fn read(
+        records: &mut OperationJournal,
+        time: &TimeReading,
+    ) -> Result<Self, OperationJournalError> {
         // A record that is not readable, or that has a different schema
         // version, is not the record of a clean stop, and its count of
         // stops is not known: the restart backoff is then the longest
         // one. A lost record must not make a crash loop faster.
-        let earlier: LifecycleRecord = match records
-            .agent_record::<LifecycleRecord>(AgentRecord::Lifecycle)
-        {
-            Ok(None) => LifecycleRecord::default(),
-            Ok(Some(stored)) if stored.record.schema_version == LIFECYCLE_VERSION => stored.record,
-            Ok(Some(_)) | Err(_) => LifecycleRecord::unreadable(),
-        };
+        let earlier: LifecycleRecord =
+            match read_outcome(records.agent_record::<LifecycleRecord>(AgentRecord::Lifecycle))? {
+                RecordRead::Absent => LifecycleRecord::default(),
+                RecordRead::Present(stored) if stored.schema_version == LIFECYCLE_VERSION => stored,
+                RecordRead::Present(_) | RecordRead::Undecodable => LifecycleRecord::unreadable(),
+            };
+        // A read that failed is not a record that cannot be decoded: it
+        // must not give a default state that replaces the stored one.
+        let prior: PriorState =
+            match read_outcome(records.agent_record::<ControllerState>(AgentRecord::Controller))? {
+                RecordRead::Absent => PriorState::Absent,
+                RecordRead::Present(stored) => PriorState::Recorded(Box::new(stored)),
+                RecordRead::Undecodable => PriorState::Unreadable,
+            };
         let lifecycle: LifecycleRecord = earlier.started(time.wall);
         // A locked journal is not a storage failure.
         let mut journal_unavailable: bool = Persisted::of(&records.put_agent_record(
@@ -390,12 +411,6 @@ impl Restored {
             None,
             time.wall,
         )) == Persisted::Failed;
-        let prior: PriorState =
-            match records.agent_record::<ControllerState>(AgentRecord::Controller) {
-                Ok(None) => PriorState::Absent,
-                Ok(Some(stored)) => PriorState::Recorded(Box::new(stored.record)),
-                Err(_) => PriorState::Unreadable,
-            };
         let state: ControllerState = ControllerState::restore(prior);
         // The record of a running agent is not the record of a clean stop.
         let view: ControllerState = state.durable_view();
@@ -407,12 +422,38 @@ impl Restored {
         ));
         journal_unavailable |= persisted == Persisted::Failed;
         let stored: Option<ControllerState> = (persisted == Persisted::Written).then_some(view);
-        Self {
+        Ok(Self {
             lifecycle,
             state,
             stored,
             journal_unavailable,
+        })
+    }
+}
+
+/// What a read of an agent record found.
+#[derive(Debug)]
+pub(super) enum RecordRead<T> {
+    /// The journal has no such record.
+    Absent,
+    /// The record, decoded.
+    Present(T),
+    /// The journal has the record, and it cannot be decoded.
+    Undecodable,
+}
+
+/// Tells a record that cannot be decoded from a read that failed. A busy
+/// journal or a storage error is no statement about the record.
+pub(super) fn read_outcome<T>(
+    result: Result<Option<StoredAgentRecord<T>>, OperationJournalError>,
+) -> Result<RecordRead<T>, OperationJournalError> {
+    match result {
+        Ok(None) => Ok(RecordRead::Absent),
+        Ok(Some(stored)) => Ok(RecordRead::Present(stored.record)),
+        Err(OperationJournalError::Decode { .. } | OperationJournalError::InvalidRow { .. }) => {
+            Ok(RecordRead::Undecodable)
         }
+        Err(error) => Err(error),
     }
 }
 
@@ -530,7 +571,7 @@ impl Driver {
             state,
             stored,
             journal_unavailable,
-        } = Restored::read(&mut records, &time);
+        } = Restored::read(&mut records, &time).map_err(DriverError::Records)?;
         let backoff: Nanoseconds = restart_backoff(lifecycle.unclean_stops);
         let automation_not_before: Option<MonotonicNanos> =
             (backoff > Nanoseconds::ZERO).then(|| {

@@ -13,6 +13,7 @@
 mod busy;
 mod eviction;
 mod rearm;
+mod records;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;

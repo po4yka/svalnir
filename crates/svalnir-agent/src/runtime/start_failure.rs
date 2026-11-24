@@ -167,9 +167,9 @@ impl StartFailureReason {
     #[must_use]
     pub const fn of_driver(error: &DriverError) -> Option<Self> {
         match error {
-            DriverError::Journal(error) | DriverError::Coordinator(StartError::Journal(error)) => {
-                Self::of_journal(error)
-            }
+            DriverError::Journal(error)
+            | DriverError::Records(error)
+            | DriverError::Coordinator(StartError::Journal(error)) => Self::of_journal(error),
             DriverError::Coordinator(StartError::Lock(_) | StartError::Clock)
             | DriverError::Clock
             | DriverError::Reconciliation => None,

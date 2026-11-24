@@ -212,6 +212,7 @@ pub fn controller_notice(notification: &Notification) -> Option<Notice> {
         Notification::Phase {
             guard,
             phase: GuardPhase::Acting,
+            ..
         } => {
             let name: &str = guard_name(*guard);
             Some(Notice {
@@ -223,9 +224,13 @@ pub fn controller_notice(notification: &Notification) -> Option<Notice> {
                 ),
             })
         }
+        // The phase `Exhausted` also shows a guard that waits for a recovery
+        // or for an incident state. Only an exhausted budget gives the
+        // urgent notice, which tells the user to rearm.
         Notification::Phase {
             guard,
             phase: GuardPhase::Exhausted,
+            budget_exhausted: true,
         }
         | Notification::Blocked {
             guard,

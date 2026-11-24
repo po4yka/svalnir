@@ -16,6 +16,7 @@
 //! decides the eligibility of the candidate applications, ranks them, and
 //! names the first intervention.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 
 use serde::{Deserialize, Serialize};
@@ -106,31 +107,38 @@ pub struct MemorySnapshot {
 }
 
 impl MemorySnapshot {
-    /// Checks the lengths of the lists.
+    /// The snapshot within the limits of its lists.
     ///
-    /// # Errors
-    ///
-    /// Returns a [`PolicyInputError`] when a list is longer than its limit.
-    pub fn check(&self) -> Result<(), PolicyInputError> {
-        check_count(
-            "corroborating observations",
-            self.corroborating.len(),
-            MAX_CORROBORATING,
-        )?;
-        check_count(
-            "application candidates",
-            self.applications.len(),
-            MAX_APPLICATION_CANDIDATES,
-        )?;
-        for candidate in &self.applications {
-            check_count(
-                "processes of one application candidate",
-                candidate.processes.len(),
-                MAX_CANDIDATE_PROCESSES,
-            )?;
+    /// A list that is longer than its limit is no input error: the global
+    /// trigger must still be evaluated. The first `MAX_CORROBORATING`
+    /// observations are used. With more than `MAX_APPLICATION_CANDIDATES`
+    /// candidates, the first of them in the order of the membership snapshot
+    /// are used, and the list counts as possibly stale: no candidate is
+    /// admissible and no absence is proven. A candidate with more than
+    /// `MAX_CANDIDATE_PROCESSES` processes stays in the list. Its decision is
+    /// "skipped", and it is no subject of a budget.
+    fn bounded(&self) -> Cow<'_, Self> {
+        if self.corroborating.len() <= MAX_CORROBORATING
+            && self.applications.len() <= MAX_APPLICATION_CANDIDATES
+        {
+            return Cow::Borrowed(self);
         }
-        Ok(())
+        let mut bounded: Self = self.clone();
+        bounded.corroborating.truncate(MAX_CORROBORATING);
+        if bounded.applications.len() > MAX_APPLICATION_CANDIDATES {
+            bounded
+                .applications
+                .sort_by(|left, right| left.membership_snapshot.cmp(&right.membership_snapshot));
+            bounded.applications.truncate(MAX_APPLICATION_CANDIDATES);
+            bounded.application_list_may_be_stale = true;
+        }
+        Cow::Owned(bounded)
     }
+}
+
+/// True when the membership of the candidate is longer than the limit.
+fn membership_too_large(candidate: &ApplicationCandidate) -> bool {
+    candidate.processes.len() > MAX_CANDIDATE_PROCESSES
 }
 
 /// The window state of one application budget.
@@ -506,14 +514,15 @@ struct Timing {
 ///
 /// # Errors
 ///
-/// Returns a [`PolicyInputError`] when a list of the snapshot or of the
-/// state is longer than its limit.
+/// Returns a [`PolicyInputError`] when a list of the state is longer than
+/// its limit. A list of the snapshot that is too long is no error: see
+/// [`MemorySnapshot`].
 pub fn evaluate_memory_guard(
     context: &EvaluationContext<'_>,
     state: &MemoryGuardState,
     snapshot: &MemorySnapshot,
 ) -> Result<MemoryEvaluation, PolicyInputError> {
-    snapshot.check()?;
+    let snapshot: &MemorySnapshot = &snapshot.bounded();
     check_count(
         "application cooldowns",
         state.cooldowns.len(),
@@ -773,7 +782,20 @@ fn budget_subject<'a>(
 ) -> BudgetSubject<'a> {
     let bundle_id: &str = budget.bundle_id.as_str();
     let mut running: Vec<(&ApplicationCandidate, Identity<'_>)> = Vec::new();
+    let mut oversize: bool = false;
     for candidate in &snapshot.applications {
+        if membership_too_large(candidate) {
+            // The membership is not checked. A claim of the bundle identifier
+            // makes the attribution ambiguous, and the absence of the
+            // application is not proven.
+            oversize = true;
+            if claimed_bundle_ids(&candidate.processes)
+                .any(|claimed| claimed.eq_ignore_ascii_case(bundle_id))
+            {
+                return BudgetSubject::Unusable(EvidenceProblem::MembershipUnverified);
+            }
+            continue;
+        }
         match verified_identity(candidate) {
             Ok(identity) => {
                 if identity.kind == ApplicationKind::Application
@@ -806,7 +828,7 @@ fn budget_subject<'a>(
                     .iter()
                     .any(|process| process.association == ProcessAssociation::Unrecognized)
             });
-            if unrecognized || snapshot.application_list_may_be_stale {
+            if unrecognized || oversize || snapshot.application_list_may_be_stale {
                 return BudgetSubject::Unusable(EvidenceProblem::MembershipUnverified);
             }
             let Some(inventory) = &snapshot.inventory else {
@@ -1240,6 +1262,12 @@ impl<'a> ApplicationChecks<'a> {
             group_eligible || budget.is_some(),
         );
         let mut add = |explanation: Explanation| push_reason(&mut reasons, explanation);
+        if membership_too_large(candidate) {
+            add(Explanation::new(
+                DecisionReason::MetricUnavailable,
+                ReasonDetail::MembershipTooLarge,
+            ));
+        }
         // A candidate of a stale list is not admissible for any trigger: the
         // checks do not separate the budget path from the global path.
         if self.list_may_be_stale
@@ -1368,6 +1396,7 @@ pub fn plan_intervention(
     evaluation: &MemoryEvaluation,
     snapshot: &MemorySnapshot,
 ) -> InterventionPlan {
+    let snapshot: &MemorySnapshot = &snapshot.bounded();
     let guard: &MemoryGuard = context.config.memory_guard();
     let protections = context.config.protections();
     let has_protected_paths: bool = !protections.protected_executable_paths.is_empty()

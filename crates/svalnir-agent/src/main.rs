@@ -468,6 +468,7 @@ mod agent {
         // The text of a journal error can have a path.
         let cause: &str = match error {
             DriverError::Journal(_) => "journal",
+            DriverError::Records(_) => "records",
             DriverError::Coordinator(_) => "coordinator",
             DriverError::Clock => "clock",
             DriverError::Reconciliation => "reconciliation",

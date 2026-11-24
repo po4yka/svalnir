@@ -11,11 +11,11 @@ use crate::policy::{
     AdmissionTrigger, ApplicationCandidate, ApplicationCooldown, ApplicationDecision,
     ApplicationKind, AssumedGrants, BudgetTrigger, CandidateDecision, Cooldown, CooldownCause,
     CooldownStatus, DecisionReason, EvaluationClock, Explanation, FootprintLevel, ForceEscalation,
-    ForegroundStatus, GrantBasis, InterventionPlan, MemoryEvaluation, MemoryIncident,
-    MemorySnapshot, ProtectionFact, ReasonDetail, ResetCause, TriggerState, WindowTransition,
-    plan_intervention,
+    ForegroundStatus, GrantBasis, InterventionPlan, MAX_APPLICATION_CANDIDATES,
+    MAX_CANDIDATE_PROCESSES, MAX_CORROBORATING, MemoryEvaluation, MemoryIncident, MemorySnapshot,
+    ProtectionFact, ReasonDetail, ResetCause, TriggerState, WindowTransition, plan_intervention,
 };
-use crate::process::{AttributionMethod, ProcessAssociation, Uid};
+use crate::process::{AttributionMethod, ProcessAssociation, ProcessIdentity, Uid};
 use crate::quantity::{Bytes, Nanoseconds};
 use crate::state::PressureState;
 
@@ -1506,5 +1506,63 @@ fn the_configured_protections_of_an_instance_agree_with_the_decision() {
     no_executable.processes[0].executable = None;
     assert!(
         configured_protections(&harness.config, None, &no_executable.processes).executable_unknown
+    );
+}
+
+#[test]
+fn a_candidate_with_too_many_processes_is_skipped_and_the_global_trigger_still_runs() {
+    let mut harness: Harness = Harness::new();
+    let mut last: Option<(MemoryEvaluation, MemorySnapshot)> = None;
+    for seconds in (0..=15).step_by(5) {
+        let mut huge: ApplicationCandidate = app("Editor", 20 * GIB, seconds);
+        let one: ProcessIdentity = huge.processes[0].clone();
+        huge.processes = vec![one; MAX_CANDIDATE_PROCESSES + 1];
+        let snapshot: MemorySnapshot = memory_snapshot(
+            PressureState::Critical,
+            seconds,
+            vec![huge, app("Browser", 3 * GIB, seconds)],
+        );
+        last = Some((harness.memory(seconds, &snapshot), snapshot));
+    }
+    let (evaluation, snapshot) = last.unwrap();
+    assert_eq!(evaluation.global.state, TriggerState::Ready);
+    let clock: EvaluationClock = harness.clock(15);
+    let plan: InterventionPlan =
+        plan_intervention(&harness.context(&clock), &evaluation, &snapshot);
+    let huge: &ApplicationDecision = plan
+        .decisions
+        .iter()
+        .find(|decision| decision.process_count > MAX_CANDIDATE_PROCESSES)
+        .unwrap();
+    assert_eq!(huge.decision, CandidateDecision::Skipped);
+    assert!(huge.reasons.contains(&explanation(
+        DecisionReason::MetricUnavailable,
+        ReasonDetail::MembershipTooLarge
+    )));
+    assert_eq!(huge.rank, None);
+    assert!(plan.first.admissible_now);
+    assert_eq!(
+        plan.first.target.as_ref().unwrap().as_str(),
+        "members_Browser"
+    );
+}
+
+#[test]
+fn lists_above_their_limits_are_cut_and_the_candidate_list_counts_as_stale() {
+    let mut harness: Harness = Harness::new();
+    let applications: Vec<ApplicationCandidate> = (0..=MAX_APPLICATION_CANDIDATES)
+        .map(|index| app(&format!("App{index:05}"), GIB, 0))
+        .collect();
+    let mut snapshot: MemorySnapshot = memory_snapshot(PressureState::Normal, 0, applications);
+    snapshot.corroborating = vec![snapshot.corroborating[0].clone(); MAX_CORROBORATING + 1];
+    let evaluation: MemoryEvaluation = harness.memory(0, &snapshot);
+    let clock: EvaluationClock = harness.clock(0);
+    let plan: InterventionPlan =
+        plan_intervention(&harness.context(&clock), &evaluation, &snapshot);
+    assert_eq!(plan.decisions.len(), MAX_APPLICATION_CANDIDATES);
+    assert!(
+        plan.decisions
+            .iter()
+            .all(|decision| decision.decision != CandidateDecision::Eligible)
     );
 }

@@ -899,9 +899,16 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             return Ok(());
         }
         let locations: ProtectedLocations = self.authority.protected_locations();
-        // One reading of the mount table for the plan. With no table, only
-        // the text of each path is examined.
-        let mounts: Option<MountTable> = MountTable::read().ok();
+        // One reading of the mount table for the plan. With no table, the
+        // protection of a path is not known and the plan is refused.
+        let Some(mounts) = self.authority.mount_table() else {
+            return Err(Box::new(admission_error(
+                code::TARGET_PROTECTION_UNKNOWN,
+                ErrorFamily::Evidence,
+                &plan.plan_id,
+            )));
+        };
+        let mounts: Option<MountTable> = Some(mounts);
         for target in &plan.targets {
             let fact: ProtectionFact = match &target.binding {
                 TargetBinding::File(file) => locations.of_binding(file, mounts.as_ref()),

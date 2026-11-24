@@ -128,6 +128,14 @@ pub trait AuthoritySource: Debug {
     /// known gives an unknown protection, which refuses the plan.
     fn protected_locations(&self) -> ProtectedLocations;
 
+    /// One reading of the mount table, for the catalog of protected file
+    /// locations. `None` when the table cannot be read: the coordinator
+    /// then refuses a plan with a file target, because the protection of
+    /// the path is not known.
+    fn mount_table(&self) -> Option<crate::platform::volume::MountTable> {
+        crate::platform::volume::MountTable::read().ok()
+    }
+
     /// The approved roots of this process for an automatic operation, as
     /// the owner of the records resolved them from the rule declarations
     /// and the configuration in effect. A process with no automatic

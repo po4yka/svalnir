@@ -534,7 +534,13 @@ impl PathSet {
                 path.components()
                     .map(|component| fold(component.as_bytes())),
             );
-            let alias: Option<Vec<Vec<u8>>> = system_alias(&entry);
+            // Only a path from the root can be spelled both ways: a home
+            // directory below `/var` is a path of its own.
+            let alias: Option<Vec<Vec<u8>>> = if matches!(path.base(), PathBase::Root) {
+                system_alias(&entry)
+            } else {
+                None
+            };
             set.entries.push(entry);
             set.entries.extend(alias);
         }
@@ -584,5 +590,12 @@ mod tests {
         let set: PathSet = PathSet::resolve(list.iter(), None);
         assert!(!set.covers(&path("/private/tmp/other")));
         assert!(!set.covers(&path("/private/keep")));
+        // A home directory below `/var` is no system alias: only a path from the
+        // root gets one.
+        let list: [ConfigPath; 1] = [ConfigPath::parse("~/keep").unwrap()];
+        let home: LosslessPath = path("/var/home");
+        let set: PathSet = PathSet::resolve(list.iter(), Some(&home));
+        assert!(set.covers(&path("/var/home/keep/a")));
+        assert!(!set.covers(&path("/private/var/home/keep/a")));
     }
 }

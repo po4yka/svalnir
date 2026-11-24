@@ -230,6 +230,13 @@ fn an_entry_below_a_linked_system_directory_names_both_spellings() {
     let set: PathSet = PathSet::resolve(list.iter(), None);
     assert!(!set.covers(&path("/private/tmp/other")));
     assert!(!set.covers(&path("/private/keep")));
+    // A home directory below `/var` is no system alias: only a path from the
+    // root gets one.
+    let list: [ConfigPath; 1] = [ConfigPath::parse("~/keep").unwrap()];
+    let home: LosslessPath = path("/var/home");
+    let set: PathSet = PathSet::resolve(list.iter(), Some(&home));
+    assert!(set.covers(&path("/var/home/keep/a")));
+    assert!(!set.covers(&path("/private/var/home/keep/a")));
 }
 
 #[test]

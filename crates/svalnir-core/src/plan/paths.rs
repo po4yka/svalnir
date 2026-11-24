@@ -160,7 +160,13 @@ impl PathSet {
                 path.components()
                     .map(|component| fold(component.as_bytes())),
             );
-            let alias: Option<Components> = system_alias(&entry);
+            // Only a path from the root can be spelled both ways: a home
+            // directory below `/var` is a path of its own.
+            let alias: Option<Components> = if matches!(path.base(), PathBase::Root) {
+                system_alias(&entry)
+            } else {
+                None
+            };
             set.entries.push(entry);
             set.entries.extend(alias);
         }

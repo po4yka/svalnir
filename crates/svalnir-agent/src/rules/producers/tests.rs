@@ -365,6 +365,10 @@ fn no_local_mount() -> Result<MountTable, UnavailableReason> {
     Ok(MountTable::from_mounts(mounts))
 }
 
+fn no_table() -> Result<MountTable, UnavailableReason> {
+    Err(UnavailableReason::TransientFailure)
+}
+
 #[test]
 fn a_tracked_link_to_a_pipe_refuses_the_guard_and_does_not_block() {
     use std::os::unix::ffi::OsStrExt as _;
@@ -402,9 +406,6 @@ fn a_tracked_link_below_a_mount_that_is_not_local_refuses_the_guard() {
         }
     );
     // A table that cannot be read refuses when a link exists.
-    fn no_table() -> Result<MountTable, UnavailableReason> {
-        Err(UnavailableReason::TransientFailure)
-    }
     assert!(matches!(
         mise_tracked_configs_with(&home.path, home.principal, no_table),
         GuardOutcome::Refused {

@@ -751,6 +751,10 @@ fn the_wait_bound_returns_when_the_exit_is_never_reported() {
 }
 
 #[test]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the reaper thread collects the child, which is the subject of the test"
+)]
 fn a_child_that_ends_after_the_wait_bound_is_collected_later() {
     let child = std::process::Command::new("/bin/sleep")
         .arg("1")

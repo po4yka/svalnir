@@ -464,9 +464,12 @@ pub(super) fn wait_collected(
 /// stays a zombie child of the agent. The thread holds nothing else.
 pub(super) fn reap_later(pid: libc::pid_t) {
     // A thread that cannot start leaves the process to the recovery.
-    let _ = thread::Builder::new()
+    if let Ok(handle) = thread::Builder::new()
         .name("owner-reap".to_owned())
-        .spawn(move || native::wait_blocking(pid));
+        .spawn(move || native::wait_blocking(pid))
+    {
+        drop(handle);
+    }
 }
 
 /// The command after its suspended start.

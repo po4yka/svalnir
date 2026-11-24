@@ -158,7 +158,8 @@ impl OperationJournal {
                 [name.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .optional()?;
+            .optional()
+            .map_err(agent_record_error)?;
         let Some((revision, updated_unix_seconds, content)) = stored else {
             return Ok(None);
         };
@@ -193,12 +194,24 @@ impl OperationJournal {
     }
 }
 
+/// The error of the read of an agent record. A column of the wrong type is
+/// a stored value that is not valid, so the record cannot be decoded. It is
+/// not a failed read: the agent would restart for it with no end.
+fn agent_record_error(error: rusqlite::Error) -> OperationJournalError {
+    match error {
+        rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::FromSqlConversionFailure(..) => {
+            OperationJournalError::row("agent_record", "content")
+        }
+        other => other.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
     use svalnir_core::time::WallTime;
 
-    use super::{AgentRecord, MAX_AGENT_RECORD_BYTES};
+    use super::{AgentRecord, MAX_AGENT_RECORD_BYTES, agent_record_error};
     use crate::journal::{JournalOptions, OperationJournal, OperationJournalError};
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,5 +339,30 @@ mod tests {
                 .agent_record::<Other>(AgentRecord::Lifecycle)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_column_of_the_wrong_type_is_an_invalid_row_and_not_a_failed_read() {
+        let null: rusqlite::Error = rusqlite::Error::InvalidColumnType(
+            2,
+            "content".to_owned(),
+            rusqlite::types::Type::Null,
+        );
+        let blob: rusqlite::Error = rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Blob,
+            "not text".into(),
+        );
+        // `read_outcome` of the runtime counts `InvalidRow` as a record that
+        // cannot be decoded.
+        for error in [null, blob] {
+            let mapped = agent_record_error(error);
+            assert!(
+                matches!(mapped, OperationJournalError::InvalidRow { .. }),
+                "{mapped:?}"
+            );
+        }
+        let other = agent_record_error(rusqlite::Error::QueryReturnedNoRows);
+        assert!(!matches!(other, OperationJournalError::InvalidRow { .. }));
     }
 }

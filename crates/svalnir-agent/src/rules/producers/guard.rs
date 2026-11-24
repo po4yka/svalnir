@@ -95,7 +95,7 @@ fn absent_is_removed(target: &Path) -> bool {
 fn read_tracked(target: &Path) -> Result<bool, &'static str> {
     let file: fs::File = match fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(target)
     {
         Ok(file) => file,

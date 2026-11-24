@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use svalnir_gui::{
-    actions::fixture::ActionScript,
+    actions::{cleanup::PlanKind, fixture::ActionScript},
     app::{after_last_window_closed, open_main_window_with_model},
     data::{
         fixture::{FixtureScenario, FixtureSource},
@@ -468,4 +468,24 @@ fn with_no_item_the_last_window_close_takes_the_quit_branch(cx: &mut TestAppCont
         assert!(model.is_active(), "the quit branch changes no state");
         assert_eq!(model.topics(), &[Topic::History]);
     });
+}
+
+#[gpui_kit::test]
+fn an_open_cleanup_dialog_closes_with_the_last_window(cx: &mut TestAppContext) {
+    let model = model(FixtureScenario::Healthy, ActionScript::Accept, true, cx);
+    cx.update(|cx| {
+        model.update(cx, |model, cx| {
+            assert!(model.prepare_cleanup("first.rule", PlanKind::Evict, cx));
+            // A second dialog is refused while the first is open.
+            assert!(!model.prepare_cleanup("second.rule", PlanKind::Evict, cx));
+        });
+        assert!(model.read(cx).cleanup_book.open_rule().is_some());
+        after_last_window_closed(true, &model, cx);
+        assert!(model.read(cx).cleanup_book.open_rule().is_none());
+        model.update(cx, |model, cx| {
+            assert!(model.prepare_cleanup("second.rule", PlanKind::Evict, cx));
+        });
+        assert_eq!(model.read(cx).cleanup_book.open_rule(), Some("second.rule"));
+    });
+    cx.run_until_parked();
 }

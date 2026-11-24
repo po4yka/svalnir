@@ -214,6 +214,25 @@ fn a_list_covers_its_entries_and_what_is_inside_them() {
 }
 
 #[test]
+fn an_entry_below_a_linked_system_directory_names_both_spellings() {
+    for (entry, other) in [
+        ("/tmp/keep", "/private/tmp/keep/a"),
+        ("/private/tmp/keep", "/tmp/keep/a"),
+        ("/var/keep", "/private/var/keep/a"),
+        ("/private/etc/keep", "/etc/keep/a"),
+    ] {
+        let list: [ConfigPath; 1] = [ConfigPath::parse(entry).unwrap()];
+        let set: PathSet = PathSet::resolve(list.iter(), None);
+        assert!(set.covers(&path(other)), "{entry} covers {other}");
+        assert!(set.overlaps(&path(other)), "{entry} overlaps {other}");
+    }
+    let list: [ConfigPath; 1] = [ConfigPath::parse("/tmp/keep").unwrap()];
+    let set: PathSet = PathSet::resolve(list.iter(), None);
+    assert!(!set.covers(&path("/private/tmp/other")));
+    assert!(!set.covers(&path("/private/keep")));
+}
+
+#[test]
 fn a_relative_list_compares_relative_entries() {
     let set: PathSet = PathSet::of_relative(&[path("Build/Products"), path("keep")]);
     assert!(!set.unresolved);

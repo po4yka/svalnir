@@ -72,7 +72,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use svalnir_core::action::{Checked, ExecutorRole, FileObjectType, WorkCharge};
-use svalnir_core::file::LosslessPath;
+use svalnir_core::file::{DeviceNumber, LosslessPath};
 use svalnir_core::id::{RuleId, RuleRevisionId};
 use svalnir_core::policy::{ActivityFact, RebuildCost};
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
@@ -538,7 +538,10 @@ struct Project {
 pub(super) enum WorkspaceGone {
     /// The path is a plain absolute path on a local filesystem, each
     /// component up to a missing one is a directory with no symbolic link,
-    /// and the path is not on a volume of `/Volumes` that is not mounted.
+    /// the path is not on a volume of `/Volumes` that is not mounted, and
+    /// the deepest directory that exists is on the home volume and has an
+    /// entry (an empty directory can be the mount point of a volume that is
+    /// not connected).
     Gone,
     /// The project is present.
     Present,
@@ -571,13 +574,50 @@ pub(super) fn is_on_unmounted_volume(path: &Path, mounts: &MountTable) -> bool {
         .any(|mount| mount.mount_point.as_slice() == point.as_slice())
 }
 
+/// Whether the absence of a component of `workspace` shows that the project
+/// is gone. The mount table has only the current mounts, so a volume that is
+/// not connected is not in it, and its mount point can be anywhere. The
+/// deepest directory that exists must be on the home volume (the data volume
+/// or `/`) and must have an entry: an empty directory can be the mount point
+/// of a volume that is not connected.
+fn absent_is_gone(workspace: &Path) -> WorkspaceGone {
+    let devices: Vec<DeviceNumber> = ["/System/Volumes/Data", "/"]
+        .iter()
+        .filter_map(|volume| lstat(Path::new(volume)).ok())
+        .map(|root| root.object.device)
+        .collect();
+    absent_is_gone_on(workspace, &devices)
+}
+
+/// [`absent_is_gone`] with the devices of the home volume as a parameter.
+fn absent_is_gone_on(workspace: &Path, home_devices: &[DeviceNumber]) -> WorkspaceGone {
+    let Some(parent) = workspace.ancestors().skip(1).find(|path| lstat(path).is_ok()) else {
+        return WorkspaceGone::Unknown;
+    };
+    let Ok(snapshot) = lstat(parent) else {
+        return WorkspaceGone::Unknown;
+    };
+    if snapshot.kind != ObjectKind::Directory {
+        return WorkspaceGone::Unknown;
+    }
+    if !home_devices.contains(&snapshot.object.device) {
+        return WorkspaceGone::Unknown;
+    }
+    let has_entry: bool = fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some());
+    if has_entry {
+        WorkspaceGone::Gone
+    } else {
+        WorkspaceGone::Unknown
+    }
+}
+
 /// Whether the project at `workspace`, a `WorkspacePath`, is gone.
 pub(super) fn workspace_gone(workspace: &Path, mounts: &MountTable) -> WorkspaceGone {
     if !is_plain_absolute(workspace) || is_on_unmounted_volume(workspace, mounts) {
         return WorkspaceGone::Unknown;
     }
     match walk_local(workspace, mounts) {
-        Err(WalkStop::Absent) => WorkspaceGone::Gone,
+        Err(WalkStop::Absent) => absent_is_gone(workspace),
         Ok(_) => WorkspaceGone::Present,
         Err(_) => WorkspaceGone::Unknown,
     }
@@ -1283,7 +1323,11 @@ impl UnitContext<'_> {
             && self
                 .read_info(&path)
                 .is_ok_and(|(_, bytes, _)| bytes == project.info_bytes)
-            && workspace_gone(&project.info.workspace_path, self.mounts) == WorkspaceGone::Gone;
+            // The mount table is read again: a volume can be mounted or
+            // unmounted since the start of the discovery.
+            && (self.rule.mounts)().is_ok_and(|mounts| {
+                workspace_gone(&project.info.workspace_path, &mounts) == WorkspaceGone::Gone
+            });
         if !unchanged {
             assessment.eligibility.identity_matches = Fact::NotSatisfied;
             assessment.reasons.insert(SkipReason::IdentityChanged);
@@ -1515,8 +1559,39 @@ mod tests {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
 
-    use super::{UNIT_PATHS, classify_entry};
+    use super::{DeviceNumber, UNIT_PATHS, WorkspaceGone, absent_is_gone_on, classify_entry};
     use crate::scan::EntryKind;
+
+    fn device_of(path: &Path) -> DeviceNumber {
+        super::lstat(path).unwrap().object.device
+    }
+
+    #[test]
+    fn a_workspace_below_an_empty_directory_is_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let mount_point = directory.path().join("Mount");
+        std::fs::create_dir(&mount_point).unwrap();
+        let devices = [device_of(directory.path())];
+        assert_eq!(
+            absent_is_gone_on(&mount_point.join("Project/App.xcodeproj"), &devices),
+            WorkspaceGone::Unknown
+        );
+    }
+
+    #[test]
+    fn a_workspace_whose_parent_has_other_entries_is_gone() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("other"), b"x").unwrap();
+        let devices = [device_of(directory.path())];
+        assert_eq!(
+            absent_is_gone_on(&directory.path().join("App.xcodeproj"), &devices),
+            WorkspaceGone::Gone
+        );
+        assert_eq!(
+            absent_is_gone_on(&directory.path().join("App.xcodeproj"), &[]),
+            WorkspaceGone::Unknown
+        );
+    }
 
     /// A volume of macOS refuses a name that is not UTF-8, so a test
     /// cannot make one. The classification of the name refuses it.

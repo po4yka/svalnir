@@ -147,7 +147,7 @@ impl World {
             .to_owned()
     }
 
-    fn scan(&self, tree: &Path) -> String {
+    pub(super) fn scan(&self, tree: &Path) -> String {
         let outcome = json(
             &self.environment,
             &["scan", tree.to_str().unwrap(), "--save"],
@@ -176,7 +176,7 @@ impl World {
 
     /// Prepares a plan that names each candidate of the scan, and returns
     /// its identity.
-    fn plan(&self, scan: &str, mode: &str) -> String {
+    pub(super) fn plan(&self, scan: &str, mode: &str) -> String {
         let candidates: Vec<String> = self.candidates(scan, mode);
         let mut arguments: Vec<&str> = vec!["clean", "plan", "--scan", scan, "--mode", mode];
         for candidate in &candidates {

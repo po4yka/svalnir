@@ -40,6 +40,8 @@ pub(crate) mod authority;
 pub(crate) mod capacity;
 #[cfg(unix)]
 pub(crate) mod clean;
+#[cfg(unix)]
+mod coding_agent;
 pub(crate) mod config;
 pub(crate) mod disk;
 pub(crate) mod doctor;

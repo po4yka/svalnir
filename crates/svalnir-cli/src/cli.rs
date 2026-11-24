@@ -415,6 +415,12 @@ pub struct CleanApplyArgs {
     /// not execute the plan.
     #[arg(long)]
     pub require_agent: bool,
+    /// The request is that of a coding agent, as `svalnir mcp` gives it. A
+    /// `trash` or `permanent` plan is then refused when a target is in a
+    /// location that holds credentials or application data, or holds a Git
+    /// repository, and nothing changes.
+    #[arg(long)]
+    pub coding_agent: bool,
     #[command(flatten)]
     pub apply: ApplyOptions,
 }

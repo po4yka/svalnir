@@ -473,6 +473,17 @@ pub(super) fn start_time(pid: libc::pid_t) -> Option<ProcessStartTime> {
     )
 }
 
+/// The start time and the parent process ID of the process `pid`, from one
+/// reading. `None` when the process has none.
+pub(super) fn start_time_and_parent(pid: libc::pid_t) -> Option<(ProcessStartTime, libc::pid_t)> {
+    let info: libc::proc_bsdinfo = bsd_info(pid)?;
+    let started: ProcessStartTime = ProcessStartTime::from_timeval(
+        info.pbi_start_tvsec,
+        u32::try_from(info.pbi_start_tvusec).ok()?,
+    )?;
+    Some((started, libc::pid_t::try_from(info.pbi_ppid).ok()?))
+}
+
 /// The time of the last start of the system (`kern.boottime`). `None`
 /// when the system does not give it.
 pub(super) fn boot_time() -> Option<ProcessStartTime> {

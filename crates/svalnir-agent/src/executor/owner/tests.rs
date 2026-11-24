@@ -579,6 +579,44 @@ fn a_recorded_family_lives_by_its_group_and_its_descendants() {
     assert!(gone(&session_child));
 }
 
+#[test]
+fn a_group_that_was_given_again_is_not_the_family_after_its_leader_exits() {
+    use std::os::unix::process::CommandExt as _;
+    // The record names a command that ended. Its process ID is then the
+    // identity of a different group, as after a reuse of the process ID:
+    // the leader of that group exits, and its member lives on with a parent
+    // (this test) that is outside the group.
+    let mut leader = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group: libc::pid_t = libc::pid_t::try_from(leader.id()).unwrap();
+    let started = native::start_time(group).unwrap();
+    let mut member = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(group)
+        .spawn()
+        .unwrap();
+    let member_pid: libc::pid_t = libc::pid_t::try_from(member.id()).unwrap();
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    assert_eq!(native::group_members(group), vec![member_pid]);
+    let process = OwnerProcess {
+        pid: group,
+        started,
+        group,
+        descendants: Vec::new(),
+        truncated: false,
+    };
+    assert!(!process_lives(&process));
+    assert!(!stop_recorded(&process, Duration::from_millis(200)));
+    // The member got no signal.
+    assert!(member.try_wait().unwrap().is_none());
+    member.kill().unwrap();
+    member.wait().unwrap();
+}
+
 fn small_limits(max_tracked: usize) -> Supervision {
     Supervision {
         max_tracked,

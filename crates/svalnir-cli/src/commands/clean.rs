@@ -101,13 +101,6 @@ const MAX_REPOSITORY_CHECKS: usize = 256;
 /// The repository warnings of the directory targets of a manual plan. The
 /// check is a read-only walk of each selected directory.
 fn repository_warnings(explanation: &PlanExplanation) -> Vec<RepositoryWarning> {
-    use svalnir_agent::rules::git::GitToolProblem;
-    use svalnir_agent::rules::nested_git::{self, DetectionLimits, Verdict};
-    let limits: DetectionLimits = DetectionLimits {
-        max_duration: std::time::Duration::from_secs(10),
-        ..DetectionLimits::default()
-    };
-    let mut warnings: Vec<RepositoryWarning> = Vec::new();
     let entries = explanation
         .targets
         .iter()
@@ -117,7 +110,23 @@ fn repository_warnings(explanation: &PlanExplanation) -> Vec<RepositoryWarning> 
             } => Some(path),
             _ => None,
         });
-    for entry in entries.take(MAX_REPOSITORY_CHECKS) {
+    repository_refusals(entries.take(MAX_REPOSITORY_CHECKS))
+}
+
+/// The entries of `entries` that are a directory with a Git repository, or
+/// a directory that the repository check could not examine in full, each
+/// with the reason. The check is a read-only walk of each directory.
+pub(crate) fn repository_refusals<'a>(
+    entries: impl Iterator<Item = &'a LosslessPath>,
+) -> Vec<RepositoryWarning> {
+    use svalnir_agent::rules::git::GitToolProblem;
+    use svalnir_agent::rules::nested_git::{self, DetectionLimits, Verdict};
+    let limits: DetectionLimits = DetectionLimits {
+        max_duration: std::time::Duration::from_secs(10),
+        ..DetectionLimits::default()
+    };
+    let mut warnings: Vec<RepositoryWarning> = Vec::new();
+    for entry in entries {
         let path: PathBuf = entry.to_path_buf();
         if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
             continue;
@@ -1183,6 +1192,20 @@ pub(crate) fn apply(
         .with_plan(plan_id.as_str())
         .with_next_action(NextAction::PrepareNewPlan)
         .into());
+    }
+    // The limits of a request of a coding agent, for a plan of named
+    // entries. A plan that was applied before is only reported: its
+    // entries are not at their paths now.
+    if arguments.coding_agent
+        && !applied_before
+        && matches!(
+            plan_mode,
+            Some(PlanMode::Cleanup(
+                svalnir_core::plan::CleanupMode::Trash | svalnir_core::plan::CleanupMode::Permanent
+            ))
+        )
+    {
+        super::coding_agent::check(&stored.plan, environment.home.as_deref())?;
     }
     drop(journal);
     // The question has each target and the cleanup roots. A clock that

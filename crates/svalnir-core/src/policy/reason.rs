@@ -172,6 +172,9 @@ pub enum ReasonDetail {
     /// The list of applications can be stale, so the attribution of the
     /// candidate is not current.
     ApplicationListStale,
+    /// The list of candidates was cut to its limit, so it is a subset and
+    /// no candidate of it is admissible.
+    ApplicationListCut,
     /// A process has no executable evidence, and a protected path applies.
     ExecutableUnknown,
     /// A path starts from the home directory, and no home directory was

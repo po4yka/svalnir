@@ -117,12 +117,17 @@ impl MemorySnapshot {
     /// admissible and no absence is proven. A candidate with more than
     /// `MAX_CANDIDATE_PROCESSES` processes stays in the list. Its decision is
     /// "skipped", and it is no subject of a budget.
-    fn bounded(&self) -> Cow<'_, Self> {
+    ///
+    /// The second value is true when the candidate list was cut. A cut list
+    /// is a subset by the order of the membership snapshot, not by footprint,
+    /// so no candidate of it is admissible, a managed job included.
+    fn bounded(&self) -> (Cow<'_, Self>, bool) {
         if self.corroborating.len() <= MAX_CORROBORATING
             && self.applications.len() <= MAX_APPLICATION_CANDIDATES
         {
-            return Cow::Borrowed(self);
+            return (Cow::Borrowed(self), false);
         }
+        let cut: bool = self.applications.len() > MAX_APPLICATION_CANDIDATES;
         let mut bounded: Self = self.clone();
         bounded.corroborating.truncate(MAX_CORROBORATING);
         if bounded.applications.len() > MAX_APPLICATION_CANDIDATES {
@@ -132,7 +137,7 @@ impl MemorySnapshot {
             bounded.applications.truncate(MAX_APPLICATION_CANDIDATES);
             bounded.application_list_may_be_stale = true;
         }
-        Cow::Owned(bounded)
+        (Cow::Owned(bounded), cut)
     }
 }
 
@@ -522,7 +527,8 @@ pub fn evaluate_memory_guard(
     state: &MemoryGuardState,
     snapshot: &MemorySnapshot,
 ) -> Result<MemoryEvaluation, PolicyInputError> {
-    let snapshot: &MemorySnapshot = &snapshot.bounded();
+    let (bounded, _cut): (Cow<'_, MemorySnapshot>, bool) = snapshot.bounded();
+    let snapshot: &MemorySnapshot = &bounded;
     check_count(
         "application cooldowns",
         state.cooldowns.len(),
@@ -1138,6 +1144,8 @@ struct ApplicationChecks<'a> {
     has_protected_paths: bool,
     max_age: Nanoseconds,
     list_may_be_stale: bool,
+    /// True when the candidate list was cut to its limit.
+    list_cut: bool,
 }
 
 /// A candidate after the checks.
@@ -1279,6 +1287,15 @@ impl<'a> ApplicationChecks<'a> {
             ));
         }
 
+        // A cut list is a subset by identifier, not by footprint: no
+        // candidate of it is admissible, a managed job included.
+        if self.list_cut {
+            add(Explanation::new(
+                DecisionReason::MetricStale,
+                ReasonDetail::ApplicationListCut,
+            ));
+        }
+
         let scope: Scope = Scope::application(candidate.membership_snapshot.clone());
         let assessed = assess(
             &candidate.footprint,
@@ -1396,7 +1413,8 @@ pub fn plan_intervention(
     evaluation: &MemoryEvaluation,
     snapshot: &MemorySnapshot,
 ) -> InterventionPlan {
-    let snapshot: &MemorySnapshot = &snapshot.bounded();
+    let (bounded, list_cut): (Cow<'_, MemorySnapshot>, bool) = snapshot.bounded();
+    let snapshot: &MemorySnapshot = &bounded;
     let guard: &MemoryGuard = context.config.memory_guard();
     let protections = context.config.protections();
     let has_protected_paths: bool = !protections.protected_executable_paths.is_empty()
@@ -1409,6 +1427,7 @@ pub fn plan_intervention(
         has_protected_paths,
         max_age: nanoseconds(context.config.agent().decision_sample_max_age),
         list_may_be_stale: snapshot.application_list_may_be_stale,
+        list_cut,
     };
 
     let mut checked: Vec<Checked<'_>> = snapshot

@@ -1550,9 +1550,11 @@ fn a_candidate_with_too_many_processes_is_skipped_and_the_global_trigger_still_r
 #[test]
 fn lists_above_their_limits_are_cut_and_the_candidate_list_counts_as_stale() {
     let mut harness: Harness = Harness::new();
-    let applications: Vec<ApplicationCandidate> = (0..=MAX_APPLICATION_CANDIDATES)
+    let mut applications: Vec<ApplicationCandidate> = (0..=MAX_APPLICATION_CANDIDATES)
         .map(|index| app(&format!("App{index:05}"), GIB, 0))
         .collect();
+    // The job sorts first, so the cut keeps it.
+    applications.push(job("AAJob", 2 * GIB, 0));
     let mut snapshot: MemorySnapshot = memory_snapshot(PressureState::Normal, 0, applications);
     snapshot.corroborating = vec![snapshot.corroborating[0].clone(); MAX_CORROBORATING + 1];
     let evaluation: MemoryEvaluation = harness.memory(0, &snapshot);
@@ -1565,4 +1567,15 @@ fn lists_above_their_limits_are_cut_and_the_candidate_list_counts_as_stale() {
             .iter()
             .all(|decision| decision.decision != CandidateDecision::Eligible)
     );
+    let kept_job: &ApplicationDecision = plan
+        .decisions
+        .iter()
+        .find(|decision| decision.kind == Some(ApplicationKind::ManagedJob))
+        .unwrap();
+    assert_eq!(kept_job.decision, CandidateDecision::Skipped);
+    assert!(kept_job.reasons.contains(&explanation(
+        DecisionReason::MetricStale,
+        ReasonDetail::ApplicationListCut
+    )));
+    assert!(plan.first.target.is_none());
 }

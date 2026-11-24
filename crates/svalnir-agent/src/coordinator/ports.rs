@@ -7,7 +7,9 @@
 
 use std::fmt::Debug;
 
-use svalnir_core::action::{Journal, Plan, Principal, ResourceEffect, StopFence, TargetBinding};
+use svalnir_core::action::{
+    Journal, Operation, Plan, PlanApproval, Principal, ResourceEffect, StopFence, TargetBinding,
+};
 use svalnir_core::authority::Generation;
 use svalnir_core::file::FileObjectEvidence;
 use svalnir_core::grant::{ActionRequest, Authorization, EvidenceStamp, IncidentBudget, Refusal};
@@ -606,6 +608,18 @@ pub trait CoordinatorJournal: Journal {
         operation_id: &OperationId,
     ) -> Result<Vec<OwnerProcess>, OperationJournalError>;
 
+    /// The operation of an earlier apply of the plan. See
+    /// [`OperationJournal::earlier_operation`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the journal.
+    fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError>;
+
     /// Writes the stop fence of an operation. The result says whether the
     /// fence is durable or is a stop of this instance only.
     fn stop_fence(&mut self, operation_id: &OperationId) -> StopFence {
@@ -617,6 +631,14 @@ pub trait CoordinatorJournal: Journal {
 }
 
 impl CoordinatorJournal for OperationJournal {
+    fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError> {
+        Self::earlier_operation(self, approval, principal)
+    }
+
     fn begin_coordination(
         &mut self,
         lock: &CoordinatorLock,

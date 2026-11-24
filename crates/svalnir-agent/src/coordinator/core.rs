@@ -797,6 +797,44 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 }));
             }
         }
+        // A plan that the journal holds with an operation of this principal
+        // was admitted by an earlier lifetime. A request that the queue
+        // delivered again answers with that operation, before a check that
+        // changes with time (the expiry, a revision, a lease).
+        if request.plan.is_none() {
+            match self
+                .journal
+                .earlier_operation(&request.approval, &request.principal)
+            {
+                Ok(Some(operation)) => {
+                    if operation.plan_digest() != plan.digest() {
+                        return Err(Box::new(admission_error(
+                            code::PLAN_CONFLICT,
+                            ErrorFamily::Request,
+                            plan_id,
+                        )));
+                    }
+                    return Ok(Some(ApplyOutcome::Existing {
+                        operation: Box::new(operation),
+                    }));
+                }
+                Ok(None) => {}
+                Err(OperationJournalError::Conflict) => {
+                    return Err(Box::new(admission_error(
+                        code::PLAN_CONFLICT,
+                        ErrorFamily::Request,
+                        plan_id,
+                    )));
+                }
+                Err(_) => {
+                    return Err(Box::new(admission_error(
+                        code::ADMISSION_NOT_RECORDED,
+                        ErrorFamily::Recording,
+                        plan_id,
+                    )));
+                }
+            }
+        }
         let Some(mode) = mode_of(plan) else {
             return Err(Box::new(admission_error(
                 code::PLAN_NOT_EXECUTABLE,

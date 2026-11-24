@@ -192,3 +192,42 @@ fn a_request_that_a_pending_reconciliation_stopped_is_held_and_executed_after_it
         Some(RequestStatus::Completed { .. })
     ));
 }
+
+#[test]
+fn a_request_delivered_again_after_a_restart_answers_with_the_earlier_operation() {
+    let mut bench = Bench::new();
+    bench.tree.file("a");
+    let plan = cleanup_plan(
+        "plan_1",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["a"],
+        bench.clock.now(),
+    );
+    bench.store(&plan);
+    let mut first = bench.start();
+    let operation_id: OperationId = admitted(&mut first, stored_request(&plan));
+    // The lifetime ends before it completes the request.
+    drop(first);
+    let body = RequestBody::Apply {
+        approval: approval(&plan),
+    };
+    open_journal(&bench.tree.database)
+        .enqueue_request(&queued("request_1", body, bench.clock.now()))
+        .unwrap();
+    // The plan is expired in the next lifetime.
+    bench.clock.advance(365 * 24 * 3600 * 1_000_000_000);
+    let mut second = bench.start();
+    for _ in 0..20 {
+        second.step();
+        bench.clock.advance(1_000_000_000);
+    }
+    assert_eq!(
+        completion(&bench, "request_1"),
+        RequestCompletion::Operation { operation_id }
+    );
+    let operations = open_journal(&bench.tree.database)
+        .recent_operations(10)
+        .unwrap();
+    assert_eq!(operations.len(), 1);
+}

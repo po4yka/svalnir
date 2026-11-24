@@ -1459,6 +1459,14 @@ impl Journal for FailingJournal {
 }
 
 impl CoordinatorJournal for FailingJournal {
+    fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError> {
+        self.inner.earlier_operation(approval, principal)
+    }
+
     fn begin_coordination(
         &mut self,
         lock: &CoordinatorLock,

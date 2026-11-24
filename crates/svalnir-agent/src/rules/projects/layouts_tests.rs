@@ -1134,7 +1134,9 @@ fn a_pattern_name_gives_units_and_the_first_layout_with_a_marker_wins() {
     let entered: PathBuf = home.project_files(
         "entered",
         &[],
-        ignore,
+        // Only the unit is ignored: a rule about `z-cache` would be about
+        // a directory that holds the project, not about the unit.
+        "q-cache/\n",
         &["z-cache/inner/b.cfg", "z-cache/inner/q-cache/a"],
     );
     let inspection: ProjectInspection = home.inspect_table(&PATTERN_NAMES, &[], false);

@@ -806,3 +806,129 @@ fn an_inner_marker_path_is_reached_through_plain_directories_only() {
         UnitRecheck::Passed
     );
 }
+
+// ---------------------------------------------------------------------
+// The evidence is about the unit, not about a directory that holds it.
+// ---------------------------------------------------------------------
+
+/// A repository at `Code/repo` whose ignore file is `ignore`, with one
+/// commit. Each file of `files` is written after the commit.
+fn repository_with(home: &Home, ignore: &str, files: &[&str]) -> PathBuf {
+    home.write("Code/repo/.gitignore", ignore.as_bytes());
+    home.write("Code/repo/README", b"repository\n");
+    home.repository("Code/repo");
+    for file in files {
+        home.write(&format!("Code/repo/{file}"), b"generated\n");
+    }
+    home.path.join("Code/repo")
+}
+
+#[test]
+fn a_unit_below_an_ignored_parent_is_refused_and_a_unit_with_its_own_rule_passes() {
+    let home = Home::new();
+    // The rule `/external/` is about the directory that holds the project.
+    let repository: PathBuf = repository_with(
+        &home,
+        "/external/\nnode_modules/\n",
+        &[
+            "external/lib/package.json",
+            "external/lib/node_modules/a/index.js",
+            "own/package.json",
+            "own/node_modules/a/index.js",
+        ],
+    );
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    let held: PathBuf = repository.join("external/lib/node_modules");
+    let report = unit(&inspection, &held);
+    assert_eq!(refusal(report), "ignored_by_a_rule_of_a_parent_directory");
+    assert_eq!(
+        report.version_control,
+        Some(VersionControl::IgnoredByParent)
+    );
+    // The rule `node_modules/` is about the unit, and no parent is ignored.
+    let own: PathBuf = repository.join("own/node_modules");
+    assert_measured(&inspection, &own, "node-modules");
+    assert_eq!(
+        unit(&inspection, &own).version_control,
+        Some(VersionControl::Ignored {
+            basis: IgnoreBasis::IgnoreRules
+        })
+    );
+}
+
+#[test]
+fn the_check_before_a_step_refuses_a_unit_below_an_ignored_parent() {
+    let home = Home::new();
+    let repository: PathBuf = repository_with(
+        &home,
+        "/external/\n",
+        &[
+            "external/ex/mix.exs",
+            "external/ex/.elixir_ls/data/file.bin",
+            "own/mix.exs",
+            "own/.elixir_ls/data/file.bin",
+        ],
+    );
+    home.write("Code/repo/external/ex/.elixir_ls/.gitignore", b"*\n");
+    home.write("Code/repo/own/.elixir_ls/.gitignore", b"*\n");
+    assert_eq!(
+        recheck(
+            &home,
+            "elixir-ls",
+            &repository.join("external/ex/.elixir_ls"),
+            &[]
+        ),
+        UnitRecheck::Refused("ignored_by_a_rule_of_a_parent_directory")
+    );
+    assert_eq!(
+        recheck(&home, "elixir-ls", &repository.join("own/.elixir_ls"), &[]),
+        UnitRecheck::Passed
+    );
+}
+
+#[test]
+fn a_project_directory_that_starts_with_a_colon_gets_the_answer_for_its_path() {
+    let home = Home::new();
+    let repository: PathBuf = repository_with(
+        &home,
+        "node_modules/\n",
+        &[":old/package.json", ":old/node_modules/a/index.js"],
+    );
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    let path: PathBuf = repository.join(":old/node_modules");
+    assert_eq!(
+        unit(&inspection, &path).version_control,
+        Some(VersionControl::Ignored {
+            basis: IgnoreBasis::IgnoreRules
+        })
+    );
+    assert_measured(&inspection, &path, "node-modules");
+}
+
+#[test]
+fn a_repository_between_the_project_and_the_unit_refuses_the_unit() {
+    let home = Home::new();
+    let project: PathBuf = home.project_files(
+        "rb",
+        &["Gemfile"],
+        "/vendor/bundle/\n",
+        &["vendor/bundle/gems/a.rb"],
+    );
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    assert_measured(
+        &inspection,
+        &project.join("vendor/bundle"),
+        "bundler-vendor",
+    );
+    // A Git directory in `vendor` makes it another project.
+    fs::create_dir(project.join("vendor/.git")).unwrap();
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    assert_eq!(
+        refusal(unit(&inspection, &project.join("vendor/bundle"))),
+        "repository_between_project_and_unit"
+    );
+    assert_eq!(
+        recheck(&home, "bundler-vendor", &project.join("vendor/bundle"), &[]),
+        UnitRecheck::Refused("repository_between_project_and_unit")
+    );
+}

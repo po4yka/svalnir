@@ -724,6 +724,94 @@ fn a_restart_in_the_middle_of_an_incident_does_not_replenish_the_budget() {
 }
 
 #[test]
+fn an_application_stop_that_a_restart_interrupts_blocks_the_application() {
+    use svalnir_core::policy::{CooldownCause, CooldownStatus};
+
+    let mut bench = Bench::new();
+    bench.run(20 * SECOND, critical(two_jobs));
+    let outstanding = bench.state.outstanding.clone().unwrap();
+    let interrupted: String = outstanding.application.clone().unwrap();
+
+    // The agent stops with the plan in progress, with no clean stop.
+    let stored: String = serde_json::to_string(&bench.state.durable_view()).unwrap();
+    let recorded: ControllerState = serde_json::from_str(&stored).unwrap();
+    bench.state = ControllerState::restore(PriorState::Recorded(Box::new(recorded)));
+    bench.epoch = epoch("epoch_2");
+    bench.advance(30 * SECOND);
+
+    // Before the first step the application is blocked: the cooldown has
+    // an unknown clock.
+    let reading = time(bench.now);
+    let blocked = |state: &ControllerState| {
+        state
+            .policy
+            .memory
+            .cooldowns
+            .iter()
+            .filter(|entry| entry.application == interrupted)
+            .map(|entry| (entry.cooldown.cause, entry.cooldown.status(&reading.clock)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        blocked(&bench.state),
+        vec![(CooldownCause::ApplicationRelaunch, CooldownStatus::Unknown)]
+    );
+
+    // The first step replaces it with a cooldown of this boot.
+    bench.step(&critical(two_jobs)(bench.now), &[]);
+    let guard_config = bench.config.memory_guard();
+    let wait: u64 = guard_config
+        .app_budgets
+        .iter()
+        .map(|budget| budget.cooldown)
+        .fold(guard_config.recovery_stable_for, std::time::Duration::max)
+        .as_nanos()
+        .try_into()
+        .unwrap();
+    let entries = bench.state.policy.memory.cooldowns.clone();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.application == interrupted)
+        .unwrap();
+    assert_eq!(entry.cooldown.until.get(), bench.now + wait);
+    assert_eq!(
+        entry.cooldown.status(&time(bench.now).clock),
+        CooldownStatus::Active {
+            remaining: svalnir_core::quantity::Nanoseconds::new(wait)
+        }
+    );
+    assert_eq!(entries.len(), 1);
+
+    // A new incident does not select the application while the cooldown
+    // is in effect.
+    // The old incident is closed by hand: only the cooldown is the cause
+    // of the result below.
+    let until: u64 = entry.cooldown.until.get();
+    bench.state.memory_incident = None;
+    bench.state.policy.memory.incident = None;
+    bench.state.held_until_recovery.clear();
+    let mut selected: Vec<Option<String>> = Vec::new();
+    while bench.now < until {
+        let output = bench.step(&critical(two_jobs)(bench.now), &[]);
+        if !applies(&output).is_empty() {
+            selected.push(
+                bench
+                    .state
+                    .outstanding
+                    .as_ref()
+                    .and_then(|o| o.application.clone()),
+            );
+        }
+        bench.advance(SAMPLE);
+    }
+    assert!(
+        !selected.is_empty(),
+        "the new incident selects another application"
+    );
+    assert!(!selected.contains(&Some(interrupted)), "{selected:?}");
+}
+
+#[test]
 fn a_clean_restart_keeps_the_usage_and_the_cooldowns_of_an_open_incident() {
     let mut bench = Bench::new();
     bench.run(20 * SECOND, critical(two_jobs));

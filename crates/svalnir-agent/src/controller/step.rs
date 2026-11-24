@@ -37,10 +37,11 @@ use svalnir_core::time::MonotonicNanos;
 use super::model::{
     ApplyReport, AutomaticApply, BlockedReason, CONTROLLER_STATUS_VERSION, CandidateSet,
     ControllerState, ControllerStatus, DiskIncidentRecord, Guard, GuardPhase, GuardStatus,
-    IncidentStatus, Intent, MAX_APPLICATION_COOLDOWNS, MAX_PREPARED_CANDIDATES, MAX_REPORTS,
-    MAX_STATUS_REASONS, MemoryIncidentRecord, MonotonicMark, Notification, OperationResult,
-    Outstanding, PreparationMode, PreparedCandidate, QuietMark, ReduceReason, ReportedCondition,
-    RuleUsage, StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, stamp,
+    IncidentStatus, Intent, MAX_PREPARED_CANDIDATES, MAX_REPORTS, MAX_STATUS_REASONS,
+    MemoryIncidentRecord, MonotonicMark, Notification, OperationResult, Outstanding,
+    PreparationMode, PreparedCandidate, QuietMark, ReduceReason, ReportedCondition, RuleUsage,
+    StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, is_restored_placeholder,
+    record_application_cooldown, stamp,
 };
 use crate::coordinator::{IncidentAllowance, Pacing, TriggerStanding};
 
@@ -284,6 +285,48 @@ impl<'a> Run<'a> {
             (None, Some(_)) => true,
             (Some(floor), Some(sampled_at)) => sampled_at >= floor,
             (_, None) => false,
+        }
+    }
+
+    /// Replaces the placeholder cooldowns that a restore made for the
+    /// application stops that a restart interrupted. A placeholder does not
+    /// know the budget of its stop, so the wait is the longest wait that the
+    /// configuration gives: the larger of the recovery time and the
+    /// largest cooldown of a budget.
+    fn settle_restored_cooldowns(&mut self) {
+        if !self
+            .state
+            .policy
+            .memory
+            .cooldowns
+            .iter()
+            .any(is_restored_placeholder)
+        {
+            return;
+        }
+        let now: MonotonicNanos = self.now();
+        let guard = self.input.config.memory_guard();
+        let wait: Duration = guard
+            .app_budgets
+            .iter()
+            .map(|budget| budget.cooldown)
+            .fold(guard.recovery_stable_for, Duration::max);
+        let until: MonotonicNanos = after(now, nanoseconds(wait));
+        let placeholders: Vec<String> = self
+            .state
+            .policy
+            .memory
+            .cooldowns
+            .iter()
+            .filter(|entry| is_restored_placeholder(entry))
+            .map(|entry| entry.application.clone())
+            .collect();
+        for application in placeholders {
+            let entry: ApplicationCooldown = ApplicationCooldown {
+                application,
+                cooldown: cooldown(CooldownCause::ApplicationRelaunch, until, self.input),
+            };
+            record_application_cooldown(&mut self.state.policy.memory.cooldowns, entry);
         }
     }
 
@@ -572,29 +615,15 @@ impl<'a> Run<'a> {
                     .map_or(guard.recovery_stable_for, |budget| budget.cooldown),
                 _ => guard.recovery_stable_for,
             };
-            let cooldowns = &mut self.state.policy.memory.cooldowns;
-            cooldowns.retain(|entry| !entry.application.eq_ignore_ascii_case(application));
-            if cooldowns.len() >= MAX_APPLICATION_COOLDOWNS {
-                // Each kept cooldown is in effect. The one that ends first
-                // is removed, so that no later cooldown outlives a longer
-                // one that was removed.
-                let first_to_end: Option<usize> = cooldowns
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, entry)| entry.cooldown.until)
-                    .map(|(index, _)| index);
-                if let Some(index) = first_to_end {
-                    cooldowns.remove(index);
-                }
-            }
-            cooldowns.push(ApplicationCooldown {
+            let entry: ApplicationCooldown = ApplicationCooldown {
                 application: application.clone(),
                 cooldown: cooldown(
                     CooldownCause::ApplicationRelaunch,
                     after(now, nanoseconds(wait)),
                     self.input,
                 ),
-            });
+            };
+            record_application_cooldown(&mut self.state.policy.memory.cooldowns, entry);
         }
         let backoff: Option<Cooldown> = if low || result.cooldown_until.is_some() {
             let own: MonotonicNanos = after(now, nanoseconds(guard.observe_after_action));
@@ -2268,6 +2297,7 @@ pub fn step(prior: &ControllerState, input: &StepInput<'_>) -> StepOutput {
         applied: false,
     };
     run.state.clean_stop = false;
+    run.settle_restored_cooldowns();
     run.pause();
     run.reports();
     let disk: Option<DiskView> = run.evaluate_disk();

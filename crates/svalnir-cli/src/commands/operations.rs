@@ -291,6 +291,10 @@ const NOT_SERVED_NOTE: &str = "The agent did not serve the cancel request before
 
 const UNREADABLE_NOTE: &str = "The request queue could not be read after the cancel request was written, so this client wrote the stop fence in the journal itself. The request stays in the queue; the agent finds the fence when it serves it.";
 
+const NOT_QUEUED_NOTE: &str = "The cancel request was not queued (the queue is full, or the journal is at its size limit), so this client wrote the stop fence in the journal itself. The agent finds the fence when it runs the next boundary of the operation.";
+
+const UNEXPECTED_COMPLETION_NOTE: &str = "The agent completed the cancel request with a result of a different kind, so this client wrote the stop fence in the journal itself.";
+
 const CURRENT_INSTANCE_NOTE: &str = "The agent stopped the operation in its executor, but the journal did not take the stop fence. A restart of the agent before the operation settles does not keep the stop.";
 
 impl CancelView {
@@ -369,14 +373,19 @@ enum Queued {
     /// The queue could not be read after the request was written, so the
     /// completion of the request is not known.
     Unreadable,
+    /// The request was not written to the queue (a storage or limit
+    /// error). The caller writes the fence.
+    NotQueued,
+    /// The agent completed the request with a result of a different kind.
+    /// The caller writes the fence.
+    Unexpected,
 }
 
 /// Writes the cancel request to the queue and waits for the agent.
 ///
 /// # Errors
 ///
-/// Returns the refusal of the agent, a journal error of the write of the
-/// request, and a completion of a different kind.
+/// Returns the refusal of the agent.
 fn cancel_through_queue(
     journal: &mut OperationJournal,
     journal_path: &std::path::Path,
@@ -392,20 +401,17 @@ fn cancel_through_queue(
         },
         enqueued_at: session::wall_now(),
     };
-    journal.enqueue_request(&request).map_err(|error| {
-        let mut body: ErrorBody = journal_error(&error);
-        body.message = format!(
-            "{}; the cancel request was not written to the queue and no stop fence was written, so the cancel is NOT in effect",
-            body.message
-        );
-        body.with_operation(operation_id.as_str())
-    })?;
+    // A request that is not in the queue is no reason to leave the cancel
+    // out of effect: the caller writes the stop fence itself.
+    if journal.enqueue_request(&request).is_err() {
+        return Ok(Queued::NotQueued);
+    }
     match client::wait_for_completion(journal, journal_path, request_id, timeout) {
         Ok(RequestCompletion::Stopped { fence }) => Ok(Queued::Served(fence)),
         Ok(RequestCompletion::Rejected { error }) => {
             Err(session::action_error(&error, "the cancel").with_operation(operation_id.as_str()))
         }
-        Ok(_) => Err(execution::unexpected_completion()),
+        Ok(_) => Ok(Queued::Unexpected),
         // The request stays in the queue. The caller writes the fence, so
         // the cancel does not depend on the agent.
         Err(WaitError::Pending | WaitError::CoordinatorStopped) => Ok(Queued::NotServed),
@@ -454,6 +460,19 @@ pub(crate) fn cancel(
             Queued::Unreadable => {
                 write_fence(&mut journal, &operation_id, true)?;
                 notes.push(UNREADABLE_NOTE);
+                (true, CancelPath::StopFence)
+            }
+            Queued::NotQueued => {
+                // The request is not in the queue. A failed fence write is
+                // the error: the cancel is not in effect.
+                write_fence(&mut journal, &operation_id, false)?;
+                request_id = None;
+                notes.push(NOT_QUEUED_NOTE);
+                (true, CancelPath::StopFence)
+            }
+            Queued::Unexpected => {
+                write_fence(&mut journal, &operation_id, true)?;
+                notes.push(UNEXPECTED_COMPLETION_NOTE);
                 (true, CancelPath::StopFence)
             }
         }

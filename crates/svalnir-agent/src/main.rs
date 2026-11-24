@@ -247,27 +247,31 @@ mod agent {
     /// other user can read or write, and not a symbolic link: the journal
     /// has the targets of the plans and the history.
     pub(super) fn state_directory(path: &Path) -> std::io::Result<()> {
-        let refused = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        match std::fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                // SAFETY: `geteuid` has no argument, changes nothing, and
-                // does not fail.
-                let user: u32 = unsafe { libc::geteuid() };
-                // The permission bits of the group and of each other user.
-                let shared: u32 = u32::from(libc::S_IRWXG | libc::S_IRWXO);
-                let private: bool = metadata.file_type().is_dir()
-                    && metadata.uid() == user
-                    && metadata.mode() & shared == 0;
-                if private { Ok(()) } else { Err(refused()) }
-            }
+        match existing_state_directory(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::DirBuilder::new()
                     .recursive(true)
                     .mode(0o700)
                     .create(path)
             }
-            Err(error) => Err(error),
+            other => other,
         }
+    }
+
+    /// Checks a state directory that exists, and makes nothing. A path that
+    /// does not exist gives `NotFound`.
+    fn existing_state_directory(path: &Path) -> std::io::Result<()> {
+        let refused = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let metadata = std::fs::symlink_metadata(path)?;
+        // SAFETY: `geteuid` has no argument, changes nothing, and does not
+        // fail.
+        let user: u32 = unsafe { libc::geteuid() };
+        // The permission bits of the group and of each other user.
+        let shared: u32 = u32::from(libc::S_IRWXG | libc::S_IRWXO);
+        let private: bool = metadata.file_type().is_dir()
+            && metadata.uid() == user
+            && metadata.mode() & shared == 0;
+        if private { Ok(()) } else { Err(refused()) }
     }
 
     /// The home directory of the user as a canonical path: `HOME`, when
@@ -420,8 +424,19 @@ mod agent {
     /// record and one line on the standard error stream, and gives the
     /// status that the service manager does not restart.
     fn end_permanently(state: &Path, reason: StartFailureReason) -> ExitCode {
+        end_permanently_with(state, reason, true)
+    }
+
+    /// As `end_permanently`. With `may_record` false, the record is not
+    /// written and the line on the standard error stream is the report.
+    fn end_permanently_with(
+        state: &Path,
+        reason: StartFailureReason,
+        may_record: bool,
+    ) -> ExitCode {
         let failed_at: Option<WallTime> = WallTime::try_from(std::time::SystemTime::now()).ok();
-        let recorded: bool = reason != StartFailureReason::StateDirectoryRefused
+        let recorded: bool = may_record
+            && reason != StartFailureReason::StateDirectoryRefused
             && write_start_failure(state, &StartFailure::new(reason, failed_at)).is_ok();
         tracing::error!(
             reason = reason.code(),
@@ -436,17 +451,17 @@ mod agent {
     /// exit status of a start that failed.
     fn checked_prepare(options: &Options) -> Result<Prepared, ExitCode> {
         let state: &Path = &options.state_directory;
-        // The home directory is verified before the state directory is
-        // made: a wrong `HOME` makes nothing. A state directory that does
-        // not exist cannot hold the start-failure record, so the line on
-        // the standard error stream is the report. An existing directory
-        // goes through the check below, and then through `prepare`, which
-        // verifies the home directory again and writes the record.
-        if std::fs::symlink_metadata(state).is_err()
-            && let Err(failure) = home_directory()
-        {
+        // The home directory is verified first, in each case, and before
+        // the state directory is made: a wrong `HOME` makes nothing. The
+        // record is written only to a state directory that already exists
+        // and passes the check. Otherwise the line on the standard error
+        // stream is the report.
+        if let Err(failure) = home_directory() {
             return Err(match failure {
-                StartFailed::Permanent(reason) => end_permanently(state, reason),
+                StartFailed::Permanent(reason) => {
+                    let may_record: bool = existing_state_directory(state).is_ok();
+                    end_permanently_with(state, reason, may_record)
+                }
                 StartFailed::Transient(message) => {
                     tracing::error!(message, "the agent did not start");
                     ExitCode::FAILURE

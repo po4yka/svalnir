@@ -1964,9 +1964,16 @@ impl<'a> Run<'a> {
                 .find(|known| known.guard == status.guard);
             let earlier_phase: GuardPhase = earlier.map_or(GuardPhase::Normal, |known| known.phase);
             if earlier_phase != condition.phase {
+                let budget_exhausted: bool = status.blocked.first()
+                    == Some(&BlockedReason::Exhausted)
+                    || status
+                        .triggers
+                        .iter()
+                        .any(|trigger| trigger.ends_with(":exhausted"));
                 self.intents.push(Intent::Notify(Notification::Phase {
                     guard: status.guard,
                     phase: condition.phase,
+                    budget_exhausted,
                 }));
             }
             if let Some(reason) = &condition.blocked

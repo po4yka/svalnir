@@ -281,6 +281,7 @@ fn an_incident_that_flaps_posts_once() {
     let acting = Notification::Phase {
         guard: Guard::Disk,
         phase: GuardPhase::Acting,
+        budget_exhausted: false,
     };
     for second in 0..200 {
         if let Some(notice) = controller_notice(&acting) {
@@ -292,11 +293,46 @@ fn an_incident_that_flaps_posts_once() {
 }
 
 #[test]
+fn a_guard_that_is_held_gives_no_budget_notice() {
+    // The phase `Exhausted` shows a guard that waits for a recovery or for
+    // an incident state. No budget is exhausted, and a rearm does not help.
+    assert_eq!(
+        controller_notice(&Notification::Phase {
+            guard: Guard::Disk,
+            phase: GuardPhase::Exhausted,
+            budget_exhausted: false,
+        }),
+        None
+    );
+    for reason in [
+        BlockedReason::HeldUntilRecovery,
+        BlockedReason::UnknownPriorOutcome,
+        BlockedReason::IncidentStateNotEstablished,
+    ] {
+        assert_eq!(
+            controller_notice(&Notification::Blocked {
+                guard: Guard::Disk,
+                reason
+            }),
+            None
+        );
+    }
+    let exhausted = controller_notice(&Notification::Phase {
+        guard: Guard::Disk,
+        phase: GuardPhase::Exhausted,
+        budget_exhausted: true,
+    })
+    .unwrap();
+    assert_eq!(exhausted.kind, NoticeKind::IncidentBudgetExhausted);
+}
+
+#[test]
 fn the_controller_notices_are_the_meaningful_changes() {
     let phase = |phase: GuardPhase| {
         controller_notice(&Notification::Phase {
             guard: Guard::Memory,
             phase,
+            budget_exhausted: phase == GuardPhase::Exhausted,
         })
         .map(|notice| notice.kind)
     };
@@ -326,6 +362,7 @@ fn the_controller_notices_are_the_meaningful_changes() {
         controller_notice(&Notification::Phase {
             guard: Guard::Disk,
             phase: GuardPhase::Exhausted,
+            budget_exhausted: true,
         })
         .unwrap()
         .tag

@@ -867,6 +867,28 @@ fn a_clean_restart_keeps_the_usage_and_the_cooldowns_of_an_open_incident() {
 }
 
 #[test]
+fn a_held_guard_notifies_no_exhausted_budget() {
+    let mut bench = Bench::new();
+    bench.state = ControllerState::restore(PriorState::Unreadable);
+    let mut phases: Vec<bool> = Vec::new();
+    for _ in 0..9 {
+        let output = bench.step(&critical(two_jobs)(bench.now), &[]);
+        for intent in &output.intents {
+            if let Intent::Notify(Notification::Phase {
+                guard: Guard::Memory,
+                phase: GuardPhase::Exhausted,
+                budget_exhausted,
+            }) = intent
+            {
+                phases.push(*budget_exhausted);
+            }
+        }
+        bench.advance(SAMPLE);
+    }
+    assert_eq!(phases, vec![false]);
+}
+
+#[test]
 fn a_record_that_is_not_readable_holds_each_guard_until_recovery() {
     let mut bench = Bench::new();
     bench.state = ControllerState::restore(PriorState::Unreadable);

@@ -802,6 +802,10 @@ pub enum Notification {
         guard: Guard,
         /// The new phase.
         phase: GuardPhase,
+        /// Whether a budget of the guard is exhausted. The phase
+        /// `Exhausted` also shows a guard that waits for a recovery or for
+        /// an incident state, and that is no exhausted budget.
+        budget_exhausted: bool,
     },
     /// Automatic work of a guard is inhibited for a new reason.
     Blocked {

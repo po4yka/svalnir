@@ -28,9 +28,16 @@ use svalnir_core::time::WallTime;
 use super::error::{OperationJournalError, SequenceViolation};
 use super::{OperationJournal, check_admission_capacity, commit, coordination, decode, encode};
 
-/// The largest number of requests that are not completed. A new request
-/// above it is refused with [`OperationJournalError::QueueFull`].
+/// The largest number of requests that admit new work (`Apply`, `Rearm`)
+/// and are not completed. A new request of this kind above it is refused
+/// with [`OperationJournalError::QueueFull`].
 pub const MAX_OPEN_REQUESTS: u32 = 256;
+
+/// The largest number of control requests (`Cancel`, `Acknowledge`) that
+/// are not completed. A control request has this bound and no capacity
+/// gate, so that a stop reaches the coordinator when the queue of new work
+/// is full.
+pub const MAX_OPEN_CONTROL_REQUESTS: u32 = 256;
 
 /// What a client requests.
 ///
@@ -237,9 +244,11 @@ impl OperationJournal {
     /// Returns [`OperationJournalError::Conflict`] when the identity
     /// exists with different content,
     /// [`OperationJournalError::QueueFull`] when the queue has
-    /// [`MAX_OPEN_REQUESTS`] open requests,
+    /// [`MAX_OPEN_REQUESTS`] open requests of new work (or
+    /// [`MAX_OPEN_CONTROL_REQUESTS`] open control requests),
     /// [`OperationJournalError::AdmissionStopped`] when the journal cannot
-    /// keep its size limits, or a storage error. On an error the request
+    /// keep its size limits (a request of new work only), or a storage
+    /// error. On an error the request
     /// is not in the queue.
     pub fn enqueue_request(
         &mut self,
@@ -263,17 +272,43 @@ impl OperationJournal {
                 Err(OperationJournalError::Conflict)
             };
         }
-        let open: i64 = transaction.query_row(
+        // A request that admits new work (a plan, a rearm) has the bound
+        // and the capacity gate of the journal. A control request (a cancel,
+        // an acknowledgment) admits no work: it must reach the coordinator
+        // when the queue of new work is full or the journal is at its size
+        // limit, so it has a bound of its own and no capacity gate.
+        let control: bool = match &request.body {
+            RequestBody::Apply { .. } | RequestBody::Rearm { .. } => false,
+            RequestBody::Cancel { .. } | RequestBody::Acknowledge { .. } => true,
+        };
+        // A row that is not valid JSON counts as new work.
+        let open_control: i64 = transaction.query_row(
+            "SELECT count(*) FROM request WHERE state <> 'completed' AND \
+             CASE WHEN json_valid(payload) \
+             THEN json_extract(payload, '$.body.kind') IN ('cancel', 'acknowledge') \
+             ELSE 0 END",
+            [],
+            |row| row.get(0),
+        )?;
+        let open_total: i64 = transaction.query_row(
             "SELECT count(*) FROM request WHERE state <> 'completed'",
             [],
             |row| row.get(0),
         )?;
-        if open >= i64::from(MAX_OPEN_REQUESTS) {
-            return Err(OperationJournalError::QueueFull {
-                limit: MAX_OPEN_REQUESTS,
-            });
+        if control {
+            if open_control >= i64::from(MAX_OPEN_CONTROL_REQUESTS) {
+                return Err(OperationJournalError::QueueFull {
+                    limit: MAX_OPEN_CONTROL_REQUESTS,
+                });
+            }
+        } else {
+            if open_total.saturating_sub(open_control) >= i64::from(MAX_OPEN_REQUESTS) {
+                return Err(OperationJournalError::QueueFull {
+                    limit: MAX_OPEN_REQUESTS,
+                });
+            }
+            check_admission_capacity(&transaction, path, limits)?;
         }
-        check_admission_capacity(&transaction, path, limits)?;
         transaction.execute(
             "INSERT INTO request (request_id, digest, payload, enqueued_unix_s, state) \
              VALUES (?1, ?2, ?3, ?4, 'queued')",
@@ -314,7 +349,7 @@ impl OperationJournal {
         let transaction = Self::write_transaction(connection)?;
         coordination::check_registered(&transaction, epoch)?;
         // Each turn of the loop completes one row that cannot be decoded,
-        // so the loop ends: the queue has at most `MAX_OPEN_REQUESTS` open
+        // so the loop ends: the queue has a bounded number of open
         // rows and this transaction is the only writer.
         let mut rejected: bool = false;
         let claimed: Option<ClaimedRequest> = loop {

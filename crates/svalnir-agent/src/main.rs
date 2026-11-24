@@ -436,6 +436,23 @@ mod agent {
     /// exit status of a start that failed.
     fn checked_prepare(options: &Options) -> Result<Prepared, ExitCode> {
         let state: &Path = &options.state_directory;
+        // The home directory is verified before the state directory is
+        // made: a wrong `HOME` makes nothing. A state directory that does
+        // not exist cannot hold the start-failure record, so the line on
+        // the standard error stream is the report. An existing directory
+        // goes through the check below, and then through `prepare`, which
+        // verifies the home directory again and writes the record.
+        if std::fs::symlink_metadata(state).is_err()
+            && let Err(failure) = home_directory()
+        {
+            return Err(match failure {
+                StartFailed::Permanent(reason) => end_permanently(state, reason),
+                StartFailed::Transient(message) => {
+                    tracing::error!(message, "the agent did not start");
+                    ExitCode::FAILURE
+                }
+            });
+        }
         if let Err(error) = state_directory(state) {
             // A refused directory stays refused. The record cannot go to
             // it, so the line on the standard error stream is the report.

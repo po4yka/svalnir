@@ -272,6 +272,8 @@ pub(super) struct Records {
     pub(super) unit_use: crate::rules::in_use::UnitUse,
     /// The target path of each use check, in sequence.
     pub(super) use_checks: Arc<Mutex<Vec<PathBuf>>>,
+    /// Whether the mount table can be read.
+    pub(super) mounts_readable: bool,
 }
 
 /// The authority records of a test, behind the grant module.
@@ -336,6 +338,7 @@ impl TestAuthority {
             activity: ProducerActivity::Inactive,
             unit_use: crate::rules::in_use::UnitUse::NotInUse,
             use_checks: Arc::default(),
+            mounts_readable: true,
         })))
     }
 
@@ -465,6 +468,14 @@ impl AuthoritySource for TestAuthority {
 
     fn protected_locations(&self) -> ProtectedLocations {
         self.records().locations.clone()
+    }
+
+    fn mount_table(&self) -> Option<crate::platform::volume::MountTable> {
+        if self.records().mounts_readable {
+            crate::platform::volume::MountTable::read().ok()
+        } else {
+            None
+        }
     }
 
     fn automatic_roots(&self) -> ApprovedRoots {
@@ -1459,6 +1470,14 @@ impl Journal for FailingJournal {
 }
 
 impl CoordinatorJournal for FailingJournal {
+    fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError> {
+        self.inner.earlier_operation(approval, principal)
+    }
+
     fn begin_coordination(
         &mut self,
         lock: &CoordinatorLock,

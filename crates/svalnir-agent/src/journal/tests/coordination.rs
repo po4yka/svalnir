@@ -9,9 +9,9 @@ use svalnir_core::id::RequestId;
 
 use super::super::{
     ClaimedRequest, CoordinatorLock, CoordinatorLockError, CoordinatorRole, Enqueued, LockState,
-    MAX_OPEN_REQUESTS, OperationJournal, OperationJournalError, QueuedRequest,
-    REQUEST_NOT_DECODABLE, RequestBody, RequestCompletion, RequestStatus, SequenceViolation,
-    coordinator_lock_path,
+    MAX_OPEN_CONTROL_REQUESTS, MAX_OPEN_REQUESTS, OperationJournal, OperationJournalError,
+    QueuedRequest, REQUEST_NOT_DECODABLE, RequestBody, RequestCompletion, RequestStatus,
+    SequenceViolation, coordinator_lock_path,
 };
 use super::{
     Fixture, admit, approval, dispatch, envelope, epoch, failure, file_plan, new_operation,
@@ -668,6 +668,75 @@ fn a_request_that_a_stopped_coordinator_claimed_is_delivered_again() {
         })
     );
     assert_eq!(journal.claim_next_request(&epoch("epoch_2")).unwrap(), None);
+}
+
+fn cancel_request(id: &str) -> QueuedRequest {
+    QueuedRequest {
+        request_id: request_id(id),
+        principal: principal(),
+        body: RequestBody::Cancel {
+            operation_id: operation_id("operation_1"),
+        },
+        enqueued_at: wall(0),
+    }
+}
+
+#[test]
+fn a_cancel_is_queued_when_the_queue_of_new_work_is_full() {
+    let fixture = Fixture::new();
+    let mut journal: OperationJournal = fixture.open();
+    for index in 0..MAX_OPEN_REQUESTS {
+        let request = apply_request(&format!("request_{index}"), "plan_1");
+        assert_eq!(journal.enqueue_request(&request).unwrap(), Enqueued::New);
+    }
+    assert!(matches!(
+        journal.enqueue_request(&apply_request("request_over", "plan_1")),
+        Err(OperationJournalError::QueueFull { .. })
+    ));
+    assert_eq!(
+        journal
+            .enqueue_request(&cancel_request("cancel_0"))
+            .unwrap(),
+        Enqueued::New
+    );
+}
+
+#[test]
+fn a_cancel_is_queued_when_the_capacity_gate_is_closed() {
+    let fixture = Fixture::new();
+    let mut journal: OperationJournal = fixture.open();
+    journal.limits.reserve_pages = u64::MAX;
+    assert!(matches!(
+        journal.enqueue_request(&apply_request("request_1", "plan_1")),
+        Err(OperationJournalError::AdmissionStopped(_))
+    ));
+    assert_eq!(
+        journal
+            .enqueue_request(&cancel_request("cancel_0"))
+            .unwrap(),
+        Enqueued::New
+    );
+}
+
+#[test]
+fn the_control_requests_have_a_bound_of_their_own() {
+    let fixture = Fixture::new();
+    let mut journal: OperationJournal = fixture.open();
+    for index in 0..MAX_OPEN_CONTROL_REQUESTS {
+        let request = cancel_request(&format!("cancel_{index}"));
+        assert_eq!(journal.enqueue_request(&request).unwrap(), Enqueued::New);
+    }
+    assert!(matches!(
+        journal.enqueue_request(&cancel_request("cancel_over")),
+        Err(OperationJournalError::QueueFull { limit }) if limit == MAX_OPEN_CONTROL_REQUESTS
+    ));
+    // The control requests do not use the bound of new work.
+    assert_eq!(
+        journal
+            .enqueue_request(&apply_request("request_1", "plan_1"))
+            .unwrap(),
+        Enqueued::New
+    );
 }
 
 #[test]

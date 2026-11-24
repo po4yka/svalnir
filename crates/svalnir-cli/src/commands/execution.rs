@@ -475,7 +475,18 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
                 }
             }
         }
-        Start::Busy { mut journal, .. } => {
+        Start::Busy {
+            mut journal,
+            holder,
+            ..
+        } => {
+            // The agent that the probe saw can have stopped, and a client
+            // coordinator can hold the lock now. This request permits no
+            // executor but the agent: write nothing to the queue.
+            if lacks_required_agent(input.require_agent, holder) {
+                drop(journal);
+                return Err(agent_required());
+            }
             let request = QueuedRequest {
                 request_id: input.request_id.clone(),
                 principal,
@@ -495,6 +506,12 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
             }
         }
     }
+}
+
+/// Whether a request that needs an agent finds a different holder of the
+/// coordinator lock.
+const fn lacks_required_agent(require_agent: bool, holder: CoordinatorRole) -> bool {
+    require_agent && !matches!(holder, CoordinatorRole::Agent)
 }
 
 /// The refusal of an apply that needs an agent as the executor.
@@ -1253,5 +1270,17 @@ mod decision_tests {
         assert_eq!(after.plan_id.as_deref(), Some("plan_1"));
         assert_eq!(after.operation_id.as_deref(), Some("op_1"));
         assert_eq!(after.next_action, NextAction::QueryOperation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_holder_that_is_not_the_agent_does_not_serve_a_request_that_needs_one() {
+        assert!(lacks_required_agent(true, CoordinatorRole::Client));
+        assert!(!lacks_required_agent(true, CoordinatorRole::Agent));
+        assert!(!lacks_required_agent(false, CoordinatorRole::Client));
     }
 }

@@ -3216,6 +3216,69 @@ fn a_held_coordinator_lock_sends_the_acknowledgment_to_the_queue() {
     assert_eq!(recorded.result()["operation"]["state"], "UnknownOutcome");
 }
 
+#[test]
+fn a_cancel_that_the_queue_refuses_writes_the_stop_fence() {
+    use svalnir_agent::journal::{
+        JournalOptions, MAX_OPEN_CONTROL_REQUESTS, OperationJournal, QueuedRequest, RequestBody,
+    };
+    use svalnir_core::id::{OperationId, RequestId};
+
+    let (mut world, _tree, plan) = World::with_plan("trash");
+    world.environment.seams.test.trash_gives_no_result = true;
+    let apply = json(
+        &world.environment,
+        &["clean", "apply", "--plan", &plan, "--yes"],
+    );
+    let operation: String = apply.result()["operation"]["operation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let journal: PathBuf = world.path("state").join("operations.sqlite");
+    // A holder of the lock that serves no request, in place of an agent.
+    let lock =
+        CoordinatorLock::try_acquire(&journal, svalnir_agent::journal::CoordinatorRole::Agent)
+            .unwrap();
+    // The queue has the most control requests that it takes.
+    let mut database = OperationJournal::open(&journal, &JournalOptions::default()).unwrap();
+    for index in 0..MAX_OPEN_CONTROL_REQUESTS {
+        let request = QueuedRequest {
+            request_id: RequestId::new(format!("request_fill_{index}")).unwrap(),
+            principal: crate::commands::session::principal(),
+            body: RequestBody::Cancel {
+                operation_id: OperationId::new("operation_other").unwrap(),
+            },
+            enqueued_at: crate::commands::session::wall_now(),
+        };
+        database.enqueue_request(&request).unwrap();
+    }
+    drop(database);
+    let cancel = json(
+        &world.environment,
+        &[
+            "operations",
+            "cancel",
+            "--operation",
+            &operation,
+            "--timeout",
+            "1s",
+        ],
+    );
+    assert_eq!(cancel.status, ExitStatus::Success, "{}", cancel.stdout);
+    let result = cancel.result();
+    assert_eq!(result["fence_written"], true);
+    assert_eq!(result["path"], "stop_fence");
+    assert!(result["request_id"].is_null(), "{result}");
+    let show = json(
+        &world.environment,
+        &["operations", "show", "--operation", &operation],
+    );
+    assert_eq!(
+        show.result()["operation"]["stop"]["durable_stop_fence"],
+        true
+    );
+    drop(lock);
+}
+
 /// The arguments of a rearm of the memory incident `incident_1`.
 const REARM: [&str; 7] = [
     "policy",

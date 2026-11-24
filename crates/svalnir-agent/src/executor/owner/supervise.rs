@@ -434,6 +434,9 @@ impl Family {
             let leader: libc::pid_t = self.leader;
             collected = wait_collected(|| native::try_wait(leader), grace, EXIT_POLL);
             self.leader_collected |= collected;
+            if !collected {
+                reap_later(leader);
+            }
         }
         collected
     }
@@ -456,6 +459,16 @@ pub(super) fn wait_collected(
     true
 }
 
+/// Hands the child `pid` to a detached thread that collects it once, when it
+/// ends after a bounded wait gave up. Without it, a leader that ends later
+/// stays a zombie child of the agent. The thread holds nothing else.
+pub(super) fn reap_later(pid: libc::pid_t) {
+    // A thread that cannot start leaves the process to the recovery.
+    let _ = thread::Builder::new()
+        .name("owner-reap".to_owned())
+        .spawn(move || native::wait_blocking(pid));
+}
+
 /// The command after its suspended start.
 pub(super) struct Command {
     pub(super) pid: libc::pid_t,
@@ -470,7 +483,9 @@ pub(super) fn kill_suspended(pid: libc::pid_t) {
     native::signal(-pid, libc::SIGKILL);
     native::signal(pid, libc::SIGKILL);
     // At the bound the process stays for the recovery.
-    wait_collected(|| native::try_wait(pid), KILL_WAIT, EXIT_POLL);
+    if !wait_collected(|| native::try_wait(pid), KILL_WAIT, EXIT_POLL) {
+        reap_later(pid);
+    }
 }
 
 /// Resumes the suspended `command` and supervises it under `limits` until

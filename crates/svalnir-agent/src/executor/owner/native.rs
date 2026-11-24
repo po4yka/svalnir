@@ -570,6 +570,15 @@ pub(super) enum Wait {
     Failed,
 }
 
+/// Waits for the end of the child `pid` and collects it. The result is
+/// ignored: a call that fails has no process to collect.
+pub(super) fn wait_blocking(pid: libc::pid_t) {
+    let mut status: c_int = 0;
+    // SAFETY: `status` is a valid pointer for the call. The call blocks the
+    // calling thread only, and collects no process that is not a child.
+    unsafe { libc::waitpid(pid, &raw mut status, 0) };
+}
+
 /// Reads the state of the child `pid` with no wait.
 pub(super) fn try_wait(pid: libc::pid_t) -> Wait {
     let mut status: c_int = 0;

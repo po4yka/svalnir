@@ -749,3 +749,24 @@ fn the_wait_bound_returns_when_the_exit_is_never_reported() {
         Duration::from_millis(5),
     ));
 }
+
+#[test]
+fn a_child_that_ends_after_the_wait_bound_is_collected_later() {
+    let child = std::process::Command::new("/bin/sleep")
+        .arg("1")
+        .spawn()
+        .unwrap();
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // The bounded wait gave up: the child still runs.
+    assert!(!supervise::wait_collected(
+        || native::try_wait(pid),
+        Duration::from_millis(50),
+        Duration::from_millis(5),
+    ));
+    supervise::reap_later(pid);
+    let until = Instant::now() + Duration::from_secs(10);
+    while native::start_time(pid).is_some() {
+        assert!(Instant::now() < until, "the child stays a zombie");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

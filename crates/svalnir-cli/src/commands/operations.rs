@@ -375,7 +375,7 @@ enum Queued {
     Unreadable,
     /// The request was not written to the queue (a storage or limit
     /// error). The caller writes the fence.
-    NotQueued,
+    NotWritten,
     /// The agent completed the request with a result of a different kind.
     /// The caller writes the fence.
     Unexpected,
@@ -404,7 +404,7 @@ fn cancel_through_queue(
     // A request that is not in the queue is no reason to leave the cancel
     // out of effect: the caller writes the stop fence itself.
     if journal.enqueue_request(&request).is_err() {
-        return Ok(Queued::NotQueued);
+        return Ok(Queued::NotWritten);
     }
     match client::wait_for_completion(journal, journal_path, request_id, timeout) {
         Ok(RequestCompletion::Stopped { fence }) => Ok(Queued::Served(fence)),
@@ -462,7 +462,7 @@ pub(crate) fn cancel(
                 notes.push(UNREADABLE_NOTE);
                 (true, CancelPath::StopFence)
             }
-            Queued::NotQueued => {
+            Queued::NotWritten => {
                 // The request is not in the queue. A failed fence write is
                 // the error: the cancel is not in effect.
                 write_fence(&mut journal, &operation_id, false)?;

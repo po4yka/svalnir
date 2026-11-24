@@ -1799,7 +1799,8 @@ impl Inspector<'_> {
             RepositoryLookup::NotFound => return (VersionControl::NoRepository, None),
             RepositoryLookup::Unknown(reason) => return (unknown(reason), None),
         };
-        let evidence: VersionControl = Self::ignored(git, &repository, path, own_ignore_file);
+        let evidence: VersionControl =
+            Self::ignored(git, &repository, project, path, own_ignore_file);
         (evidence, Some(repository))
     }
 
@@ -1807,6 +1808,7 @@ impl Inspector<'_> {
     fn ignored(
         git: &GitTool,
         repository: &Repository,
+        project: &Path,
         path: &Path,
         own_ignore_file: bool,
     ) -> VersionControl {
@@ -1862,10 +1864,12 @@ impl Inspector<'_> {
             Ok(output) if output.code == 0 => {
                 // The rule can ignore a directory that holds the unit, and
                 // not the unit: that is not evidence that the unit is
-                // generated. Git is asked about each directory between the
-                // work tree and the unit.
+                // generated. Git is asked about the project directory and
+                // each directory above it, up to the work tree. A directory
+                // between the project and the unit is a part of the layout
+                // and is not asked about.
                 let mut parents: Vec<OsString> = Vec::new();
-                for parent in path.ancestors().skip(1) {
+                for parent in project.ancestors() {
                     let Ok(below) = parent.strip_prefix(&repository.work_tree) else {
                         return unknown("unit_outside_work_tree");
                     };
@@ -2197,7 +2201,7 @@ fn ignore_evidence(input: &RecheckInput<'_>, project: &Path) -> Option<UnitReche
             RepositoryLookup::NotFound => return Some(UnitRecheck::Refused("no_repository")),
             RepositoryLookup::Unknown(_) => return unknown,
         };
-    match Inspector::ignored(git, &repository, input.unit, true) {
+    match Inspector::ignored(git, &repository, project, input.unit, true) {
         VersionControl::Ignored { .. } => None,
         VersionControl::NotIgnored => Some(UnitRecheck::Refused("not_ignored")),
         VersionControl::IgnoredByParent => Some(UnitRecheck::Refused(

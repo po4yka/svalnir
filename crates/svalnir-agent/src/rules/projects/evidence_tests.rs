@@ -857,6 +857,27 @@ fn a_unit_below_an_ignored_parent_is_refused_and_a_unit_with_its_own_rule_passes
 }
 
 #[test]
+fn a_directory_of_the_layout_between_the_project_and_the_unit_is_no_ignored_parent() {
+    let home = Home::new();
+    // The usual rule `.terraform/` ignores the middle directory of the
+    // layout `.terraform/providers`. It is a part of the layout.
+    let repository: PathBuf = repository_with(
+        &home,
+        ".terraform/\n",
+        &["infra/main.tf", "infra/.terraform/providers/registry/p.bin"],
+    );
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    let unit_path: PathBuf = repository.join("infra/.terraform/providers");
+    assert_measured(&inspection, &unit_path, "terraform-providers");
+    assert_eq!(
+        unit(&inspection, &unit_path).version_control,
+        Some(VersionControl::Ignored {
+            basis: IgnoreBasis::IgnoreRules
+        })
+    );
+}
+
+#[test]
 fn the_check_before_a_step_refuses_a_unit_below_an_ignored_parent() {
     let home = Home::new();
     let repository: PathBuf = repository_with(

@@ -414,7 +414,8 @@ impl Family {
         let until: Instant = Instant::now() + grace;
         while Instant::now() < until {
             if !collected {
-                collected = !matches!(native::try_wait(self.leader), Wait::Running);
+                // A failed wait (for example `ECHILD`) does not collect the leader.
+                collected = matches!(native::try_wait(self.leader), Wait::Ended(_));
                 self.leader_collected |= collected;
             }
             if collected && !self.group_has_process() && self.survivors().is_empty() {
@@ -438,15 +439,15 @@ impl Family {
     }
 }
 
-/// Polls `wait` until it reports something other than `Running`, for at
-/// most `bound`. Returns false at the bound.
+/// Polls `wait` until it reports `Ended`, for at most `bound`. A `Running`
+/// or `Failed` result is not a collection. Returns false at the bound.
 pub(super) fn wait_collected(
     mut wait: impl FnMut() -> Wait,
     bound: Duration,
     poll: Duration,
 ) -> bool {
     let until: Instant = Instant::now() + bound;
-    while matches!(wait(), Wait::Running) {
+    while !matches!(wait(), Wait::Ended(_)) {
         if Instant::now() >= until {
             return false;
         }

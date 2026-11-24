@@ -738,8 +738,13 @@ fn the_wait_bound_returns_when_the_exit_is_never_reported() {
     );
     assert!(!ended);
     assert!(begun.elapsed() < Duration::from_secs(3));
-    assert!(supervise::wait_collected(
+    assert!(!supervise::wait_collected(
         || native::Wait::Failed,
+        Duration::from_millis(50),
+        Duration::from_millis(5),
+    ));
+    assert!(supervise::wait_collected(
+        || native::Wait::Ended(0),
         Duration::from_millis(100),
         Duration::from_millis(5),
     ));

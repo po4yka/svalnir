@@ -880,11 +880,7 @@ fn a_version_directory_with_more_entries_than_the_bound_is_not_downloaded() {
     // The record names the downloaded jar. The hand-copied jar can be past
     // the bound of three in the listing, so the listing is not complete.
     fs::write(version.join("a.jar"), b"x").unwrap();
-    fs::write(
-        version.join("_remote.repositories"),
-        b"a.jar>central=\n",
-    )
-    .unwrap();
+    fs::write(version.join("_remote.repositories"), b"a.jar>central=\n").unwrap();
     assert!(super::version_is_downloaded_within(&version, 100));
     fs::write(version.join("z-copied.jar"), b"x").unwrap();
     assert!(!super::version_is_downloaded_within(&version, 100));

@@ -111,16 +111,11 @@ impl UnitScope {
         let parts: Vec<Vec<u8>> = components(path)?;
         self.forms.iter().find_map(|form| {
             let head = parts.get(..form.len())?;
-            let same: bool = head
-                .iter()
-                .zip(form)
-                .all(|(found, expected)| {
-                    // A name with a non-ASCII byte can be the same entry in
-                    // another case or normalization form: a possible use.
-                    found.eq_ignore_ascii_case(expected)
-                        || !found.is_ascii()
-                        || !expected.is_ascii()
-                });
+            let same: bool = head.iter().zip(form).all(|(found, expected)| {
+                // A name with a non-ASCII byte can be the same entry in
+                // another case or normalization form: a possible use.
+                found.eq_ignore_ascii_case(expected) || !found.is_ascii() || !expected.is_ascii()
+            });
             same.then(|| {
                 parts
                     .get(form.len()..)

@@ -591,7 +591,11 @@ fn absent_is_gone(workspace: &Path) -> WorkspaceGone {
 
 /// [`absent_is_gone`] with the devices of the home volume as a parameter.
 fn absent_is_gone_on(workspace: &Path, home_devices: &[DeviceNumber]) -> WorkspaceGone {
-    let Some(parent) = workspace.ancestors().skip(1).find(|path| lstat(path).is_ok()) else {
+    let Some(parent) = workspace
+        .ancestors()
+        .skip(1)
+        .find(|path| lstat(path).is_ok())
+    else {
         return WorkspaceGone::Unknown;
     };
     let Ok(snapshot) = lstat(parent) else {

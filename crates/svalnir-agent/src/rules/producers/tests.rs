@@ -16,15 +16,19 @@ use tempfile::TempDir;
 use super::{
     EXTENDED_RULE_REVISION, GuardOutcome, HOMEBREW_ENV_OVERRIDES, OWN_RULE_REVISION,
     OWNER_SCOPE_UNMARKED, PRODUCER_SPECS, Part, ProducerBindError, ProducerBindRequest,
-    ProducerRule, homebrew_system_env, mise_tracked_configs, scope_evidence,
+    ProducerRule, homebrew_system_env, mise_tracked_configs, mise_tracked_configs_with,
+    scope_evidence,
 };
 use crate::executor::owner::ScopeLimits;
+use crate::platform::volume::locality::MountTable;
+use crate::platform::volume::raw::{MOUNT_FLAG_LOCAL, RawMount};
 use crate::protection::ProtectedLocations;
 use crate::rules::ReviewedRules;
 use crate::rules::caches::{InspectionHost, RootOutcome, RootResolution};
 use crate::rules::fixture::{manual_action_validated, write_owner_script};
 use crate::rules::owner_operation::{OwnerBindError, binding_agrees};
 use crate::scan::{CancellationToken, WallScanClock};
+use svalnir_core::observation::UnavailableReason;
 
 /// A home directory in a temporary directory, with a directory of test
 /// scripts beside it.
@@ -345,6 +349,69 @@ fn the_guard_of_mise_reads_each_tracked_configuration() {
             path: broken,
         }
     );
+}
+
+/// The table of the host, with each mount reported as not local.
+fn no_local_mount() -> Result<MountTable, UnavailableReason> {
+    let mounts: Vec<RawMount> = MountTable::read()?
+        .mounts()
+        .iter()
+        .cloned()
+        .map(|mut raw| {
+            raw.flags &= !MOUNT_FLAG_LOCAL;
+            raw
+        })
+        .collect();
+    Ok(MountTable::from_mounts(mounts))
+}
+
+#[test]
+fn a_tracked_link_to_a_pipe_refuses_the_guard_and_does_not_block() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let home = Home::new();
+    let tracked: PathBuf = home.path.join(".local/state/mise/tracked-configs");
+    fs::create_dir_all(&tracked).unwrap();
+    let pipe: PathBuf = home.path.join("work/pipe.toml");
+    fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a valid NUL-terminated path that lives through the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    symlink(&pipe, tracked.join("p")).unwrap();
+    assert_eq!(
+        mise_tracked_configs(&home.path, home.principal),
+        GuardOutcome::Refused {
+            reason: "tracked_config_not_file",
+            path: pipe,
+        }
+    );
+}
+
+#[test]
+fn a_tracked_link_below_a_mount_that_is_not_local_refuses_the_guard() {
+    let home = Home::new();
+    let tracked: PathBuf = home.path.join(".local/state/mise/tracked-configs");
+    fs::create_dir_all(&tracked).unwrap();
+    let file: PathBuf = home.write("work/a/mise.toml", b"[tools]\nnode = \"22\"\n");
+    symlink(&file, tracked.join("a")).unwrap();
+    assert_eq!(
+        mise_tracked_configs_with(&home.path, home.principal, no_local_mount),
+        GuardOutcome::Refused {
+            reason: "tracked_config_not_local",
+            path: file,
+        }
+    );
+    // A table that cannot be read refuses when a link exists.
+    fn no_table() -> Result<MountTable, UnavailableReason> {
+        Err(UnavailableReason::TransientFailure)
+    }
+    assert!(matches!(
+        mise_tracked_configs_with(&home.path, home.principal, no_table),
+        GuardOutcome::Refused {
+            reason: "tracked_config_mount_table_unavailable",
+            ..
+        }
+    ));
 }
 
 #[test]

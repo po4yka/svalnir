@@ -23,6 +23,8 @@ readonly BUNDLE_EXECUTABLE="svalnir-gui"
 readonly BINS=(svalnir svalnir-agent svalnir-privileged svalnir-gui)
 # The license files of an artifact.
 readonly NOTICE_FILES=(LICENSE THIRD_PARTY_LICENSES.txt)
+# The compiled app icon resources that are sealed by the bundle signature.
+readonly ICON_FILES=(AppIcon.icns Assets.car)
 
 # Print the code-signing identifier of an executable.
 code_identifier() {
@@ -61,7 +63,7 @@ archive_entries() {
 # `LC_ALL=C sort`. A directory has no trailing slash. With the argument
 # "stapled", the list has the notarization ticket that `stapler` adds.
 app_entries() {
-    local bin
+    local bin file
     {
         if [ "${1:-}" = "stapled" ]; then
             echo "Svalnir.app/Contents/CodeResources"
@@ -75,6 +77,9 @@ app_entries() {
             echo "Svalnir.app/Contents/MacOS/$bin"
         done
         echo "Svalnir.app/Contents/Resources"
+        for file in "${ICON_FILES[@]}"; do
+            echo "Svalnir.app/Contents/Resources/$file"
+        done
         echo "Svalnir.app/Contents/Resources/LICENSE"
         echo "Svalnir.app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
         echo "Svalnir.app/Contents/_CodeSignature"

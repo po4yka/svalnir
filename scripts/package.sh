@@ -222,7 +222,7 @@ readonly BIN_SRC
 
 echo "==> third-party notices" >&2
 readonly NOTICES="$STAGE/THIRD_PARTY_LICENSES.txt"
-cargo about generate --locked --fail --output-file "$NOTICES" packaging/about.hbs
+cargo-about generate --locked --fail --output-file "$NOTICES" packaging/about.hbs
 
 echo "==> stage and sign ($SIGNING)" >&2
 # The binaries archive: each executable is signed as single code.
@@ -243,6 +243,9 @@ for bin in "${BINS[@]}"; do
     cp "$BIN_SRC/$bin" "$APP/Contents/MacOS/$bin"
 done
 cp LICENSE "$NOTICES" "$APP/Contents/Resources/"
+for file in "${ICON_FILES[@]}"; do
+    cp "packaging/macos/icon-resources/$file" "$APP/Contents/Resources/"
+done
 sed -e "s/@VERSION@/$version/g" \
     -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" \
     -e "s/@MIN_MACOS@/$MIN_MACOS/g" \

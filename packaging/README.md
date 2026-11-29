@@ -35,6 +35,8 @@ Svalnir.app/
     │   ├── svalnir-gui
     │   └── svalnir-privileged
     ├── Resources/
+    │   ├── AppIcon.icns
+    │   ├── Assets.car
     │   ├── LICENSE
     │   └── THIRD_PARTY_LICENSES.txt
     └── _CodeSignature/
@@ -53,6 +55,22 @@ The rules of the contract:
 - `CFBundleExecutable` is `svalnir-gui`. The other three executables are nested code of the bundle.
 - `CFBundleShortVersionString` and `CFBundleVersion` are `VERSION`. `LSMinimumSystemVersion` is the deployment target of each executable.
 - Each executable has no path of the build host and no environment variable name that starts with `SVALNIR_TEST_`.
+
+## App icon
+
+[AppIcon.icon](macos/AppIcon.icon) is the editable Icon Composer document for the B02 breakwater. [OpenVector](https://github.com/Microck/openvector) 0.1.7 traced the brass gate and its slot. The color and monochrome SVG layers use the same outline. The bundle uses the name `AppIcon` for both `CFBundleIconName` (the layered icon in `Assets.car`) and `CFBundleIconFile` (the `.icns` file for older systems).
+
+After you edit the icon, regenerate both files in `packaging/macos/icon-resources` from the repository root. Use Xcode 27.2 with the macOS SDK:
+
+```sh
+icon_build=$(mktemp -d)
+xcrun actool --compile "$icon_build" --platform macosx --target-device mac \
+    --minimum-deployment-target 13.0 --app-icon AppIcon \
+    --output-partial-info-plist "$icon_build/Info.plist" packaging/macos/AppIcon.icon
+cp "$icon_build/AppIcon.icns" "$icon_build/Assets.car" packaging/macos/icon-resources/
+```
+
+Keep both outputs with the document in the same change. Repeated runs of `actool` can give different bytes for `Assets.car`. The release script copies the compiled files before it signs the bundle so that archives remain reproducible.
 
 ## Code identifiers and entitlements
 

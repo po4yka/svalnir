@@ -14,6 +14,7 @@
 #              architecture and deployment target, with a valid signature, its
 #              identifier, the hardened runtime, and no entitlement
 #   notices    LICENSE and THIRD_PARTY_LICENSES.txt are in each artifact
+#   icon       the bundle contains the compiled app icon resources
 #   plist      Info.plist agrees with the workspace version and the contract
 #   hygiene    no path of a build host, no test-only switch, and no known
 #              secret format is in an executable or a property list
@@ -262,6 +263,8 @@ plist_is CFBundleShortVersionString "$version"
 plist_is CFBundleVersion "$version"
 plist_is CFBundleIdentifier "$BUNDLE_ID"
 plist_is CFBundleExecutable "$BUNDLE_EXECUTABLE"
+plist_is CFBundleIconFile "AppIcon"
+plist_is CFBundleIconName "AppIcon"
 plist_is CFBundlePackageType "APPL"
 plist_is LSMinimumSystemVersion "$MIN_MACOS"
 [ "$(cat "$APP/Contents/PkgInfo")" = "APPL????" ] || fail "PkgInfo is not 'APPL????'"
@@ -270,6 +273,13 @@ if grep -Eq '@[A-Z_]+@' "$APP/Contents/Info.plist"; then
 fi
 for plist in "$APP/Contents/Info.plist" "$APP/Contents/_CodeSignature/CodeResources"; do
     check_hygiene "$plist"
+done
+
+step "icon"
+for file in "${ICON_FILES[@]}"; do
+    [ -s "$APP/Contents/Resources/$file" ] || fail "the bundle icon resource $file is empty"
+    cmp -s "$ROOT/packaging/macos/icon-resources/$file" "$APP/Contents/Resources/$file" ||
+        fail "the bundle icon resource $file differs from the repository copy"
 done
 
 if [ "$run" -eq 1 ]; then

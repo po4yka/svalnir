@@ -193,6 +193,7 @@ mod tests {
                 .map(|c| GapRow {
                     cause_text: (*c).to_owned(),
                     count: 1,
+                    needs_full_disk_access: false,
                 })
                 .collect(),
             elapsed: None,

@@ -73,6 +73,9 @@ Options:
                        its row on Applications shows the state of the stop
   --no-folder-choice   With --fixture only: the configuration has no choice of
                        the guarded folders, so Storage asks for it first
+  --no-full-disk-access
+                       With --fixture only: each scan has regions that need
+                       Full Disk Access
   --section NAME       Scroll to a section of its screen at launch
                        (cleanup, largest-items)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
@@ -168,6 +171,8 @@ pub struct LaunchOptions {
     /// With a fixture: the configuration has no choice of the guarded
     /// folders, so Storage shows the step of the choice.
     pub no_folder_choice: bool,
+    /// With a fixture: each scan has regions that need Full Disk Access.
+    pub no_full_disk_access: bool,
 }
 
 /// Parses the launch arguments, without the program name.
@@ -368,6 +373,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             }
             "--no-status-item" => options.no_status_item = true,
             "--no-folder-choice" => options.no_folder_choice = true,
+            "--no-full-disk-access" => options.no_full_disk_access = true,
             "--help" | "-h" => options.help = true,
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -408,6 +414,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.no_folder_choice && options.fixture.is_none() {
         return Err("`--no-folder-choice` needs `--fixture`".to_owned());
+    }
+    if options.no_full_disk_access && options.fixture.is_none() {
+        return Err("`--no-full-disk-access` needs `--fixture`".to_owned());
     }
     if options.first_run.is_some() && options.fixture.is_none() {
         return Err("`--first-run` is valid only with `--fixture`".to_owned());
@@ -766,7 +775,8 @@ fn launch_source(options: &LaunchOptions) -> Arc<dyn DataSource> {
                     svalnir_agent::client::storage::FolderChoice::NotChosen
                 } else {
                     svalnir_agent::client::storage::FolderChoice::Chosen(Vec::new())
-                }),
+                })
+                .with_consent_denied(options.no_full_disk_access),
         ),
         None => Arc::new(LiveSource::from_environment()),
     }
@@ -957,6 +967,7 @@ mod tests {
                 layout: Some(StorageLayout::Ring),
                 grouping: None,
                 no_folder_choice: false,
+                no_full_disk_access: false,
                 readings: Some(40),
                 sidebar_narrow: Some(true),
                 focus: Some(FocusTarget::Dial),

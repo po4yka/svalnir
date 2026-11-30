@@ -9,6 +9,7 @@ use crate::{
         },
         store::AppModel,
     },
+    platform::{SettingsPane, open_settings},
     shell::nav::{NavLayout, Section},
     theme::{
         motion, palette,
@@ -184,6 +185,9 @@ pub struct StorageScreen {
     folder_picks: Vec<GuardedFolder>,
     /// Whether the user opened the step again to change a choice.
     folders_open: bool,
+    /// The reason that the last "Open System Settings" of a scan did not
+    /// open the pane. `None` after a pane opened, and before a press.
+    settings_problem: Option<String>,
     focused: Option<usize>,
     path_stack: Vec<PathBuf>,
     /// The size of the folder in the scan, as the parent level measured it.
@@ -220,6 +224,7 @@ impl StorageScreen {
             list_watch: Vec::new(),
             folder_picks: Vec::new(),
             folders_open: false,
+            settings_problem: None,
             focused: None,
             path_stack: Vec::new(),
             scale: None,
@@ -1646,6 +1651,12 @@ impl StorageScreen {
             );
         }
         col = col.child(stats);
+        // Regions that need Full Disk Access get the control of Diagnostics
+        // (`ACC-03`) below the stat row with the count of the causes: it
+        // opens the fixed URL of the pane.
+        if !summary.complete && summary.gaps.iter().any(|gap| gap.needs_full_disk_access) {
+            col = col.child(self.settings_control(cx, tokens));
+        }
         col.child(caption("scan-footer", done_footer(summary), tokens))
             .child(
                 h_flex().child(
@@ -1658,6 +1669,41 @@ impl StorageScreen {
 }
 
 impl StorageScreen {
+    /// "Open System Settings" for a scan with regions that need Full Disk
+    /// Access, with the caption of Diagnostics and a problem line when the
+    /// system did not open the pane.
+    fn settings_control(&self, cx: &mut Context<Self>, tokens: &Tokens) -> AnyElement {
+        let pane: SettingsPane = SettingsPane::FullDiskAccess;
+        let mut control = v_flex()
+            .gap(tokens::SPACE_1)
+            .items_start()
+            .mt(tokens::SPACE_1)
+            .child(
+                ActionButton::new("scan-open-settings", "Open System Settings")
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.settings_problem = open_settings(pane, cx).err();
+                        cx.notify();
+                    })),
+            )
+            .child(caption(
+                "scan-settings-note",
+                format!(
+                    "Opens Privacy & Security > {} in System Settings, so that the next scan can read the areas that need it. Svalnir changes no permission.",
+                    pane.title()
+                ),
+                tokens,
+            ));
+        if let Some(problem) = &self.settings_problem {
+            control = control.child(caption(
+                "scan-settings-problem",
+                format!("Problem: {problem}. Open System Settings yourself."),
+                tokens,
+            ));
+        }
+        control.into_any_element()
+    }
+
     /// The card "Largest items": the largest files and the largest
     /// directories of the finished scan, each a list with one focus stop.
     fn largest_card(

@@ -668,6 +668,7 @@ fn summarize(
         .map(|(cause, count)| GapRow {
             cause_text: cause_text(cause).to_owned(),
             count,
+            needs_full_disk_access: cause == RegionCause::ConsentRequired,
         })
         .collect();
     let omitted: u64 = result.regions_omitted.get();
@@ -675,12 +676,14 @@ fn summarize(
         gaps.push(GapRow {
             cause_text: "other regions not listed".to_owned(),
             count: usize::try_from(omitted).unwrap_or(usize::MAX),
+            needs_full_disk_access: false,
         });
     }
     if unsized_children > 0 {
         gaps.push(GapRow {
             cause_text: "size not known".to_owned(),
             count: usize::try_from(unsized_children).unwrap_or(usize::MAX),
+            needs_full_disk_access: false,
         });
     }
     let ended: ScanEnd = match result.completion {

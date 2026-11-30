@@ -969,3 +969,67 @@ fn the_first_scan_of_the_home_folder_asks_for_the_guarded_folders(cx: &mut TestA
     );
     assert!(label_of(handle, "scan-start", cx).is_some());
 }
+
+/// A settings port that records each pane and opens nothing.
+#[derive(Debug, Default)]
+struct RecordingSettings(std::sync::Mutex<Vec<svalnir_gui::platform::SettingsPane>>);
+
+impl svalnir_gui::platform::SettingsPort for RecordingSettings {
+    fn open(&self, pane: svalnir_gui::platform::SettingsPane) -> Result<(), String> {
+        self.0.lock().unwrap().push(pane);
+        Ok(())
+    }
+}
+
+/// A settings port of a system that does not open the pane.
+#[derive(Debug, Default)]
+struct RefusingSettings;
+
+impl svalnir_gui::platform::SettingsPort for RefusingSettings {
+    fn open(&self, _pane: svalnir_gui::platform::SettingsPane) -> Result<(), String> {
+        Err("the system did not open System Settings".to_owned())
+    }
+}
+
+/// `ACC-03`, Storage part: a scan with regions that need Full Disk Access
+/// has the control of Diagnostics, which opens only the fixed pane.
+#[gpui_kit::test]
+fn a_scan_with_regions_that_need_full_disk_access_opens_the_settings_pane(cx: &mut TestAppContext) {
+    let port: Arc<RecordingSettings> = Arc::new(RecordingSettings::default());
+    let shared: Arc<dyn svalnir_gui::platform::SettingsPort> = port.clone();
+    cx.update(|cx| svalnir_gui::platform::install_settings_port(shared, cx));
+    // A scan with no such region has no control.
+    let plain = open_source(FixtureSource::new(FixtureScenario::Healthy), cx);
+    click(plain, "scan-start", cx);
+    assert!(label_of(plain, "scan-open-settings", cx).is_none());
+    let handle = open_source(
+        FixtureSource::new(FixtureScenario::Healthy).with_consent_denied(true),
+        cx,
+    );
+    click(handle, "scan-start", cx);
+    let note = label_of(handle, "scan-settings-note", cx).expect("note");
+    assert!(note.contains("Full Disk Access"), "{note}");
+    assert!(note.contains("changes no permission"), "{note}");
+    click(handle, "scan-open-settings", cx);
+    assert_eq!(
+        *port.0.lock().unwrap(),
+        [svalnir_gui::platform::SettingsPane::FullDiskAccess]
+    );
+    assert!(label_of(handle, "scan-settings-problem", cx).is_none());
+}
+
+#[gpui_kit::test]
+fn a_settings_pane_that_does_not_open_gives_a_problem_line_in_storage(cx: &mut TestAppContext) {
+    cx.update(|cx| svalnir_gui::platform::install_settings_port(Arc::new(RefusingSettings), cx));
+    let handle = open_source(
+        FixtureSource::new(FixtureScenario::Healthy).with_consent_denied(true),
+        cx,
+    );
+    click(handle, "scan-start", cx);
+    click(handle, "scan-open-settings", cx);
+    let problem = label_of(handle, "scan-settings-problem", cx).expect("problem");
+    assert!(
+        problem.starts_with("Problem: the system did not open"),
+        "{problem}"
+    );
+}

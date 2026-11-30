@@ -222,6 +222,8 @@ pub struct FixtureSource {
     /// The choice of the guarded folders, which an accepted choice of the
     /// window changes in memory.
     folders: Arc<Mutex<FolderChoice>>,
+    /// Whether a scan has regions that need Full Disk Access.
+    consent_denied: bool,
 }
 
 /// The time between two readings of the `drift` sequence.
@@ -296,7 +298,32 @@ impl FixtureSource {
                 fixture_records::diagnostics(scenario).capabilities,
             )),
             folders: Arc::new(Mutex::new(FolderChoice::Chosen(Vec::new()))),
+            consent_denied: false,
         }
+    }
+
+    /// The regions of a fixture scan that the totals do not cover.
+    fn gaps(&self) -> Vec<GapRow> {
+        let mut gaps: Vec<GapRow> = vec![GapRow {
+            cause_text: "permission denied".to_owned(),
+            count: 3,
+            needs_full_disk_access: false,
+        }];
+        if self.consent_denied {
+            gaps.push(GapRow {
+                cause_text: "needs Full Disk Access".to_owned(),
+                count: 2,
+                needs_full_disk_access: true,
+            });
+        }
+        gaps
+    }
+
+    /// Gives each scan two regions that need Full Disk Access.
+    #[must_use]
+    pub const fn with_consent_denied(mut self, denied: bool) -> Self {
+        self.consent_denied = denied;
+        self
     }
 
     /// Sets the choice of the guarded folders. Without it, the fixture has
@@ -643,10 +670,7 @@ impl DataSource for FixtureSource {
             entries_examined: 120_000,
             complete: false,
             ended: ScanEnd::Finished,
-            gaps: vec![GapRow {
-                cause_text: "permission denied".to_owned(),
-                count: 3,
-            }],
+            gaps: self.gaps(),
             elapsed: Some(Duration::from_secs(41)),
             finished_at: SystemTime::now(),
             categories: CategoryState::Available(fixture_categories(

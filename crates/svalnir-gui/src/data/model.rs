@@ -447,6 +447,9 @@ pub struct GapRow {
     pub cause_text: String,
     /// The number of regions with this cause.
     pub count: usize,
+    /// Whether the cause is `consent_required`: the scanning process has
+    /// no Full Disk Access, so a consent-gated area was not opened.
+    pub needs_full_disk_access: bool,
 }
 
 /// The result of one scan, as the views read it.

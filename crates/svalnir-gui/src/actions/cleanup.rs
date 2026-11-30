@@ -213,6 +213,50 @@ pub struct RuleInspection {
     pub problem: Option<String>,
 }
 
+impl RuleInspection {
+    /// The reclaim figure of the rule for the reclaim chart: the sum of the
+    /// estimates of its listed units with no reason, of the kinds "private
+    /// allocated" and "allocated, upper estimate". `None` when no listed
+    /// unit has such a figure, or the sum is 0: the rule then has no tile.
+    #[must_use]
+    pub fn reclaim_figure(&self) -> Option<u64> {
+        let figures = self.units.iter().filter(|unit| {
+            unit.reason.is_none()
+                && matches!(
+                    unit.size_kind,
+                    SizeKind::PrivateAllocated | SizeKind::AllocatedUpperBound
+                )
+        });
+        let sum: u64 = figures
+            .filter_map(|unit| unit.size)
+            .fold(0_u64, u64::saturating_add);
+        (sum > 0).then_some(sum)
+    }
+
+    /// Why the tile of the rule is dim: the lifecycle state does not permit
+    /// a plan of the rule in this build. `None` for a rule that permits it.
+    #[must_use]
+    pub fn dim_reason(&self) -> Option<String> {
+        (!self.permits_plan).then(|| {
+            format!(
+                "Lifecycle state {}: this build makes no plan of this rule.",
+                self.lifecycle
+            )
+        })
+    }
+}
+
+/// The rules of `snapshot` that have a tile in the reclaim chart, with
+/// their figure, in the order of the snapshot.
+#[must_use]
+pub fn chart_rules(snapshot: &CleanupSnapshot) -> Vec<(&RuleInspection, u64)> {
+    snapshot
+        .rules
+        .iter()
+        .filter_map(|rule| rule.reclaim_figure().map(|figure| (rule, figure)))
+        .collect()
+}
+
 /// The inspections of the rules of this build, and when they were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupSnapshot {
@@ -348,6 +392,8 @@ pub enum CleanupDraft {
 #[derive(Debug, Default)]
 pub struct CleanupBook {
     options: HashMap<String, CleanupOptions>,
+    /// The rule that a tile of the reclaim chart selected.
+    pub selected: Option<String>,
     /// The plan dialog: the rule and its plan.
     pub dialog: Option<(String, CleanupDraft)>,
     /// The number of the latest preparation. A result of an earlier
@@ -689,5 +735,49 @@ mod tests {
             outcome.capacity_text(),
             "Observed capacity change: the journal has no observation"
         );
+    }
+
+    #[test]
+    fn a_tile_has_the_eligible_reclaim_figures_of_its_rule() {
+        let snapshot: CleanupSnapshot = super::super::fixture_cleanup::snapshot();
+        let tiles = chart_rules(&snapshot);
+        assert_ne!(tiles.len(), 0);
+        for (rule, figure) in &tiles {
+            let expected: u64 = rule
+                .units
+                .iter()
+                .filter(|unit| {
+                    unit.reason.is_none()
+                        && matches!(
+                            unit.size_kind,
+                            SizeKind::PrivateAllocated | SizeKind::AllocatedUpperBound
+                        )
+                })
+                .filter_map(|unit| unit.size)
+                .sum();
+            assert_eq!(*figure, expected, "{}", rule.rule);
+        }
+        // A rule with no figure has no tile and stays in the list.
+        for rule in &snapshot.rules {
+            let has_tile: bool = tiles.iter().any(|(tile, _)| tile.rule == rule.rule);
+            assert_eq!(has_tile, rule.reclaim_figure().is_some(), "{}", rule.rule);
+        }
+        assert!(
+            snapshot
+                .rules
+                .iter()
+                .any(|rule| rule.reclaim_figure().is_none())
+        );
+    }
+
+    #[test]
+    fn a_proposed_rule_has_a_dim_tile_with_its_lifecycle_reason() {
+        let mut rule = inspection(Some(PlanKind::Evict), false);
+        assert_eq!(
+            rule.dim_reason().as_deref(),
+            Some("Lifecycle state proposed: this build makes no plan of this rule.")
+        );
+        rule.permits_plan = true;
+        assert_eq!(rule.dim_reason(), None);
     }
 }

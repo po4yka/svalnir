@@ -1411,6 +1411,7 @@ impl Render for StorageScreen {
             self.model.read(cx),
             &mono,
             SystemTime::now(),
+            dark,
             tokens,
         );
         let title: &'static str = "Storage";

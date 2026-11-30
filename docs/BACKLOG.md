@@ -770,6 +770,7 @@ P1 · M · M4 · merges 1
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (data visualization).
 - **Safety**: The chart label says "estimate". A rule with no figure has no tile and stays in the list.
 - **Accept**: C-GUI screenshots with a fixture inspection; accessible labels for each tile.
+- **State**: In code, not validated on a host: the reclaim chart above the rule list of the Cleanup section (`DESIGN.md` §5, "Reclaim chart"), with one tile for each rule with a figure, a dim tile with the lifecycle reason for a rule that permits no plan, a key with one button for each tile, and the selection of the rule block (with no scroll to it). Local screenshots of the fixture chart exist in the dark and the light theme and with `--reduce-motion`; the fixture rules have a validated fixture state, so no screenshot shows a dim tile. The view is not checked against `DESIGN.md`.
 
 ### CLN-08 — Reclaim mark in the storage charts
 

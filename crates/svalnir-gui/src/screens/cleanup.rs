@@ -12,7 +12,7 @@ use crate::{
         Action, ActionState, Slot,
         cleanup::{
             CleanupDraft, CleanupOptions, CleanupOutcome, CleanupProposal, CleanupSnapshot,
-            MIN_SIZES, PlanKind, RuleInspection, UnitRow, bytes_label, plan_gate,
+            MIN_SIZES, PlanKind, RuleInspection, UnitRow, bytes_label, chart_rules, plan_gate,
         },
     },
     data::{
@@ -25,13 +25,21 @@ use crate::{
         },
         controls::{TARGET_LIST_HEIGHT, focus_ring, footer, list_scroll, open_state_detail},
     },
-    theme::tokens::{self, Tokens, to_hsla},
+    theme::{
+        palette::category_color,
+        tokens::{self, Tokens, to_hsla},
+    },
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::{action_status, action_status_short},
+        chart_tip::TipContent,
         pill::{MonoTag, StatusPill, Tone},
         segmented::SegmentedControl,
         surface::{Panel, Shell, ShellHeader},
+    },
+    viz::{
+        led::LedChart,
+        storage_layouts::{ChartItem, StorageLayout, bytes_per_cell, layout_field, scale_caption},
     },
 };
 use gpui_kit::{
@@ -42,7 +50,9 @@ use gpui_kit::{
         ActiveTheme as _, IconName, WindowExt as _, checkbox::Checkbox, dialog::Dialog, h_flex,
         v_flex,
     },
-    div, point, px,
+    div, point,
+    prelude::FluentBuilder as _,
+    px,
 };
 use std::{sync::Arc, time::SystemTime};
 use svalnir_agent::client::cleanup::exclusions::{ExclusionRow, ExclusionSize};
@@ -761,20 +771,32 @@ fn rule_block(
 ) -> AnyElement {
     let id: &str = rule.rule.as_str();
     let options: CleanupOptions = model.cleanup_book.options(id);
+    let selected: bool = model.cleanup_book.selected.as_deref() == Some(id);
     v_flex()
         .id(SharedString::from(format!("cleanup-rule-{id}")))
         .test_support()
         .aria_label(format!(
-            "Rule {id}, revision {}, {}, lifecycle state {}",
+            "Rule {id}, revision {}, {}, lifecycle state {}{}",
             rule.revision,
             rule.family.label(),
-            rule.lifecycle
+            rule.lifecycle,
+            if selected {
+                ", selected in the reclaim chart"
+            } else {
+                ""
+            }
         ))
         .items_start()
         .gap(tokens::SPACE_2)
         .py(tokens::SPACE_3)
         .border_t_1()
         .border_color(to_hsla(tokens.border))
+        .when(selected, |block| {
+            block
+                .px(tokens::SPACE_2)
+                .border_l_2()
+                .border_color(to_hsla(tokens.brand))
+        })
         .child(rule_heading(rule, tokens))
         .children(rule_findings(rule, model_entity, model, mono, tokens))
         .children(owner_inset(rule, mono, tokens))
@@ -805,6 +827,7 @@ pub fn cleanup_card(
     model: &AppModel,
     mono: &SharedString,
     now: SystemTime,
+    dark: bool,
     tokens: &Tokens,
 ) -> AnyElement {
     let refresher: Entity<AppModel> = model_entity.clone();
@@ -822,7 +845,7 @@ pub fn cleanup_card(
         Loadable::Loading => skeleton_rows(4),
         Loadable::Unavailable(reason) => failed_body("cleanup-failed", reason, tokens),
         Loadable::Ready(snapshot) | Loadable::Stale(snapshot) => {
-            rules_body(snapshot, model_entity, model, mono, now, tokens)
+            rules_body(snapshot, model_entity, model, mono, now, dark, tokens)
         }
     };
     Shell::new()
@@ -838,18 +861,208 @@ pub fn cleanup_card(
         .into_any_element()
 }
 
+/// The columns and the rows of the lattice of the reclaim chart.
+const CHART_COLUMNS: u16 = 96;
+const CHART_ROWS: u16 = 14;
+
+/// The size text of the reclaim chart, in the units of its tile labels and
+/// of its scale, so the chart, its cards, and its key agree.
+fn chart_bytes(bytes: u64) -> String {
+    let (value, unit) = crate::ui::data_state::format_bytes(bytes);
+    format!("{value} {unit}")
+}
+
+/// The card of each tile of the reclaim chart.
+fn chart_tips(tiles: &[(&RuleInspection, u64)]) -> Vec<TipContent> {
+    tiles
+        .iter()
+        .map(|(rule, figure)| {
+            let tip = TipContent::new(rule.rule.clone())
+                .aside(format!("about {}", chart_bytes(*figure)))
+                .row("Lifecycle state", rule.lifecycle.clone())
+                .row("Family", rule.family.label());
+            let tip = if rule.units_omitted > 0 {
+                tip.row(
+                    "Not counted",
+                    format!("{} units that the list does not show", rule.units_omitted),
+                )
+            } else {
+                tip
+            };
+            match rule.dim_reason() {
+                Some(reason) => tip.note(format!("Dim. {reason}")),
+                None => tip.note("Estimate: not a promise of a capacity change."),
+            }
+        })
+        .collect()
+}
+
+/// The key below the reclaim chart: one button for each tile, which
+/// selects the rule block, so that the keyboard reaches each tile.
+fn chart_key(
+    tiles: &[(&RuleInspection, u64)],
+    names: Vec<String>,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+) -> AnyElement {
+    h_flex()
+        .id("cleanup-reclaim-key")
+        .test_support()
+        .role(Role::List)
+        .aria_label("Tiles of the reclaim chart")
+        .flex_wrap()
+        .gap(tokens::SPACE_2)
+        .children(
+            tiles
+                .iter()
+                .zip(names)
+                .enumerate()
+                .map(|(index, ((rule, figure), name))| {
+                    let selector: Entity<AppModel> = model_entity.clone();
+                    let selected: bool =
+                        model.cleanup_book.selected.as_deref() == Some(name.as_str());
+                    let dim: &str = if rule.dim_reason().is_some() {
+                        ", dim"
+                    } else {
+                        ""
+                    };
+                    ActionButton::new(
+                        SharedString::from(format!("cleanup-tile-{index}")),
+                        format!("{name}: about {}{dim}", chart_bytes(*figure)),
+                    )
+                    .variant(if selected {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Quiet
+                    })
+                    .on_click(move |_, _, cx| {
+                        let rule: String = name.clone();
+                        selector.update(cx, |model, cx| {
+                            model.cleanup_book.selected = Some(rule);
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+                }),
+        )
+        .into_any_element()
+}
+
+/// The reclaim chart above the rule list (`DESIGN.md` §5, "Reclaim
+/// chart"): the tiles layout of the LED matrix with one tile for each rule
+/// that has a reclaim figure, the area of a tile is the figure of its rule.
+/// A tile, and its button in the key below the chart, selects the rule
+/// block. A tile of a rule whose lifecycle state permits no plan is dim, and
+/// its card and button state the reason.
+fn reclaim_chart(
+    snapshot: &CleanupSnapshot,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    dark: bool,
+    tokens: &Tokens,
+) -> Option<AnyElement> {
+    let tiles: Vec<(&RuleInspection, u64)> = chart_rules(snapshot);
+    if tiles.is_empty() {
+        return None;
+    }
+    let items: Vec<ChartItem> = tiles
+        .iter()
+        .enumerate()
+        .map(|(index, (rule, figure))| ChartItem {
+            label: rule.rule.clone(),
+            bytes: *figure,
+            color: to_hsla(category_color(index, dark)),
+            activatable: true,
+            inert: rule.dim_reason().is_some(),
+            density: None,
+            change: None,
+        })
+        .collect();
+    let total: u64 = items
+        .iter()
+        .map(|item| item.bytes)
+        .fold(0, u64::saturating_add);
+    let (field, labels) = layout_field(
+        &items,
+        total,
+        None,
+        StorageLayout::Tiles,
+        CHART_COLUMNS,
+        CHART_ROWS,
+    );
+    let per_cell: u64 = bytes_per_cell(&items, &field);
+    let describe = |rule: &RuleInspection, figure: u64| -> String {
+        let dim: String = rule
+            .dim_reason()
+            .map_or_else(String::new, |reason| format!(" Dim: {reason}"));
+        format!(
+            "{}: about {} estimated reclaimable bytes.{dim}",
+            rule.rule,
+            chart_bytes(figure)
+        )
+    };
+    let tips: Vec<TipContent> = chart_tips(&tiles);
+    let label: String = format!(
+        "Estimated reclaimable bytes by rule, tiles: {}",
+        tiles
+            .iter()
+            .map(|(rule, figure)| describe(rule, *figure))
+            .collect::<Vec<String>>()
+            .join(" ")
+    );
+    let names: Vec<String> = tiles.iter().map(|(rule, _)| rule.rule.clone()).collect();
+    let selector: Entity<AppModel> = model_entity.clone();
+    let chart_names: Vec<String> = names.clone();
+    let chart = LedChart::new(field, labels, "cleanup-reclaim-chart", label)
+        .tips(tips)
+        .on_select(move |index, _, app| {
+            if let Some(rule) = chart_names.get(index).cloned() {
+                selector.update(app, |model, cx| {
+                    model.cleanup_book.selected = Some(rule);
+                    cx.notify();
+                });
+            }
+        });
+    let key: AnyElement = chart_key(&tiles, names, model_entity, model);
+    Some(
+        v_flex()
+            .id("cleanup-reclaim")
+            .test_support()
+            .gap(tokens::SPACE_2)
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Estimated reclaimable bytes by rule (estimate)"),
+            )
+            .child(chart)
+            .child(caption(
+                "cleanup-reclaim-scale",
+                format!(
+                    "{} The figure of a rule is the sum of the estimates of its listed units with no reason: private allocated bytes, or allocated bytes as an upper estimate. A rule with no figure has no tile and stays in the list below. A dim tile: the lifecycle state of the rule permits no plan in this build.",
+                    scale_caption(per_cell, total)
+                ),
+                tokens,
+            ))
+            .child(key)
+            .into_any_element(),
+    )
+}
+
 fn rules_body(
     snapshot: &CleanupSnapshot,
     model_entity: &Entity<AppModel>,
     model: &AppModel,
     mono: &SharedString,
     now: SystemTime,
+    dark: bool,
     tokens: &Tokens,
 ) -> AnyElement {
     v_flex()
         .id("cleanup-rules")
         .test_support()
         .aria_label(format!("{} cleanup rules", snapshot.rules.len()))
+        .children(reclaim_chart(snapshot, model_entity, model, dark, tokens))
         .children(
             snapshot
                 .rules

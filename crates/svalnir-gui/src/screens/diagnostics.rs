@@ -1,7 +1,8 @@
 //! The Diagnostics screen: two labeled capability lists (the summary of
 //! the agent from its status record, and the probes of this window), the
 //! status record of the agent, a start-failure record, and the journal
-//! file. The screen shows state only.
+//! file. The screen changes no state: a capability row with a privacy
+//! cause has a button that opens the pane of System Settings for it.
 
 use super::agent_state::span;
 use super::common::{
@@ -18,8 +19,10 @@ use crate::{
         },
         store::AppModel,
     },
+    platform::{SettingsPane, open_settings},
     theme::tokens::{self, Tokens, to_hsla},
     ui::{
+        action_button::{ActionButton, ButtonVariant},
         pill::{MonoTag, StatusPill, Tone},
         provenance::ProvenanceLine,
         surface::ShellHeader,
@@ -164,6 +167,14 @@ pub fn capability_label(row: &CapabilityRow) -> String {
     text
 }
 
+/// The pane of System Settings that can fix `row`: a capability with a
+/// privacy cause that is denied. `None` for each other row.
+#[must_use]
+pub fn settings_pane(row: &CapabilityRow) -> Option<SettingsPane> {
+    (row.id == "privacy.full_disk_access" && row.level == CapabilityLevel::Denied)
+        .then_some(SettingsPane::FullDiskAccess)
+}
+
 /// The number of capabilities that are not available, without the entries
 /// that only inform.
 #[must_use]
@@ -178,6 +189,9 @@ pub fn not_available_count(rows: &[CapabilityRow]) -> usize {
 pub struct DiagnosticsScreen {
     model: Entity<AppModel>,
     activation: u64,
+    /// The reason that the last "Open System Settings" did not open the
+    /// pane. `None` after a pane opened, and before the first press.
+    settings_problem: Option<String>,
 }
 
 impl DiagnosticsScreen {
@@ -187,6 +201,7 @@ impl DiagnosticsScreen {
         Self {
             model,
             activation: 1,
+            settings_problem: None,
         }
     }
 
@@ -197,7 +212,35 @@ impl DiagnosticsScreen {
     }
 }
 
-fn capability_row(row: &CapabilityRow, tokens: &Tokens) -> AnyElement {
+/// The button that opens the pane of System Settings of a row. The press
+/// opens a fixed URL only; the probes run again when the window becomes
+/// active again.
+fn settings_button(
+    id: &str,
+    pane: SettingsPane,
+    screen: &Entity<DiagnosticsScreen>,
+) -> ActionButton {
+    let screen: Entity<DiagnosticsScreen> = screen.clone();
+    ActionButton::new(
+        SharedString::from(format!("diagnostics-open-settings-{id}")),
+        "Open System Settings",
+    )
+    .variant(ButtonVariant::Secondary)
+    .on_click(move |_, _, cx| {
+        let problem: Option<String> = open_settings(pane, cx).err();
+        screen.update(cx, |screen, cx| {
+            screen.settings_problem = problem;
+            cx.notify();
+        });
+    })
+}
+
+fn capability_row(
+    row: &CapabilityRow,
+    screen: &Entity<DiagnosticsScreen>,
+    problem: Option<&str>,
+    tokens: &Tokens,
+) -> AnyElement {
     let (text, tone, icon) = level_pill(row.level);
     let id: &str = &row.id;
     let mut block = v_flex()
@@ -247,6 +290,31 @@ fn capability_row(row: &CapabilityRow, tokens: &Tokens) -> AnyElement {
             format!("Fix: {remediation}"),
             tokens,
         ));
+    }
+    if let Some(pane) = settings_pane(row) {
+        // The caption wraps on its own line below the button, so a narrow
+        // card does not cut it.
+        block = block.child(
+            v_flex()
+                .gap(tokens::SPACE_1)
+                .items_start()
+                .child(settings_button(id, pane, screen))
+                .child(caption(
+                    SharedString::from(format!("diagnostics-settings-note-{id}")),
+                    format!(
+                        "Opens Privacy & Security > {} in System Settings. Svalnir changes no permission. The window probes again when it becomes active.",
+                        pane.title()
+                    ),
+                    tokens,
+                )),
+        );
+        if let Some(problem) = problem {
+            block = block.child(caption(
+                SharedString::from(format!("diagnostics-settings-problem-{id}")),
+                format!("Problem: {problem}. Open System Settings yourself."),
+                tokens,
+            ));
+        }
     }
     inset(block, tokens)
 }
@@ -362,6 +430,8 @@ fn agent_list(value: &DiagnosticsSnapshot, mono: &SharedString, tokens: &Tokens)
 
 fn capabilities_card(
     diagnostics: &Shown<DiagnosticsSnapshot>,
+    screen: &Entity<DiagnosticsScreen>,
+    problem: Option<&str>,
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
@@ -397,7 +467,7 @@ fn capabilities_card(
                     tokens,
                 ));
             for row in &value.capabilities {
-                window_list = window_list.child(capability_row(row, tokens));
+                window_list = window_list.child(capability_row(row, screen, problem, tokens));
             }
             if value.capabilities.is_empty() {
                 window_list = window_list.child(body_line(
@@ -698,10 +768,17 @@ impl Render for DiagnosticsScreen {
         let diagnostics = shown(&model.diagnostics, now, |diagnostics| {
             diagnostics.captured_at
         });
+        let screen_entity: Entity<Self> = cx.entity();
         let cards: Vec<(CardWidth, AnyElement)> = vec![
             (
                 CardWidth::Full,
-                capabilities_card(&diagnostics, &mono, tokens),
+                capabilities_card(
+                    &diagnostics,
+                    &screen_entity,
+                    self.settings_problem.as_deref(),
+                    &mono,
+                    tokens,
+                ),
             ),
             (
                 CardWidth::Share,
@@ -865,6 +942,24 @@ mod tests {
             )),
             "Full Disk Access, Optional, Denied: A protected location refused the read. Fix: Add the component."
         );
+    }
+
+    #[test]
+    fn only_a_denied_privacy_capability_has_a_settings_pane() {
+        assert_eq!(
+            settings_pane(&row(Need::Optional, CapabilityLevel::Denied, None)),
+            Some(SettingsPane::FullDiskAccess)
+        );
+        for level in [
+            CapabilityLevel::Available,
+            CapabilityLevel::Unknown,
+            CapabilityLevel::Unsupported,
+        ] {
+            assert_eq!(settings_pane(&row(Need::Optional, level, None)), None);
+        }
+        let mut other = row(Need::Required, CapabilityLevel::Denied, None);
+        other.id = "user.home_directory".to_owned();
+        assert_eq!(settings_pane(&other), None);
     }
 
     #[test]

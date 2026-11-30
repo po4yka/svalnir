@@ -721,6 +721,9 @@ pub fn run() -> ExitCode {
     application.on_reopen(crate::status_item::show_window);
     application.run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        // Only the running client opens System Settings; a test sets a
+        // port that records the request.
+        crate::platform::install_settings_port(Arc::new(crate::platform::SystemSettings), cx);
         if options.reduce_motion {
             set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
         }

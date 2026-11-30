@@ -643,3 +643,87 @@ fn an_open_incident_stops_the_continuous_effects(cx: &mut TestAppContext) {
         assert!(!open_incident.continuous());
     });
 }
+
+/// A settings port that records each pane that the window asks for and
+/// opens nothing.
+#[derive(Debug, Default)]
+struct RecordingSettings(std::sync::Mutex<Vec<svalnir_gui::platform::SettingsPane>>);
+
+impl svalnir_gui::platform::SettingsPort for RecordingSettings {
+    fn open(&self, pane: svalnir_gui::platform::SettingsPane) -> Result<(), String> {
+        self.0.lock().unwrap().push(pane);
+        Ok(())
+    }
+}
+
+/// A settings port of a system that does not open the pane.
+#[derive(Debug, Default)]
+struct RefusingSettings;
+
+impl svalnir_gui::platform::SettingsPort for RefusingSettings {
+    fn open(&self, _pane: svalnir_gui::platform::SettingsPane) -> Result<(), String> {
+        Err("the system did not open System Settings".to_owned())
+    }
+}
+
+#[gpui_kit::test]
+fn a_denied_privacy_capability_opens_its_settings_pane(cx: &mut TestAppContext) {
+    let port: Arc<RecordingSettings> = Arc::new(RecordingSettings::default());
+    let shared: Arc<dyn svalnir_gui::platform::SettingsPort> = port.clone();
+    cx.update(|cx| svalnir_gui::platform::install_settings_port(shared, cx));
+    let (handle, _view) = open(FixtureScenario::Healthy, Screen::Diagnostics, cx);
+    // The fixture denies Full Disk Access: its row has the button.
+    let button = "diagnostics-open-settings-privacy.full_disk_access";
+    assert!(label(handle, button, cx).is_some());
+    let note = label(
+        handle,
+        "diagnostics-settings-note-privacy.full_disk_access",
+        cx,
+    )
+    .expect("note");
+    assert!(note.contains("Full Disk Access"), "{note}");
+    assert!(note.contains("changes no permission"), "{note}");
+    // A row with no privacy cause has none.
+    assert_eq!(
+        label(
+            handle,
+            "diagnostics-open-settings-system.integrity_protection",
+            cx
+        ),
+        None
+    );
+    click(handle, button, cx);
+    assert_eq!(
+        *port.0.lock().unwrap(),
+        [svalnir_gui::platform::SettingsPane::FullDiskAccess]
+    );
+    assert_eq!(
+        label(
+            handle,
+            "diagnostics-settings-problem-privacy.full_disk_access",
+            cx
+        ),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn a_pane_that_does_not_open_gives_a_problem_line(cx: &mut TestAppContext) {
+    cx.update(|cx| svalnir_gui::platform::install_settings_port(Arc::new(RefusingSettings), cx));
+    let (handle, _view) = open(FixtureScenario::Healthy, Screen::Diagnostics, cx);
+    click(
+        handle,
+        "diagnostics-open-settings-privacy.full_disk_access",
+        cx,
+    );
+    let problem = label(
+        handle,
+        "diagnostics-settings-problem-privacy.full_disk_access",
+        cx,
+    )
+    .expect("problem line");
+    assert!(
+        problem.starts_with("Problem: the system did not open"),
+        "{problem}"
+    );
+}

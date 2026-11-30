@@ -145,3 +145,91 @@ fn live_reads_a_real_journal_without_changing_it_or_taking_a_lock() {
         assert!(!name.contains("lock"), "unexpected file {name}");
     }
 }
+
+/// A fixture source that counts the runs of the capability probes.
+#[derive(Debug)]
+struct CountingSource {
+    inner: FixtureSource,
+    probes: std::sync::atomic::AtomicUsize,
+}
+
+impl DataSource for CountingSource {
+    fn host(&self) -> Result<svalnir_gui::data::model::HostSnapshot, String> {
+        self.inner.host()
+    }
+    fn agent(&self) -> svalnir_gui::data::model::AgentSnapshot {
+        self.inner.agent()
+    }
+    fn service(&self) -> svalnir_gui::data::model::ServiceSnapshot {
+        self.inner.service()
+    }
+    fn memory(&self) -> Result<svalnir_gui::data::records::MemorySnapshot, String> {
+        self.inner.memory()
+    }
+    fn processes(&self) -> Result<svalnir_gui::data::records::ProcessesSnapshot, String> {
+        self.inner.processes()
+    }
+    fn automation(&self) -> svalnir_gui::data::records::AutomationSnapshot {
+        self.inner.automation()
+    }
+    fn controller(&self) -> svalnir_gui::data::records::ControllerSnapshot {
+        self.inner.controller()
+    }
+    fn history(&self) -> svalnir_gui::data::records::HistorySnapshot {
+        self.inner.history()
+    }
+    fn diagnostics(&self) -> svalnir_gui::data::records::DiagnosticsSnapshot {
+        self.probes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.diagnostics()
+    }
+    fn scan(
+        &self,
+        root: &std::path::Path,
+        cancel: &svalnir_agent::scan::CancellationToken,
+        progress: &dyn Fn(svalnir_gui::data::model::ScanProgress),
+    ) -> Result<svalnir_gui::data::model::ScanSummary, String> {
+        self.inner.scan(root, cancel, progress)
+    }
+    fn default_scan_root(&self) -> Option<std::path::PathBuf> {
+        self.inner.default_scan_root()
+    }
+    fn label(&self) -> &'static str {
+        self.inner.label()
+    }
+}
+
+#[gpui_kit::test]
+fn an_activation_of_the_window_starts_one_new_probe_run(cx: &mut TestAppContext) {
+    use svalnir_gui::data::store::Topic;
+    let source: Arc<CountingSource> = Arc::new(CountingSource {
+        inner: FixtureSource::new(FixtureScenario::Healthy),
+        probes: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let probes = |source: &CountingSource| source.probes.load(std::sync::atomic::Ordering::SeqCst);
+    let shared: Arc<dyn DataSource> = source.clone();
+    let model: Entity<AppModel> = cx.new(|cx| AppModel::new(shared, cx));
+    cx.run_until_parked();
+    // No screen shows the probes: an activation runs none.
+    model.update(cx, |model, cx| {
+        model.set_active(false, cx);
+        model.set_active(true, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(probes(&source), 0);
+    model.update(cx, |model, cx| model.set_topics(&[Topic::Diagnostics], cx));
+    cx.run_until_parked();
+    assert_eq!(probes(&source), 1);
+    // The window goes to the back: no probe run.
+    model.update(cx, |model, cx| model.set_active(false, cx));
+    cx.run_until_parked();
+    assert_eq!(probes(&source), 1);
+    // The window becomes active again: one new probe run.
+    model.update(cx, |model, cx| model.set_active(true, cx));
+    cx.run_until_parked();
+    assert_eq!(probes(&source), 2);
+    // A second activation event with no change of the activity runs none.
+    model.update(cx, |model, cx| model.set_active(true, cx));
+    cx.run_until_parked();
+    assert_eq!(probes(&source), 2);
+}

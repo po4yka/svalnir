@@ -133,7 +133,8 @@ pub enum Topic {
     /// The latest operations.
     History,
     /// The capability probes and the service records. The model reads it
-    /// when the topic is set and at an explicit refresh, not at each poll.
+    /// when the topic is set, at an explicit refresh, and when the window
+    /// becomes active again, not at each poll.
     Diagnostics,
 }
 
@@ -575,10 +576,15 @@ impl AppModel {
             self._poll = Self::start_poll(cx);
             if active {
                 // The new loop reads first after one interval; the stops
-                // and the staleness are read now, as at a poll.
+                // and the staleness are read now, as at a poll. The user
+                // can have changed a permission in System Settings while
+                // the window was not active, so the capability probes of
+                // the window and the status record of the agent are read
+                // again when Diagnostics is in front, on a background
+                // thread.
                 self.mark_stale();
                 self.read_waiting_stops(cx);
-                self.refresh_kinds(true, false, cx);
+                self.refresh_kinds(true, true, cx);
             }
         }
     }

@@ -484,6 +484,7 @@ fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRe
             expires_at: monotonic(1_000),
             created_wall: wall(100),
         },
+        worktree: None,
     }
 }
 

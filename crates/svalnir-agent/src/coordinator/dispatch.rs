@@ -45,6 +45,7 @@ use crate::journal::DescendantChange;
 use crate::rules::ProducerActivity;
 use crate::rules::in_use::UnitUse;
 use crate::rules::projects::{UNIT_ABSENT, UnitRecheck};
+use crate::rules::worktrees::WorktreeStage;
 use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::rule::RuleRef;
 
@@ -912,11 +913,67 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let TargetBinding::File(file) = binding else {
             return Ok(false);
         };
-        let Some((code, family)) = self.rule_recheck(rule, file) else {
+        let refusal: Option<(&'static str, ErrorFamily)> = match active.plan.worktree.as_ref() {
+            Some(worktree) => self.worktree_refusal(active, file, worktree),
+            None => self.rule_recheck(rule, file),
+        };
+        let Some((code, family)) = refusal else {
             return Ok(false);
         };
         self.end_refused(active, step, (charge, charged), code, family)?;
         Ok(true)
+    }
+
+    /// The checks of `git.linked-worktree` before a step of the plan of one
+    /// linked worktree (`docs/ACTION_CONTRACTS.md` section 7,
+    /// `MoveToTrash`). The step of the directory needs the inspection of
+    /// the worktree again with the sealed binding. The step of the record
+    /// needs the complete transfer of the directory first, then the sealed
+    /// identity of the record and the sealed commit of its `HEAD`. A plan
+    /// of a worktree with no directory has the two checks before its one
+    /// step. `None` permits the step.
+    fn worktree_refusal(
+        &self,
+        active: &Active,
+        file: &svalnir_core::action::FileBinding,
+        worktree: &svalnir_core::action::WorktreeBinding,
+    ) -> Option<(&'static str, ErrorFamily)> {
+        let path: PathBuf = file
+            .root_path
+            .to_path_buf()
+            .join(file.relative_entry.to_path_buf());
+        let directory: Option<PathBuf> = worktree
+            .directory
+            .as_ref()
+            .map(|directory| directory.path.to_path_buf());
+        let stage: WorktreeStage = match &directory {
+            Some(directory) if directory == &path => WorktreeStage::Directory,
+            Some(directory) => {
+                // The target of the directory, by its bound path.
+                let moved: bool = active.plan.targets.iter().any(|target| {
+                    matches!(&target.binding, TargetBinding::File(bound)
+                        if &bound.root_path.to_path_buf().join(bound.relative_entry.to_path_buf()) == directory)
+                        && active.operation.target_results().iter().any(|result| {
+                            result.target_id == target.target_id
+                                && result.effect == TargetEffect::Trashed
+                        })
+                });
+                if !moved {
+                    return Some((
+                        crate::rules::worktrees::WORKTREE_DIRECTORY_NOT_MOVED,
+                        ErrorFamily::Eligibility,
+                    ));
+                }
+                WorktreeStage::Record
+            }
+            None => WorktreeStage::Missing,
+        };
+        match self.authority.worktree_recheck(worktree, stage) {
+            UnitRecheck::Passed => None,
+            UnitRecheck::Refused(code) => Some((code, ErrorFamily::Eligibility)),
+            UnitRecheck::Unknown(code) => Some((code, ErrorFamily::Evidence)),
+            UnitRecheck::Absent => Some((UNIT_ABSENT, ErrorFamily::Evidence)),
+        }
     }
 
     /// Ends a file step that a check before the call refused, with no

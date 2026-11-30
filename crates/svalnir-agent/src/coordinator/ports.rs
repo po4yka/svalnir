@@ -40,6 +40,7 @@ use crate::protection::ProtectedLocations;
 use crate::rules::ProducerActivity;
 use crate::rules::in_use::UnitUse;
 use crate::rules::projects::UnitRecheck;
+use crate::rules::worktrees::WorktreeStage;
 use std::path::Path;
 use svalnir_core::rule::RuleRef;
 use svalnir_core::rule::owner::OwnerOperation;
@@ -194,6 +195,26 @@ pub trait AuthoritySource: Debug {
         } else {
             UnitRecheck::Passed
         }
+    }
+
+    /// The checks of `git.linked-worktree` for a step of the plan of one
+    /// linked worktree (`docs/CLEANUP_RULES.md` section 12, "Removal
+    /// mode"), from evidence that this call reads: for
+    /// [`WorktreeStage::Directory`] and [`WorktreeStage::Missing`], the
+    /// inspection of the worktree again, compared with the sealed binding
+    /// `worktree`; for [`WorktreeStage::Record`] and
+    /// [`WorktreeStage::Missing`], the identity of the record and the commit
+    /// of its `HEAD`. The coordinator asks immediately before each step of
+    /// such a plan, after [`unit_use`](Self::unit_use). Only
+    /// [`UnitRecheck::Passed`] permits the step.
+    ///
+    /// The default has no evidence, so it refuses each step.
+    fn worktree_recheck(
+        &self,
+        _worktree: &svalnir_core::action::WorktreeBinding,
+        _stage: WorktreeStage,
+    ) -> UnitRecheck {
+        UnitRecheck::Unknown(crate::rules::worktrees::WORKTREE_RECHECK_UNAVAILABLE)
     }
 
     /// The reviewed owner-operation declaration of the exact rule revision

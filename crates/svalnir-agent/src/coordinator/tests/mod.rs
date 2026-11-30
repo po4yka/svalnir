@@ -23,3 +23,4 @@ mod stop;
 mod support;
 mod user_protections;
 mod volatile;
+mod worktree;

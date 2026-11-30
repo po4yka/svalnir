@@ -548,13 +548,20 @@ pub trait DiscoveryEnvironment: ScanClock {
     ///   does not record, so the activity is not known.
     /// - A rule that this build does not know: not known.
     ///
+    /// `git.linked-worktree` has no producer of the rule as a whole: the
+    /// coordinator makes the check of the rule before each step of its
+    /// plan. Its activity is thus `Inactive`.
+    ///
     /// `project.dependency-directory` has no producer of the rule as a
     /// whole: its producer evidence is the build processes of the project of
     /// each unit, which [`DiscoveryEnvironment::unit_recheck`] reads for the
     /// unit of the step. The activity of the rule is thus `Inactive`, and
     /// the recheck decides.
     fn producer_activity(&self, rule: &RuleId, principal: Uid) -> ProducerActivity {
-        if rule.as_str() == PROJECT_RULE_ID {
+        // `git.linked-worktree` has no producer process of the rule as a
+        // whole: the use check of the directory and the check of the rule
+        // before each step decide (`docs/CLEANUP_RULES.md` section 12).
+        if rule.as_str() == PROJECT_RULE_ID || rule.as_str() == super::worktrees::WORKTREE_RULE_ID {
             return ProducerActivity::Inactive;
         }
         let names = clear::process_names(rule.as_str())

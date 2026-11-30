@@ -9,6 +9,7 @@ mod owner;
 mod paths;
 mod review;
 mod stop;
+mod worktree;
 
 use super::{
     CleanupEntry, CleanupLimits, CleanupRequest, ModeSelection, PlanContext, PlanOutcome,

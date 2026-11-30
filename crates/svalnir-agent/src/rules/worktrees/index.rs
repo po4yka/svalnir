@@ -20,6 +20,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use svalnir_core::action::MAX_WORKTREE_ITEMS;
+
 /// The length of a SHA-1 object name, in bytes.
 const SHA1_LENGTH: usize = 20;
 
@@ -188,12 +190,25 @@ fn is_plain(path: &[u8]) -> bool {
 }
 
 /// The result of the comparison of the entries with the work tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Comparison {
     /// The entries whose file is absent, or whose metadata differs from
     /// the entry, or whose entry has no nanoseconds and whose file is not
     /// older than the index (a racy entry).
     pub(super) changed: u64,
+    /// The paths of the first changed entries, at most
+    /// [`MAX_WORKTREE_ITEMS`], in the sequence of the index.
+    pub(super) paths: Vec<Vec<u8>>,
+}
+
+impl Comparison {
+    /// Counts the entry with the path `path` as changed.
+    fn mark(&mut self, path: &[u8]) {
+        self.changed += 1;
+        if self.paths.len() < MAX_WORKTREE_ITEMS {
+            self.paths.push(path.to_vec());
+        }
+    }
 }
 
 /// Compares the entries of stage 0 with the work tree at `work_tree`.
@@ -215,7 +230,10 @@ pub(super) fn compare(
     index_mtime: i64,
     deadline: Instant,
 ) -> Result<Comparison, &'static str> {
-    let mut changed: u64 = 0;
+    let mut result: Comparison = Comparison {
+        changed: 0,
+        paths: Vec::new(),
+    };
     let mut directories: BTreeSet<PathBuf> = BTreeSet::new();
     for (count, entry) in entries.iter().enumerate() {
         if count % 1024 == 0 && Instant::now() >= deadline {
@@ -262,13 +280,13 @@ pub(super) fn compare(
             }
         }
         if parent_absent {
-            changed += 1;
+            result.mark(&entry.path);
             continue;
         }
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                changed += 1;
+                result.mark(&entry.path);
                 continue;
             }
             Err(_) => return Err("work_tree_not_readable"),
@@ -303,8 +321,8 @@ pub(super) fn compare(
             // of the index write, so such a file is counted.
             || (entry.mtime.1 == 0 && metadata.mtime() >= index_mtime);
         if differs {
-            changed += 1;
+            result.mark(&entry.path);
         }
     }
-    Ok(Comparison { changed })
+    Ok(result)
 }

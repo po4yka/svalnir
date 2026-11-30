@@ -80,6 +80,11 @@ pub(crate) fn check_plan_options(arguments: &crate::cli::CleanPlanArgs) -> Resul
     if project_options && !project_rule {
         return Err(option_not_accepted());
     }
+    let worktree_rule: bool = arguments.mode == crate::cli::CleanMode::Trash
+        && arguments.rule.as_deref() == Some(super::worktree::WORKTREE_RULE_ID);
+    if (arguments.worktree.path.is_some() || arguments.worktree.with_work) && !worktree_rule {
+        return Err(option_not_accepted());
+    }
     Ok(())
 }
 

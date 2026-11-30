@@ -17,16 +17,17 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use svalnir_core::action::{OwnerOperationKind, Principal, WorkCharge};
+use svalnir_core::action::{WorktreeFact, WorktreeVerdict as SealedVerdict};
 use svalnir_core::authority::AuthorityBinding;
 use svalnir_core::config::ValidatedConfig;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{PlanId, PolicyRevisionId, RuleId, StepId, TargetId};
 use svalnir_core::plan::{
     CleanupEntry, CleanupLimits, CleanupRequest, ModeSelection, OmissionReason, OwnerPlanRequest,
-    PlanBuildError, PlanContext, PlanOutcome, SelectionPreset, build_cleanup_plan,
-    build_owner_plan, manual_plan_lifetime,
+    PlanBuildError, PlanContext, PlanOutcome, SelectionPreset, WorktreeTarget, build_cleanup_plan,
+    build_owner_plan, build_worktree_plan, manual_plan_lifetime,
 };
-use svalnir_core::policy::EvaluationClock;
+use svalnir_core::policy::{EvaluationClock, ProtectionFact};
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{Rule, RuleMode, RuleRegistry as _};
@@ -37,6 +38,7 @@ use crate::protection::ProtectedLocations;
 use crate::rules::caches::InspectionHost;
 use crate::rules::clear::ClearRootEntry;
 use crate::rules::git::{GitTool, GitToolProblem};
+use crate::rules::in_use::UnitUse;
 use crate::rules::producers::{
     MAX_PRODUCER_EXECUTABLE_BYTES, ProducerBindRequest, ProducerBinding, ProducerRule,
 };
@@ -45,7 +47,9 @@ use crate::rules::projects::{
     PaseoAgents, ProjectHost, ProjectInspection, ProjectLimits, ProjectRequest, RecencyHost,
     RootKind, RootSource, SearchRootEntry, SearchRoots, quiet_period, tracked_projects,
 };
-use crate::rules::worktrees::{WorktreeHost, WorktreeInspection, WorktreeLimits};
+use crate::rules::worktrees::{
+    WORKTREE_LAYOUT, WorktreeHost, WorktreeInspection, WorktreeLimits, WorktreeSubject,
+};
 use crate::rules::{
     DiscoveryEnvironment, DiscoveryHost, DiscoveryLimits, EvictionCandidate, EvictionDiscovery,
     EvictionRequest, ReviewedRules, SkipReason,
@@ -121,9 +125,13 @@ pub fn permits_evict(registry: &ReviewedRules, rule: &Rule) -> bool {
     let owner_layout: Option<&str> = registry
         .producer(rule.reference.id.as_str())
         .map(|producer| producer.spec().layout);
-    rule.layouts.iter().any(|layout| {
-        Some(layout.layout.as_str()) != owner_layout && layout.permits(&RuleMode::ManualEviction)
-    })
+    // The rule implements the mode: `git.linked-worktree` has a layout
+    // that a test build validates for manual action, and no eviction mode.
+    rule.modes.contains(&RuleMode::ManualEviction)
+        && rule.layouts.iter().any(|layout| {
+            Some(layout.layout.as_str()) != owner_layout
+                && layout.permits(&RuleMode::ManualEviction)
+        })
 }
 
 /// Whether the layout of the scope root of `producer` is validated for a
@@ -620,6 +628,182 @@ pub fn inspect_worktrees(
         WorktreeLimits::default(),
         cancel,
     )
+}
+
+/// Why `clean plan --mode trash --rule git.linked-worktree` made no plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreePlanError {
+    /// The worktree is one that a plan cannot have, with the stable name
+    /// of the reason (`docs/CLEANUP_RULES.md` section 12, "Removal
+    /// mode").
+    Refused(&'static str),
+    /// The plan builder or an identity refused the request.
+    Plan(ManualPlanError),
+}
+
+/// The plan of one linked worktree and the roots of its targets.
+#[derive(Debug, Clone)]
+pub struct WorktreePlan {
+    /// The result of the plan builder.
+    pub outcome: PlanOutcome,
+    /// The roots of the targets: the directory that contains the directory
+    /// of the worktree, when it is present, and `.git/worktrees`.
+    pub roots: Vec<crate::rules::BoundRoot>,
+    /// The inspection of the worktree.
+    pub subject: WorktreeSubject,
+}
+
+/// Whether a user exclusion of `host` is the entry at `path`, is above it,
+/// or is below it.
+fn excluded(host: &DiscoveryHost, path: &Path) -> bool {
+    host.user_exclusions
+        .iter()
+        .any(|excluded| path.starts_with(excluded) || excluded.starts_with(path))
+}
+
+/// The reason that the worktree of `binding` gets no plan, in the
+/// sequence of the list of `docs/CLEANUP_RULES.md` section 12 ("Removal
+/// mode"), or `None` when a plan can have it. The use check reads the
+/// process table now.
+fn worktree_refusal(
+    host: &DiscoveryHost,
+    environment: &dyn DiscoveryEnvironment,
+    binding: &svalnir_core::action::WorktreeBinding,
+    with_work: bool,
+) -> Option<&'static str> {
+    let directory: Option<PathBuf> = binding
+        .directory
+        .as_ref()
+        .map(|directory| directory.path.to_path_buf());
+    let record: PathBuf = binding.record.to_path_buf();
+    if directory.is_some() && binding.verdict == SealedVerdict::NotKnown {
+        return Some("worktree_work_not_known");
+    }
+    if binding.facts.unique_commits != WorktreeFact::Known(0) {
+        return Some("worktree_commits_on_no_branch");
+    }
+    if binding.facts.locked {
+        return Some("worktree_locked");
+    }
+    if binding.facts.modules {
+        return Some("worktree_has_modules");
+    }
+    for target in directory.iter().chain(std::iter::once(&record)) {
+        if host.locations.of_entry(target) != ProtectionFact::NotProtected {
+            return Some("protected_location");
+        }
+        if excluded(host, target) {
+            return Some("excluded_path");
+        }
+    }
+    if let Some(directory) = &directory {
+        match environment.unit_use(host.principal, directory) {
+            UnitUse::NotInUse => {}
+            UnitUse::InUse { .. } => return Some("unit_in_use"),
+            UnitUse::Unknown { .. } => return Some("unit_use_unknown"),
+        }
+    }
+    if directory.is_some() && binding.verdict == SealedVerdict::HasWork {
+        if !with_work {
+            return Some("worktree_has_work");
+        }
+        if !binding.lists_complete() {
+            return Some("worktree_work_list_incomplete");
+        }
+    }
+    None
+}
+
+/// Makes the manual plan that moves the linked worktree that `path` names
+/// to the Trash (`docs/CLEANUP_RULES.md` section 12, "Removal
+/// mode"): the directory of the worktree, then its record, or the record
+/// alone for a worktree whose directory is absent. `path` is the directory
+/// of the worktree, or its record `.git/worktrees/NAME` for a worktree
+/// whose directory is absent. `with_work` is the explicit option for a
+/// worktree with the verdict `has_work`.
+///
+/// The function inspects the worktree again, so the plan comes from a new
+/// inspection, and refuses each worktree that the specification refuses.
+/// It reads the filesystem, the process table, and the read-only Git
+/// queries of the rule; it changes nothing.
+///
+/// # Errors
+///
+/// Returns [`WorktreePlanError::Refused`] with the reason of a refusal,
+/// and [`WorktreePlanError::Plan`] when the lifecycle state of the layout
+/// does not permit the mode (a released build) or the plan builder refuses
+/// the request.
+pub fn plan_worktree(
+    registry: &ReviewedRules,
+    host: &DiscoveryHost,
+    environment: &dyn DiscoveryEnvironment,
+    path: &Path,
+    with_work: bool,
+    inputs: &ManualPlanInputs<'_>,
+) -> Result<WorktreePlan, WorktreePlanError> {
+    let rule: &Rule = registry.worktrees().rule();
+    // The mode needs the lifecycle state `manual_action_validated` of the
+    // layout, so a released build refuses the plan while it is `proposed`.
+    registry
+        .resolve(&rule.reference, WORKTREE_LAYOUT, &RuleMode::ManualTrash)
+        .map_err(|refusal| {
+            WorktreePlanError::Plan(ManualPlanError::Build(PlanBuildError::Rule(refusal)))
+        })?;
+    let git: Result<GitTool, GitToolProblem> = GitTool::locate();
+    let worktree_host: WorktreeHost<'_> = WorktreeHost {
+        principal: host.principal,
+        locations: &host.locations,
+        user_exclusions: &host.user_exclusions,
+        git: git.as_ref().map_err(|problem| *problem),
+    };
+    let mut subject: WorktreeSubject = registry
+        .worktrees()
+        .subject(worktree_host, path, WorktreeLimits::default())
+        .map_err(WorktreePlanError::Refused)?;
+    if let Some(code) = worktree_refusal(host, environment, &subject.binding, with_work) {
+        return Err(WorktreePlanError::Refused(code));
+    }
+    subject.binding.with_work = with_work;
+    let (directory_target, record_target) = subject
+        .targets(&rule.reference, host.principal)
+        .map_err(WorktreePlanError::Refused)?;
+    let context: PlanContext<'_> = inputs.context().map_err(WorktreePlanError::Plan)?;
+    let identity = |kind: char, index: usize| inputs.identity(kind, index);
+    let target = |index: usize, binding: svalnir_core::action::FileBinding| {
+        Ok::<WorktreeTarget, WorktreePlanError>(WorktreeTarget {
+            target_id: TargetId::new(identity('t', index))
+                .map_err(|_| WorktreePlanError::Plan(ManualPlanError::Identity))?,
+            step_id: StepId::new(identity('s', index))
+                .map_err(|_| WorktreePlanError::Plan(ManualPlanError::Identity))?,
+            binding,
+        })
+    };
+    let mut roots: Vec<crate::rules::BoundRoot> = Vec::new();
+    let directory_planned: Option<WorktreeTarget> = match directory_target {
+        Some(found) => {
+            roots.push(found.root);
+            Some(target(0, found.binding)?)
+        }
+        None => None,
+    };
+    roots.push(record_target.root);
+    let record_planned: WorktreeTarget = target(1, record_target.binding)?;
+    let outcome: PlanOutcome = build_worktree_plan(
+        &context,
+        &svalnir_core::plan::WorktreePlanRequest {
+            worktree: &subject.binding,
+            directory: directory_planned,
+            record: record_planned,
+            execution_deadline: EXECUTION_DEADLINE,
+            verification_window: VERIFICATION_WINDOW,
+        },
+    )
+    .map_err(|error| WorktreePlanError::Plan(ManualPlanError::Build(error)))?;
+    Ok(WorktreePlan {
+        outcome,
+        roots,
+        subject,
+    })
 }
 
 /// The inspection of the clear rule `id`: the discovery of its roots,

@@ -170,10 +170,12 @@ impl ReviewedRules {
     /// test names no validation record of `docs/VALIDATION.md`; the test
     /// gives a reference that says so.
     ///
-    /// The cache rules, the rules of [`super::owner_tools`], and
-    /// `git.linked-worktree` keep the state of their declarations: their
-    /// implementation has the inspection mode only, so no state permits a
-    /// removal under one of them, also in a test build. The exception is
+    /// The cache rules and the rules of [`super::owner_tools`] keep the
+    /// state of their declarations: their implementation has the inspection
+    /// mode only, so no state permits a removal under one of them, also in
+    /// a test build. `git.linked-worktree` gets at most
+    /// [`LifecycleState::ManualActionValidated`]: it has the manual Trash
+    /// mode and no automatic mode. The exception is
     /// the layout of the scope root of a rule with an owner operation
     /// ([`super::producers`]), which gets at most
     /// [`LifecycleState::ManualActionValidated`]: this build has no
@@ -195,7 +197,7 @@ impl ReviewedRules {
             caches: registry.caches,
             projects: registry.projects.with_lifecycle(lifecycle)?,
             owner_tools: registry.owner_tools,
-            worktrees: registry.worktrees,
+            worktrees: registry.worktrees.with_lifecycle(lifecycle)?,
             clear: registry.clear.with_lifecycle(lifecycle)?,
             producers: registry
                 .producers
@@ -280,7 +282,8 @@ impl ReviewedRules {
         &self.owner_tools
     }
 
-    /// The rule `git.linked-worktree`. It has the inspection mode only.
+    /// The rule `git.linked-worktree`. It has the inspection mode and the
+    /// manual Trash mode.
     pub fn worktrees(&self) -> &WorktreeRule {
         &self.worktrees
     }

@@ -193,6 +193,9 @@ pub(crate) struct PlanView {
     /// a Git repository, for `clean plan`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) repository_warnings: Vec<RepositoryWarning>,
+    /// The confirmation of the plan of one linked Git worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) worktree: Option<super::worktree::WorktreeView>,
     pub(crate) note: &'static str,
 }
 
@@ -243,6 +246,9 @@ impl PlanView {
         }
         if let Some(owner) = &self.owner {
             owner.render(&mut out);
+        }
+        if let Some(worktree) = &self.worktree {
+            worktree.render(&mut out);
         }
         if let Some(operation_id) = &self.operation_id {
             put_line!(out, "\nApplied: operation {operation_id}");
@@ -854,6 +860,7 @@ pub(crate) fn plan(
         discovery: None,
         owner: None,
         repository_warnings,
+        worktree: None,
         note: if has_plan { PLAN_NOTE } else { EMPTY_PLAN_NOTE },
     };
     invocation.emit(Kind::Report, &view, PlanView::render)?;
@@ -1066,6 +1073,11 @@ pub(crate) fn show(
         discovery: None,
         owner: None,
         repository_warnings: Vec::new(),
+        worktree: stored
+            .plan
+            .worktree
+            .as_ref()
+            .map(super::worktree::WorktreeView::of),
         note: "This command changed nothing.",
     };
     invocation.emit(Kind::Report, &view, PlanView::render)?;
@@ -1200,6 +1212,7 @@ pub(crate) fn apply(
     // The limits of a request of a coding agent, for a plan of named
     // entries. A plan that was applied before is only reported: its
     // entries are not at their paths now.
+    super::worktree::check_apply(&stored.plan, arguments, applied_before)?;
     if arguments.coding_agent
         && !applied_before
         && matches!(
@@ -1215,7 +1228,8 @@ pub(crate) fn apply(
     // The question has each target and the cleanup roots. A clock that
     // cannot be read gives no question with a part of the scope.
     let now: Now = Now::read(&Host::open()?)?;
-    let mut summary: String = String::new();
+    // The confirmation of a worktree plan comes first in the question.
+    let mut summary: String = super::worktree::question(&stored.plan);
     plan_view::render_question(
         &explain(&outcome_of(&stored)?, &now.clock),
         &stored.cleanup_roots(),

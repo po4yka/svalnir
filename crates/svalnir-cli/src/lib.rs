@@ -73,6 +73,9 @@ mod setup_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod worktree_tests;
 
 use cli::{Cli, Format};
 use commands::CommandFailure;

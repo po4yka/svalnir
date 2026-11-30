@@ -79,6 +79,7 @@ mod start_failure;
 pub(crate) mod stop;
 #[cfg(unix)]
 pub(crate) mod uninstall;
+pub(crate) mod worktree;
 
 const LICENSE_SPDX_ID: &str = "GPL-3.0-only";
 const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
@@ -317,7 +318,13 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         #[cfg(unix)]
         Command::Clean {
             command: CleanCommand::Plan(arguments),
-        } => clean::plan(arguments, invocation),
+        } => {
+            if worktree::requested(arguments) {
+                worktree::plan(arguments, invocation)
+            } else {
+                clean::plan(arguments, invocation)
+            }
+        }
         #[cfg(unix)]
         Command::Clean {
             command: CleanCommand::Show(arguments),
@@ -505,14 +512,21 @@ fn check_rule_selection(command: &Command) -> Result<(), ErrorBody> {
             next_action: NextAction::CorrectRequest,
         });
     }
-    if plan.rule.is_none() || matches!(plan.mode, CleanMode::Evict | CleanMode::Owner) {
+    // The `trash` mode takes the rule of the linked Git worktrees, with
+    // `--worktree PATH` (`docs/INTERFACES.md` section 4).
+    let worktree_trash: bool =
+        plan.mode == CleanMode::Trash && plan.rule.as_deref() == Some(worktree::WORKTREE_RULE_ID);
+    if plan.rule.is_none()
+        || worktree_trash
+        || matches!(plan.mode, CleanMode::Evict | CleanMode::Owner)
+    {
         return Ok(());
     }
     Err(ErrorBody {
         code: "unsupported_rule_selection".into(),
         family: ErrorFamily::Request,
         stage: ErrorStage::Arguments,
-        message: "`--rule` applies only to `--mode evict` and `--mode owner`".to_owned(),
+        message: "`--rule` applies only to `--mode evict`, to `--mode owner`, and to `--mode trash` with `git.linked-worktree`".to_owned(),
         fields: &["rule", "mode"],
         operation_id: None,
         plan_id: None,

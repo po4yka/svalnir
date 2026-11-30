@@ -16,6 +16,7 @@
 //! | [`error`] | The error and retry taxonomy | 10 |
 //! | [`journal`] | The journal interface and the recording rule | 11, 12 |
 //! | [`reconciliation`] | The result of the reconciliation of one step | 12 |
+//! | [`worktree`] | The worktree binding of a plan that moves a linked Git worktree to the Trash | 7 |
 //! | [`checked`] | Records that passed a consistency check | |
 
 pub mod budget;
@@ -31,6 +32,7 @@ pub mod owner;
 pub mod plan;
 pub mod reconciliation;
 pub mod state;
+pub mod worktree;
 
 #[cfg(test)]
 mod tests;
@@ -77,4 +79,8 @@ pub use plan::{
 pub use reconciliation::StepReconciliation;
 pub use state::{
     DispatchState, Durability, OperationState, PlanState, StepProgress, StepState, TransitionError,
+};
+pub use worktree::{
+    MAX_WORKTREE_ITEM_BYTES, MAX_WORKTREE_ITEMS, WORKTREE_RULE_ID, WorktreeBinding, WorktreeCount,
+    WorktreeDirectory, WorktreeFact, WorktreeFacts, WorktreeLanded, WorktreeVerdict, WorktreeWork,
 };

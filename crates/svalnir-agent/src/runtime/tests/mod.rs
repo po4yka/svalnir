@@ -1573,6 +1573,7 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
             expires_at: MonotonicNanos::new(now + 120 * SECOND),
             created_wall: wall(now),
         },
+        worktree: None,
     }
 }
 

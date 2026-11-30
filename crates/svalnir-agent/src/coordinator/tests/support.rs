@@ -277,6 +277,8 @@ pub(super) struct Records {
     pub(super) use_checks: Arc<Mutex<Vec<PathBuf>>>,
     /// Whether the mount table can be read.
     pub(super) mounts_readable: bool,
+    /// Whether the check of a worktree step has a trusted Git executable.
+    pub(super) worktree_git: bool,
 }
 
 /// The authority records of a test, behind the grant module.
@@ -343,6 +345,7 @@ impl TestAuthority {
             unit_use: crate::rules::in_use::UnitUse::NotInUse,
             use_checks: Arc::default(),
             mounts_readable: true,
+            worktree_git: true,
         })))
     }
 
@@ -509,6 +512,46 @@ impl AuthoritySource for TestAuthority {
         let records = self.records();
         records.use_checks.lock().unwrap().push(path.to_path_buf());
         records.unit_use.clone()
+    }
+
+    /// The check of the rule with the Git of the developer tools, when the
+    /// registry of the test has the reviewed rules; it reads the
+    /// repository of the fixture.
+    fn worktree_recheck(
+        &self,
+        worktree: &svalnir_core::action::WorktreeBinding,
+        stage: crate::rules::worktrees::WorktreeStage,
+    ) -> crate::rules::projects::UnitRecheck {
+        let (locations, git_allowed, has_rules) = {
+            let records = self.records();
+            (
+                records.locations.clone(),
+                records.worktree_git,
+                records.registry.0.is_some(),
+            )
+        };
+        if !has_rules {
+            return crate::rules::projects::UnitRecheck::Unknown(
+                crate::rules::worktrees::WORKTREE_RECHECK_UNAVAILABLE,
+            );
+        }
+        let git = if git_allowed {
+            crate::rules::git::GitTool::locate()
+        } else {
+            Err(crate::rules::git::GitToolProblem::NotInstalled)
+        };
+        crate::rules::worktrees::WorktreeRule::new()
+            .unwrap()
+            .recheck(
+                crate::rules::worktrees::WorktreeHost {
+                    principal: user(),
+                    locations: &locations,
+                    user_exclusions: &[],
+                    git: git.as_ref().map_err(|problem| *problem),
+                },
+                worktree,
+                stage,
+            )
     }
 }
 
@@ -894,6 +937,9 @@ pub(super) fn object_of(path: &Path) -> FileObjectEvidence {
 pub(super) enum TrashMode {
     Move,
     Fail,
+    /// The move of a record of a linked worktree (a path with
+    /// `/.git/worktrees/`) fails; each other move succeeds.
+    FailRecords,
 }
 
 /// A filesystem executor that reports each removal as a call whose
@@ -982,10 +1028,22 @@ impl TrashBackend for FakeTrash {
     fn move_to_trash(&self, request: &TrashRequest<'_>) -> TrashReply {
         let source: PathBuf = request.path.to_path_buf();
         assert!(source.starts_with(self.directory.parent().unwrap()));
-        if self.mode == TrashMode::Fail {
+        let is_record: bool = request
+            .path
+            .as_bytes()
+            .windows(b"/.git/worktrees/".len())
+            .any(|part| part == b"/.git/worktrees/");
+        if self.mode == TrashMode::Fail || (self.mode == TrashMode::FailRecords && is_record) {
             return TrashReply::Failed(TrashFailure::Unsupported);
         }
-        let item: PathBuf = self.directory.join(source.file_name().unwrap());
+        // A name that the Trash has gets another name, as in the Trash of
+        // the system.
+        let mut item: PathBuf = self.directory.join(source.file_name().unwrap());
+        while item.exists() {
+            let mut name = item.file_name().unwrap().to_os_string();
+            name.push(" 2");
+            item = self.directory.join(name);
+        }
         fs::rename(&source, &item).unwrap();
         TrashReply::Moved {
             item_object: Some(object_of(&item)),
@@ -1165,6 +1223,7 @@ pub(super) fn base_content(plan: &str, now: u64) -> PlanContent {
             expires_at: MonotonicNanos::new(now + 120 * SECOND),
             created_wall: wall(now),
         },
+        worktree: None,
     }
 }
 

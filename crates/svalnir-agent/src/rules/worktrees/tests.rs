@@ -140,12 +140,14 @@ fn worktree<'a>(inspection: &'a WorktreeInspection, name: &str) -> &'a WorktreeR
 }
 
 #[test]
-fn the_rule_is_proposed_with_the_inspection_mode_only() {
+fn the_rule_is_proposed_with_the_inspection_and_the_manual_trash_modes() {
     let registry: ReviewedRules = ReviewedRules::new().unwrap();
     let rule = registry.worktrees().rule();
     assert_eq!(rule.reference.id.as_str(), "git.linked-worktree");
-    assert_eq!(rule.modes, [RuleMode::Inspection]);
+    assert_eq!(rule.reference.revision.as_str(), "r2");
+    assert_eq!(rule.modes, [RuleMode::Inspection, RuleMode::ManualTrash]);
     assert_eq!(rule.roots[0].base, RootBase::UserSelected);
+    // A released build permits no mode of the rule.
     for mode in RuleMode::ALL {
         assert_eq!(
             registry
@@ -154,11 +156,33 @@ fn the_rule_is_proposed_with_the_inspection_mode_only() {
             Some(RuleRefusal::ModeNotValidated)
         );
     }
+    // A test build gets at most the manual state: the rule has no
+    // automatic mode.
     for state in [manual_action_validated(), automatic_eviction_validated()] {
         let registry: ReviewedRules = ReviewedRules::with_fixture_lifecycle(&state).unwrap();
+        let rule = registry.worktrees().rule();
+        assert!(matches!(
+            rule.layouts[0].lifecycle,
+            LifecycleState::ManualActionValidated { .. }
+        ));
+        assert!(
+            registry
+                .resolve(
+                    &rule.reference,
+                    "git-linked-worktree",
+                    &RuleMode::ManualTrash
+                )
+                .is_ok()
+        );
         assert_eq!(
-            registry.worktrees().rule().layouts[0].lifecycle,
-            LifecycleState::Proposed
+            registry
+                .resolve(
+                    &rule.reference,
+                    "git-linked-worktree",
+                    &RuleMode::AutomaticEviction
+                )
+                .err(),
+            Some(RuleRefusal::ModeNotValidated)
         );
     }
 }
@@ -685,4 +709,264 @@ fn with_no_folder_of_the_catalog_there_is_no_root_and_no_error() {
     let roots: SearchRoots = catalog_roots(&home, "schema_version = 1\n");
     assert!(roots.is_empty());
     assert_eq!(roots.dropped(), []);
+}
+
+/// The plan of the worktree at `relative` with the rules `registry`, as the
+/// client makes it, with the use state `state`.
+fn plan_with(
+    home: &Home,
+    registry: &ReviewedRules,
+    relative: &str,
+    with_work: bool,
+    state: crate::rules::fixture::FixtureUse,
+) -> Result<crate::client::cleanup::WorktreePlan, crate::client::cleanup::WorktreePlanError> {
+    use svalnir_core::action::{ClientRole, Principal};
+    use svalnir_core::id::{BootId, ClockDomainId, PolicyRevisionId};
+    use svalnir_core::policy::{ContinuityGeneration, EvaluationClock};
+    use svalnir_core::time::{MonotonicNanos, WallTime};
+
+    let config = svalnir_core::config::parse_and_validate("schema_version = 1\n")
+        .config()
+        .unwrap()
+        .clone();
+    let host = crate::rules::DiscoveryHost::manual(home.principal, home.locations.clone(), &config);
+    let environment = crate::rules::fixture::FixtureEnvironment::days_later(0);
+    environment.set_use(state);
+    let principal = Principal {
+        uid: home.principal,
+        session: None,
+        role: ClientRole::Cli,
+        client_name: None,
+    };
+    let clock = EvaluationClock {
+        now: MonotonicNanos::new(1_000_000_000_000),
+        clock_domain: ClockDomainId::new("clock_main").unwrap(),
+        boot_id: BootId::new("boot_1").unwrap(),
+        continuity: ContinuityGeneration::new(0),
+        last_discontinuity: None,
+    };
+    let revision = PolicyRevisionId::new("policy_1").unwrap();
+    crate::client::cleanup::plan_worktree(
+        registry,
+        &host,
+        &environment,
+        &home.path.join(relative),
+        with_work,
+        &crate::client::cleanup::ManualPlanInputs {
+            plan_text: "plan_worktree",
+            principal: &principal,
+            policy_revision: &revision,
+            config: &config,
+            clock: &clock,
+            created_wall: WallTime::from_unix(1_800_000_000, 0).unwrap(),
+            home_directory: None,
+        },
+    )
+}
+
+fn fixture_rules() -> ReviewedRules {
+    ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap()
+}
+
+fn refusal(
+    result: Result<crate::client::cleanup::WorktreePlan, crate::client::cleanup::WorktreePlanError>,
+) -> &'static str {
+    match result {
+        Err(crate::client::cleanup::WorktreePlanError::Refused(code)) => code,
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+#[test]
+fn a_released_build_makes_no_plan_of_a_worktree() {
+    use crate::client::cleanup::{ManualPlanError, WorktreePlanError};
+    use svalnir_core::plan::PlanBuildError;
+    let home = Home::new();
+    home.repository();
+    home.worktree("clean");
+    home.settle(&["clean"]);
+    let released: ReviewedRules = ReviewedRules::new().unwrap();
+    assert_eq!(
+        plan_with(
+            &home,
+            &released,
+            "Code/clean",
+            false,
+            crate::rules::fixture::FixtureUse::NotInUse
+        )
+        .err(),
+        Some(WorktreePlanError::Plan(ManualPlanError::Build(
+            PlanBuildError::Rule(RuleRefusal::ModeNotValidated)
+        )))
+    );
+    assert!(home.path.join("Code/clean").exists());
+}
+
+#[test]
+fn a_worktree_with_no_work_gets_a_plan_of_the_directory_then_the_record() {
+    use crate::rules::fixture::FixtureUse;
+    let home = Home::new();
+    home.repository();
+    home.worktree("clean");
+    home.settle(&["clean"]);
+    home.write("Code/clean/build.log", b"ignored\n");
+    let planned = plan_with(
+        &home,
+        &fixture_rules(),
+        "Code/clean",
+        false,
+        FixtureUse::NotInUse,
+    )
+    .unwrap();
+    let plan = planned.outcome.plan.as_ref().unwrap();
+    let worktree = plan.worktree.as_ref().unwrap();
+    assert_eq!(
+        worktree.verdict,
+        svalnir_core::action::WorktreeVerdict::NoWorkSeen
+    );
+    assert_eq!(worktree.branch.as_deref(), Some("clean"));
+    // The plan names the entries that Git ignores.
+    assert_eq!(worktree.work.ignored.len(), 1);
+    assert_eq!(worktree.work.ignored[0].as_bytes(), b"build.log");
+    assert_eq!(plan.targets.len(), 2);
+    assert_eq!(planned.roots.len(), 2);
+    // The plan changed nothing.
+    assert!(home.path.join("Code/clean/build.log").exists());
+
+    // More entries that Git ignores than a list holds: they are not in the
+    // verdict, so the plan is made, and the list has its first entries.
+    for index in 0..=svalnir_core::action::MAX_WORKTREE_ITEMS {
+        home.write(&format!("Code/clean/{index:05}.log"), b"");
+    }
+    let planned = plan_with(
+        &home,
+        &fixture_rules(),
+        "Code/clean",
+        false,
+        FixtureUse::NotInUse,
+    )
+    .unwrap();
+    let worktree = planned.outcome.plan.unwrap().worktree.clone().unwrap();
+    assert_eq!(
+        worktree.work.ignored.len(),
+        svalnir_core::action::MAX_WORKTREE_ITEMS
+    );
+    assert_eq!(
+        worktree.facts.ignored_entries,
+        svalnir_core::action::WorktreeFact::Known(svalnir_core::action::WorktreeCount {
+            count: u64::try_from(svalnir_core::action::MAX_WORKTREE_ITEMS).unwrap() + 2,
+            more: false,
+        })
+    );
+    assert!(home.path.join("Code/repo/.git/worktrees/clean").exists());
+}
+
+#[test]
+fn each_worktree_that_a_plan_cannot_have_is_refused() {
+    use crate::rules::fixture::FixtureUse;
+    let home = Home::new();
+    home.repository();
+    for name in ["locked", "modules", "used", "work", "unknown"] {
+        home.worktree(name);
+    }
+    home.git(
+        "Code/repo",
+        &["worktree", "add", "-q", "--detach", "../detached"],
+    );
+    home.settle(&["locked", "modules", "used", "work", "unknown", "detached"]);
+    let rules = fixture_rules();
+    let plan = |name: &str, with_work: bool, state: FixtureUse| {
+        plan_with(&home, &rules, &format!("Code/{name}"), with_work, state)
+    };
+    // A commit that no branch has.
+    home.write("Code/detached/new.txt", b"new\n");
+    home.git("Code/detached", &["add", "new.txt"]);
+    home.git("Code/detached", &["commit", "-q", "-m", "only here"]);
+    assert_eq!(
+        refusal(plan("detached", true, FixtureUse::NotInUse)),
+        "worktree_commits_on_no_branch"
+    );
+    // A locked worktree.
+    home.git("Code/repo", &["worktree", "lock", "../locked"]);
+    assert_eq!(
+        refusal(plan("locked", false, FixtureUse::NotInUse)),
+        "worktree_locked"
+    );
+    // A record with a `modules` directory.
+    fs::create_dir(home.path.join("Code/repo/.git/worktrees/modules/modules")).unwrap();
+    assert_eq!(
+        refusal(plan("modules", false, FixtureUse::NotInUse)),
+        "worktree_has_modules"
+    );
+    // A directory that a process uses, and a use that is not known.
+    assert_eq!(
+        refusal(plan("used", false, FixtureUse::InUse)),
+        "unit_in_use"
+    );
+    assert_eq!(
+        refusal(plan("used", false, FixtureUse::Unknown)),
+        "unit_use_unknown"
+    );
+    // A worktree with work and no explicit option; with it, the plan
+    // lists the item.
+    home.write("Code/work/notes.txt", b"notes\n");
+    assert_eq!(
+        refusal(plan("work", false, FixtureUse::NotInUse)),
+        "worktree_has_work"
+    );
+    let planned = plan("work", true, FixtureUse::NotInUse).unwrap();
+    let worktree = planned.outcome.plan.unwrap().worktree.clone().unwrap();
+    assert!(worktree.with_work);
+    assert_eq!(worktree.work.untracked.len(), 1);
+    assert_eq!(worktree.work.untracked[0].as_bytes(), b"notes.txt");
+    // A list that passed its bound cannot be confirmed item by item.
+    for index in 0..=svalnir_core::action::MAX_WORKTREE_ITEMS {
+        home.write(&format!("Code/work/many/{index:05}"), b"");
+    }
+    assert_eq!(
+        refusal(plan("work", true, FixtureUse::NotInUse)),
+        "worktree_work_list_incomplete"
+    );
+    // A verdict that is not known: this build reads no index of another
+    // object format, so a configuration that names one gives no known
+    // fact of the changed files.
+    let config: PathBuf = home.path.join("Code/repo/.git/config");
+    let mut text: Vec<u8> = fs::read(&config).unwrap();
+    text.extend_from_slice(b"# objectformat\n");
+    fs::write(&config, text).unwrap();
+    assert_eq!(
+        refusal(plan("unknown", false, FixtureUse::NotInUse)),
+        "worktree_work_not_known"
+    );
+    // The main work tree is never a target.
+    assert_eq!(
+        refusal(plan("repo", false, FixtureUse::NotInUse)),
+        "main_work_tree"
+    );
+    // Nothing moved.
+    for name in [
+        "locked", "modules", "used", "work", "unknown", "detached", "repo",
+    ] {
+        assert!(home.path.join("Code").join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_worktree_with_no_directory_is_planned_by_its_record() {
+    use crate::rules::fixture::FixtureUse;
+    let home = Home::new();
+    home.repository();
+    home.worktree("gone");
+    fs::remove_dir_all(home.path.join("Code/gone")).unwrap();
+    let planned = plan_with(
+        &home,
+        &fixture_rules(),
+        "Code/repo/.git/worktrees/gone",
+        false,
+        FixtureUse::NotInUse,
+    )
+    .unwrap();
+    let plan = planned.outcome.plan.unwrap();
+    assert_eq!(plan.targets.len(), 1);
+    assert!(plan.worktree.as_ref().unwrap().directory.is_none());
 }

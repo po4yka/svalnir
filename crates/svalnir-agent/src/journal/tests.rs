@@ -195,6 +195,7 @@ fn file_content(plan: &str, count: u64) -> PlanContent {
             escalation: Escalation::None,
         },
         validity: validity(),
+        worktree: None,
     }
 }
 

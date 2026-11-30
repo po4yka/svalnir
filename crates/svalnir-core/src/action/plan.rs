@@ -25,6 +25,7 @@ use super::class::{ActionClass, TriggerClass};
 use super::client_name::ClientName;
 use super::owner::{OwnerOperationBinding, check_owner_binding};
 use super::state::PlanState;
+use super::worktree::{WORKTREE_RULE_ID, WorktreeBinding};
 use crate::authority::{AuthorityBinding, Generation, required_option};
 use crate::digest::ContentDigest;
 use crate::encoding::wire_enum;
@@ -58,7 +59,9 @@ use crate::time::{MonotonicNanos, WallTime};
 /// of a process target ([`ProcessBinding::session`]). Version 8 added the
 /// client role `coding_agent` and the declared client name of a
 /// [`Principal`].
-pub const PLAN_SCHEMA_VERSION: u32 = 8;
+/// Version 9 added the worktree binding of a plan that moves one linked Git
+/// worktree to the Trash ([`WorktreeBinding`]).
+pub const PLAN_SCHEMA_VERSION: u32 = 9;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -637,6 +640,11 @@ pub struct PlanContent {
     pub limits: PlanLimits,
     /// The validity.
     pub validity: Validity,
+    /// The sealed evidence of the one linked Git worktree of a plan that
+    /// moves it to the Trash (`docs/CLEANUP_RULES.md` section 12,
+    /// `git.linked-worktree`). `None` for each other plan.
+    #[serde(deserialize_with = "required_option::deserialize")]
+    pub worktree: Option<WorktreeBinding>,
 }
 
 /// The reason a plan content was rejected.
@@ -1086,6 +1094,62 @@ impl PlanContent {
         }
     }
 
+    /// Checks the worktree binding (`docs/ACTION_CONTRACTS.md` section 7,
+    /// `MoveToTrash`): a manual plan of `MoveToTrash` steps whose targets
+    /// are, in this sequence, the directory of the worktree and then its
+    /// record, or the record alone for a worktree with no directory. Each
+    /// target has the rule `git.linked-worktree`, the path and the object
+    /// that the binding has, and the type of a directory. A file target of
+    /// that rule needs the binding, and the binding needs a worktree that a
+    /// plan can have ([`WorktreeBinding::is_admissible`]).
+    fn check_worktree(&self) -> Result<(), PlanError> {
+        let is_worktree_target = |target: &PlanTarget| {
+            matches!(&target.binding, TargetBinding::File(FileBinding { rule: Some(rule), .. })
+                if rule.id.as_str() == WORKTREE_RULE_ID)
+        };
+        let Some(worktree) = &self.worktree else {
+            return if self.targets.iter().any(is_worktree_target) {
+                Err(PlanError::Binding)
+            } else {
+                Ok(())
+            };
+        };
+        if !matches!(self.trigger.class, TriggerClass::Manual) {
+            return Err(PlanError::Trigger);
+        }
+        if !worktree.is_admissible() {
+            return Err(PlanError::Binding);
+        }
+        let mut expected: Vec<(&LosslessPath, &FileObjectEvidence)> = Vec::new();
+        if let Some(directory) = &worktree.directory {
+            expected.push((&directory.path, &directory.object));
+        }
+        expected.push((&worktree.record, &worktree.record_object));
+        if self.steps.len() != expected.len() || self.targets.len() != expected.len() {
+            return Err(PlanError::Count);
+        }
+        for (step, (path, object)) in self.steps.iter().zip(expected) {
+            if step.action_class != ActionClass::MoveToTrash {
+                return Err(PlanError::Steps);
+            }
+            let target: &PlanTarget = self.target(&step.target_id).ok_or(PlanError::StepTarget)?;
+            let TargetBinding::File(file) = &target.binding else {
+                return Err(PlanError::Binding);
+            };
+            let mut joined: Vec<u8> = file.root_path.as_bytes().to_vec();
+            joined.push(b'/');
+            joined.extend_from_slice(file.relative_entry.as_bytes());
+            let agrees: bool = is_worktree_target(target)
+                && file.object.as_ref() == Some(object)
+                && matches!(file.object_type, FileObjectType::Directory)
+                && joined == path.as_bytes();
+            if !agrees {
+                return Err(PlanError::Binding);
+            }
+        }
+        Ok(())
+    }
+
     fn check_limits(&self, is_filesystem: bool, total: WorkCharge) -> Result<(), PlanError> {
         let limits = &self.limits;
         let zero = Nanoseconds::ZERO;
@@ -1199,7 +1263,7 @@ impl Check for PlanContent {
         if self.validity.created_at >= self.validity.expires_at {
             return Err(PlanError::Validity);
         }
-        Ok(())
+        self.check_worktree()
     }
 }
 

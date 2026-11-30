@@ -438,6 +438,63 @@ impl WorktreeRule {
     }
 }
 
+/// The work items of one worktree, for the binding of a plan: the paths
+/// relative to its directory, each list to its bound.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct WorkItems {
+    /// The tracked files whose metadata differs from the index.
+    pub(super) changed: Vec<Vec<u8>>,
+    /// The files that Git does not track and does not ignore.
+    pub(super) untracked: Vec<Vec<u8>>,
+    /// The entries that Git ignores.
+    pub(super) ignored: Vec<Vec<u8>>,
+}
+
+/// Whether this build reads the index of the repository at `git_dir`: an
+/// index with SHA-1 object names, so a configuration with an object format.
+fn object_format_known(git_dir: &Path, principal: Uid) -> bool {
+    match read_record(&git_dir.join("config"), MAX_CONFIG_BYTES, principal) {
+        RecordRead::Read { bytes, .. } => !String::from_utf8_lossy(&bytes)
+            .to_ascii_lowercase()
+            .contains("objectformat"),
+        RecordRead::Absent => true,
+        RecordRead::Denied | RecordRead::Invalid => false,
+    }
+}
+
+impl WorktreeRule {
+    /// The report and the work items of the one linked worktree with the
+    /// record `record` of the repository with the Git directory `git_dir`,
+    /// for a plan and for the check before its steps.
+    pub(super) fn inspect_record(
+        host: WorktreeHost<'_>,
+        name: String,
+        record: &Path,
+        git_dir: &Path,
+        limits: WorktreeLimits,
+        mounts: MountTable,
+    ) -> (WorktreeReport, WorkItems) {
+        let cancel: CancellationToken = CancellationToken::new();
+        let walker: Walker<'_> = Walker {
+            host,
+            limits,
+            cancel: &cancel,
+            mounts,
+            deadline: Instant::now() + limits.max_duration,
+            directories: 0,
+            repositories: Vec::new(),
+            orphans: Vec::new(),
+            tool: None,
+        };
+        walker.worktree(
+            name,
+            record,
+            git_dir,
+            object_format_known(git_dir, host.principal),
+        )
+    }
+}
+
 /// The walk of the search roots.
 struct Walker<'a> {
     host: WorktreeHost<'a>,
@@ -649,17 +706,7 @@ impl Walker<'_> {
         names.truncate(self.limits.max_worktrees);
         // The object format of the repository: this build reads only an
         // index with SHA-1 object names.
-        let object_format_known: bool = match read_record(
-            &git_dir.join("config"),
-            MAX_CONFIG_BYTES,
-            self.host.principal,
-        ) {
-            RecordRead::Read { bytes, .. } => !String::from_utf8_lossy(&bytes)
-                .to_ascii_lowercase()
-                .contains("objectformat"),
-            RecordRead::Absent => true,
-            RecordRead::Denied | RecordRead::Invalid => false,
-        };
+        let object_format_known: bool = object_format_known(git_dir, self.host.principal);
         for name in names {
             let record: PathBuf = records.join(&name);
             if !lstat(&record).is_ok_and(|entry| {
@@ -669,19 +716,21 @@ impl Walker<'_> {
             }
             report
                 .worktrees
-                .push(self.worktree(name, &record, git_dir, object_format_known));
+                .push(self.worktree(name, &record, git_dir, object_format_known).0);
         }
         Some(report)
     }
 
-    /// The report of the linked worktree with the record `record`.
+    /// The report and the work items of the linked worktree with the
+    /// record `record`.
     fn worktree(
         &self,
         name: String,
         record: &Path,
         git_dir: &Path,
         object_format_known: bool,
-    ) -> WorktreeReport {
+    ) -> (WorktreeReport, WorkItems) {
+        let mut items: WorkItems = WorkItems::default();
         let principal: Uid = self.host.principal;
         let path: Option<PathBuf> = worktree_path(record, principal);
         let presence: WorktreePresence = match &path {
@@ -724,14 +773,14 @@ impl Walker<'_> {
             report.landed = landed(git, record);
             if let (WorktreePresence::Present, Some(path)) = (presence, &path) {
                 report.staged_changes = staged_changes(git, record, path);
-                report.untracked_files = other_files(
+                (report.untracked_files, items.untracked) = other_files(
                     git,
                     record,
                     path,
                     &["ls-files", "-z", "--others", "--exclude-standard"],
                     self.limits.max_untracked_output,
                 );
-                report.ignored_entries = other_files(
+                (report.ignored_entries, items.ignored) = other_files(
                     git,
                     record,
                     path,
@@ -752,10 +801,10 @@ impl Walker<'_> {
             report.ignored_entries = Evidence::Unknown("git_not_available");
         }
         if let (WorktreePresence::Present, Some(path)) = (presence, &path) {
-            report.changed_files = if object_format_known {
+            (report.changed_files, items.changed) = if object_format_known {
                 self.changed_files(record, path)
             } else {
-                Evidence::Unknown("object_format_not_supported")
+                (Evidence::Unknown("object_format_not_supported"), Vec::new())
             };
         }
         let has_work: bool = report.staged_changes == Evidence::Known(true)
@@ -784,7 +833,7 @@ impl Walker<'_> {
             (_, WorktreeVerdict::NoWorkSeen) => WORKFLOW_CLEAN,
             (_, WorktreeVerdict::NotKnown) => WORKFLOW_NOT_KNOWN,
         };
-        report
+        (report, items)
     }
 
     /// Whether the directory `path` exists and its `.git` file names
@@ -820,19 +869,19 @@ impl Walker<'_> {
     }
 
     /// The tracked files of the work tree at `path` whose metadata differs
-    /// from the index of `record`.
-    fn changed_files(&self, record: &Path, path: &Path) -> Evidence<u64> {
+    /// from the index of `record`, and the paths of the first of them.
+    fn changed_files(&self, record: &Path, path: &Path) -> (Evidence<u64>, Vec<Vec<u8>>) {
         let (bytes, snapshot) =
             match read_record(&record.join("index"), MAX_INDEX_BYTES, self.host.principal) {
                 RecordRead::Read { bytes, snapshot } => (bytes, snapshot),
-                RecordRead::Absent => return Evidence::Unknown("index_absent"),
+                RecordRead::Absent => return (Evidence::Unknown("index_absent"), Vec::new()),
                 RecordRead::Denied | RecordRead::Invalid => {
-                    return Evidence::Unknown("index_not_readable");
+                    return (Evidence::Unknown("index_not_readable"), Vec::new());
                 }
             };
         let entries = match parse(&bytes) {
             Ok(entries) => entries,
-            Err(reason) => return Evidence::Unknown(reason),
+            Err(reason) => return (Evidence::Unknown(reason), Vec::new()),
         };
         match compare(
             &entries,
@@ -840,8 +889,8 @@ impl Walker<'_> {
             snapshot.stamp.modified_seconds,
             self.deadline,
         ) {
-            Ok(comparison) => Evidence::Known(comparison.changed),
-            Err(reason) => Evidence::Unknown(reason),
+            Ok(comparison) => (Evidence::Known(comparison.changed), comparison.paths),
+            Err(reason) => (Evidence::Unknown(reason), Vec::new()),
         }
     }
 }
@@ -886,19 +935,28 @@ fn other_files(
     work_tree: &Path,
     arguments: &[&str],
     max_output: usize,
-) -> Evidence<UntrackedFiles> {
+) -> (Evidence<UntrackedFiles>, Vec<Vec<u8>>) {
     match query(git, record, Some(work_tree), arguments, max_output) {
         Ok(output) if output.code == 0 => {
             // Each name ends with a NUL byte; a cut list ends with a part
-            // of a name, which counts as one more.
+            // of a name, which counts as one more and is not listed.
             let count: usize = output.stdout.split_inclusive(|byte| *byte == 0).count();
-            Evidence::Known(UntrackedFiles {
-                count: u64::try_from(count).unwrap_or(u64::MAX),
-                more: output.truncated,
-            })
+            let names: Vec<Vec<u8>> = output
+                .stdout
+                .split_inclusive(|byte| *byte == 0)
+                .filter_map(|name| name.strip_suffix(&[0]))
+                .map(<[u8]>::to_vec)
+                .collect();
+            (
+                Evidence::Known(UntrackedFiles {
+                    count: u64::try_from(count).unwrap_or(u64::MAX),
+                    more: output.truncated,
+                }),
+                names,
+            )
         }
-        Ok(_) => Evidence::Unknown("git_query_failed"),
-        Err(reason) => Evidence::Unknown(reason),
+        Ok(_) => (Evidence::Unknown("git_query_failed"), Vec::new()),
+        Err(reason) => (Evidence::Unknown(reason), Vec::new()),
     }
 }
 

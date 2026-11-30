@@ -309,7 +309,7 @@ Developer adapters connect resource attribution to the tool that owns the data o
 | JavaScript tooling | Distinguish package caches from project dependencies, lockfiles, and source; prefer tool-supported operations |
 | Docker and other VMs | Attribute VM disk and memory use; distinguish host pressure from guest limits; keep persistent volumes and databases protected |
 | Local model runtimes | Show model process footprint; unload idle models through supported APIs; retain model weights unless explicitly selected |
-| Git worktrees | Later: list the linked worktrees of a repository; manual removal only, with uncommitted work shown and preserved first |
+| Git worktrees | List the linked worktrees of a repository with the work in each one; a manual removal through the Trash, with each item of the work listed first (in the CLI, not validated; the layout is `proposed`) |
 | Managed builds and scripts | Later: launch a registered job with an identity, budget, priority, stop policy, and restart policy |
 
 An adapter may suggest configuring a workload before it starts, such as Gradle heap/worker settings or Docker Desktop's VM resource settings. It should not silently rewrite global developer configuration. Ollama's documented lifecycle controls provide an example of releasing loaded model memory without deleting model files. See [Gradle build environment][gradle-environment], [Gradle configuration][gradle-config], [Docker resource settings][docker-settings], and [Ollama FAQ][ollama-faq].

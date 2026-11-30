@@ -179,26 +179,26 @@ impl AuthoritySource for SharedAuthority {
         let Some(state) = &records.state else {
             return RevisionSnapshot::default();
         };
-        // The rule revisions that can do the mode now. Only the eviction
-        // mode and an owner operation, which uses the eviction mode of its
-        // rule, bind a rule.
-        let rules = if matches!(
-            mode,
-            PlanMode::Cleanup(CleanupMode::Evict) | PlanMode::Owner(_)
-        ) {
-            records
+        // The rule revisions that can do the mode now. The eviction mode,
+        // an owner operation, which uses the eviction mode of its rule, and
+        // the `trash` mode of a rule (the plan of a linked Git worktree)
+        // bind a rule.
+        let rule_mode: Option<RuleMode> = match mode {
+            PlanMode::Cleanup(CleanupMode::Evict) | PlanMode::Owner(_) => {
+                Some(RuleMode::ManualEviction)
+            }
+            PlanMode::Cleanup(CleanupMode::Trash) => Some(RuleMode::ManualTrash),
+            _ => None,
+        };
+        let rules = match rule_mode {
+            Some(rule_mode) => records
                 .registry
                 .rules()
                 .into_iter()
-                .filter(|rule| {
-                    rule.layouts
-                        .iter()
-                        .any(|layout| layout.permits(&RuleMode::ManualEviction))
-                })
+                .filter(|rule| rule.layouts.iter().any(|layout| layout.permits(&rule_mode)))
                 .map(|rule| rule.reference.clone())
-                .collect()
-        } else {
-            Vec::new()
+                .collect(),
+            None => Vec::new(),
         };
         RevisionSnapshot {
             policy_revision: state
@@ -307,6 +307,35 @@ impl AuthoritySource for SharedAuthority {
                 omitted: 0,
             },
             |environment| environment.unit_use(principal, path),
+        )
+    }
+
+    fn worktree_recheck(
+        &self,
+        worktree: &svalnir_core::action::WorktreeBinding,
+        stage: crate::rules::worktrees::WorktreeStage,
+    ) -> UnitRecheck {
+        // The reading of the filesystem and the Git queries are outside
+        // the critical section.
+        let (principal, locations) = {
+            let records = self.records();
+            (records.principal, records.locations.clone())
+        };
+        // The check reads no lifecycle state, so the declaration of this
+        // build serves.
+        let Ok(rule) = crate::rules::worktrees::WorktreeRule::new() else {
+            return UnitRecheck::Unknown(crate::rules::worktrees::WORKTREE_RECHECK_UNAVAILABLE);
+        };
+        let git = crate::rules::git::GitTool::locate();
+        rule.recheck(
+            crate::rules::worktrees::WorktreeHost {
+                principal,
+                locations: &locations,
+                user_exclusions: &[],
+                git: git.as_ref().map_err(|problem| *problem),
+            },
+            worktree,
+            stage,
         )
     }
 

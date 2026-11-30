@@ -376,8 +376,8 @@ pub struct CleanPlanArgs {
     /// Removal mode.
     #[arg(long, value_enum, default_value_t = CleanMode::Trash)]
     pub mode: CleanMode,
-    /// Reviewed cleanup rule. Only the `evict` and `owner` modes accept it,
-    /// and they require it.
+    /// Reviewed cleanup rule. The `evict` and `owner` modes require it. The
+    /// `trash` mode accepts `git.linked-worktree` only, with `--worktree`.
     #[arg(
         long,
         value_name = "RULE_ID",
@@ -415,6 +415,23 @@ pub struct CleanPlanArgs {
     /// accepts it.
     #[arg(long, value_name = "SIZE", value_parser = byte_size)]
     pub min_size: Option<Bytes>,
+    #[command(flatten)]
+    pub worktree: WorktreeArgs,
+}
+
+/// The options of the plan of one linked Git worktree.
+#[derive(Debug, Args)]
+pub struct WorktreeArgs {
+    /// The linked Git worktree to move to the Trash: its directory, or its
+    /// record `.git/worktrees/NAME` when its directory is absent. Only
+    /// `--mode trash --rule git.linked-worktree` accepts it.
+    #[arg(long = "worktree", value_name = "PATH")]
+    pub path: Option<PathBuf>,
+    /// Plan a worktree that has work that exists only in it: changed
+    /// tracked files or files that Git does not track. The confirmation
+    /// lists each item. Only `--rule git.linked-worktree` accepts it.
+    #[arg(long)]
+    pub with_work: bool,
 }
 
 /// The roots of the rules that search the projects of the user.
@@ -494,6 +511,10 @@ pub struct CleanApplyArgs {
     /// the history, not an identity: no check reads it.
     #[arg(long, hide = true, requires = "coding_agent", value_name = "NAME")]
     pub client_name: Option<String>,
+    /// Confirm the plan of a linked Git worktree that has work. Such a plan
+    /// is refused without it, also with `--yes`.
+    #[arg(long)]
+    pub with_work: bool,
     #[command(flatten)]
     pub apply: ApplyOptions,
 }

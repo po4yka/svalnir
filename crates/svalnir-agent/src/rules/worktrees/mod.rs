@@ -2,12 +2,13 @@
 //! the linked worktrees of the Git repositories below the directories
 //! that the user names.
 //!
-//! The rule has the inspection mode only, and its layout is `proposed`.
-//! It finds no candidate, has no discovery for an eviction, and removes
-//! nothing. A worktree can hold work that exists nowhere else, so its
-//! removal is manual only, by the specification, and needs the
-//! preservation of that work first; this build has no removal. The
-//! inspection reports, for each linked worktree, its branch or detached
+//! The rule has the inspection mode and the manual Trash mode, and its
+//! layout is `proposed`, so a released build makes no plan under it. It
+//! finds no candidate and has no discovery for an eviction. A worktree can
+//! hold work that exists nowhere else, so its removal is manual only: a
+//! plan of `MoveToTrash` with the directory of one worktree and then its
+//! record as its targets ([`WorktreeSubject`], [`WorktreeRule::recheck`]), which the executor moves to the
+//! Trash with no Git command. The inspection reports, for each linked worktree, its branch or detached
 //! state, whether its index has changes that no commit has, how many
 //! tracked files changed in its work tree, how many files Git does not
 //! track, how many commits of its `HEAD` no local branch has, and whether
@@ -16,6 +17,7 @@
 
 mod index;
 mod inspect;
+mod removal;
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +37,10 @@ pub(in crate::rules) use inspect::MAX_DIRECTORY_ENTRIES;
 pub use inspect::{
     Evidence, Landed, OrphanWorktree, RepositoryReport, UntrackedFiles, WorktreeHead, WorktreeHost,
     WorktreeInspection, WorktreeLimits, WorktreePresence, WorktreeReport, WorktreeVerdict,
+};
+pub use removal::{
+    GIT_UNAVAILABLE, WORKTREE_CHANGED, WORKTREE_DIRECTORY_NOT_MOVED, WORKTREE_RECHECK_UNAVAILABLE,
+    WORKTREE_RECORD_CHANGED, WorktreeFileTarget, WorktreeStage, WorktreeSubject,
 };
 
 use super::projects::{RootKind, RootSource, SearchRootEntry, SearchRoots};
@@ -84,7 +90,7 @@ pub fn with_tool_folders(roots: &SearchRoots, home: &Path) -> SearchRoots {
 pub const WORKTREE_RULE_ID: &str = "git.linked-worktree";
 
 /// The revision of the rule.
-pub const WORKTREE_RULE_REVISION: &str = "r1";
+pub const WORKTREE_RULE_REVISION: &str = "r2";
 
 /// The layout of the rule: a linked worktree with its record in
 /// `.git/worktrees/NAME` of the main repository.
@@ -94,10 +100,12 @@ const MINUTE: u64 = 60_000_000_000;
 const DAY: u64 = 86_400_000_000_000;
 const GIBIBYTE: u64 = 1 << 30;
 
-/// The declaration of the rule. Its layout is `proposed`, the
-/// implementation has the inspection mode only, and the deletion method is
-/// the operation of the producer (`git worktree remove`), which this build
-/// does not run.
+/// The declaration of the rule. Its layout is `proposed`, and the
+/// implementation has the inspection mode and the manual Trash mode
+/// (revision `r2`). The deletion method of the declaration is the
+/// operation of the producer (`git worktree remove`), which no build runs:
+/// the removal of this rule is a Trash transfer of `MoveToTrash`, and no
+/// mode of the rule removes an entry permanently.
 ///
 /// The retention, the activity windows, and the budget are values of a
 /// proposed rule. No promotion record confirms them (section 3).
@@ -139,7 +147,7 @@ fn declaration() -> Result<RuleDeclaration, RegistryError> {
             supported_object_types: vec![FileObjectType::Directory],
             skip_hard_linked: true,
         },
-        modes: vec![RuleMode::Inspection],
+        modes: vec![RuleMode::Inspection, RuleMode::ManualTrash],
         deletion_method: DeletionMethod::ProducerOperation,
         executor: ExecutorRole::User,
         rebuild_cost: RebuildCost::High,
@@ -163,7 +171,7 @@ impl WorktreeRule {
     /// # Errors
     ///
     /// Returns a [`RegistryError`] when the declaration is not complete.
-    pub(super) fn new() -> Result<Self, RegistryError> {
+    pub(crate) fn new() -> Result<Self, RegistryError> {
         let rule: Rule = Checked::new(declaration()?).map_err(RegistryError::Incomplete)?;
         Ok(Self { rule })
     }
@@ -171,5 +179,28 @@ impl WorktreeRule {
     /// The checked declaration of the rule revision.
     pub fn rule(&self) -> &Rule {
         &self.rule
+    }
+
+    /// The rule with `lifecycle` for its layout, for a fixture test, with
+    /// at most [`LifecycleState::ManualActionValidated`]: the rule has no
+    /// automatic mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the declaration with the state is
+    /// not complete.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(super) fn with_lifecycle(&self, lifecycle: &LifecycleState) -> Result<Self, RegistryError> {
+        let manual: LifecycleState = match lifecycle {
+            LifecycleState::AutomaticEvictionValidated { evidence } => {
+                LifecycleState::ManualActionValidated {
+                    evidence: evidence.clone(),
+                }
+            }
+            other => other.clone(),
+        };
+        Ok(Self {
+            rule: super::registry::with_lifecycle(&self.rule, &manual)?,
+        })
     }
 }

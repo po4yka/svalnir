@@ -582,6 +582,24 @@ pub fn inspect_projects(
     )
 }
 
+/// The search roots of `git.linked-worktree`: `roots`, and the worktree
+/// folders of coding tools that exist below the home directory of `host`
+/// when `[cleanup.projects].worktree_tool_folders` of `config` is `true`
+/// (`docs/CLEANUP_RULES.md` section 4).
+#[must_use]
+pub fn worktree_roots(
+    config: &ValidatedConfig,
+    host: &DiscoveryHost,
+    roots: &SearchRoots,
+) -> SearchRoots {
+    match host.locations.home_directory() {
+        Some(home) if config.cleanup().projects.worktree_tool_folders => {
+            crate::rules::worktrees::with_tool_folders(roots, home)
+        }
+        _ => roots.clone(),
+    }
+}
+
 /// The inspection of `git.linked-worktree` below `roots`.
 #[must_use]
 pub fn inspect_worktrees(

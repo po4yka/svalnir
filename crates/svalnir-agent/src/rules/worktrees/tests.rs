@@ -21,7 +21,7 @@ use crate::protection::ProtectedLocations;
 use crate::rules::ReviewedRules;
 use crate::rules::fixture::{automatic_eviction_validated, manual_action_validated};
 use crate::rules::git::{GitTool, GitToolProblem};
-use crate::rules::projects::SearchRoots;
+use crate::rules::projects::{RootSource, SearchRoots};
 use crate::scan::CancellationToken;
 
 struct Home {
@@ -561,4 +561,128 @@ fn the_default_branch_is_one_remote_tracking_reference() {
     ] {
         assert_eq!(default_branch(refused), None, "{refused:?}");
     }
+}
+
+impl Home {
+    fn inspect_roots(&self, roots: &SearchRoots) -> WorktreeInspection {
+        let registry: ReviewedRules = ReviewedRules::new().unwrap();
+        registry.worktrees().inspect(
+            WorktreeHost {
+                principal: self.principal,
+                locations: &self.locations,
+                user_exclusions: &[],
+                git: Ok(&self.git),
+            },
+            roots,
+            WorktreeLimits::default(),
+            &CancellationToken::new(),
+        )
+    }
+
+    /// A directory `relative` with a `.git` file that names `record`.
+    fn linked_directory(&self, relative: &str, record: &std::path::Path) {
+        self.write(
+            &format!("{relative}/.git"),
+            format!("gitdir: {}\n", record.display()).as_bytes(),
+        );
+    }
+}
+
+/// The roots of the request with the catalog of the configuration `text`.
+fn catalog_roots(home: &Home, text: &str) -> SearchRoots {
+    let validation = svalnir_core::config::parse_and_validate(text);
+    let config = validation.config().unwrap().clone();
+    let host = crate::rules::DiscoveryHost::manual(home.principal, home.locations.clone(), &config);
+    crate::client::cleanup::worktree_roots(&config, &host, &SearchRoots::new(Vec::new()).unwrap())
+}
+
+#[test]
+fn the_worktree_folders_of_coding_tools_are_search_roots_with_the_tool_and_the_orphans() {
+    let home = Home::new();
+    home.repository();
+    // A worktree of Codex, whose repository is outside each search root.
+    fs::create_dir_all(home.path.join(".codex/worktrees/a1b2")).unwrap();
+    let codex: PathBuf = home.path.join(".codex/worktrees/a1b2/repo");
+    home.git(
+        "Code/repo",
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "codex-task",
+            codex.to_str().unwrap(),
+        ],
+    );
+    // Two worktrees of Cursor that lost their record or their repository.
+    let records: PathBuf = home.path.join("Code/repo/.git/worktrees");
+    home.linked_directory(".cursor/worktrees/repo/gone", &records.join("gone"));
+    home.linked_directory(
+        ".cursor/worktrees/old/lost",
+        &home.path.join("Code/old/.git/worktrees/lost"),
+    );
+    // A submodule is not a worktree.
+    home.linked_directory(
+        ".cursor/worktrees/repo/module",
+        &home.path.join("Code/repo/.git/modules/module"),
+    );
+
+    let roots: SearchRoots = catalog_roots(&home, "schema_version = 1\n");
+    // The folders of Conductor and of Grok Build do not exist: no root, no
+    // error.
+    let sources: Vec<&RootSource> = roots.entries().iter().map(|entry| &entry.source).collect();
+    assert_eq!(
+        sources,
+        [
+            &RootSource::ToolCatalog { tool: "codex" },
+            &RootSource::ToolCatalog { tool: "cursor" },
+        ]
+    );
+    let inspection: WorktreeInspection = home.inspect_roots(&roots);
+    assert_eq!(inspection.roots.len(), 2);
+    let task = worktree(&inspection, "repo");
+    assert_eq!(task.tool, Some("codex"));
+    assert_eq!(task.presence, WorktreePresence::Present);
+    assert_eq!(task.verdict, WorktreeVerdict::NoWorkSeen);
+    assert_eq!(inspection.repositories.len(), 1);
+    assert_eq!(
+        inspection.repositories[0].git_dir,
+        home.path.join("Code/repo/.git")
+    );
+    let orphans: Vec<(&str, &str)> = inspection
+        .orphans
+        .iter()
+        .map(|orphan| (orphan.reason, orphan.tool))
+        .collect();
+    assert_eq!(
+        orphans,
+        [("repository_gone", "cursor"), ("record_gone", "cursor")]
+    );
+
+    // The key turns the catalog off.
+    let off: SearchRoots = catalog_roots(
+        &home,
+        "schema_version = 1\n[cleanup.projects]\nworktree_tool_folders = false\n",
+    );
+    assert!(off.is_empty());
+    let inspection: WorktreeInspection = home.inspect_roots(&off);
+    assert_eq!(inspection.repositories, []);
+    assert_eq!(inspection.orphans, []);
+
+    // A search root of the request that holds a catalog folder walks it as
+    // its own; the catalog folder is left out.
+    let covering: SearchRoots = super::with_tool_folders(
+        &SearchRoots::new(vec![PathBuf::from(".codex")]).unwrap(),
+        &home.path,
+    );
+    assert_eq!(covering.entries().len(), 2);
+    assert_eq!(covering.dropped().len(), 1);
+}
+
+#[test]
+fn with_no_folder_of_the_catalog_there_is_no_root_and_no_error() {
+    let home = Home::new();
+    let roots: SearchRoots = catalog_roots(&home, "schema_version = 1\n");
+    assert!(roots.is_empty());
+    assert_eq!(roots.dropped(), []);
 }

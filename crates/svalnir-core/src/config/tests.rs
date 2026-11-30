@@ -1256,6 +1256,30 @@ fn the_project_cleanup_settings_have_template_values_and_a_bounded_quiet_period(
 }
 
 #[test]
+fn the_worktree_folders_of_coding_tools_are_on_by_default_and_a_key_turns_them_off() {
+    assert!(
+        valid(example(README))
+            .cleanup()
+            .projects
+            .worktree_tool_folders
+    );
+    let spec: ValidatedConfig = valid(example(POLICY_SPEC));
+    assert!(spec.cleanup().projects.worktree_tool_folders);
+    let base: &str = "paseo_agents = false";
+    let off: ValidatedConfig = valid(&spec_with(
+        base,
+        &format!("{base}\nworktree_tool_folders = false"),
+    ));
+    assert!(!off.cleanup().projects.worktree_tool_folders);
+    assert!(off.is_explicit("cleanup.projects.worktree_tool_folders"));
+    assert_one(
+        &spec_with(base, &format!("{base}\nworktree_tool_folders = \"off\"")),
+        FindingCode::WrongType,
+        "cleanup.projects.worktree_tool_folders",
+    );
+}
+
+#[test]
 fn the_paseo_executable_is_an_anchored_path_with_no_relative_component() {
     let base: &str = "paseo_agents = false";
     let with = |line: &str| spec_with(base, &format!("{base}\n{line}"));

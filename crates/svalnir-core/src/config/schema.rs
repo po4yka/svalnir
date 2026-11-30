@@ -386,6 +386,11 @@ pub struct ProjectCleanup {
     /// the case of ASCII letters ignored, and that the list has at most
     /// [`MAX_CLAUDE_CONFIG_DIRS`] paths.
     pub claude_config_dirs: Vec<ConfigPath>,
+    /// True when the inspection of `git.linked-worktree` also reads the
+    /// worktree folders of coding tools that exist (`docs/CLEANUP_RULES.md`
+    /// section 4). The template has `true`. A folder of the catalog is a
+    /// search root only; it gives no authority.
+    pub worktree_tool_folders: bool,
     /// The `[[cleanup.projects.layouts]]` tables, in the sequence of the
     /// document. The template has none.
     pub layouts: Vec<UserLayout>,

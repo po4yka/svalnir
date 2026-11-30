@@ -24,8 +24,8 @@ use crate::platform::volume::{MountTable, MountTableSource};
 use crate::protection::ProtectedLocations;
 use crate::rules::git::{GitFailure, GitOutput, GitTool, GitToolProblem, git_file_target};
 use crate::rules::projects::{
-    GitAvailability, SearchCompletion, SearchRootOutcome, SearchRootReport, SearchRoots,
-    open_search_root,
+    GitAvailability, RootSource, SearchCompletion, SearchRootOutcome, SearchRootReport,
+    SearchRoots, open_search_root,
 };
 use crate::rules::unit::{ObjectKind, ObjectSnapshot, RecordRead, lstat, read_record, walk_local};
 use crate::scan::CancellationToken;
@@ -208,6 +208,25 @@ pub struct WorktreeReport {
     /// The owner workflow, as a text for the user. Svalnir does not run
     /// it.
     pub owner_workflow: &'static str,
+    /// The coding tool whose worktree folder of the catalog has the
+    /// directory of the worktree (`docs/CLEANUP_RULES.md` section 4).
+    pub tool: Option<&'static str>,
+}
+
+/// A directory with a `.git` file in a worktree folder of a coding tool
+/// whose record or repository is gone. The inspection reads nothing more
+/// in it and gives it no verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrphanWorktree {
+    /// The directory.
+    pub path: PathBuf,
+    /// The record that its `.git` file names.
+    pub record: PathBuf,
+    /// `record_gone` when the Git directory of the repository exists, and
+    /// `repository_gone` when it does not.
+    pub reason: &'static str,
+    /// The coding tool of the catalog folder.
+    pub tool: &'static str,
 }
 
 /// The report of one repository with linked worktrees.
@@ -239,6 +258,9 @@ pub struct WorktreeInspection {
     /// The repositories with linked worktrees, in the sequence of the
     /// walk.
     pub repositories: Vec<RepositoryReport>,
+    /// The orphaned worktrees of the worktree folders of coding tools, in
+    /// the sequence of the walk.
+    pub orphans: Vec<OrphanWorktree>,
 }
 
 const WORKFLOW_WITH_WORK: &str = "Keep the work first: commit or stash the changes in the worktree, add the files that Git does not track or move them out, and give each commit that no branch has a branch (`git branch NAME COMMIT`). Then run `git worktree remove PATH`, after `git worktree unlock PATH` for a locked worktree. Svalnir does not run them.";
@@ -335,6 +357,7 @@ impl WorktreeRule {
             },
             roots: Vec::new(),
             repositories: Vec::new(),
+            orphans: Vec::new(),
         };
         let home: Option<&Path> = host.locations.home_directory();
         let table: Option<MountTable> = mounts().ok();
@@ -359,7 +382,11 @@ impl WorktreeRule {
             deadline: Instant::now() + limits.max_duration,
             directories: 0,
             repositories: Vec::new(),
+            orphans: Vec::new(),
+            tool: None,
         };
+        // The catalog folders that the walk opened, each with its tool.
+        let mut catalog: Vec<(PathBuf, &'static str)> = Vec::new();
         for entry in roots.entries() {
             let path: PathBuf = home.join(&entry.relative);
             let mut report: SearchRootReport =
@@ -373,6 +400,13 @@ impl WorktreeRule {
             ) {
                 Ok((path, snapshot)) => {
                     report.path = Some(path.clone());
+                    walker.tool = match entry.source {
+                        RootSource::ToolCatalog { tool } => {
+                            catalog.push((path.clone(), tool));
+                            Some(tool)
+                        }
+                        _ => None,
+                    };
                     let completion: SearchCompletion = walker.walk(&path, snapshot, &mut report);
                     report.outcome = SearchRootOutcome::Examined(completion);
                 }
@@ -387,6 +421,19 @@ impl WorktreeRule {
                 SearchRootReport::of(entry, Some(home), SearchRootOutcome::Covered(reason))
             }));
         inspection.repositories = walker.repositories;
+        inspection.orphans = walker.orphans;
+        for worktree in inspection
+            .repositories
+            .iter_mut()
+            .flat_map(|repository| &mut repository.worktrees)
+        {
+            worktree.tool = worktree.path.as_deref().and_then(|path| {
+                catalog
+                    .iter()
+                    .find(|(folder, _)| path.starts_with(folder))
+                    .map(|(_, tool)| *tool)
+            });
+        }
         inspection
     }
 }
@@ -400,6 +447,10 @@ struct Walker<'a> {
     deadline: Instant,
     directories: usize,
     repositories: Vec<RepositoryReport>,
+    orphans: Vec<OrphanWorktree>,
+    /// The tool of the catalog folder that the walk reads, or `None` for
+    /// another search root.
+    tool: Option<&'static str>,
 }
 
 impl Walker<'_> {
@@ -443,14 +494,23 @@ impl Walker<'_> {
                 .collect();
             if names.contains(OsStr::new(".git")) {
                 let git_dir: PathBuf = directory.join(".git");
-                if lstat(&git_dir).is_ok_and(|found| {
-                    found.kind == ObjectKind::Directory && found.owner == self.host.principal
-                }) && let Some(repository) = self.repository(&directory, &git_dir)
-                {
-                    self.repositories.push(repository);
+                match lstat(&git_dir) {
+                    Ok(found)
+                        if found.kind == ObjectKind::Directory
+                            && found.owner == self.host.principal =>
+                    {
+                        self.add_repository(&directory, &git_dir);
+                    }
+                    // A `.git` file is a linked worktree or a submodule;
+                    // its repository has its record. In a catalog folder,
+                    // the record names the repository to read.
+                    Ok(found) if found.kind == ObjectKind::RegularFile => {
+                        if let Some(tool) = self.tool {
+                            self.linked(&directory, &git_dir, tool);
+                        }
+                    }
+                    _ => {}
                 }
-                // A `.git` file is a linked worktree or a submodule; its
-                // repository has its record.
                 continue;
             }
             for name in &names {
@@ -484,6 +544,78 @@ impl Walker<'_> {
             SearchCompletion::DepthLimitReached
         } else {
             SearchCompletion::Complete
+        }
+    }
+
+    /// Adds the report of the repository at `work_tree` with the Git
+    /// directory `git_dir`, when it has linked worktrees and the walk did
+    /// not report it before.
+    fn add_repository(&mut self, work_tree: &Path, git_dir: &Path) {
+        if self
+            .repositories
+            .iter()
+            .any(|known| known.git_dir == git_dir)
+        {
+            return;
+        }
+        if let Some(repository) = self.repository(work_tree, git_dir) {
+            self.repositories.push(repository);
+        }
+    }
+
+    /// The directory `directory` of a catalog folder with the `.git` file
+    /// `dot_git`: the repository of its record, or an orphaned worktree
+    /// when its record or its repository is gone. A `.git` file that names
+    /// no record of `.git/worktrees`, for example of a submodule, is not
+    /// reported.
+    fn linked(&mut self, directory: &Path, dot_git: &Path, tool: &'static str) {
+        let RecordRead::Read { bytes, .. } =
+            read_record(dot_git, MAX_RECORD_BYTES, self.host.principal)
+        else {
+            return;
+        };
+        let Some(record) = git_file_target(&bytes, directory) else {
+            return;
+        };
+        let Some(git_dir) = record
+            .parent()
+            .filter(|records| records.file_name() == Some(OsStr::new("worktrees")))
+            .and_then(Path::parent)
+            .filter(|git_dir| git_dir.file_name() == Some(OsStr::new(".git")))
+            .map(Path::to_path_buf)
+        else {
+            return;
+        };
+        match lstat(&record) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let reason: &'static str = if lstat(&git_dir).is_ok() {
+                    "record_gone"
+                } else {
+                    "repository_gone"
+                };
+                self.orphans.push(OrphanWorktree {
+                    path: directory.to_path_buf(),
+                    record,
+                    reason,
+                    tool,
+                });
+                return;
+            }
+            Err(_) => return,
+        }
+        let Some(work_tree) = git_dir.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let accepted: bool =
+            lstat(&git_dir).is_ok_and(|found| {
+                found.kind == ObjectKind::Directory && found.owner == self.host.principal
+            }) && self.host.locations.of_text(&git_dir) == ProtectionFact::NotProtected
+                && !self.host.user_exclusions.iter().any(|excluded| {
+                    git_dir.starts_with(excluded) || excluded.starts_with(&git_dir)
+                });
+        if accepted {
+            self.add_repository(&work_tree, &git_dir);
         }
     }
 
@@ -571,6 +703,7 @@ impl Walker<'_> {
             landed: Evidence::Unknown("git_not_available"),
             verdict: WorktreeVerdict::NotKnown,
             owner_workflow: WORKFLOW_NOT_KNOWN,
+            tool: None,
         };
         // Git reads the objects, the references, and the configuration of
         // the directory that the file `commondir` of the record names. The

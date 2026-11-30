@@ -474,7 +474,9 @@ fn inspect_worktrees(
             return;
         }
     };
-    let result = cleanup::inspect_worktrees(registry, &host.inspection(), &roots.roots, cancel);
+    let discovery = host.inspection();
+    let roots = cleanup::worktree_roots(&host.config, &discovery, &roots.roots);
+    let result = cleanup::inspect_worktrees(registry, &discovery, &roots, cancel);
     inspection.roots = search_root_rows(&result.roots);
     for repository in &result.repositories {
         for worktree in &repository.worktrees {

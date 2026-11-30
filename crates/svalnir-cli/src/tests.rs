@@ -941,6 +941,7 @@ fn config_show_has_the_project_cleanup_table() {
                 "paseo_executable": null,
                 "search_roots": [],
                 "claude_config_dirs": [],
+                "worktree_tool_folders": true,
                 "layouts": []
             },
             "cache_locations": []
@@ -961,6 +962,7 @@ fn config_show_has_the_project_cleanup_table() {
             "paseo_executable": "~/.local/bin/paseo",
             "search_roots": ["Developer", "GitHub/work"],
             "claude_config_dirs": ["/Volumes/Work/claude"],
+            "worktree_tool_folders": true,
             "layouts": [{
                 "directory": "builddir",
                 "markers": ["meson.build", "*.meson"],

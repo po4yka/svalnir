@@ -937,6 +937,10 @@ fn read_cleanup(context: &mut Context, mut table: TableReader<'_>, defaults: &Cl
             .unwrap_or_else(|| defaults.projects.search_roots.clone()),
         claude_config_dirs: super::layout::read_claude_config_dirs(context, &mut projects_table)
             .unwrap_or_else(|| defaults.projects.claude_config_dirs.clone()),
+        worktree_tool_folders: value_or(
+            projects_table.boolean(context, "worktree_tool_folders"),
+            defaults.projects.worktree_tool_folders,
+        ),
         layouts: super::layout::read_layouts(context, &mut projects_table),
     };
     projects_table.finish(context);

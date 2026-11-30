@@ -325,6 +325,9 @@ struct ProjectCleanupView {
     /// The Claude Code configuration folders that the transcript source reads
     /// in addition to `~/.claude`, each an absolute path.
     claude_config_dirs: Vec<String>,
+    /// Whether the inspection of `git.linked-worktree` reads the worktree
+    /// folders of coding tools that exist.
+    worktree_tool_folders: bool,
     /// The `[[cleanup.projects.layouts]]` tables. Each one has the layout
     /// name `user-configured`, which never permits an automatic action.
     layouts: Vec<UserLayoutView>,
@@ -419,6 +422,7 @@ impl ShowView {
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
+                    worktree_tool_folders: projects.worktree_tool_folders,
                     layouts: projects
                         .layouts
                         .iter()

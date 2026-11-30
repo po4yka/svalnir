@@ -33,11 +33,52 @@ use svalnir_core::rule::{
 
 pub(in crate::rules) use inspect::MAX_DIRECTORY_ENTRIES;
 pub use inspect::{
-    Evidence, Landed, RepositoryReport, UntrackedFiles, WorktreeHead, WorktreeHost,
+    Evidence, Landed, OrphanWorktree, RepositoryReport, UntrackedFiles, WorktreeHead, WorktreeHost,
     WorktreeInspection, WorktreeLimits, WorktreePresence, WorktreeReport, WorktreeVerdict,
 };
 
+use super::projects::{RootKind, RootSource, SearchRootEntry, SearchRoots};
 use super::registry::RegistryError;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The worktree folders of coding tools, each with the name of its tool and
+/// its path relative to the home directory (`docs/CLEANUP_RULES.md` section
+/// 4, "Worktree folders of coding tools"). The documentation of each tool
+/// names its folder; a tool whose documentation names none has no entry.
+pub const TOOL_FOLDERS: [(&str, &str); 4] = [
+    ("codex", ".codex/worktrees"),
+    ("cursor", ".cursor/worktrees"),
+    ("conductor", "conductor/workspaces"),
+    ("grok", ".grok/worktrees"),
+];
+
+/// `roots` with each folder of [`TOOL_FOLDERS`] that is a directory below
+/// `home`, as a search root of the source
+/// [`RootSource::ToolCatalog`], in the sequence of the catalog. A folder that
+/// does not exist gives no root and no error, and a folder that does not
+/// fit in the bound of the search roots is left out. A catalog folder is a
+/// search root only: it gives no authority.
+#[must_use]
+pub fn with_tool_folders(roots: &SearchRoots, home: &Path) -> SearchRoots {
+    let mut result: SearchRoots = roots.clone();
+    for (tool, relative) in TOOL_FOLDERS {
+        let is_directory: bool =
+            fs::symlink_metadata(home.join(relative)).is_ok_and(|metadata| metadata.is_dir());
+        if !is_directory {
+            continue;
+        }
+        let entry: SearchRootEntry = SearchRootEntry {
+            relative: PathBuf::from(relative),
+            kind: RootKind::Search,
+            source: RootSource::ToolCatalog { tool },
+        };
+        if let Ok(more) = result.with_more(vec![entry]) {
+            result = more;
+        }
+    }
+    result
+}
 
 /// The identity of the rule.
 pub const WORKTREE_RULE_ID: &str = "git.linked-worktree";

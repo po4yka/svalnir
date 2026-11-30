@@ -1011,6 +1011,7 @@ P1 · M · M4 · merges 3
 - **Changes**: `svalnir-agent` (`rules::worktrees`), `svalnir-core` (`config`). Specification first: `docs/CLEANUP_RULES.md`, `docs/POLICY_SPEC.md`.
 - **Safety**: A catalog root is a search root only. It permits no automatic mode.
 - **Accept**: Fixture home with two tool folders: the default gives the worktrees with the tool name and the orphan mark; the key set to off gives nothing; a catalog folder that does not exist gives no root and no error.
+- **State**: In code on 2026-11-30 (`rules::worktrees`, `client::cleanup::worktree_roots`, `[cleanup.projects].worktree_tool_folders`), not validated on a host. The catalog has the four folders that the documentation of a tool names: `~/.codex/worktrees`, `~/.cursor/worktrees`, `~/conductor/workspaces`, and `~/.grok/worktrees` (`docs/CLEANUP_RULES.md` section 4 has the sources). `~/.claude/worktrees` and `~/.t3/worktrees` are not in it: Claude Code makes its worktrees in `.claude/worktrees` of each repository, and no documentation of T3 Code names its folder. `clean inspect` and the Storage screen use the catalog; the report has the tool of each worktree and the orphaned worktrees (`record_gone`, `repository_gone`). A folder that a tool setting moves is not found.
 
 ### WT-06 — Preservation store for worktree files, with a durable record
 

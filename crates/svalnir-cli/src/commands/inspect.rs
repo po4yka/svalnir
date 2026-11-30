@@ -359,6 +359,7 @@ fn source_label(source: &RootSource) -> String {
         RootSource::Configuration => "configuration".to_owned(),
         RootSource::Argument => "--root".to_owned(),
         RootSource::Mise { config } => format!("mise {}", config.display()),
+        RootSource::ToolCatalog { tool } => format!("worktree folder of {tool}"),
     }
 }
 
@@ -735,13 +736,16 @@ impl InspectContext<'_> {
             self.locations,
             false,
         )?;
-        if roots.roots.is_empty() {
+        // The worktree folders of coding tools that exist are search roots
+        // also, unless the configuration turns the catalog off.
+        let roots = cleanup::worktree_roots(self.config, self.host, &roots.roots);
+        if roots.is_empty() {
             return Err(no_search_roots());
         }
         Ok(cleanup::inspect_worktrees(
             self.registry,
             self.host,
-            &roots.roots,
+            &roots,
             self.cancel,
         ))
     }

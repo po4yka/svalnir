@@ -89,6 +89,12 @@ pub enum RootSource {
         /// The configuration file.
         config: PathBuf,
     },
+    /// A worktree folder of a coding tool that exists, from the catalog of
+    /// `git.linked-worktree` (`docs/CLEANUP_RULES.md` section 4).
+    ToolCatalog {
+        /// The name of the tool.
+        tool: &'static str,
+    },
 }
 
 /// One root of a request, relative to the home directory.
@@ -217,6 +223,20 @@ impl SearchRoots {
             entries: kept,
             dropped,
         })
+    }
+
+    /// The roots of this request and the roots `extra` after them, with
+    /// the removals of [`SearchRoots::with_entries`] made again.
+    ///
+    /// # Errors
+    ///
+    /// As [`SearchRoots::with_entries`]: an entry of `extra` that is not a
+    /// plain relative path, or more roots than the bounds.
+    pub fn with_more(&self, extra: Vec<SearchRootEntry>) -> Result<Self, Option<PathBuf>> {
+        let mut entries: Vec<SearchRootEntry> = self.entries.clone();
+        entries.extend(self.dropped.iter().map(|(entry, _)| entry.clone()));
+        entries.extend(extra);
+        Self::with_entries(entries)
     }
 
     /// The roots, in their sequence.

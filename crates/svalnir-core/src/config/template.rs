@@ -133,6 +133,7 @@ impl Template {
                     paseo_executable: None,
                     search_roots: Vec::new(),
                     claude_config_dirs: Vec::new(),
+                    worktree_tool_folders: true,
                     layouts: Vec::new(),
                 },
                 caches: CacheCleanup::default(),

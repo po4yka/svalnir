@@ -18,6 +18,7 @@
 //! | [`collect_path_uses`] | The paths that the processes of the user use now (open files, mapped files, working directory, executable, arguments), in a scope; for the use check of a file rule |
 //! | [`ProcessCollector::collect_context`] | The working directory and the listening TCP ports of one process generation, on request, for a person; not a policy input |
 //! | [`ProcessCollector::collect_session_markers`], [`read_session_markers`] | The coding-agent session markers of one process generation, on request: the names of the environment strings only, never a value |
+//! | [`session_snapshot`] | The processes of the user with their parents, start times, executables, and session markers, on request, for the session attribution |
 //!
 //! # Identity
 //!
@@ -101,7 +102,7 @@ pub use inventory::{
 #[cfg(target_os = "macos")]
 pub use native::DarwinProcessSource;
 pub use rank::{RankMetric, RankValue, RankedProcess, Ranking, rank_processes};
-pub use session::{SESSION_MARKER_METRIC, read_session_markers};
+pub use session::{SESSION_MARKER_METRIC, read_session_markers, session_snapshot};
 pub use source::{
     ProcessSource, QueryFailure, RawArguments, RawListeningSocket, RawListeningSockets, RawPaths,
     RawProcessInfo, RawUsage, RawVnode, RunningApplication, SocketFamily, Timebase, VnodeObject,

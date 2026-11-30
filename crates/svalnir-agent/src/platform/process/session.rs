@@ -27,7 +27,7 @@ use svalnir_core::observation::{
     Unit,
 };
 use svalnir_core::process::{Pid, ProcessIdentity, ProcessStartTime, Uid};
-use svalnir_core::session::{SessionMarkers, marker_names};
+use svalnir_core::session::{SessionMarkers, SessionProcess, SessionSnapshot, marker_names};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
 use super::inventory::{ADAPTER_REVISION, CollectError, ProcessCollector};
@@ -135,5 +135,59 @@ impl<S: ProcessSource> ProcessCollector<S> {
                 captured_at,
             },
         })
+    }
+}
+
+/// One snapshot of the processes of the effective user of `source`, with
+/// the parent process ID, the start time, the executable path, and the
+/// marker reading of each, for [`svalnir_core::session::attribute_sessions`].
+///
+/// The snapshot reads data only. A process that exited is not in it. The
+/// snapshot is not complete when the process list fails, or when the
+/// identity of a process of the user, or of a process whose owner is not
+/// known, cannot be read.
+pub fn session_snapshot<S: ProcessSource>(source: &S) -> SessionSnapshot {
+    let principal: Uid = source.effective_uid();
+    let Ok(pids) = source.list_pids() else {
+        return SessionSnapshot {
+            principal,
+            processes: Vec::new(),
+            complete: false,
+        };
+    };
+    let mut processes: Vec<SessionProcess> = Vec::new();
+    let mut complete: bool = true;
+    for pid in pids {
+        let info: RawProcessInfo = match source.process_info(pid) {
+            Ok(info) => info,
+            Err(QueryFailure::Gone) => continue,
+            Err(_) => {
+                // The system answers the owner query also for many
+                // processes whose identity query it denies.
+                let other_user: bool = source
+                    .process_owner(pid)
+                    .is_ok_and(|(effective, _)| effective != principal);
+                if !other_user {
+                    complete = false;
+                }
+                continue;
+            }
+        };
+        if info.zombie || info.effective_uid != principal {
+            continue;
+        }
+        processes.push(SessionProcess {
+            pid,
+            start_time: Some(info.start_time),
+            parent_pid: info.parent_pid,
+            uid: info.effective_uid,
+            executable: source.executable_path(pid).ok(),
+            markers: read_session_markers(source, pid, info.start_time, info.effective_uid),
+        });
+    }
+    SessionSnapshot {
+        principal,
+        processes,
+        complete,
     }
 }

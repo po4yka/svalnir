@@ -1378,6 +1378,7 @@ P1 · M · M4 · merges 1
 - **Safety**: A PID that was used again is told apart by the start time. A process is never attributed by its name.
 - **Accept**: Table tests with synthetic snapshots: an open session, a closed session with leftovers, a reused PID, and unknown readings.
 - **Depends**: `SES-02`.
+- **State**: In code, not validated on a host: the pure function `svalnir_core::session::attribute_sessions` on a `SessionSnapshot`, with the agent process generations, the parent chain, the liveness of each kind, the leftovers, and the session identities of `docs/RESOURCE_MODEL.md` section 11, and the snapshot of the process adapter (`session_snapshot`). With no session record source (`SES-05`), a session with an identifier is known to be `closed` only when no agent of its kind is alive; else it is `unknown`. An unmarked `node` process makes the liveness of both kinds `unknown`, so no process is then a leftover.
 
 ### SES-04 — `svalnir processes sessions` (read-only)
 

@@ -145,3 +145,57 @@ fn a_process_that_exits_during_the_query_gives_no_markers() {
         Reading::Unavailable(UnavailableReason::ResourceGone)
     );
 }
+
+#[test]
+fn a_session_snapshot_has_the_processes_of_the_user_with_parents_and_markers() {
+    use super::session_snapshot;
+    use svalnir_core::session::{SessionAttribution, attribute_sessions};
+
+    let mut agent: RawProcessInfo = info(50, 100);
+    agent.parent_pid = Some(pid(1));
+    let mut child: RawProcessInfo = info(51, 200);
+    child.parent_pid = Some(pid(50));
+    let mut other: RawProcessInfo = info(52, 300);
+    other.effective_uid = Uid::new(USER + 1);
+    let mut source: FakeSource = FakeSource::new()
+        .with_process(agent, "/opt/tool/claude/bin/claude", usage(1, 1))
+        .with_process(child, "/bin/zsh", usage(1, 1))
+        .with_process(other, "/opt/tool/bin/other", usage(1, 1));
+    source.environments.insert(pid(50), Ok(environment(&[])));
+    source
+        .environments
+        .insert(pid(51), Ok(environment(&["CLAUDE_CODE_CHILD_SESSION=1"])));
+    source
+        .environments
+        .insert(pid(52), Ok(environment(&["CLAUDE_CODE_CHILD_SESSION=1"])));
+    let snapshot = session_snapshot(&source);
+    assert!(snapshot.complete);
+    let pids: Vec<i32> = snapshot
+        .processes
+        .iter()
+        .map(|process| process.pid.get())
+        .collect();
+    assert_eq!(pids, vec![50, 51]);
+    assert_eq!(snapshot.processes[1].parent_pid, Some(pid(50)));
+    let report = attribute_sessions(&snapshot);
+    assert_eq!(report.processes.len(), 1);
+    assert_eq!(
+        report.processes[0].attribution,
+        SessionAttribution::Attached
+    );
+    assert_eq!(
+        report.processes[0].markers.kinds(),
+        vec![AgentKind::ClaudeCode]
+    );
+}
+
+#[test]
+fn a_denied_identity_query_makes_the_session_snapshot_not_complete() {
+    use super::session_snapshot;
+
+    let source: FakeSource =
+        FakeSource::new().with_info_sequence(pid(60), vec![Err(QueryFailure::PermissionDenied)]);
+    let snapshot = session_snapshot(&source);
+    assert!(!snapshot.complete);
+    assert_eq!(snapshot.processes.len(), 0);
+}

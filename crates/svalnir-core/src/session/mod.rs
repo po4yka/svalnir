@@ -1,5 +1,6 @@
-//! Coding-agent sessions: the agent table and the session marker of a
-//! process generation.
+//! Coding-agent sessions: the agent table, the session marker of a process
+//! generation, and the session attribution of a process snapshot
+//! ([`attribute_sessions`]).
 //!
 //! Owning specification: `docs/RESOURCE_MODEL.md` section 11, "Coding-agent
 //! sessions". A coding agent gives an environment variable, the session
@@ -13,6 +14,16 @@
 //! Each name of the table comes from the documentation of its agent, which
 //! [`AgentEntry::source`] names. The specification records the same names
 //! with their sources.
+
+mod attribution;
+#[cfg(test)]
+mod attribution_tests;
+
+pub use attribution::{
+    AgentLiveness, AttributedProcess, MAX_PARENT_CHAIN, ProcessKey, Session, SessionAttribution,
+    SessionId, SessionIdError, SessionProcess, SessionReport, SessionSnapshot, SessionState,
+    attribute_sessions,
+};
 
 use serde::{Deserialize, Serialize};
 

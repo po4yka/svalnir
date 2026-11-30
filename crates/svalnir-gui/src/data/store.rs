@@ -541,6 +541,12 @@ impl AppModel {
         }
     }
 
+    /// The port of the first-run view of the source.
+    #[must_use]
+    pub fn first_run_port(&self) -> Arc<dyn crate::data::first_run::FirstRunPort> {
+        self.source.first_run()
+    }
+
     /// The label of the source.
     #[must_use]
     pub fn source_label(&self) -> &'static str {

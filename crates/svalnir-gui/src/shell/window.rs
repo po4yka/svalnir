@@ -13,8 +13,8 @@ use crate::{
     platform::DisplayAccessibility,
     screens::{
         applications::ApplicationsScreen, automation::AutomationScreen,
-        diagnostics::DiagnosticsScreen, history::HistoryScreen, memory::MemoryScreen,
-        overview::OverviewScreen, storage::StorageScreen,
+        diagnostics::DiagnosticsScreen, first_run::FirstRunGate, history::HistoryScreen,
+        memory::MemoryScreen, overview::OverviewScreen, storage::StorageScreen,
     },
     theme::{
         glow,
@@ -48,6 +48,9 @@ pub struct MainWindow {
     /// The display settings, read when the window becomes active.
     display: DisplayAccessibility,
     overview: Entity<OverviewScreen>,
+    /// The first-run view, which shows in place of Overview while the
+    /// first run is not done.
+    first_run: Entity<FirstRunGate>,
     storage: Entity<StorageScreen>,
     memory: Entity<MemoryScreen>,
     applications: Entity<ApplicationsScreen>,
@@ -67,6 +70,12 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
+    /// The first-run view in front of Overview.
+    #[must_use]
+    pub const fn first_run(&self) -> &Entity<FirstRunGate> {
+        &self.first_run
+    }
+
     /// Creates the view with all screens built; Overview is active.
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let overview: Entity<OverviewScreen> = cx.new(|cx| OverviewScreen::new(model.clone(), cx));
@@ -82,10 +91,13 @@ impl MainWindow {
         let history: Entity<HistoryScreen> = cx.new(|cx| HistoryScreen::new(model.clone(), cx));
         let diagnostics: Entity<DiagnosticsScreen> =
             cx.new(|cx| DiagnosticsScreen::new(model.clone(), cx));
+        let port = model.read(cx).first_run_port();
+        let first_run: Entity<FirstRunGate> =
+            cx.new(|cx| FirstRunGate::new(overview.clone(), model.clone(), port, cx));
         let screens: Vec<AnyView> = Screen::ALL
             .iter()
             .map(|&screen| match screen {
-                Screen::Overview => AnyView::from(overview.clone()),
+                Screen::Overview => AnyView::from(first_run.clone()),
                 Screen::Storage => AnyView::from(storage.clone()),
                 Screen::Memory => AnyView::from(memory.clone()),
                 Screen::Applications => AnyView::from(applications.clone()),
@@ -129,6 +141,7 @@ impl MainWindow {
             model,
             display,
             overview,
+            first_run,
             storage,
             memory,
             applications,

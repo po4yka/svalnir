@@ -317,6 +317,12 @@ impl DataSource for LiveSource {
         "in-process collection"
     }
 
+    fn first_run(&self) -> Arc<dyn super::first_run::FirstRunPort> {
+        Arc::new(super::first_run::LiveFirstRunPort::new(
+            self.state_directory.clone(),
+        ))
+    }
+
     fn actions(&self) -> Arc<dyn crate::actions::ActionPort> {
         Arc::new(crate::actions::live::LivePort::new(
             self.state_directory.clone(),

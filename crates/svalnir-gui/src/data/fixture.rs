@@ -114,6 +114,8 @@ pub struct FixtureSource {
     scans: Arc<AtomicUsize>,
     /// The answer of each state-changing action.
     actions: ActionScript,
+    /// The first-run state, which keeps the writes of the view in memory.
+    first_run: Arc<super::first_run::FixtureFirstRunPort>,
 }
 
 /// The time between two readings of the `drift` sequence.
@@ -183,7 +185,22 @@ impl FixtureSource {
             base: Arc::new(OnceLock::new()),
             scans: Arc::new(AtomicUsize::new(0)),
             actions: ActionScript::of(scenario),
+            first_run: Arc::new(super::first_run::FixtureFirstRunPort::new(
+                super::first_run::FixtureFirstRun::Complete,
+                fixture_records::diagnostics(scenario).capabilities,
+            )),
         }
+    }
+
+    /// Sets the first-run state. Without it, the first run is complete, so
+    /// Overview shows.
+    #[must_use]
+    pub fn with_first_run(mut self, state: super::first_run::FixtureFirstRun) -> Self {
+        self.first_run = Arc::new(super::first_run::FixtureFirstRunPort::new(
+            state,
+            fixture_records::diagnostics(self.scenario).capabilities,
+        ));
+        self
     }
 
     /// Sets the answer of each state-changing action. Without it, the
@@ -534,6 +551,10 @@ impl DataSource for FixtureSource {
 
     fn actions(&self) -> Arc<dyn ActionPort> {
         Arc::new(FixturePort::new(self.scenario, self.actions))
+    }
+
+    fn first_run(&self) -> Arc<dyn super::first_run::FirstRunPort> {
+        self.first_run.clone()
     }
 }
 

@@ -1,5 +1,6 @@
 //! The data layer: snapshot types, the sources, and the model that polls them.
 
+pub mod first_run;
 pub mod fixture;
 mod fixture_records;
 pub mod live;
@@ -94,6 +95,12 @@ pub trait DataSource: Send + Sync + Debug {
     /// The name of the fixture scenario, when the source is a fixture.
     fn fixture_name(&self) -> Option<&'static str> {
         None
+    }
+
+    /// The port of the first-run view. The default has each step done, so
+    /// the view never replaces Overview.
+    fn first_run(&self) -> Arc<dyn first_run::FirstRunPort> {
+        Arc::new(first_run::DonePort)
     }
 
     /// The path of the state-changing actions for this source. The default

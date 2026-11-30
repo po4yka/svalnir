@@ -171,6 +171,7 @@ P1 · L · M3 · merges 2
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (a new first-run surface).
 - **Safety**: Each write uses the path that the CLI uses (`client`). The client is never a transient coordinator.
 - **Accept**: Fixture states "no state directory" and "no agent" show the view; a complete state shows Overview. C-GUI screenshots.
+- **State**: In code and not validated on a host: the first-run view (`screens::first_run`, `data::first_run`; `DESIGN.md` sections 11 and 12, `docs/INTERFACES.md` section 4) with the four steps, "Show Overview", the folder picker, and the two writes through `client::setup` and `client::link`. Window tests with fixtures show the view for "no state directory" and "no agent", Overview for a complete state, the two writes, a picked folder outside the home directory, and the exit to Overview. The launch option `--first-run` gives the fixture states. Screenshots of the fixture state `no-state-directory` in the dark and the light theme and with `--reduce-motion` were taken and examined on 2026-11-30; the first one showed a title twice and two buttons that filled the card width, which are corrected. Not done: a check with Increase Contrast and with VoiceOver, and a run of the live port with a real state directory.
 - **Depends**: `ACC-03`, `SETUP-01`, `SETUP-03`.
 
 ### SETUP-03 — Link the CLI from the application bundle

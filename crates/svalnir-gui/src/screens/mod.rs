@@ -7,6 +7,7 @@ pub mod cleanup;
 pub mod common;
 pub mod controls;
 pub mod diagnostics;
+pub mod first_run;
 pub mod history;
 pub mod memory;
 pub mod overview;

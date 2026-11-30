@@ -75,6 +75,9 @@ Options:
   --send-plan RULE     With --fixture only: send the plan of the cleanup rule
                        RULE at launch, so that its row on Storage shows the
                        state of the plan
+  --first-run STATE    With --fixture only: the first-run state (complete,
+                       no-state-directory, no-agent). Without it, each
+                       fixture is complete
   --no-status-item     Add no item to the menu bar. The client then quits
                        when its last window closes
   --help               Print this text
@@ -149,6 +152,8 @@ pub struct LaunchOptions {
     pub open_plan: Option<String>,
     /// The cleanup rule whose plan is sent at launch. Fixture only.
     pub send_plan: Option<String>,
+    /// The first-run state of a fixture; `None` is complete.
+    pub first_run: Option<crate::data::first_run::FixtureFirstRun>,
     /// Whether the menu bar item is off.
     pub no_status_item: bool,
     /// Whether `--help` was given.
@@ -316,6 +321,22 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                 );
             }
             "--send-stop" => options.send_stop = true,
+            "--first-run" => {
+                use crate::data::first_run::FixtureFirstRun;
+                let name: String = args
+                    .next()
+                    .ok_or_else(|| "`--first-run` needs a state".to_owned())?;
+                options.first_run = Some(match name.as_str() {
+                    "complete" => FixtureFirstRun::Complete,
+                    "no-state-directory" => FixtureFirstRun::NoStateDirectory,
+                    "no-agent" => FixtureFirstRun::NoAgent,
+                    other => {
+                        return Err(format!(
+                            "unknown first-run state `{other}`; use complete, no-state-directory, or no-agent"
+                        ));
+                    }
+                });
+            }
             "--no-status-item" => options.no_status_item = true,
             "--help" | "-h" => options.help = true,
             other => return Err(format!("unknown argument `{other}`")),
@@ -354,6 +375,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.send_plan.is_some() && options.fixture.is_none() {
         return Err("`--send-plan` is valid only with `--fixture`".to_owned());
+    }
+    if options.first_run.is_some() && options.fixture.is_none() {
+        return Err("`--first-run` is valid only with `--fixture`".to_owned());
     }
     Ok(options)
 }
@@ -711,6 +735,11 @@ pub fn run() -> ExitCode {
                     options
                         .actions
                         .unwrap_or_else(|| ActionScript::of(scenario)),
+                )
+                .with_first_run(
+                    options
+                        .first_run
+                        .unwrap_or(crate::data::first_run::FixtureFirstRun::Complete),
                 ),
         ),
         None => Arc::new(LiveSource::from_environment()),
@@ -863,6 +892,8 @@ mod tests {
             "go.build-cache",
             "--send-plan",
             "project.dependency-directory",
+            "--first-run",
+            "no-agent",
             "--no-status-item",
             "--help",
         ]);
@@ -888,6 +919,7 @@ mod tests {
                 section: Some(Section::Cleanup),
                 open_plan: Some("go.build-cache".to_owned()),
                 send_plan: Some("project.dependency-directory".to_owned()),
+                first_run: Some(crate::data::first_run::FixtureFirstRun::NoAgent),
                 no_status_item: true,
                 help: true,
             })

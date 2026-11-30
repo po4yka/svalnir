@@ -1,0 +1,548 @@
+//! The data and the writes of the first-run view (`SETUP-02`).
+//!
+//! The view replaces an empty Overview when no state directory exists or no
+//! agent is installed. Its port reads the steps of `svalnir setup` and makes
+//! the two writes of the view through the functions that the CLI uses: a
+//! configuration revision with new search roots (`client::setup`, the path
+//! of `config apply`) and the link of the CLI (`client::link`). The port
+//! never takes the coordinator lock, registers no service, enables no guard
+//! and no rule, and signals no process.
+
+use super::records::{CapabilityLevel, CapabilityRow, Need};
+use crate::actions::ActionState;
+use std::{
+    fmt::Debug,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
+};
+
+/// The state of the link of the CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkStep {
+    /// No object is at `~/.local/bin/svalnir`.
+    Absent,
+    /// The link to the executable of this installation is there.
+    Linked,
+    /// A different object is there; the sentence names it.
+    Occupied(String),
+    /// The link cannot be made: no usable executable, or no home directory.
+    Unavailable(String),
+}
+
+/// What the first-run view shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstRunSnapshot {
+    /// When the port read the steps.
+    pub captured_at: SystemTime,
+    /// The state directory exists.
+    pub state_directory: bool,
+    /// The `LaunchAgent` definition of the agent exists.
+    pub agent_installed: bool,
+    /// The capabilities of the window that are not available, with their
+    /// fix. Informational rows are left out.
+    pub capabilities: Vec<CapabilityRow>,
+    /// The folders of the list of usual names that exist in the home
+    /// directory.
+    pub project_folders: Vec<String>,
+    /// The search roots of the revision in effect.
+    pub search_roots: Vec<String>,
+    /// The link of the CLI.
+    pub link: LinkStep,
+    /// The path of the link, for the view.
+    pub link_path: Option<PathBuf>,
+}
+
+impl FirstRunSnapshot {
+    /// Whether the view replaces Overview: no state directory, or no
+    /// installed agent.
+    #[must_use]
+    pub const fn needed(&self) -> bool {
+        !self.state_directory || !self.agent_installed
+    }
+
+    /// The folders that the view proposes: the candidates that the revision
+    /// in effect does not have.
+    #[must_use]
+    pub fn proposed_folders(&self) -> Vec<String> {
+        self.project_folders
+            .iter()
+            .filter(|folder| {
+                !svalnir_agent::client::setup::contains_root(&self.search_roots, folder)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// The reads and the writes of the first-run view. The methods can block;
+/// the view calls them on a background thread.
+pub trait FirstRunPort: Send + Sync + Debug {
+    /// Reads the steps.
+    fn read(&self) -> FirstRunSnapshot;
+    /// Activates a revision with `roots` added to
+    /// `[cleanup.projects].search_roots`, as `svalnir setup` does after an
+    /// approval. Returns the state of the control.
+    fn add_search_roots(&self, roots: &[String]) -> ActionState;
+    /// Makes the link of the CLI, as `svalnir cli link` does.
+    fn link_cli(&self) -> ActionState;
+    /// The home directory, for a folder of the picker. `None` when it is not
+    /// known.
+    fn home(&self) -> Option<PathBuf>;
+}
+
+/// The name of a folder of the picker as a search root: a path relative to
+/// `home` with no `..`. `None` for a folder outside the home directory, and
+/// for the home directory itself.
+#[must_use]
+pub fn search_root_of(folder: &Path, home: &Path) -> Option<String> {
+    let relative: &Path = folder.strip_prefix(home).ok()?;
+    let plain: bool = relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !plain || relative.as_os_str().is_empty() {
+        return None;
+    }
+    relative.to_str().map(str::to_owned)
+}
+
+/// The port of a source with no first run: each step is done, so the view
+/// does not replace Overview.
+#[derive(Debug, Default)]
+pub struct DonePort;
+
+impl FirstRunPort for DonePort {
+    fn read(&self) -> FirstRunSnapshot {
+        FirstRunSnapshot {
+            captured_at: SystemTime::now(),
+            state_directory: true,
+            agent_installed: true,
+            capabilities: Vec::new(),
+            project_folders: Vec::new(),
+            search_roots: Vec::new(),
+            link: LinkStep::Linked,
+            link_path: None,
+        }
+    }
+
+    fn add_search_roots(&self, _roots: &[String]) -> ActionState {
+        ActionState::refused("not_available")
+    }
+
+    fn link_cli(&self) -> ActionState {
+        ActionState::refused("not_available")
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// The state of the first run of a fixture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureFirstRun {
+    /// Each step is done: Overview shows.
+    Complete,
+    /// No state directory and no agent.
+    NoStateDirectory,
+    /// A state directory and no installed agent.
+    NoAgent,
+}
+
+/// The port of a fixture. It keeps its state in memory and writes nothing.
+#[derive(Debug)]
+pub struct FixtureFirstRunPort {
+    state: Mutex<FirstRunSnapshot>,
+}
+
+impl FixtureFirstRunPort {
+    /// The port of `state`, with the capability rows of `capabilities`.
+    #[must_use]
+    pub fn new(state: FixtureFirstRun, capabilities: Vec<CapabilityRow>) -> Self {
+        let rows: Vec<CapabilityRow> = capabilities
+            .into_iter()
+            .filter(|row| {
+                row.need != Need::Informational && row.level != CapabilityLevel::Available
+            })
+            .collect();
+        Self {
+            state: Mutex::new(FirstRunSnapshot {
+                captured_at: SystemTime::UNIX_EPOCH,
+                state_directory: state != FixtureFirstRun::NoStateDirectory,
+                agent_installed: state == FixtureFirstRun::Complete,
+                capabilities: rows,
+                project_folders: vec!["Developer".to_owned(), "Projects".to_owned()],
+                search_roots: Vec::new(),
+                link: LinkStep::Absent,
+                link_path: Some(PathBuf::from("/Users/fixture/.local/bin/svalnir")),
+            }),
+        }
+    }
+
+    fn with_state<R>(&self, change: impl FnOnce(&mut FirstRunSnapshot) -> R) -> R {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        change(&mut state)
+    }
+}
+
+impl FirstRunPort for FixtureFirstRunPort {
+    fn read(&self) -> FirstRunSnapshot {
+        self.with_state(|state| state.clone())
+    }
+
+    fn add_search_roots(&self, roots: &[String]) -> ActionState {
+        self.with_state(|state| {
+            let mut added: Vec<String> = Vec::new();
+            for root in roots {
+                if !state.search_roots.contains(root) {
+                    state.search_roots.push(root.clone());
+                    added.push(root.clone());
+                }
+            }
+            state.state_directory = true;
+            ActionState::Accepted {
+                detail: format!(
+                    "The fixture revision has the search roots {}. No guard or rule is enabled.",
+                    added.join(", ")
+                ),
+            }
+        })
+    }
+
+    fn link_cli(&self) -> ActionState {
+        self.with_state(|state| {
+            state.link = LinkStep::Linked;
+            ActionState::Accepted {
+                detail: "The fixture link is made.".to_owned(),
+            }
+        })
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        Some(PathBuf::from("/Users/fixture"))
+    }
+}
+
+/// The port of the running host.
+#[derive(Debug)]
+pub struct LiveFirstRunPort {
+    state_directory: Option<PathBuf>,
+}
+
+impl LiveFirstRunPort {
+    /// The port of `state_directory`.
+    #[must_use]
+    pub const fn new(state_directory: Option<PathBuf>) -> Self {
+        Self { state_directory }
+    }
+}
+
+/// The home directory of the process, when it is absolute.
+fn process_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+}
+
+/// The executable of the link: the `svalnir` file beside the executable of
+/// this window.
+fn link_target() -> Result<PathBuf, String> {
+    let own: PathBuf = std::env::current_exe()
+        .map_err(|_| "The executable of this window is not known.".to_owned())?;
+    svalnir_agent::client::link::cli_executable(&own, svalnir_agent::observe::current_uid().get())
+        .map_err(|error| format!("{} ({})", capital(&error.to_string()), error.code()))
+}
+
+fn capital(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// The search roots of the revision in effect, read with no write.
+fn roots_in_effect(state_directory: &Path) -> Vec<String> {
+    use svalnir_agent::journal::JournalOptions;
+    use svalnir_agent::observe;
+    let path: PathBuf = svalnir_agent::runtime::journal_path(state_directory);
+    let Ok(Some(journal)) = observe::open_existing_journal(&path, &JournalOptions::default())
+    else {
+        return Vec::new();
+    };
+    let Ok(stored) = observe::read_authority(&journal, observe::current_uid()) else {
+        return Vec::new();
+    };
+    svalnir_agent::client::active_config(&journal, &stored.state).map_or_else(
+        |_| Vec::new(),
+        |active| active.config.cleanup().projects.search_roots.clone(),
+    )
+}
+
+/// Checks that `HOME` is the home directory of the account record, as each
+/// write of the window does.
+fn home_gate() -> Result<(), ActionState> {
+    svalnir_agent::platform::account::verify_process_home()
+        .map(|_| ())
+        .map_err(|error| {
+            ActionState::Unavailable(crate::actions::Unavailable::Home(capital(
+                &error.to_string(),
+            )))
+        })
+}
+
+impl FirstRunPort for LiveFirstRunPort {
+    fn read(&self) -> FirstRunSnapshot {
+        let home: Option<PathBuf> = process_home();
+        let state_directory: bool = self
+            .state_directory
+            .as_deref()
+            .is_some_and(|directory| directory.symlink_metadata().is_ok());
+        let agent_installed: bool = home.as_ref().is_some_and(|home| {
+            home.join("Library/LaunchAgents")
+                .join(svalnir_agent::runtime::launch_agent::LAUNCH_AGENT_FILE_NAME)
+                .symlink_metadata()
+                .is_ok()
+        });
+        let capabilities: Vec<CapabilityRow> =
+            super::live_records::diagnostics(self.state_directory.as_deref())
+                .capabilities
+                .into_iter()
+                .filter(|row| {
+                    row.need != Need::Informational && row.level != CapabilityLevel::Available
+                })
+                .collect();
+        let link_path: Option<PathBuf> =
+            home.as_deref().map(svalnir_agent::client::link::link_path);
+        let link: LinkStep = match (&link_path, link_target()) {
+            (None, _) => LinkStep::Unavailable("The home directory is not known.".to_owned()),
+            (Some(_), Err(reason)) => LinkStep::Unavailable(reason),
+            (Some(path), Ok(target)) => {
+                use svalnir_agent::client::link::LinkState;
+                match svalnir_agent::client::link::link_state(path, &target) {
+                    Ok(LinkState::Absent) => LinkStep::Absent,
+                    Ok(LinkState::Linked) => LinkStep::Linked,
+                    Ok(LinkState::Occupied(occupant)) => LinkStep::Occupied(format!(
+                        "The path has {occupant}, which Svalnir did not make. Svalnir does not replace it."
+                    )),
+                    Err(error) => LinkStep::Unavailable(capital(&error.to_string())),
+                }
+            }
+        };
+        FirstRunSnapshot {
+            captured_at: SystemTime::now(),
+            state_directory,
+            agent_installed,
+            capabilities,
+            project_folders: home.as_deref().map_or_else(
+                Vec::new,
+                svalnir_agent::client::setup::candidate_project_folders,
+            ),
+            search_roots: self
+                .state_directory
+                .as_deref()
+                .map_or_else(Vec::new, roots_in_effect),
+            link,
+            link_path,
+        }
+    }
+
+    fn add_search_roots(&self, roots: &[String]) -> ActionState {
+        match add_roots(self.state_directory.as_deref(), roots) {
+            Ok(state) | Err(state) => state,
+        }
+    }
+
+    fn link_cli(&self) -> ActionState {
+        if let Err(state) = home_gate() {
+            return state;
+        }
+        let Some(home) = process_home() else {
+            return ActionState::Unavailable(crate::actions::Unavailable::Home(
+                "The home directory is not known".to_owned(),
+            ));
+        };
+        let target: PathBuf = match link_target() {
+            Ok(target) => target,
+            Err(reason) => {
+                return ActionState::Refused {
+                    code: "cli_executable_not_found".to_owned(),
+                    reason,
+                };
+            }
+        };
+        match svalnir_agent::client::link::make_link(
+            &home,
+            &target,
+            svalnir_agent::observe::current_uid().get(),
+        ) {
+            Ok(_) => ActionState::Accepted {
+                detail: format!(
+                    "The link {} names {}. If your shell does not find `svalnir`, add `~/.local/bin` to `PATH` in its configuration.",
+                    svalnir_agent::client::link::link_path(&home).display(),
+                    target.display()
+                ),
+            },
+            Err(error) => ActionState::Refused {
+                code: error.code().to_owned(),
+                reason: capital(&error.to_string()),
+            },
+        }
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        process_home()
+    }
+}
+
+/// The write of the search roots: the `HOME` check, the private state
+/// directory and the journal, the document of the revision in effect (or
+/// the template) with the new roots, the validation, and the activation
+/// with the revision in effect as the expected revision.
+fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionState, ActionState> {
+    use svalnir_agent::client::{self, StateDirectoryError, setup};
+    use svalnir_agent::journal::{JournalOptions, OperationJournal};
+    use svalnir_agent::observe;
+
+    home_gate()?;
+    let directory: &Path = state_directory.ok_or(ActionState::Unavailable(
+        crate::actions::Unavailable::NoStateDirectory,
+    ))?;
+    client::create_state_directory(directory).map_err(|error| match error {
+        StateDirectoryError::NotWritable(_) => ActionState::refused("state_directory_not_writable"),
+        StateDirectoryError::NotPrivate => ActionState::refused("state_directory_not_private"),
+    })?;
+    let path: PathBuf = svalnir_agent::runtime::journal_path(directory);
+    let mut journal: OperationJournal = OperationJournal::open(&path, &JournalOptions::default())
+        .map_err(|_| ActionState::refused("journal_unavailable"))?;
+    let stored = observe::read_authority(&journal, observe::current_uid())
+        .map_err(|_| ActionState::refused("authority_record_not_readable"))?;
+    let (base, expected) = match stored.state.active.as_ref() {
+        None => ("schema_version = 1\n".to_owned(), None),
+        Some(active) => {
+            let id = active.revision.revision_id.clone();
+            let text: String = journal
+                .policy_revision_source(&id)
+                .ok()
+                .flatten()
+                .filter(|text| {
+                    svalnir_core::digest::ContentDigest::of_bytes(text.as_bytes())
+                        == active.revision.content
+                })
+                .ok_or_else(|| ActionState::refused("revision_text_unavailable"))?;
+            (text, Some(id))
+        }
+    };
+    let document = setup::with_search_roots(&base, roots)
+        .map_err(|_| ActionState::refused("invalid_configuration"))?;
+    if document.added.is_empty() {
+        return Ok(ActionState::Accepted {
+            detail: "The revision in effect already has these search roots. Nothing was written."
+                .to_owned(),
+        });
+    }
+    let validation = svalnir_core::config::parse_and_validate(&document.text);
+    let config = validation
+        .config()
+        .cloned()
+        .ok_or_else(|| ActionState::refused("invalid_configuration"))?;
+    let registry = svalnir_agent::rules::ReviewedRules::new()
+        .map_err(|_| ActionState::refused("rule_registry_unavailable"))?;
+    let host = observe::Host::open()
+        .map_err(|_| ActionState::Unavailable(crate::actions::Unavailable::Clock))?;
+    let (_, now) = client::control_time(host.context())
+        .map_err(|_| ActionState::Unavailable(crate::actions::Unavailable::Clock))?;
+    let revision_id = svalnir_core::id::PolicyRevisionId::new(client::new_id("rev"))
+        .map_err(|_| ActionState::refused("identity_unavailable"))?;
+    let proposal = setup::RevisionProposal {
+        text: &document.text,
+        config: &config,
+        expected,
+        revision_id,
+        principal: observe::current_uid(),
+        now,
+    };
+    let (acknowledged, _) = setup::activate_revision(&mut journal, &stored, &proposal, &registry)
+        .map_err(|error| match error {
+        setup::ActivationError::Refused(refusal) => match refusal {
+            svalnir_core::grant::ActivationRefusal::RevisionConflict { .. } => {
+                ActionState::refused("revision_conflict")
+            }
+            svalnir_core::grant::ActivationRefusal::WrongPrincipal => {
+                ActionState::refused("wrong_principal")
+            }
+            _ => ActionState::refused("invalid_configuration"),
+        },
+        setup::ActivationError::Write {
+            error: svalnir_agent::journal::OperationJournalError::Conflict,
+            ..
+        } => ActionState::refused("authority_record_changed"),
+        setup::ActivationError::Record(_) | setup::ActivationError::Write { .. } => {
+            ActionState::refused("journal_unavailable")
+        }
+    })?;
+    Ok(ActionState::Accepted {
+        detail: format!(
+            "Revision {} is in effect with the search roots {}. No guard or rule is enabled.",
+            acknowledged.report.revision.revision_id,
+            document.added.join(", ")
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_folder_is_a_plain_path_below_the_home_directory() {
+        let home = Path::new("/Users/someone");
+        assert_eq!(
+            search_root_of(Path::new("/Users/someone/Developer"), home).as_deref(),
+            Some("Developer")
+        );
+        assert_eq!(
+            search_root_of(Path::new("/Users/someone/work/clients"), home).as_deref(),
+            Some("work/clients")
+        );
+        assert_eq!(search_root_of(Path::new("/Users/someone"), home), None);
+        assert_eq!(search_root_of(Path::new("/Volumes/data/src"), home), None);
+        assert_eq!(
+            search_root_of(Path::new("/Users/someone/../other"), home),
+            None
+        );
+    }
+
+    #[test]
+    fn the_view_is_needed_with_no_state_directory_or_no_agent() {
+        let rows = Vec::new();
+        for (state, needed) in [
+            (FixtureFirstRun::Complete, false),
+            (FixtureFirstRun::NoStateDirectory, true),
+            (FixtureFirstRun::NoAgent, true),
+        ] {
+            assert_eq!(
+                FixtureFirstRunPort::new(state, rows.clone())
+                    .read()
+                    .needed(),
+                needed,
+                "{state:?}"
+            );
+        }
+        assert!(!DonePort.read().needed());
+    }
+
+    #[test]
+    fn the_fixture_port_records_the_roots_and_the_link() {
+        let port = FixtureFirstRunPort::new(FixtureFirstRun::NoStateDirectory, Vec::new());
+        assert_eq!(port.read().proposed_folders(), ["Developer", "Projects"]);
+        let added = port.add_search_roots(&["Developer".to_owned()]);
+        assert!(matches!(added, ActionState::Accepted { .. }), "{added:?}");
+        assert_eq!(port.read().proposed_folders(), ["Projects"]);
+        assert!(port.read().state_directory);
+        assert!(matches!(port.link_cli(), ActionState::Accepted { .. }));
+        assert_eq!(port.read().link, LinkStep::Linked);
+    }
+}

@@ -346,7 +346,7 @@ pub(crate) fn available_sample(minute: u64, bytes: u64) -> Observation<Bytes> {
     observation
 }
 
-const START_MICROSECONDS: u64 = 1_700_000_000_000_000;
+pub(crate) const START_MICROSECONDS: u64 = 1_700_000_000_000_000;
 
 fn process_record(
     pid: i32,

@@ -159,6 +159,7 @@ impl Command {
                 ProcessesCommand::Top(_) => "processes top",
                 ProcessesCommand::Show(_) => "processes show",
                 ProcessesCommand::Stop(_) => "processes stop",
+                ProcessesCommand::Sessions(_) => "processes sessions",
             },
             Self::Operations { command } => match command {
                 OperationsCommand::Show(_) => "operations show",
@@ -456,6 +457,32 @@ pub enum ProcessesCommand {
     Show(TargetRef),
     /// Request termination of a verified target.
     Stop(ProcessesStopArgs),
+    /// List the coding-agent sessions and the processes that they started.
+    Sessions(ProcessesSessionsArgs),
+}
+
+/// The state of the sessions that `processes sessions` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SessionStateFilter {
+    /// Sessions whose agent exited: the leftovers.
+    Closed,
+    /// Sessions whose agent is alive.
+    Open,
+    /// Processes whose session is not known.
+    Unknown,
+    /// Each session.
+    All,
+}
+
+#[derive(Debug, Args)]
+pub struct ProcessesSessionsArgs {
+    /// The state of the sessions to list.
+    #[arg(long, value_enum, default_value_t = SessionStateFilter::Closed)]
+    pub state: SessionStateFilter,
+    /// Add the working directory and the listening TCP ports of each
+    /// listed process.
+    #[arg(long)]
+    pub context: bool,
 }
 
 #[derive(Debug, Args)]

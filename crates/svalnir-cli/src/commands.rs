@@ -66,6 +66,7 @@ pub(crate) mod scan;
 #[cfg(unix)]
 pub(crate) mod selection;
 pub(crate) mod session;
+pub(crate) mod sessions;
 mod start_failure;
 #[cfg(target_os = "macos")]
 pub(crate) mod stop;
@@ -256,6 +257,9 @@ fn dispatch_read_only(
         Command::Processes {
             command: ProcessesCommand::Show(arguments),
         } => processes::show(arguments, invocation),
+        Command::Processes {
+            command: ProcessesCommand::Sessions(arguments),
+        } => sessions::sessions(arguments, invocation),
         Command::Scan(arguments) => scan::scan(arguments, invocation),
         Command::Report(arguments) => scan::report(arguments, invocation),
         Command::Disk(arguments) => disk::run(arguments, invocation),

@@ -3,7 +3,8 @@
 //! This build has no IPC. A client (the CLI or the GUI) links this library
 //! and reads the host in its own process. This module has the composition
 //! that the clients share: one collection context, the disk and memory
-//! reading of the host, and the query of the coordinator lock. No function
+//! reading of the host, the coding-agent session report, and the query of
+//! the coordinator lock. No function
 //! here changes the host, and none registers a coordinator.
 //!
 //! A function here can block on a native call. A client with an event
@@ -16,6 +17,7 @@ use svalnir_core::grant::{AuthorityState, GuardStanding, InstanceInhibition, gua
 use svalnir_core::observation::UnavailableReason;
 use svalnir_core::policy::PolicyId;
 use svalnir_core::process::Uid;
+use svalnir_core::session::{SessionReport, attribute_sessions};
 use svalnir_core::time::WallTime;
 use svalnir_core::volume::VolumeIdentity;
 
@@ -187,6 +189,19 @@ pub fn collect(host: &Host) -> Result<HostReading, CollectError> {
     let disk: DiskReading = collect_disk(host);
     let memory: MemorySnapshot = memory::collect_memory_snapshot(host.context())?;
     Ok(HostReading { disk, memory })
+}
+
+/// The coding-agent session report of the processes of the effective user
+/// of `source`: one session snapshot with the marker reading of each
+/// process ([`crate::platform::process::session_snapshot`]) and the pure
+/// attribution of the core ([`attribute_sessions`]).
+///
+/// The reading is on request, for a person before a manual stop
+/// (`docs/RESOURCE_MODEL.md` section 11). It reads the names of the
+/// environment strings of each process of the user and keeps no string and
+/// no value. It is not a policy input.
+pub fn session_report<S: crate::platform::process::ProcessSource>(source: &S) -> SessionReport {
+    attribute_sessions(&crate::platform::process::session_snapshot(source))
 }
 
 /// Whether a coordinator process holds the coordinator lock of the journal.

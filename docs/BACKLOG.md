@@ -1388,6 +1388,7 @@ P1 · M · M4 · merges 1
 - **Changes**: `svalnir-cli`, `svalnir-agent` (`observe`). Specification first: `docs/INTERFACES.md`.
 - **Accept**: JSON schema test with a fixture report; the output has no raw arguments and no environment.
 - **Depends**: `SES-03`.
+- **State**: In code, not validated on a host: `svalnir processes sessions` with `--state` (`closed` by default, `open`, `unknown`, `all`) and `--context`, text and JSON, from one inventory and `svalnir_agent::observe::session_report` in the process of the CLI (`docs/INTERFACES.md` section 4). The output has the agent kinds of the markers and no argument, no environment string, and no value.
 
 ### SES-05 — Session record and project name source
 

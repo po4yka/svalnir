@@ -27,7 +27,9 @@ fn changes_state(command: &Command) -> bool {
         },
         Command::Processes { command } => match command {
             ProcessesCommand::Stop { .. } => true,
-            ProcessesCommand::Top { .. } | ProcessesCommand::Show { .. } => false,
+            ProcessesCommand::Top { .. }
+            | ProcessesCommand::Show { .. }
+            | ProcessesCommand::Sessions { .. } => false,
         },
         Command::Operations { command } => match command {
             OperationsCommand::Cancel { .. } | OperationsCommand::Acknowledge { .. } => true,

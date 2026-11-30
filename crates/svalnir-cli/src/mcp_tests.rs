@@ -786,6 +786,133 @@ fn the_apply_tool_refuses_a_permanent_plan_and_needs_an_agent() {
     assert!(tree.join("build/b.bin").exists());
 }
 
+/// The digest of the stored plan `plan`.
+fn digest_of(world: &crate::intervention_tests::World, plan: &str) -> String {
+    let shown = run(
+        &world.environment,
+        &["clean", "show", "--plan", plan, "--format", "json"],
+    );
+    let envelope: Value = serde_json::from_str(&shown.stdout).unwrap();
+    envelope["result"]["explanation"]["plan"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The error code of the `apply` tool for the stored plan `plan`.
+fn apply_refusal(world: &crate::intervention_tests::World, plan: &str) -> String {
+    let digest: String = digest_of(world, plan);
+    let session = serve(
+        &world.environment,
+        &[
+            initialize(),
+            call(1, "apply", &json!({"plan_id": plan, "digest": digest})),
+        ],
+    );
+    let refused = &response(&session, 1)["result"];
+    assert_eq!(refused["isError"], true, "{refused}");
+    refused["structuredContent"]["response"]["error"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn the_apply_tool_refuses_a_trash_plan_of_a_location_of_credentials() {
+    // A coding agent can scan each directory and name each entry. The key
+    // directory of the user is not in the `[protections]` table.
+    let world = crate::intervention_tests::World::new();
+    world.activate("schema_version = 1\n", "none");
+    let home: PathBuf = world.environment.home.clone().unwrap();
+    let keys: PathBuf = home.join(".ssh");
+    std::fs::create_dir_all(keys.join("old")).unwrap();
+    std::fs::write(keys.join("id_ed25519"), vec![7_u8; 4_000]).unwrap();
+    std::fs::write(keys.join("old/id_rsa"), vec![8_u8; 4_000]).unwrap();
+    let scan: String = world.scan(&keys);
+    let plan: String = world.plan(&scan, "trash");
+    assert_eq!(
+        apply_refusal(&world, &plan),
+        "coding_agent_location_protected"
+    );
+    assert!(keys.join("id_ed25519").exists());
+    assert!(keys.join("old/id_rsa").exists());
+    // The same plan in a terminal has no such limit: with no agent and
+    // `--require-agent`, the refusal is that of the agent.
+    let terminal = run(
+        &world.environment,
+        &[
+            "clean",
+            "apply",
+            "--plan",
+            &plan,
+            "--yes",
+            "--require-agent",
+            "--format",
+            "json",
+        ],
+    );
+    let envelope: Value = serde_json::from_str(&terminal.stdout).unwrap();
+    assert_eq!(envelope["error"]["code"], "agent_not_running", "{envelope}");
+}
+
+#[test]
+fn the_apply_tool_refuses_a_key_directory_behind_a_symbolic_link() {
+    // The key directory is a link to a synchronized directory, and the
+    // scan names that directory, so no path of a target has `.ssh`.
+    let world = crate::intervention_tests::World::new();
+    world.activate("schema_version = 1\n", "none");
+    let home: PathBuf = world.environment.home.clone().unwrap();
+    let synchronized: PathBuf = home.join("Sync/keys");
+    std::fs::create_dir_all(&synchronized).unwrap();
+    std::fs::write(synchronized.join("id_ed25519"), vec![7_u8; 4_000]).unwrap();
+    std::os::unix::fs::symlink(&synchronized, home.join(".ssh")).unwrap();
+    let scan: String = world.scan(&synchronized);
+    let plan: String = world.plan(&scan, "trash");
+    assert_eq!(
+        apply_refusal(&world, &plan),
+        "coding_agent_location_protected"
+    );
+    assert!(synchronized.join("id_ed25519").exists());
+}
+
+#[test]
+fn the_apply_tool_refuses_a_trash_plan_of_the_entries_of_a_git_directory() {
+    // The entries of a Git directory hold no repository below them.
+    let world = crate::intervention_tests::World::new();
+    world.activate("schema_version = 1\n", "none");
+    let repository: PathBuf = world.path("project/.git");
+    std::fs::create_dir_all(repository.join("objects/ab")).unwrap();
+    std::fs::create_dir_all(repository.join("refs/heads")).unwrap();
+    std::fs::write(repository.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    std::fs::write(repository.join("objects/ab/cdef"), vec![9_u8; 8_000]).unwrap();
+    let scan: String = world.scan(&repository);
+    let plan: String = world.plan(&scan, "trash");
+    assert_eq!(
+        apply_refusal(&world, &plan),
+        "coding_agent_repository_target"
+    );
+    assert!(repository.join("objects/ab/cdef").exists());
+}
+
+#[test]
+fn the_apply_tool_refuses_a_trash_plan_of_a_directory_with_a_repository() {
+    let world = crate::intervention_tests::World::new();
+    world.activate("schema_version = 1\n", "none");
+    let tree: PathBuf = world.tree();
+    let repository: PathBuf = tree.join("build/vendored/.git");
+    std::fs::create_dir_all(repository.join("objects")).unwrap();
+    std::fs::create_dir_all(repository.join("refs")).unwrap();
+    std::fs::write(repository.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    let scan: String = world.scan(&tree);
+    let plan: String = world.plan(&scan, "trash");
+    assert_eq!(
+        apply_refusal(&world, &plan),
+        "coding_agent_repository_target"
+    );
+    assert!(repository.join("HEAD").exists());
+    assert!(tree.join("build/b.bin").exists());
+}
+
 #[test]
 fn the_apply_tool_refuses_an_owner_operation() {
     // `--only-modes evict,trash` of the server permits no owner operation,
@@ -878,4 +1005,37 @@ fn a_stop_signal_ends_the_wait_of_a_queued_request() {
         "{envelope}"
     );
     assert!(tree.join("build/b.bin").exists());
+}
+
+#[test]
+fn the_summary_of_a_large_plan_has_the_content_that_an_approval_needs() {
+    // A stored plan with its real explanation: the summary names the mode,
+    // the sums, the expiry, and the targets.
+    let (world, _tree, plan, _digest) = stored_plan("trash");
+    let shown = run(
+        &world.environment,
+        &["clean", "show", "--plan", &plan, "--format", "json"],
+    );
+    let envelope: Value = serde_json::from_str(&shown.stdout).unwrap();
+    let summary: Value = crate::mcp::plan_summary(&envelope["result"]);
+    let targets: usize = envelope["result"]["explanation"]["targets"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(targets > 0);
+    assert_eq!(summary["target_count"], targets);
+    assert_eq!(
+        summary["first_target_paths"].as_array().unwrap().len(),
+        targets
+    );
+    assert!(
+        summary["first_target_paths"][0].is_object()
+            || summary["first_target_paths"][0].is_string(),
+        "{summary}"
+    );
+    assert_eq!(summary["mode"], envelope["result"]["explanation"]["mode"]);
+    assert!(!summary["expiry"].is_null(), "{summary}");
+    assert!(!summary["totals"].is_null(), "{summary}");
+    // A result with no explanation has no summary.
+    assert!(crate::mcp::plan_summary(&json!({"candidates": []})).is_null());
 }

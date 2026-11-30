@@ -469,6 +469,10 @@ pub enum VersionControl {
     },
     /// Git does not ignore the directory.
     NotIgnored,
+    /// Git ignores the directory, and it also ignores a directory between the
+    /// work tree and the unit: the rule can be about that directory, so it
+    /// is no evidence that the unit is generated.
+    IgnoredByParent,
     /// The index has a path in the directory, or the directory itself.
     Tracked,
     /// No directory from the project up to the search root has `.git`.
@@ -1608,6 +1612,13 @@ fn unit_shape(
             Ok(_) => return plain("unit_path_not_plain"),
             Err(_) => return plain("unit_not_readable"),
         }
+        // A repository between the project and the unit is another project:
+        // the evidence of the repository of the project is not about it.
+        match lstat(&between.join(".git")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return plain("unit_not_readable"),
+            Ok(_) => return plain("repository_between_project_and_unit"),
+        }
     }
     let snapshot: ObjectSnapshot = match lstat(path) {
         Ok(snapshot) => snapshot,
@@ -1680,6 +1691,9 @@ impl Inspector<'_> {
         match version_control {
             VersionControl::Ignored { .. } => {}
             VersionControl::NotIgnored => return refused("not_ignored"),
+            VersionControl::IgnoredByParent => {
+                return refused("ignored_by_a_rule_of_a_parent_directory");
+            }
             VersionControl::Tracked => return refused("tracked_files"),
             VersionControl::NoRepository => return refused("no_repository"),
             VersionControl::Unknown { .. } => return refused("version_control_unknown"),
@@ -1808,7 +1822,8 @@ impl Inspector<'_> {
             RepositoryLookup::NotFound => return (VersionControl::NoRepository, None),
             RepositoryLookup::Unknown(reason) => return (unknown(reason), None),
         };
-        let evidence: VersionControl = Self::ignored(git, &repository, path, own_ignore_file);
+        let evidence: VersionControl =
+            Self::ignored(git, &repository, project, path, own_ignore_file);
         (evidence, Some(repository))
     }
 
@@ -1816,6 +1831,7 @@ impl Inspector<'_> {
     fn ignored(
         git: &GitTool,
         repository: &Repository,
+        project: &Path,
         path: &Path,
         own_ignore_file: bool,
     ) -> VersionControl {
@@ -1825,9 +1841,16 @@ impl Inspector<'_> {
         };
         let relative: &OsStr = relative.as_os_str();
         // The pathspec of `ls-files` is literal, so a name with `*` is not
-        // a pattern. `check-ignore` takes a path, not a pathspec.
+        // a pattern. `check-ignore` takes a pathspec too: a path that starts
+        // with `:` has magic, so each path that it gets starts with `./`.
         let mut literal: OsString = OsString::from(":(literal)");
         literal.push(relative);
+        let dotted = |relative: &OsStr| -> OsString {
+            let mut text: OsString = OsString::from("./");
+            text.push(relative);
+            text
+        };
+        let unit: OsString = dotted(relative);
         let run = |arguments: &[&OsStr]| {
             git.run(
                 &repository.git_dir,
@@ -1858,12 +1881,46 @@ impl Inspector<'_> {
             OsStr::new("-q"),
             OsStr::new("--no-index"),
             OsStr::new("--"),
-            relative,
+            &unit,
         ]);
         match ignored {
             Ok(output) if output.code == 0 => {
-                return VersionControl::Ignored {
-                    basis: IgnoreBasis::IgnoreRules,
+                // The rule can ignore a directory that holds the unit, and
+                // not the unit: that is not evidence that the unit is
+                // generated. Git is asked about the project directory and
+                // each directory above it, up to the work tree. A directory
+                // between the project and the unit is a part of the layout
+                // and is not asked about.
+                let mut parents: Vec<OsString> = Vec::new();
+                for parent in project.ancestors() {
+                    let Ok(below) = parent.strip_prefix(&repository.work_tree) else {
+                        return unknown("unit_outside_work_tree");
+                    };
+                    if below.as_os_str().is_empty() {
+                        break;
+                    }
+                    parents.push(dotted(below.as_os_str()));
+                }
+                if parents.is_empty() {
+                    return VersionControl::Ignored {
+                        basis: IgnoreBasis::IgnoreRules,
+                    };
+                }
+                // With no `-q`, Git takes many paths, and exits 0 when it
+                // ignores one or more of them.
+                let mut arguments: Vec<&OsStr> = vec![
+                    OsStr::new("check-ignore"),
+                    OsStr::new("--no-index"),
+                    OsStr::new("--"),
+                ];
+                arguments.extend(parents.iter().map(OsString::as_os_str));
+                return match run(&arguments) {
+                    Ok(output) if output.code == 1 => VersionControl::Ignored {
+                        basis: IgnoreBasis::IgnoreRules,
+                    },
+                    Ok(output) if output.code == 0 => VersionControl::IgnoredByParent,
+                    Ok(_) => unknown("git_query_failed"),
+                    Err(failure) => unknown(failure.as_str()),
                 };
             }
             Ok(output) if output.code == 1 => {}
@@ -2261,9 +2318,12 @@ fn ignore_evidence(input: &RecheckInput<'_>, project: &Path) -> Option<UnitReche
             RepositoryLookup::NotFound => return Some(UnitRecheck::Refused("no_repository")),
             RepositoryLookup::Unknown(_) => return unknown,
         };
-    match Inspector::ignored(git, &repository, input.unit, true) {
+    match Inspector::ignored(git, &repository, project, input.unit, true) {
         VersionControl::Ignored { .. } => None,
         VersionControl::NotIgnored => Some(UnitRecheck::Refused("not_ignored")),
+        VersionControl::IgnoredByParent => Some(UnitRecheck::Refused(
+            "ignored_by_a_rule_of_a_parent_directory",
+        )),
         VersionControl::Tracked => Some(UnitRecheck::Refused("tracked_files")),
         VersionControl::NoRepository => Some(UnitRecheck::Refused("no_repository")),
         VersionControl::Unknown { .. } => unknown,

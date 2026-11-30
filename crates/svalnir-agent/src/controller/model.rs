@@ -6,12 +6,13 @@ use svalnir_core::config::ValidatedConfig;
 use svalnir_core::file::{FileObjectEvidence, LosslessPath};
 use svalnir_core::grant::{AuthorityState, EvidenceStamp, IncidentBudget, InstanceInhibition};
 use svalnir_core::id::{
-    ExecutorEpochId, IncidentId, MountId, OperationId, PlanId, RootId, RuleId, VolumeId,
+    BootId, ClockDomainId, ExecutorEpochId, IncidentId, MountId, OperationId, PlanId, RootId,
+    RuleId, VolumeId,
 };
 use svalnir_core::plan::SizeEstimate;
 use svalnir_core::policy::{
-    CapacityDomainKey, ControlPlaneProcess, Cooldown, MemorySnapshot, PolicyId, PolicyState,
-    QualificationWindow, VolumeEvidence,
+    ApplicationCooldown, CapacityDomainKey, ControlPlaneProcess, Cooldown, CooldownCause,
+    MemorySnapshot, PolicyId, PolicyState, QualificationWindow, VolumeEvidence,
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::ByteDelta;
@@ -39,6 +40,51 @@ pub const MAX_STATUS_REASONS: usize = 8;
 /// The largest number of application cooldowns that the state keeps. The
 /// oldest one is removed first.
 pub const MAX_APPLICATION_COOLDOWNS: usize = 256;
+
+/// The clock domain of a cooldown that a restore made for an interrupted
+/// application stop. It is never the clock domain of a reading, so the
+/// cooldown has the status unknown and blocks. The first step replaces it.
+const RESTORED_CLOCK_DOMAIN: &str = "restored_pending";
+
+/// Records the cooldown of an application. A cooldown of the same
+/// application is replaced. At the bound, the cooldown that ends first is
+/// removed, so that no later cooldown outlives a longer one that was
+/// removed.
+pub(super) fn record_application_cooldown(
+    cooldowns: &mut Vec<ApplicationCooldown>,
+    entry: ApplicationCooldown,
+) {
+    cooldowns.retain(|kept| !kept.application.eq_ignore_ascii_case(&entry.application));
+    if cooldowns.len() >= MAX_APPLICATION_COOLDOWNS {
+        let first_to_end: Option<usize> = cooldowns
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, kept)| kept.cooldown.until)
+            .map(|(index, _)| index);
+        if let Some(index) = first_to_end {
+            cooldowns.remove(index);
+        }
+    }
+    cooldowns.push(entry);
+}
+
+/// Whether the cooldown is the placeholder that a restore made.
+pub(super) fn is_restored_placeholder(entry: &ApplicationCooldown) -> bool {
+    entry.cooldown.clock_domain.as_str() == RESTORED_CLOCK_DOMAIN
+}
+
+/// The placeholder for an application whose stop a restart interrupted.
+fn restored_placeholder(application: &str) -> Option<ApplicationCooldown> {
+    Some(ApplicationCooldown {
+        application: application.to_owned(),
+        cooldown: Cooldown {
+            cause: CooldownCause::ApplicationRelaunch,
+            until: MonotonicNanos::new(u64::MAX),
+            clock_domain: ClockDomainId::new(RESTORED_CLOCK_DOMAIN).ok()?,
+            boot_id: BootId::new(RESTORED_CLOCK_DOMAIN).ok()?,
+        },
+    })
+}
 
 /// One guard, with a stable name in the stored records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -245,9 +291,9 @@ pub struct MonotonicMark {
     /// The time.
     pub at: MonotonicNanos,
     /// The clock domain.
-    pub clock_domain: svalnir_core::id::ClockDomainId,
+    pub clock_domain: ClockDomainId,
     /// The boot.
-    pub boot_id: svalnir_core::id::BootId,
+    pub boot_id: BootId,
 }
 
 /// The start of a continuous time with no pressure and no incident of a
@@ -378,6 +424,15 @@ impl ControllerState {
         // is newer than a pause that ended before it.
         state.measurement_floor = None;
         let interrupted: Option<Outstanding> = state.outstanding.take();
+        // The stop may have been submitted. The application waits for the
+        // relaunch cooldown, which the first step sets from its clock.
+        if let Some(entry) = interrupted
+            .as_ref()
+            .and_then(|plan| plan.application.as_deref())
+            .and_then(restored_placeholder)
+        {
+            record_application_cooldown(&mut state.policy.memory.cooldowns, entry);
+        }
         for record in &mut state.disk_incidents {
             let was_acting: bool = interrupted
                 .as_ref()
@@ -747,6 +802,10 @@ pub enum Notification {
         guard: Guard,
         /// The new phase.
         phase: GuardPhase,
+        /// Whether a budget of the guard is exhausted. The phase
+        /// `Exhausted` also shows a guard that waits for a recovery or for
+        /// an incident state, and that is no exhausted budget.
+        budget_exhausted: bool,
     },
     /// Automatic work of a guard is inhibited for a new reason.
     Blocked {

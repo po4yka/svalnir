@@ -492,6 +492,24 @@ fn is_usable_home(bytes: &[u8]) -> bool {
             .all(|component| !component.is_empty() && component != b"." && component != b"..")
 }
 
+/// The other spelling of an entry below `/tmp`, `/var`, or `/etc`: macOS
+/// links these to `/private/tmp`, `/private/var`, and `/private/etc`. The core
+/// does not read the file system, so an entry names both spellings.
+fn system_alias(entry: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    const LINKED: [&[u8]; 3] = [b"tmp", b"var", b"etc"];
+    let first: &Vec<u8> = entry.first()?;
+    if LINKED.contains(&first.as_slice()) {
+        let mut alias: Vec<Vec<u8>> = vec![b"private".to_vec()];
+        alias.extend(entry.iter().cloned());
+        return Some(alias);
+    }
+    let second: &Vec<u8> = entry.get(1)?;
+    if first.as_slice() == b"private" && LINKED.contains(&second.as_slice()) {
+        return Some(entry[1..].to_vec());
+    }
+    None
+}
+
 impl PathSet {
     /// Resolves the paths of one or more configuration lists.
     pub(super) fn resolve<'a>(
@@ -516,7 +534,15 @@ impl PathSet {
                 path.components()
                     .map(|component| fold(component.as_bytes())),
             );
+            // Only a path from the root can be spelled both ways: a home
+            // directory below `/var` is a path of its own.
+            let alias: Option<Vec<Vec<u8>>> = if matches!(path.base(), PathBase::Root) {
+                system_alias(&entry)
+            } else {
+                None
+            };
             set.entries.push(entry);
+            set.entries.extend(alias);
         }
         set
     }
@@ -534,5 +560,42 @@ impl PathSet {
         self.entries
             .iter()
             .any(|entry| has_prefix(&path, entry) || has_prefix(entry, &path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PathSet;
+    use crate::config::ConfigPath;
+    use crate::file::LosslessPath;
+
+    fn path(text: &str) -> LosslessPath {
+        LosslessPath::from_bytes(text).unwrap()
+    }
+
+    #[test]
+    fn an_entry_below_a_linked_system_directory_names_both_spellings() {
+        for (entry, other) in [
+            ("/tmp/keep", "/private/tmp/keep/a"),
+            ("/private/tmp/keep", "/tmp/keep/a"),
+            ("/var/keep", "/private/var/keep/a"),
+            ("/private/etc/keep", "/etc/keep/a"),
+        ] {
+            let list: [ConfigPath; 1] = [ConfigPath::parse(entry).unwrap()];
+            let set: PathSet = PathSet::resolve(list.iter(), None);
+            assert!(set.covers(&path(other)), "{entry} covers {other}");
+            assert!(set.overlaps(&path(other)), "{entry} overlaps {other}");
+        }
+        let list: [ConfigPath; 1] = [ConfigPath::parse("/tmp/keep").unwrap()];
+        let set: PathSet = PathSet::resolve(list.iter(), None);
+        assert!(!set.covers(&path("/private/tmp/other")));
+        assert!(!set.covers(&path("/private/keep")));
+        // A home directory below `/var` is no system alias: only a path from the
+        // root gets one.
+        let list: [ConfigPath; 1] = [ConfigPath::parse("~/keep").unwrap()];
+        let home: LosslessPath = path("/var/home");
+        let set: PathSet = PathSet::resolve(list.iter(), Some(&home));
+        assert!(set.covers(&path("/var/home/keep/a")));
+        assert!(!set.covers(&path("/private/var/home/keep/a")));
     }
 }

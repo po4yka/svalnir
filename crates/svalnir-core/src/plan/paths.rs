@@ -118,6 +118,24 @@ fn is_usable_home(bytes: &[u8]) -> bool {
             .all(|component| !component.is_empty() && component != b"." && component != b"..")
 }
 
+/// The other spelling of an entry below `/tmp`, `/var`, or `/etc`: macOS
+/// links these to `/private/tmp`, `/private/var`, and `/private/etc`. The core
+/// does not read the file system, so an entry names both spellings.
+fn system_alias(entry: &[Vec<u8>]) -> Option<Components> {
+    const LINKED: [&[u8]; 3] = [b"tmp", b"var", b"etc"];
+    let first: &Vec<u8> = entry.first()?;
+    if LINKED.contains(&first.as_slice()) {
+        let mut alias: Components = vec![b"private".to_vec()];
+        alias.extend(entry.iter().cloned());
+        return Some(alias);
+    }
+    let second: &Vec<u8> = entry.get(1)?;
+    if first.as_slice() == b"private" && LINKED.contains(&second.as_slice()) {
+        return Some(entry[1..].to_vec());
+    }
+    None
+}
+
 impl PathSet {
     /// Resolves the paths of one or more configuration lists.
     pub(super) fn resolve<'a>(
@@ -142,7 +160,15 @@ impl PathSet {
                 path.components()
                     .map(|component| fold(component.as_bytes())),
             );
+            // Only a path from the root can be spelled both ways: a home
+            // directory below `/var` is a path of its own.
+            let alias: Option<Components> = if matches!(path.base(), PathBase::Root) {
+                system_alias(&entry)
+            } else {
+                None
+            };
             set.entries.push(entry);
+            set.entries.extend(alias);
         }
         set
     }

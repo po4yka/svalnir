@@ -637,8 +637,11 @@ pub const fn dock_policy(item: bool, windows: usize) -> ActivationPolicy {
 /// (`item` is false), it quits. With the item, it keeps running and leaves
 /// the Dock and the application switcher ([`dock_policy`]): no screen is in
 /// front, so the model reads only the host, the agent, and the standing
-/// topics of the item, at the inactive interval, and a stop dialog that was
-/// open closes with no record, as when the user closes it.
+/// topics of the item, at the inactive interval, and a stop dialog or a
+/// cleanup plan dialog that was open closes with no record, as when the user
+/// closes it. The cleanup plan that was in preparation is cancelled, and so
+/// is a folder-size scan that runs. The dropped window does not run the
+/// close handler of a dialog.
 pub fn after_last_window_closed(item: bool, model: &Entity<AppModel>, cx: &mut App) {
     if !item {
         cx.quit();
@@ -649,6 +652,8 @@ pub fn after_last_window_closed(item: bool, model: &Entity<AppModel>, cx: &mut A
         model.set_active(false, cx);
         model.set_topics(&[], cx);
         model.close_stop(cx);
+        model.close_cleanup(cx);
+        model.cancel_scan();
     });
 }
 

@@ -136,11 +136,18 @@ fn skip_of(reason: &str) -> (SkipReason, Predicate, Fact) {
         "not_ignored" | "tracked_files" => {
             (SkipReason::NotRegenerable, Regenerable, Fact::NotSatisfied)
         }
-        "no_repository" | "version_control_unknown" => (
-            SkipReason::RegenerabilityUnknown,
-            Regenerable,
-            Fact::Unknown,
-        ),
+        // An ignore rule of a directory above the project says nothing
+        // about the unit.
+        "no_repository" | "version_control_unknown" | "ignored_by_a_rule_of_a_parent_directory" => {
+            (
+                SkipReason::RegenerabilityUnknown,
+                Regenerable,
+                Fact::Unknown,
+            )
+        }
+        "repository_between_project_and_unit" => {
+            (SkipReason::ProtectedData, Exclusion, Fact::NotSatisfied)
+        }
         "project_busy" | "producer_active" => {
             (SkipReason::ActiveProducer, Activity, Fact::NotSatisfied)
         }

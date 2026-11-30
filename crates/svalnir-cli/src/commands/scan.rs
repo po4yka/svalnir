@@ -528,8 +528,10 @@ pub(super) fn catalog_limits() -> (StoreOptions, Option<RetentionPolicy>) {
     }
 }
 
-/// Opens the catalog store for a write. Creates the state directory.
+/// Opens the catalog store for a write. Verifies the home directory, then
+/// creates the state directory.
 fn open_catalog_for_write(environment: &Environment) -> Result<Store, ErrorBody> {
+    super::home::verify(environment)?;
     environment.create_state_directory()?;
     let (options, _) = catalog_limits();
     Store::open(&environment.catalog_path()?, &options).map_err(|error| store_error(&error))

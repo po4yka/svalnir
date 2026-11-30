@@ -10,7 +10,10 @@
 //! other path to the host: `apply` is `clean apply`, so the request queue
 //! of the journal, the lifecycle gates, the protections, and the `HOME`
 //! check are those of the CLI. `apply` adds `--require-agent`, so the
-//! server is never a transient coordinator, and `--only-modes evict,trash`.
+//! server is never a transient coordinator, `--only-modes evict,trash`, and
+//! `--coding-agent`, which refuses a plan of named entries with a target
+//! in a location that holds credentials or application data, or with a
+//! target that holds a Git repository.
 //! The server cannot verify that the user approved a plan
 //! (`docs/THREAT_MODEL.md` section 7). `apply` requires the digest that
 //! `plan` or `show` returned, and `clean apply --digest` refuses a
@@ -695,8 +698,9 @@ impl Server<'_> {
             text = json!({
                 "exit_status": status.code(),
                 "approval": summary,
+                "plan_summary": plan_summary(&structured["response"]["result"]),
                 "error": structured["response"]["error"],
-                "note": "The result is large; the full result is in `structuredContent`.",
+                "note": "The result is large; the full result is in `structuredContent`. Show the user each target of the full result, or the number of targets and the largest targets, before an approval.",
             })
             .to_string();
         }
@@ -706,6 +710,48 @@ impl Server<'_> {
             "isError": failed,
         }))
     }
+}
+
+/// The largest number of targets and of warnings in the summary of a large
+/// plan result.
+const MAX_SUMMARY_ITEMS: usize = 20;
+
+/// The parts of a large `plan` or `show` result that a user must see
+/// before an approval: the mode and its consequence, the sums, the expiry,
+/// the number of targets with the first ones, and the warnings. A client
+/// that gives the model the text only thus never has the approval with no
+/// content of the plan. `Null` when the result has no plan explanation.
+pub(crate) fn plan_summary(result: &Value) -> Value {
+    let explanation: &Value = &result["explanation"];
+    if !explanation.is_object() {
+        return Value::Null;
+    }
+    let first = |list: &Value| -> Vec<Value> {
+        list.as_array().map_or_else(Vec::new, |items| {
+            items.iter().take(MAX_SUMMARY_ITEMS).cloned().collect()
+        })
+    };
+    let count = |list: &Value| -> usize { list.as_array().map_or(0, Vec::len) };
+    let targets: &Value = &explanation["targets"];
+    let paths: Vec<Value> = targets.as_array().map_or_else(Vec::new, |items| {
+        items
+            .iter()
+            .take(MAX_SUMMARY_ITEMS)
+            .map(|target| target["path"].clone())
+            .collect()
+    });
+    json!({
+        "mode": explanation["mode"],
+        "consequence_statement": explanation["consequence_statement"],
+        "totals": explanation["totals"],
+        "expiry": explanation["plan"]["expiry"],
+        "target_count": count(targets),
+        "first_target_paths": paths,
+        "omitted_count": count(&explanation["omitted"]),
+        "stale_entry_count": count(&result["stale_entries"]),
+        "repository_warning_count": count(&result["repository_warnings"]),
+        "first_repository_warnings": first(&result["repository_warnings"]),
+    })
 }
 
 fn tool_error(message: &str) -> Map<String, Value> {
@@ -993,6 +1039,9 @@ fn build_apply(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     // prepared, and it is never a transient coordinator.
     command.push("--only-modes=evict,trash".to_owned());
     command.push("--require-agent".to_owned());
+    // A plan of named entries is refused when a target is in a location
+    // that holds credentials or application data, or holds a repository.
+    command.push("--coding-agent".to_owned());
     if arguments.flag("no_wait")? {
         command.push("--no-wait".to_owned());
         if arguments.text("timeout")?.is_some() {
@@ -1092,7 +1141,7 @@ static TOOLS: [Tool; 8] = [
     Tool {
         name: "plan",
         title: "Prepare a cleanup plan",
-        description: "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
+        description: "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash. `apply` refuses a `trash` plan with a target in a location that holds credentials, application data, or installed applications, or with a target that holds a Git repository. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
         properties: || {
             json!({
                 "mode": {"type": "string", "enum": ["evict", "trash"], "description": "`evict` for one reviewed rule, or `trash` for named entries of a saved scan."},
@@ -1127,7 +1176,7 @@ static TOOLS: [Tool; 8] = [
     Tool {
         name: "apply",
         title: "Apply a cleanup plan",
-        description: "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`.",
+        description: "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`): the user can apply such a plan in a terminal.",
         properties: || {
             json!({
                 "plan_id": text_property("The ID of the approved plan."),

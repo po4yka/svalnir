@@ -409,21 +409,16 @@ fn a_snapshot_above_its_limits_and_a_bad_label_are_rejected() {
     let harness: Harness = Harness::new();
     let mut memory: MemorySnapshot = memory_snapshot(PressureState::Normal, 0, Vec::new());
     memory.applications = vec![app("Editor", GIB, 0); MAX_APPLICATION_CANDIDATES + 1];
-    let error: PolicyInputError = run(
-        &harness,
-        PolicyId::MemoryGuard,
-        0,
-        &DiskSnapshot::default(),
-        &memory,
-    )
-    .unwrap_err();
-    assert_eq!(
-        error,
-        PolicyInputError::TooManyEntries {
-            list: "application candidates",
-            count: MAX_APPLICATION_CANDIDATES + 1,
-            limit: MAX_APPLICATION_CANDIDATES,
-        }
+    // A list above its limit is cut, and the memory guard still runs.
+    assert!(
+        run(
+            &harness,
+            PolicyId::MemoryGuard,
+            0,
+            &DiskSnapshot::default(),
+            &memory,
+        )
+        .is_ok()
     );
     // The disk guard does not read the memory snapshot.
     assert!(

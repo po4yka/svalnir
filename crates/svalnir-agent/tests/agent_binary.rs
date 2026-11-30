@@ -309,6 +309,20 @@ fn an_agent_whose_home_is_not_that_of_its_account_record_does_not_start() {
     // A permanent start error: the status that `launchd` does not restart.
     assert_eq!(status.code(), Some(0), "{status:?}");
     failure_line(&lines, "home_mismatch");
+    // The agent made no state directory, so it wrote no record.
+    assert!(!directories.state.exists());
+    // With an existing private state directory, the record is written.
+    std::fs::create_dir(&directories.state).unwrap();
+    std::fs::set_permissions(
+        &directories.state,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let mut command: Command = agent(&directories);
+    command.env(TEST_ACCOUNT_HOME_VARIABLE, &account);
+    let (status, lines) = refused_start(command);
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    failure_line(&lines, "home_mismatch");
     let record: StartFailure = read_start_failure(&directories.state).unwrap().unwrap();
     assert_eq!(record.reason, StartFailureReason::HomeMismatch);
     // The agent made no journal and wrote nothing in either directory.

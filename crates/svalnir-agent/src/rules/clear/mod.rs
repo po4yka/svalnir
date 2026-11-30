@@ -292,11 +292,23 @@ fn small_text(path: &Path) -> Option<String> {
 /// and no `.pom` gives `true`.
 #[must_use]
 pub fn version_is_downloaded(version: &Path) -> bool {
+    version_is_downloaded_within(version, MAX_ARTIFACT_PROBE_ENTRIES)
+}
+
+/// [`version_is_downloaded`] with the bound `limit` of the entries of the
+/// directory. A directory with more entries gives `false`: the listing that
+/// stops at the bound can miss a hand-copied file after it.
+fn version_is_downloaded_within(version: &Path, limit: usize) -> bool {
     let Ok(entries) = std::fs::read_dir(version) else {
         return false;
     };
     let mut files: Vec<String> = Vec::new();
-    for entry in entries.take(MAX_ARTIFACT_PROBE_ENTRIES.saturating_add(1)) {
+    let mut count: usize = 0;
+    for entry in entries.take(limit.saturating_add(1)) {
+        count = count.saturating_add(1);
+        if count > limit {
+            return false;
+        }
         let Ok(entry) = entry else {
             return false;
         };
@@ -309,9 +321,6 @@ pub fn version_is_downloaded(version: &Path) -> bool {
             .is_some_and(|extension| extension == "jar" || extension == "pom");
         if is_artifact {
             files.push(name.to_owned());
-        }
-        if files.len() > MAX_ARTIFACT_PROBE_ENTRIES {
-            return false;
         }
     }
     if files.is_empty() {

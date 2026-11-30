@@ -111,10 +111,11 @@ impl UnitScope {
         let parts: Vec<Vec<u8>> = components(path)?;
         self.forms.iter().find_map(|form| {
             let head = parts.get(..form.len())?;
-            let same: bool = head
-                .iter()
-                .zip(form)
-                .all(|(found, expected)| found.eq_ignore_ascii_case(expected));
+            let same: bool = head.iter().zip(form).all(|(found, expected)| {
+                // A name with a non-ASCII byte can be the same entry in
+                // another case or normalization form: a possible use.
+                found.eq_ignore_ascii_case(expected) || !found.is_ascii() || !expected.is_ascii()
+            });
             same.then(|| {
                 parts
                     .get(form.len()..)
@@ -337,6 +338,22 @@ mod tests {
         );
         // A relative path from a source is in no unit.
         assert!(!scope.contains(Path::new("node_modules/x")));
+    }
+
+    #[test]
+    fn a_name_in_another_normalization_form_is_a_possible_use() {
+        let scope: UnitScope = UnitScope::new(Path::new("/Users/u/Caf\u{e9}"));
+        assert_eq!(
+            scope.relative(Path::new("/Users/u/Cafe\u{301}/a")),
+            Some(PathBuf::from("a"))
+        );
+        assert!(scope.contains(Path::new("/Users/u/CAF\u{c9}")));
+        assert!(!scope.contains(Path::new("/Users/v/Caf\u{e9}")));
+        let found = uses_of(
+            &inventory(PathUseKind::Argument, "/Users/u/Cafe\u{301}/a"),
+            &scope,
+        );
+        assert!(matches!(found, UnitUse::InUse { .. }));
     }
 
     #[test]

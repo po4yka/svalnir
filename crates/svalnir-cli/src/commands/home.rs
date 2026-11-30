@@ -84,6 +84,16 @@ pub(crate) fn check(command: &Command, environment: &Environment) -> Result<(), 
     if !changes_state(command) {
         return Ok(());
     }
+    verify(environment)
+}
+
+/// The check of the home directory, for a command that changes state only
+/// when an option asks for it (`scan --save`).
+///
+/// # Errors
+///
+/// Returns the error of the check, with the family `native` (exit `3`).
+pub(crate) fn verify(environment: &Environment) -> Result<(), ErrorBody> {
     let account: Box<dyn AccountSource> = environment.seams.account_source();
     verify_home(environment.home.as_deref(), account.as_ref())
         .map(drop)

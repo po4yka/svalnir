@@ -62,7 +62,7 @@ use svalnir_core::rule::{
 
 pub use guard::{
     GuardOutcome, HOMEBREW_OVERRIDING_KEYS, HOMEBREW_SYSTEM_ENV_FILES, MAX_TRACKED_CONFIG_BYTES,
-    homebrew_system_env, homebrew_user_env, mise_tracked_configs,
+    homebrew_system_env, homebrew_user_env, mise_tracked_configs, mise_tracked_configs_with,
 };
 pub use specs::{
     GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE, MISE_INSTALLS, NPM_CACHE, PIP_CACHE,

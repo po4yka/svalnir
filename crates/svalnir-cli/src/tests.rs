@@ -629,6 +629,34 @@ fn a_command_that_changes_state_refuses_a_home_that_is_not_that_of_the_account()
 }
 
 #[test]
+fn a_saved_scan_refuses_a_home_that_is_not_that_of_the_account() {
+    let (mut environment, directory) = environment();
+    let root = directory.path().join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    let account = directory.path().join("account");
+    std::fs::create_dir(&account).unwrap();
+    environment.seams.test.account_home = Some(account);
+    let outcome = run_with(
+        &environment,
+        &["scan", root.to_str().unwrap(), "--save", "--format", "json"],
+    );
+    assert_eq!(
+        outcome.status,
+        ExitStatus::Unavailable,
+        "{}",
+        outcome.stdout
+    );
+    assert_eq!(outcome.envelope()["error"]["code"], "home_mismatch");
+    assert!(!state_directory_exists(&directory));
+    // A scan with no `--save` keeps no check.
+    let unsaved = run_with(
+        &environment,
+        &["scan", root.to_str().unwrap(), "--format", "json"],
+    );
+    assert_eq!(unsaved.status, ExitStatus::Success, "{}", unsaved.stdout);
+}
+
+#[test]
 fn a_relative_state_directory_override_is_rejected() {
     let (mut environment, _directory) = environment();
     environment.state_directory_override = Some("relative/state".into());

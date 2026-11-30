@@ -118,6 +118,9 @@ impl MountTable {
         // The number of components of the best mount point, and whether its
         // mount is local.
         let mut best: Option<(usize, bool)> = None;
+        // The number of components of the longest mount point that matches
+        // with the fold of the case, and that is not an exact prefix.
+        let mut possible: usize = 0;
         for raw in &self.mounts {
             let point: &[u8] = raw.mount_point.as_slice();
             // The firmlinks go in the two directions: a mount point below
@@ -135,15 +138,28 @@ impl MountTable {
             let alias: Option<&[u8]> = below_data.or(in_data.as_deref());
             for point in std::iter::once(point).chain(alias) {
                 let point: &Path = Path::new(OsStr::from_bytes(point));
-                if !point.is_absolute() || !path.starts_with(point) {
+                if !point.is_absolute() {
                     continue;
                 }
                 let length: usize = point.components().count();
+                if !path.starts_with(point) {
+                    if length > possible && starts_with_folded(path, point) {
+                        possible = length;
+                    }
+                    continue;
+                }
                 // A later mount at the same point is on top.
                 if best.is_none_or(|(longest, _)| length >= longest) {
                     best = Some((length, is_local(raw)));
                 }
             }
+        }
+        // A mount point that can name the same entry, because the path
+        // differs from it only in case or in a form of a non-ASCII name, and
+        // that is longer than the exact match: the volume can ignore case,
+        // so the answer is not known.
+        if best.is_none_or(|(longest, _)| possible > longest) && possible > 0 {
+            return Locality::Unknown;
         }
         match best {
             Some((_, true)) => Locality::Local,
@@ -151,6 +167,21 @@ impl MountTable {
             None => Locality::Unknown,
         }
     }
+}
+
+/// True when `path` starts with the components of `point`, where two
+/// components match when they are equal with the case of ASCII letters
+/// ignored, or when either one has a byte that is not ASCII (it can be the
+/// same name in a different normalization form).
+fn starts_with_folded(path: &Path, point: &Path) -> bool {
+    let mut names = path.components();
+    point.components().all(|wanted| {
+        names.next().is_some_and(|name| {
+            let left: &[u8] = name.as_os_str().as_bytes();
+            let right: &[u8] = wanted.as_os_str().as_bytes();
+            left.eq_ignore_ascii_case(right) || !left.is_ascii() || !right.is_ascii()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -230,6 +261,20 @@ mod tests {
             MountTable::from_mounts(Vec::new()).path_locality(Path::new("/Users")),
             Locality::Unknown
         );
+    }
+
+    #[test]
+    fn a_path_that_differs_from_a_mount_point_in_case_is_unknown() {
+        let table = MountTable::from_mounts(vec![
+            mount("/", "apfs", 1, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/NAS", "smbfs", 2, 0),
+        ]);
+        let locality = |path: &str| table.path_locality(Path::new(path));
+        assert_eq!(locality("/volumes/nas/x"), Locality::Unknown);
+        assert_eq!(locality("/Volumes/nas"), Locality::Unknown);
+        assert_eq!(locality("/Volumes/NAS/x"), Locality::NotLocal);
+        assert_eq!(locality("/Users/u"), Locality::Local);
+        assert_eq!(locality("/volumes/other"), Locality::Local);
     }
 
     #[test]

@@ -579,6 +579,44 @@ fn a_recorded_family_lives_by_its_group_and_its_descendants() {
     assert!(gone(&session_child));
 }
 
+#[test]
+fn a_group_that_was_given_again_is_not_the_family_after_its_leader_exits() {
+    use std::os::unix::process::CommandExt as _;
+    // The record names a command that ended. Its process ID is then the
+    // identity of a different group, as after a reuse of the process ID:
+    // the leader of that group exits, and its member lives on with a parent
+    // (this test) that is outside the group.
+    let mut leader = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group: libc::pid_t = libc::pid_t::try_from(leader.id()).unwrap();
+    let started = native::start_time(group).unwrap();
+    let mut member = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(group)
+        .spawn()
+        .unwrap();
+    let member_pid: libc::pid_t = libc::pid_t::try_from(member.id()).unwrap();
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    assert_eq!(native::group_members(group), vec![member_pid]);
+    let process = OwnerProcess {
+        pid: group,
+        started,
+        group,
+        descendants: Vec::new(),
+        truncated: false,
+    };
+    assert!(!process_lives(&process));
+    assert!(!stop_recorded(&process, Duration::from_millis(200)));
+    // The member got no signal.
+    assert!(member.try_wait().unwrap().is_none());
+    member.kill().unwrap();
+    member.wait().unwrap();
+}
+
 fn small_limits(max_tracked: usize) -> Supervision {
     Supervision {
         max_tracked,
@@ -677,4 +715,62 @@ fn a_truncated_record_counts_as_live_after_its_processes_ended() {
         ..process
     };
     assert!(!process_lives(&complete));
+}
+
+#[test]
+fn a_child_that_started_before_the_leader_is_not_added() {
+    use svalnir_core::process::ProcessStartTime;
+    let leader_started = ProcessStartTime::from_timeval(1_794_830_400, 0).unwrap();
+    let earlier = ProcessStartTime::from_timeval(1_794_830_399, 999_999).unwrap();
+    let later = ProcessStartTime::from_timeval(1_794_830_401, 0).unwrap();
+    let mut family = supervise::Family::new(4242, leader_started, responsibility(), 0, 8);
+    assert!(!family.add(4243, earlier));
+    assert!(family.add(4244, later));
+}
+
+#[test]
+fn the_wait_bound_returns_when_the_exit_is_never_reported() {
+    let begun = Instant::now();
+    let ended = supervise::wait_collected(
+        || native::Wait::Running,
+        Duration::from_millis(100),
+        Duration::from_millis(5),
+    );
+    assert!(!ended);
+    assert!(begun.elapsed() < Duration::from_secs(3));
+    assert!(!supervise::wait_collected(
+        || native::Wait::Failed,
+        Duration::from_millis(50),
+        Duration::from_millis(5),
+    ));
+    assert!(supervise::wait_collected(
+        || native::Wait::Ended(0),
+        Duration::from_millis(100),
+        Duration::from_millis(5),
+    ));
+}
+
+#[test]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the reaper thread collects the child, which is the subject of the test"
+)]
+fn a_child_that_ends_after_the_wait_bound_is_collected_later() {
+    let child = std::process::Command::new("/bin/sleep")
+        .arg("1")
+        .spawn()
+        .unwrap();
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // The bounded wait gave up: the child still runs.
+    assert!(!supervise::wait_collected(
+        || native::try_wait(pid),
+        Duration::from_millis(50),
+        Duration::from_millis(5),
+    ));
+    supervise::reap_later(pid);
+    let until = Instant::now() + Duration::from_secs(10);
+    while native::start_time(pid).is_some() {
+        assert!(Instant::now() < until, "the child stays a zombie");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

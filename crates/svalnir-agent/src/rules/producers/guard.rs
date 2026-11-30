@@ -11,12 +11,15 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use svalnir_core::process::Uid;
 
+use crate::platform::volume::locality::{MountTable, MountTableSource};
 use crate::rules::projects::{MAX_TRACKED_CONFIGS, MiseLocations};
+use crate::rules::unit::{WalkStop, walk_local};
 
 /// The largest tracked configuration file that the guard reads, in bytes.
 pub const MAX_TRACKED_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -85,9 +88,17 @@ fn absent_is_removed(target: &Path) -> bool {
 
 /// Reads one tracked file. `Ok(false)` when the target of the link is
 /// absent and is the file of a removed project ([`absent_is_removed`]).
+///
+/// The caller has checked that the target is on a local filesystem. The
+/// open call does not follow a link and does not block on a pipe, and the
+/// kind is read from the open descriptor.
 fn read_tracked(target: &Path) -> Result<bool, &'static str> {
-    let metadata = match fs::metadata(target) {
-        Ok(metadata) => metadata,
+    let file: fs::File = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(target)
+    {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return if absent_is_removed(target) {
                 Ok(false)
@@ -97,6 +108,7 @@ fn read_tracked(target: &Path) -> Result<bool, &'static str> {
         }
         Err(_) => return Err("tracked_config_not_readable"),
     };
+    let metadata = file.metadata().map_err(|_| "tracked_config_not_readable")?;
     if !metadata.is_file() {
         return Err("tracked_config_not_file");
     }
@@ -104,11 +116,8 @@ fn read_tracked(target: &Path) -> Result<bool, &'static str> {
         return Err("tracked_config_too_large");
     }
     let mut text: String = String::new();
-    fs::File::open(target)
-        .and_then(|file| {
-            file.take(MAX_TRACKED_CONFIG_BYTES)
-                .read_to_string(&mut text)
-        })
+    file.take(MAX_TRACKED_CONFIG_BYTES)
+        .read_to_string(&mut text)
         .map_err(|_| "tracked_config_not_readable")?;
     let is_toml: bool = target
         .extension()
@@ -129,6 +138,19 @@ fn read_tracked(target: &Path) -> Result<bool, &'static str> {
 /// [`MAX_TRACKED_CONFIGS`] entries, and each entry must be a symbolic link.
 #[must_use]
 pub fn mise_tracked_configs(home: &Path, principal: Uid) -> GuardOutcome {
+    mise_tracked_configs_with(home, principal, MountTable::read)
+}
+
+/// [`mise_tracked_configs`] with the source of the mount table. A target on
+/// a filesystem that is not local, or with no known locality, refuses the
+/// guard before a call reaches it; a table that cannot be read refuses when a
+/// link exists.
+#[must_use]
+pub fn mise_tracked_configs_with(
+    home: &Path,
+    principal: Uid,
+    mounts: MountTableSource,
+) -> GuardOutcome {
     use std::os::unix::fs::MetadataExt;
 
     let directory: PathBuf = MiseLocations::resolve(home, None, None).tracked_configs;
@@ -159,6 +181,12 @@ pub fn mise_tracked_configs(home: &Path, principal: Uid) -> GuardOutcome {
     }
     links.sort();
     let mut files: usize = 0;
+    // The table is read only when a link exists.
+    let table: Option<Result<MountTable, ()>> = if links.is_empty() {
+        None
+    } else {
+        Some(mounts().map_err(|_| ()))
+    };
     for link in links {
         let is_link: bool =
             fs::symlink_metadata(&link).is_ok_and(|metadata| metadata.file_type().is_symlink());
@@ -173,6 +201,20 @@ pub fn mise_tracked_configs(home: &Path, principal: Uid) -> GuardOutcome {
         } else {
             directory.join(target)
         };
+        let Some(Ok(table)) = &table else {
+            return refused("tracked_config_mount_table_unavailable", &link);
+        };
+        match walk_local(&target, table) {
+            Ok(_) | Err(WalkStop::Absent) => {}
+            Err(WalkStop::NotLocal) => return refused("tracked_config_not_local", &target),
+            Err(WalkStop::LocalityUnknown) => {
+                return refused("tracked_config_locality_unknown", &target);
+            }
+            Err(WalkStop::LinkInAncestor) => {
+                return refused("tracked_config_link_in_path", &target);
+            }
+            Err(WalkStop::Failed(_)) => return refused("tracked_config_not_readable", &target),
+        }
         match read_tracked(&target) {
             Ok(true) => files += 1,
             Ok(false) => {}

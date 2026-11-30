@@ -115,6 +115,28 @@ fn a_location_that_is_not_known_refuses_the_plan() {
 }
 
 #[test]
+fn an_unreadable_mount_table_refuses_a_plan_with_a_file_target() {
+    let mut bench = Bench::new();
+    let file = bench.tree.file("a");
+    bench.authority.records().locations = locations(&bench, "state");
+    bench.authority.records().mounts_readable = false;
+    let plan = cleanup_plan(
+        "plan_1",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["a"],
+        bench.clock.now(),
+    );
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let error = refusal(&mut coordinator, stored_request(&plan));
+    assert_eq!(error.code.as_str(), code::TARGET_PROTECTION_UNKNOWN);
+    assert_eq!(error.family, ErrorFamily::Evidence);
+    assert!(file.exists());
+    assert_eq!(bench.intents(), 0);
+}
+
+#[test]
 fn a_target_that_is_absent_at_admission_does_not_refuse_the_plan() {
     let mut bench = Bench::new();
     let present = bench.tree.file("a");

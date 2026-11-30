@@ -7,7 +7,9 @@
 
 use std::fmt::Debug;
 
-use svalnir_core::action::{Journal, Plan, Principal, ResourceEffect, StopFence, TargetBinding};
+use svalnir_core::action::{
+    Journal, Operation, Plan, PlanApproval, Principal, ResourceEffect, StopFence, TargetBinding,
+};
 use svalnir_core::authority::Generation;
 use svalnir_core::file::FileObjectEvidence;
 use svalnir_core::grant::{ActionRequest, Authorization, EvidenceStamp, IncidentBudget, Refusal};
@@ -125,6 +127,14 @@ pub trait AuthoritySource: Debug {
     /// each file target of a plan at admission. A location that is not
     /// known gives an unknown protection, which refuses the plan.
     fn protected_locations(&self) -> ProtectedLocations;
+
+    /// One reading of the mount table, for the catalog of protected file
+    /// locations. `None` when the table cannot be read: the coordinator
+    /// then refuses a plan with a file target, because the protection of
+    /// the path is not known.
+    fn mount_table(&self) -> Option<crate::platform::volume::MountTable> {
+        crate::platform::volume::MountTable::read().ok()
+    }
 
     /// The approved roots of this process for an automatic operation, as
     /// the owner of the records resolved them from the rule declarations
@@ -607,6 +617,18 @@ pub trait CoordinatorJournal: Journal {
         operation_id: &OperationId,
     ) -> Result<Vec<OwnerProcess>, OperationJournalError>;
 
+    /// The operation of an earlier apply of the plan. See
+    /// [`OperationJournal::earlier_operation`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the journal.
+    fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError>;
+
     /// Writes the stop fence of an operation. The result says whether the
     /// fence is durable or is a stop of this instance only.
     fn stop_fence(&mut self, operation_id: &OperationId) -> StopFence {
@@ -618,6 +640,14 @@ pub trait CoordinatorJournal: Journal {
 }
 
 impl CoordinatorJournal for OperationJournal {
+    fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError> {
+        Self::earlier_operation(self, approval, principal)
+    }
+
     fn begin_coordination(
         &mut self,
         lock: &CoordinatorLock,

@@ -662,6 +662,43 @@ impl OperationJournal {
         }
     }
 
+    /// Reads the operation that an earlier apply of the plan of `approval`
+    /// made for `principal`. `None` means that the plan has no operation: no
+    /// consumption row, a rejection, or a pruned row. The read changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperationJournalError::Conflict`] when a different
+    /// principal consumed the plan or the consumption has a different
+    /// digest, or a storage error.
+    pub fn earlier_operation(
+        &self,
+        approval: &PlanApproval,
+        principal: &Principal,
+    ) -> Result<Option<Operation>, OperationJournalError> {
+        let transaction = self.read_transaction()?;
+        let Some(consumption) = find_consumption(&transaction, &approval.plan_id)? else {
+            return Ok(None);
+        };
+        if consumption.pruned || consumption.rejection.is_some() {
+            return Ok(None);
+        }
+        let consumer: Principal = decode("plan_consumption", &consumption.principal)?;
+        if &consumer != principal {
+            return Err(OperationJournalError::Conflict);
+        }
+        let missing = || OperationJournalError::row("plan_consumption", "operation_id");
+        let operation_id: OperationId = consumption
+            .operation_id
+            .as_deref()
+            .and_then(|text| OperationId::new(text).ok())
+            .ok_or_else(missing)?;
+        let stored: OperationRow =
+            row::find_operation(&transaction, &operation_id)?.ok_or_else(missing)?;
+        Ok(Some(row::load_operation(&transaction, stored.seq)?))
+    }
+
     /// Reads the newest operations, the newest first, settled or not. The
     /// result has at most `limit` operations. This is the read of a history
     /// query; it changes nothing.

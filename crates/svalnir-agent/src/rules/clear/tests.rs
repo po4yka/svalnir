@@ -1274,3 +1274,34 @@ fn the_estimate_of_a_file_unit_is_its_private_allocated_bytes() {
     );
     assert!(measurement.allocated_bytes.get() >= 256 * 1024);
 }
+
+#[test]
+fn a_version_directory_with_more_entries_than_the_bound_is_not_downloaded() {
+    let directory: TempDir = TempDir::new().unwrap();
+    let version: PathBuf = directory.path().join("1.0");
+    fs::create_dir(&version).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        fs::write(version.join(name), b"x").unwrap();
+    }
+    // The record names the downloaded jar. The hand-copied jar can be past
+    // the bound of three in the listing, so the listing is not complete.
+    fs::write(version.join("a.jar"), b"x").unwrap();
+    fs::write(version.join("_remote.repositories"), b"a.jar>central=\n").unwrap();
+    assert!(super::version_is_downloaded_within(&version, 100));
+    fs::write(version.join("z-copied.jar"), b"x").unwrap();
+    assert!(!super::version_is_downloaded_within(&version, 100));
+    for index in 0..8 {
+        fs::write(version.join(format!("{index}.txt")), b"x").unwrap();
+    }
+    fs::remove_file(version.join("z-copied.jar")).unwrap();
+    // Each file is named by the record now, but the directory has more
+    // entries than the bound.
+    assert!(!super::version_is_downloaded_within(&version, 3));
+    // A directory at the bound is read to the end.
+    let small: PathBuf = directory.path().join("2.0");
+    fs::create_dir(&small).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(small.join(name), b"x").unwrap();
+    }
+    assert!(super::version_is_downloaded_within(&small, 3));
+}

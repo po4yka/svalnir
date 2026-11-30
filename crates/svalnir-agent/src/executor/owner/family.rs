@@ -8,7 +8,11 @@
 //! only while the group is the group of the record: when a process with
 //! the process ID of the group runs with a different start time, the group
 //! identity was given again after the command, and its members are not the
-//! command.
+//! command. When no process has the process ID of the group, a member
+//! counts only as an orphan of the command: its parent is the launch
+//! process or a member that counts. The group identity can be given again
+//! and its new leader can exit, and the members of that group have a
+//! parent that lives outside the group.
 //!
 //! A truncated record (the worker could not keep or the journal could not
 //! write each descendant) counts as a live process until the system started
@@ -17,6 +21,7 @@
 //! own responsible process, so no reading of the host can find it; only a
 //! new start of the system shows that it ended.
 
+use std::collections::BTreeSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,6 +37,72 @@ const POLL: Duration = Duration::from_millis(10);
 /// command.
 pub const RECORDED_STOP_GRACE: Duration = Duration::from_secs(2);
 
+/// The process ID of the launch process, the parent of each orphan.
+const LAUNCH_PROCESS: libc::pid_t = 1;
+
+/// The members of the process group of the recorded command `process` that
+/// are processes of the command, each with its start time. A member counts
+/// only when it started at or after the command.
+///
+/// While the command lives, the group is its group, and each member counts.
+/// When a process with the process ID of the group runs with a different
+/// start time, the group identity was given again, and no member counts.
+/// When no process has the process ID of the group, the group is that of
+/// the record only if a member of the command survived its leader. Such a
+/// member is an orphan: its parent is the launch process, a member that
+/// counts, or a recorded descendant that lives. The system can also give the group identity again and the new
+/// leader can then exit, so a member whose parent lives outside the group
+/// (for example a job of a shell of the user) is not a process of the
+/// command and gets no signal.
+fn group_of_record(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime)> {
+    let leader: Option<ProcessStartTime> = native::start_time(process.group);
+    let command_leads: bool = process.group == process.pid && leader == Some(process.started);
+    if leader.is_some() && !command_leads {
+        return Vec::new();
+    }
+    let members: Vec<(libc::pid_t, ProcessStartTime, libc::pid_t)> =
+        native::group_members(process.group)
+            .into_iter()
+            .filter_map(|member| {
+                let (started, parent) = native::start_time_and_parent(member)?;
+                (started >= process.started).then_some((member, started, parent))
+            })
+            .collect();
+    if command_leads {
+        return members
+            .into_iter()
+            .map(|(member, started, _)| (member, started))
+            .collect();
+    }
+    // The orphans, and each member below an orphan: a member is added when
+    // its parent is the launch process, a member that is already in, or a
+    // recorded descendant that lives (a descendant that left the group can
+    // be the parent of a member).
+    let recorded: BTreeSet<libc::pid_t> = process
+        .descendants
+        .iter()
+        .filter(|descendant| native::lives(descendant.pid, descendant.started))
+        .map(|descendant| descendant.pid)
+        .collect();
+    let mut counted: BTreeSet<libc::pid_t> = BTreeSet::new();
+    loop {
+        let before: usize = counted.len();
+        for (member, _, parent) in &members {
+            if *parent == LAUNCH_PROCESS || counted.contains(parent) || recorded.contains(parent) {
+                counted.insert(*member);
+            }
+        }
+        if counted.len() == before {
+            break;
+        }
+    }
+    members
+        .into_iter()
+        .filter(|(member, _, _)| counted.contains(member))
+        .map(|(member, started, _)| (member, started))
+        .collect()
+}
+
 /// The live processes of the recorded command `process`: the command, the
 /// members of its process group while the group is the group of the
 /// record, and each recorded descendant, each with its start time.
@@ -45,18 +116,8 @@ fn live(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime)> {
     if native::lives(process.pid, process.started) {
         add(process.pid, process.started);
     }
-    // The group is the group of the record when no other process has its
-    // identity now.
-    let group_is_recorded: bool = native::start_time(process.group)
-        .is_none_or(|started| process.group == process.pid && started == process.started);
-    if group_is_recorded {
-        for member in native::group_members(process.group) {
-            if let Some(started) = native::start_time(member)
-                && started >= process.started
-            {
-                add(member, started);
-            }
-        }
+    for (member, started) in group_of_record(process) {
+        add(member, started);
     }
     for descendant in &process.descendants {
         if native::lives(descendant.pid, descendant.started) {

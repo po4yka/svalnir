@@ -81,7 +81,7 @@ Svalnir does not promise that every cache is disposable or that every large appl
 
 | Area | First release target | Later extensions |
 | --- | --- | --- |
-| Disk analysis | Volume overview, directory sizes, application and developer categories, large-file discovery, partial-scan reporting, invalidation of the candidate catalog from filesystem events | Duplicate review, a report of capacity outside the scanned categories, richer storage attribution and historical comparisons |
+| Disk analysis | Volume overview, directory sizes, the storage categories of [RESOURCE_MODEL.md](docs/RESOURCE_MODEL.md) section 8 with application and developer categories, large-file discovery, partial-scan reporting, invalidation of the candidate catalog from filesystem events | Duplicate review, a report of capacity outside the scanned categories, richer storage attribution and historical comparisons |
 | Manual cleanup | Previewable, expiring plans; exclusions; Trash or explicitly selected permanent removal | Additional application adapters and uninstall assistance |
 | Disk protection | Persistent monitoring and automatic eviction of approved regenerable files under low-space policies | More workload-aware preparation and forecasting |
 | Memory monitoring | System pressure, RAM composition, compression, swap usage and activity, process footprint and growth | Deeper diagnostic views and optional hardware metrics |
@@ -797,7 +797,7 @@ Redaction changes an export, not the original filesystem. The UI must explain wh
 
 ## Platform and distribution
 
-The first validation target is **Apple Silicon macOS**. Intel support and the minimum supported macOS release remain implementation decisions to verify against the pinned GPUI version, native APIs, and packaging path.
+The first release supports **Apple Silicon** only, and only the major macOS release that is current at the time of the release (owner decision of 2026-11-30; on that date it is macOS 27). The release has no Intel build and no universal build. The support of that one macOS release must still be verified against the pinned GPUI version, native APIs, and packaging path. The artifact scripts build for `aarch64-apple-darwin` with macOS 13.0 as the deployment target; the change of that value to the supported release is planned ([CONTRIBUTING.md](CONTRIBUTING.md#ci-and-releases)).
 
 `SMAppService` availability from macOS 13 does not, by itself, establish that the entire application supports macOS 13. Individual advanced features may require newer releases or additional entitlements.
 

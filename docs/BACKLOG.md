@@ -17,6 +17,7 @@ Each task has these fields:
 - **Accept**: the check that shows the behavior, with fixtures.
 - **Depends**: the tasks that come first. No field means no dependency.
 - **Safety**: only when the task has a constraint beyond the common ones below.
+- **State**: only when a part of the task is done; it says what is done and what is not.
 
 ## Common constraints
 
@@ -327,6 +328,7 @@ P3 · M · M4 · merges 1
 P1 · S · M3 · merges 3
 
 - **Decision (2026-11-30)**: A list of Svalnir with developer categories, in the first release, as `README.md` states.
+- **State**: The specification change is made on 2026-11-30: `docs/RESOURCE_MODEL.md` section 8 ("Storage categories", list version 1 with twelve categories), `DESIGN.md` sections 2, 10, and 12, `docs/INTERFACES.md` section 4, and `README.md`. Owner decision of the same day: the categorical palette gets a ninth color; its value is a proposal that a screenshot must confirm.
 - **Behavior**: A specification change. Define the storage categories as a closed, versioned list with stable identifiers, a display name, and a one-sentence definition (a proposal to review: applications, developer data, caches, build output, container storage, documents, pictures, media, cloud folders, Trash, system, other). Each counted byte belongs to exactly one category. `DESIGN.md` section 10 takes the categories from this list.
 - **Changes**: `docs/RESOURCE_MODEL.md` first, then `DESIGN.md` sections 2, 10, and 12, and `README.md`.
 - **Accept**: The consistency check of the specifications passes; the gap note in `DESIGN.md` section 12 is corrected.
@@ -962,7 +964,8 @@ P2 · M · M4 · merges 0
 P1 · S · M4 · merges 1
 
 - **Decision (2026-11-30)**: The design is the Trash transfer. A plan exists for the verdict `no_work_seen`, and also for `has_work` after a confirmation that lists each changed and untracked item. A coding agent can apply a plan only for a worktree with `no_work_seen` and `landed = yes`; this is the one exception to the rule `coding_agent_repository_target`.
-- **Behavior**: A specification change. Decide and write the removal mode of `git.linked-worktree` (the open point of `ROADMAP.md` Milestone 4 item 7 and of `docs/CLEANUP_RULES.md` section 12). The design is a manual plan with ordered Trash transfers of the work tree and of the worktree record, so the Trash keeps the work. The specification states the facts that admission needs, the durable record, what "work at risk" is, the confirmation for a worktree with work, and the exception for a coding agent.
+- **State**: The specification change is made on 2026-11-30: `docs/CLEANUP_RULES.md` section 12 (`git.linked-worktree`, "Planned removal mode"), `docs/ACTION_CONTRACTS.md` section 7 ("MoveToTrash"), `docs/INTERFACES.md` section 17, and `ROADMAP.md`. The plan uses the class `MoveToTrash`, with no new action class. The specification adds two limits to the decision: a worktree with a commit that no branch has is always refused, because the Trash does not keep such a commit, and a worktree with a submodule is refused. The fact `landed` is specified there; its code is `WT-04`. Staged content that differs from the work tree is not kept, which the confirmation states. The command form of the plan and its MCP form are not specified; they belong to `WT-03`.
+- **Behavior**: A specification change. Decide and write the removal mode of `git.linked-worktree` (the open point of `ROADMAP.md` Milestone 4 item 7 and of `docs/CLEANUP_RULES.md` section 12). The design is a manual plan with ordered Trash transfers of the work tree and of the worktree record, so the Trash keeps the files of the work tree. The specification states the facts that admission needs, the durable record, what "work at risk" is, the confirmation for a worktree with work, and the exception for a coding agent.
 - **Changes**: `docs/CLEANUP_RULES.md`, `docs/ACTION_CONTRACTS.md`, `ROADMAP.md`.
 - **Accept**: The consistency check of the specifications; the open point is closed with the decision and its reason.
 
@@ -1346,6 +1349,7 @@ Withdrawn · owner decision of 2026-11-30
 P1 · S · M3 · merges 1
 
 - **Decision (2026-11-30)**: The area is in Milestone 4. The marker list has several coding agents from the start. A leftover of a closed session that runs a system executable can be stopped by hand: the catalog of hard protections gets that one exception. Svalnir can read the content of a transcript of a coding agent; the statement "by name and time only" changes for the session functions. The attribution is a policy input only for the candidate order of `SES-12`.
+- **State**: The specification change is made on 2026-11-30: `docs/RESOURCE_MODEL.md` section 11 ("Coding-agent sessions"), `docs/ACTION_CONTRACTS.md` section 8 (the limit of the rule "System executable"), `docs/POLICY_SPEC.md` section 10, `docs/INTERFACES.md` section 15, `docs/CLEANUP_RULES.md` section 6, and `ROADMAP.md`. The specification gives no marker name: each name comes with its adapter (`SES-02`). A process that is detached from an open session is not a leftover. The target form of the idle-session preference (`SES-12`) is an open point of `docs/POLICY_SPEC.md` section 10.
 - **Behavior**: A specification change only. Move the subject to a milestone in `ROADMAP.md`. Define in `docs/RESOURCE_MODEL.md` the session as an evidence source of a process generation: the marker, the session record, the states `open`, `closed`, and `unknown`, and what "leftover" means. State in `docs/POLICY_SPEC.md` that the attribution is not a policy input unless a later decision says so.
 - **Changes**: `ROADMAP.md`, `docs/RESOURCE_MODEL.md`, `docs/POLICY_SPEC.md`, `docs/INTERFACES.md`.
 - **Accept**: The consistency check of the specifications.
@@ -1609,6 +1613,7 @@ P2 · S · Later · merges 1
 P2 · S · M3 · merges 0
 
 - **Decision (2026-11-30)**: The first release supports Apple silicon only and the current major release of macOS only.
+- **State**: The specification change is made on 2026-11-30: `README.md`, `CONTRIBUTING.md`, `docs/ARCHITECTURE.md`, `docs/INTERFACES.md` section 4, and `packaging/README.md`. `scripts/check-artifacts.sh` had the architecture check before. The change of the deployment target in `scripts/package-layout.sh` from macOS 13.0 to the supported release is not made.
 - **Behavior**: A specification change. `README.md` and `CONTRIBUTING.md` state the architecture and the macOS version, which `README.md` now leaves open. The packaging contract states the one architecture.
 - **Changes**: `README.md`, `CONTRIBUTING.md`, `packaging/README.md`, `scripts/check-artifacts.sh`.
 - **Accept**: The consistency check of the specifications; the artifact test fails for an executable of another architecture.
@@ -1618,6 +1623,7 @@ P2 · S · M3 · merges 0
 P2 · S · M3 · merges 0
 
 - **Decision (2026-11-30)**: The clear rules are a new implementation from the documentation of each producer, not a port.
+- **State**: The specification change is made on 2026-11-30: two sentences of "Clear rules" in `docs/CLEANUP_RULES.md` section 12. The other sentences that compare a behavior with another tool are not changed.
 - **Behavior**: A specification change. Reword the sentence of `docs/CLEANUP_RULES.md` section 12 that calls the clear rules a port of the rules of another project, and search each document for the same statement about the owner commands. `THIRD_PARTY_NOTICES.md` does not change.
 - **Changes**: `docs/CLEANUP_RULES.md`, and each document that the search finds.
 - **Accept**: The consistency check of the specifications; the search shows no occurrence that contradicts the new sentence.

@@ -6,7 +6,7 @@ The artifacts are development builds. They are not signed with a Developer ID an
 
 ## Layout contract
 
-The target is `aarch64-apple-darwin`, and the deployment target is macOS 13.0. `VERSION` is the workspace version in `Cargo.toml`.
+The target is `aarch64-apple-darwin`, and the deployment target is macOS 13.0. The first release supports Apple Silicon only and only the major macOS release that is current at the time of the release (owner decision of 2026-11-30), so `aarch64-apple-darwin` is the one target, and the deployment target changes to that release before the first release; `scripts/package-layout.sh` does not have that change. `scripts/check-artifacts.sh` fails for an executable of another architecture or of another deployment target. `VERSION` is the workspace version in `Cargo.toml`.
 
 `svalnir-VERSION-aarch64-apple-darwin.tar.gz`:
 

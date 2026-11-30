@@ -238,6 +238,40 @@ The inspection of a rule (`clean inspect`, [INTERFACES.md](INTERFACES.md) sectio
 
 Moving entries to Trash records transferred entries and the chosen byte convention. It does not report reclaimed capacity. Cloud placeholders must not be hydrated merely to measure or classify them. FSEvents invalidate affected inventory regions; lost or coalesced events require the documented reconciliation strategy, not invented complete coverage. [Source][fsevents] This build has an FSEvents consumer in the agent, which is not validated on a host; [ARCHITECTURE.md](ARCHITECTURE.md) gives its rules.
 
+### Storage categories
+
+Owner decision of 2026-11-30: the first release attributes each counted object of a scan to one storage category of a closed list. This section defines the list and its accounting. It is planned behavior: this build has no classifier, the scanner reports no category, and a storage breakdown is by directory.
+
+The list has a version, which is `1` for the table below. Each category has a stable identifier, which is the serialized spelling, a display name, and a definition. A change of an identifier or of a definition, an added category, and a removed category each make a new version. A saved scan records the version of its list, and the totals of two versions are not comparable.
+
+| Order | Identifier | Display name | Definition |
+| --- | --- | --- | --- |
+| 1 | `applications` | Applications | An application bundle in an application folder (`/Applications`, `/System/Applications`, `~/Applications`), and the data that an application keeps in the Library of the user (`Application Support`, `Containers`, `Group Containers`) |
+| 2 | `developer_data` | Developer data | Installed toolchains, SDKs, simulators, and the other data of developer tools (for example `~/Library/Developer`, the installs of a version manager, a local model store), and the content of a configured project search root ([CLEANUP_RULES.md](CLEANUP_RULES.md) section 4) |
+| 3 | `build_output` | Build output | A directory with the name and the marker entries of a layout of `project.dependency-directory`, and a project directory of Xcode `DerivedData`. The classifier uses the names and the marker entries only, and not the other checks of the rule, so a `build_output` directory is not always a unit of the rule |
+| 4 | `caches` | Caches | A cache directory of a producer or of an application: `~/Library/Caches`, the `Library/Caches` directory of a container, and the documented cache directory of a package manager or of a build tool |
+| 5 | `container_storage` | Container storage | The disk images and the data directories of a container engine or of a virtual machine tool |
+| 6 | `documents` | Documents | The `Desktop`, `Documents`, and `Downloads` folders of the home directory |
+| 7 | `pictures` | Pictures | The `Pictures` folder of the home directory, with each photo library in it |
+| 8 | `media` | Media | The `Movies` and `Music` folders of the home directory |
+| 9 | `cloud_folders` | Cloud folders | The local content of the cloud folders of the user: `~/Library/Mobile Documents` and `~/Library/CloudStorage` |
+| 10 | `trash` | Trash | The Trash of the user: `~/.Trash`, and the Trash folder of the user on another volume |
+| 11 | `system` | System | The fallback for an object outside the home directory that no location contains |
+| 12 | `other` | Other | The fallback for an object in the home directory that no location contains |
+
+These rules apply:
+
+- **One category.** Each counted byte and each counted name has exactly one category. For each of the three measures of a scan (logical bytes, allocated bytes, and entries), the sum of the category totals is equal to the total of the scan.
+- **Path only.** A classifier assigns the category from the path of the object relative to the scan root, the home directory, and the configured search roots, and from the names of marker entries that the scan reads already. It opens no file and reads no content. A dataless object is counted as each other measure counts it and is not hydrated.
+- **Precedence.** A location is a path that a definition of the table names. The deepest location that contains an object gives its category: a `node_modules` directory in `Documents` is `build_output`, a `Library/Caches` directory in a container is `caches`, and a project search root in `Documents` is `developer_data`. When two categories name the same path, the category that is earlier in the table wins. An object that no location contains has the fallback category: `other` in the home directory, and `system` outside it.
+- **Hard links.** For the two byte measures, an object with more than one name is counted one time, as the inventory counts it, in the category of the first name that the scan reads. The entry measure counts each name, in the category of that name.
+- **Coverage.** A region that the scan did not measure has no category. It is reported with the regions of the scan, and it is not `other` and not `system`. The capacity that a scan does not explain is the separate figure of section 7.
+- **Trash.** The bytes of `trash` are allocated storage that a removal from the Trash can return. They are not reclaimed capacity and not a reclaim estimate.
+- **No authority.** A category is an attribution for a person. It is not a policy input, it is not a root of a cleanup rule, and it never permits a removal. A cleanup rule keeps its own roots, markers, and checks ([CLEANUP_RULES.md](CLEANUP_RULES.md)).
+- **Unavailable.** A category total of a scan with partial coverage has the coverage of the scan. A total that cannot be made is unavailable, not zero.
+
+[DESIGN.md](../DESIGN.md) section 2 gives each category its color, in the order of this table.
+
 ## 9. Host memory accounting
 
 Expose `memory.physical_bytes` separately from VM-state observations. The adapter obtains the applicable runtime VM page size and retains it with all page-derived measurements. Do not assume 4 KiB or 16 KiB from the machine architecture, and do not reuse filesystem block size.
@@ -308,6 +342,54 @@ The build has this context in the process adapter of the agent library (`Process
 | `process.listening_tcp_ports` | `endpoint`: a sorted set of the local endpoints of the TCP sockets in the listening state, each with the address family, the bind address, the port, and a mark for a wildcard bind (`0.0.0.0` or `::`), and a `truncated` mark | `proc_pidinfo(PROC_PIDLISTFDS)`, then `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` for each socket descriptor |
 
 The collector reads the two values only on request, for one process generation of the effective user; the inventory, `processes top`, and the periodic sampling of the agent do not read them. A process of another user is `permission_denied` with no query. The collector reads the identity evidence of the PID before and after the queries; when it is not that of the requested generation, each value is `identity_changed`, or `resource_gone` for a process that exited, so a reused PID never gives the data of another process. The collector examines at most 4096 file descriptors and reports at most 64 ports; when a ceiling is reached, the set is marked `truncated` and the observation has the coverage `partial`. It reads no remote address and reports no connected socket. The structure sizes and field offsets come from `<sys/proc_info.h>` of the macOS SDK, and the adapter checks the size that each call returns. No policy, grouping, or controller code reads the values, and the agent writes them to no log and no store.
+
+### Coding-agent sessions
+
+Owner decision of 2026-11-30 (Milestone 4): the attribution of processes to a session of a coding agent is an evidence source of a process generation. This part is planned behavior. No build has it, and no collector reads the evidence below.
+
+A coding agent is a program that starts processes for a developer, for example a development server, a file watcher, or a test runner. A session is one run of that program: one agent process generation. A process that a session started can continue to run after the session ends.
+
+The attribution uses three evidence sources. Each one is read on request, for one process generation of the effective user, and each reading has the observation envelope of section 4:
+
+| Evidence | Source | Rule |
+| --- | --- | --- |
+| Session marker | An environment variable that the coding agent gives to each process that it starts. The collector reads the environment strings of the process after its arguments (`KERN_PROCARGS2`) | The collector compares each string with the marker names of the agent table only. It keeps, returns, and logs no other string and no value. A process that refuses the query, and a buffer that is cut, give `unknown`, not "no marker" |
+| Agent ancestor | The parent chain of the process, where each member is a process ID together with its start time | The chain ends at a live agent process generation, or it does not. A parent that exited, and a process ID that another process uses now, end the chain |
+| Session record | The record that the coding agent keeps for its session in its configuration folder | The record is evidence only when its process ID and start time are those of a live agent process generation. The collector reads it with a size bound and follows no link. An unknown form gives "unavailable" |
+
+The agent table is in the code. It has one entry for each supported coding agent: the kind of the agent, its marker names, and the location and the form of its session record. Each entry comes from the documentation of that agent, and the table has more than one agent from the start. This document gives no marker name: a name is recorded here when its adapter is added, with its source.
+
+A session has one of three states:
+
+| State | Meaning |
+| --- | --- |
+| `open` | The agent process generation of the session is alive |
+| `closed` | A reading established that the agent process generation of the session exited |
+| `unknown` | A reading that the state needs is `unknown` or unavailable |
+
+A process with the session marker has one of three attributions:
+
+| Attribution | Meaning |
+| --- | --- |
+| `attached` | Its parent chain reaches a live agent process generation: it is a process of that open session |
+| `detached` | Its parent chain reaches no live agent process generation, and the two facts are known |
+| `unknown` | A fact is `unknown` |
+
+A detached process is not always a process of a closed session. A coding agent can start a process through a shell that exits, and that process is then detached while its session is open. A leftover is thus a detached process generation of the user for which one of these conditions is also true and known:
+
+- The marker carries a session identifier, and the session of that identifier is `closed`: no live agent process generation has a session record with that identifier.
+- The marker carries no session identifier, and no agent process generation of that agent kind is alive for the user.
+
+In each other case the process is detached with a session that is not known, and it is not a leftover. An unknown fact never makes a leftover. Without a session identifier, the leftovers of one agent kind are one set.
+
+These rules apply:
+
+- **Identity.** A process ID with no start time attributes nothing. A name, a path, or a command line never makes a process a member of a session.
+- **Not a membership.** The session attribution is not the membership of an application instance, and it does not change `application.attributed_footprint_bytes`. A sum over the processes of a session has the label "sum of attributed process footprints" and is not a prediction of the memory that a stop returns.
+- **Use.** The attribution is evidence for a person before a manual stop. It is an input of a decision in exactly two places: the candidate order of the memory guard for an idle session ([POLICY_SPEC.md](POLICY_SPEC.md) section 10), and the limit of one rule of the catalog of hard protections for a manual stop ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 8). It never selects a target alone, and no timer ends a session.
+- **Stop.** The plan of a manual stop of a leftover seals the session facts of each process target, which is a change of the plan schema. The stop reads the marker, the parent chain, and the condition of the leftover again immediately before each signal, with the identity evidence of the process generation. One rule of the catalog of hard protections has a limit for such a stop ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 8).
+- **Transcripts.** The session source can open and read the content of the transcript of a session, for example to show the title of the session. This is different from the project activity source of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 6, which reads names and metadata only. The content of a transcript is personal data: the client shows it on the host only, and Svalnir writes it to no log, no journal record, no store, and no diagnostics export, and does not return it through the MCP server.
+- **Collection.** The inventory, `processes top`, and the periodic sampling of the agent do not read the three sources. The exception is an enabled idle-session table of the memory guard, for which the agent reads them for the candidates of a memory incident only.
 
 ## 12. Swap and optional CPU context
 

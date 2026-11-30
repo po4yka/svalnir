@@ -230,11 +230,20 @@ Ordinary user-cache mutation runs as its owner. Initial root deletion is limited
 
 ### MoveToTrash
 
-The plan lists exact selected entries, supported Trash behavior, and the effect to be confirmed. The user names each selected entry; a client makes no plan of this class or of `DeleteSelectedFiles` from a scan with no named entry ([INTERFACES.md](INTERFACES.md) section 4). Generic automatic exclusions do not turn a deliberate manual selection of an ordinary personal file into an automatic rule; manual selection remains separately scoped and reviewed.
+The plan lists exact selected entries, supported Trash behavior, and the effect to be confirmed. The user names each selected entry; a client makes no plan of this class or of `DeleteSelectedFiles` from a scan with no named entry ([INTERFACES.md](INTERFACES.md) section 4). The one planned exception is the worktree plan at the end of this part, for which the user names one worktree and a rule gives the targets. Generic automatic exclusions do not turn a deliberate manual selection of an ordinary personal file into an automatic rule; manual selection remains separately scoped and reviewed.
 
 Use a supported operation and retain its result or resulting item reference when available. If the backend cannot support the target, return an unsupported result. Do not silently permanently delete, copy to an arbitrary fallback location, empty Trash, or expand selection.
 
 Record source and destination evidence without promising automatic restoration. Destination names may differ because of collisions. Moving bytes to Trash must not be counted as reclaimed capacity.
+
+Owner decision of 2026-11-30 (planned, not in this build): the removal of a linked Git worktree is a plan of this class that a cleanup rule makes ([CLEANUP_RULES.md](CLEANUP_RULES.md) section 12, `git.linked-worktree`). It is the one plan of this class whose targets come from a rule and not from entries that the user names in a scan. These rules apply to it in addition to the rules of this class:
+
+- The plan has the trigger `manual`, one linked worktree, and at most two targets in a fixed sequence: the directory of the worktree, then its record in the repository. Each target is one step. A worktree with no directory has the record as its one target.
+- The plan seals the worktree binding of the rule. The digest covers it, and a stored plan of an earlier schema version is refused, with no migration.
+- The rule revision and the lifecycle state of its layout are bound as for `EvictRegenerableData`: the step needs the state `manual_action_validated`.
+- Before the first step, the coordinator runs the check of the rule and needs the sealed binding again; a difference gives the result `Skipped` for each step. Before the step of the record, the coordinator reads the record again and needs its sealed identity and the sealed commit of its `HEAD`. In a plan with two targets, that step is dispatched only when the first has the result of a complete transfer. A step that fails a condition is `Skipped`, and the result of the operation names the record that stayed.
+- The executor issues the Trash calls and no other call. It runs no Git command, and it does not open, copy, or change a file of the worktree or of the repository; the coordinator makes the checks of the rule.
+- The journal record of the operation, with the sealed binding and the Trash item reference of each transfer, is the durable record of the removal. It records where the files of the work tree are; the Trash does not keep staged content that differs from the work tree, and the rule refuses a worktree with a commit that no branch has. The journal stays "not an undo mechanism": Svalnir does not put the items back.
 
 ### DeleteSelectedFiles
 
@@ -289,7 +298,7 @@ Each failed check gives the result `Skipped` with the stop reason `TARGET_SKIPPE
 
 An application plan freezes the verified application instance and members to which its selected backend applies. Descendants, similarly named executables, shared services, and process groups are not automatically included.
 
-Hard protected identities include essential system processes and Svalnir's control plane. The initial process-control surface excludes other-user, root, and system targets.
+Hard protected identities include essential system processes and Svalnir's control plane. The initial process-control surface excludes other-user, root, and system targets; the rule "System executable" below has one planned limit for a manual stop.
 
 The catalog of hard protections gives one fact for each application or job instance, and for the one process of a process target (section 3), which is evaluated as an instance with that one member: protected, not protected, or unknown. An instance is protected when one of its members agrees with one of these rules:
 
@@ -303,6 +312,17 @@ The catalog of hard protections gives one fact for each application or job insta
 | System executable | Its executable is below `/System/`, `/usr/`, `/bin/`, `/sbin/`, or `/Library/Apple/`, and not below `/usr/local/`. The comparison ignores ASCII case |
 
 A rule can only add a protection. A name, a path, or a bundle identifier never selects a target. A bundle identifier protects also when the membership of the process is not verified.
+
+Owner decision of 2026-11-30 (planned, not in this build): the rule "System executable" gets one limit. It does not protect the one process of a process target when each of these conditions is true:
+
+- The plan has the trigger `manual`. An automatic plan never has this limit, also when the memory guard prefers the processes of an idle coding-agent session ([POLICY_SPEC.md](POLICY_SPEC.md) section 10).
+- The process is a leftover of a coding-agent session ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 11): its session marker is present, it is `detached`, and either its session is known to be `closed` or no agent process generation of its agent kind is alive for the user. A detached process of a session that is open or not known is not a leftover.
+- The plan seals those facts, which is a change of the plan schema (section 3), and the executor reads them again immediately before each signal, with the identity evidence of the process generation. A fact that is different or `unknown` gives no signal.
+- Each other rule of the table gives "not protected": the owner is the principal and is not root, the process ID is not 1, the process is not the control plane, and it is not a session application or a Svalnir component.
+
+The reason is that the coding agent, or a process that it started, started such a process: usually a program of the user that runs through an interpreter or a tool of the system, for example a script that `/usr/bin/python3` or `/bin/sh` runs. A process that the system starts for the user does not have the marker. A tool of the system that the agent started itself, for example `/usr/bin/caffeinate`, has the marker, and the limit applies to it also. The limit applies to a process target only, never to an application or job instance, and a membership snapshot gets no member through it.
+
+This limit is a part of the definition of the rule "System executable". It is not an override: no caller, flag, configuration value, or policy removes a protection, and the statements of section 4 and of this section on hard protections stay as they are.
 
 The application target of a plan is the membership snapshot that the policy candidate has: the same processes and the same membership identity. A candidate whose fact is protected or unknown gives no target, for a manual plan and for an automatic plan. The check of a plan and of a request envelope also rejects a member of another user; that check repeats the owner rule and does not replace the catalog, which needs the control plane of the evaluating process. The executor asks the catalog again for the members of the target at each later boundary. The catalog has application and job instances and the one process of a process target, and no file. The hard protection of a file candidate is a fact that its cleanup rule establishes ([CLEANUP_RULES.md](CLEANUP_RULES.md) section 6).
 

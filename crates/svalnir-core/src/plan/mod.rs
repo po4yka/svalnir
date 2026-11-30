@@ -51,6 +51,7 @@ mod stop;
 #[cfg(test)]
 mod tests;
 
+pub use crate::action::MAX_LEFTOVER_TARGETS;
 pub use apply::{
     ApplyRefusal, ApprovalMismatch, BoundRevisions, CurrentRevisions, ExpiryCause, RevisionChange,
     bound_revisions, check_apply, check_approval, check_expiry, check_revisions,
@@ -71,4 +72,7 @@ pub use mode::{CleanupMode, PlanMode, StopKind, mode_of};
 pub use owner::{OwnerPlanRequest, build_owner_plan};
 pub use protections::{ExcludedPaths, ProcessProtection, process_protection};
 pub use reason::{Omission, OmissionReason};
-pub use stop::{StopLimits, StopRequest, StopStepIds, StopStrategy, build_stop_plan};
+pub use stop::{
+    LeftoverStopRequest, LeftoverTarget, StopLimits, StopRequest, StopStepIds, StopStrategy,
+    build_leftover_stop_plan, build_stop_plan,
+};

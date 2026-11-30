@@ -1462,7 +1462,13 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let input = StepInput {
             envelope: &envelope,
             receipt: &receipt,
-            protection: self.authority.protection(&processes),
+            protection: self.authority.protection(
+                &processes,
+                envelope
+                    .target
+                    .binding
+                    .leftover_limit(&envelope.trigger.class),
+            ),
             graceful,
             stop: None,
         };

@@ -13,7 +13,9 @@
 use serde::Serialize;
 
 use super::control::ProtectionFact;
+use crate::action::TriggerClass;
 use crate::process::{Pid, ProcessAssociation, ProcessIdentity, ProcessStartTime, Uid};
+use crate::session::SessionFacts;
 
 /// The directories of the operating system. An executable below one of them
 /// is an essential system process. The comparison ignores ASCII case.
@@ -96,7 +98,7 @@ enum PathClass {
 /// The comparison ignores ASCII case, because the default volume format of
 /// macOS does. A rule can only add a protection, so a match that a
 /// case-sensitive volume would not make is the safe direction.
-fn path_class(path: &[u8]) -> PathClass {
+fn path_class(path: &[u8], limit: Option<LeftoverLimit>) -> PathClass {
     // The path must be absolute, with no empty, `.`, or `..` component: such
     // a component can make the text name a file outside its prefix.
     let mut components = path.split(|byte| *byte == b'/');
@@ -124,7 +126,10 @@ fn path_class(path: &[u8]) -> PathClass {
     let is_control_plane: bool = CONTROL_PLANE_EXECUTABLES
         .iter()
         .any(|name| file_name.eq_ignore_ascii_case(name.as_bytes()));
-    if in_system_directory {
+    // The limit of the rule "System executable": it does not protect the
+    // one process of a process target that is a leftover of a closed
+    // coding-agent session, in a manual plan. Each other rule applies.
+    if in_system_directory && limit.is_none() {
         PathClass::Protected(HardProtectionEntry::SystemLocation)
     } else if is_control_plane {
         PathClass::Protected(HardProtectionEntry::ControlPlaneExecutable)
@@ -303,6 +308,7 @@ fn identity_entry(
 fn process_protection(
     process: &ProcessIdentity,
     context: &ProtectionContext<'_>,
+    limit: Option<LeftoverLimit>,
 ) -> ProcessProtection {
     if let Some(entry) = identity_entry(process, context) {
         return ProcessProtection::Protected(entry);
@@ -318,7 +324,10 @@ fn process_protection(
     let Some(executable) = process.executable.as_ref() else {
         return ProcessProtection::Unknown(ProtectionUnknownCause::NoExecutableEvidence);
     };
-    match (path_class(executable.path.as_bytes()), in_control_plane) {
+    match (
+        path_class(executable.path.as_bytes(), limit),
+        in_control_plane,
+    ) {
         (PathClass::Protected(entry), _) => ProcessProtection::Protected(entry),
         (PathClass::NotProtected, Some(false)) => ProcessProtection::NotProtected,
         (PathClass::NotClassified, _) => {
@@ -329,6 +338,65 @@ fn process_protection(
             ProcessProtection::Unknown(ProtectionUnknownCause::ControlPlaneNotKnown)
         }
     }
+}
+
+/// The limit of the rule "System executable" for a manual stop of a
+/// leftover of a coding-agent session (`docs/ACTION_CONTRACTS.md` section
+/// 8).
+///
+/// The value exists only for the trigger `manual` and for sealed session
+/// facts of a leftover ([`SessionFacts::is_leftover`]), so an automatic
+/// plan never has it. It applies to the one process of a process target
+/// only ([`explain_process_target_protection`]), never to an application or
+/// job instance. It is not an override: each other rule of the catalog
+/// applies, and an executable with the file name of a Svalnir executable
+/// stays protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LeftoverLimit(());
+
+impl LeftoverLimit {
+    /// The limit for a process target of a plan with the trigger class
+    /// `trigger` and the sealed session facts `facts`. `None` for each
+    /// trigger other than `manual`, with no facts, and with facts that are
+    /// not those of a leftover.
+    pub fn for_target(trigger: &TriggerClass, facts: Option<&SessionFacts>) -> Option<Self> {
+        let manual: bool = matches!(trigger, TriggerClass::Manual);
+        (manual && facts.is_some_and(SessionFacts::is_leftover)).then_some(Self(()))
+    }
+}
+
+/// The hard protection of the one process of a process target, with its
+/// reason: the protection of an instance with this one member, with the
+/// limit `limit` of the rule "System executable" ([`LeftoverLimit`]).
+/// With no limit, the value is that of [`explain_hard_protection`].
+pub fn explain_process_target_protection(
+    process: &ProcessIdentity,
+    context: &ProtectionContext<'_>,
+    limit: Option<LeftoverLimit>,
+) -> HardProtectionExplanation {
+    let member: ProtectionMember = ProtectionMember {
+        pid: process.pid,
+        start_time: process.start_time,
+    };
+    match process_protection(process, context, limit) {
+        ProcessProtection::Protected(entry) => {
+            HardProtectionExplanation::Protected { member, entry }
+        }
+        ProcessProtection::Unknown(cause) => HardProtectionExplanation::Unknown {
+            member: Some(member),
+            cause,
+        },
+        ProcessProtection::NotProtected => HardProtectionExplanation::NotProtected,
+    }
+}
+
+/// The fact of [`explain_process_target_protection`].
+pub fn process_target_protection(
+    process: &ProcessIdentity,
+    context: &ProtectionContext<'_>,
+    limit: Option<LeftoverLimit>,
+) -> ProtectionFact {
+    explain_process_target_protection(process, context, limit).fact()
 }
 
 /// The hard protection of one application or job instance, with its reason.
@@ -352,7 +420,7 @@ pub fn explain_hard_protection(
             pid: process.pid,
             start_time: process.start_time,
         };
-        match process_protection(process, context) {
+        match process_protection(process, context, None) {
             ProcessProtection::Protected(entry) => {
                 return HardProtectionExplanation::Protected { member, entry };
             }

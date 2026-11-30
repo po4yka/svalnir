@@ -118,8 +118,15 @@ pub trait AuthoritySource: Debug {
     /// The fact of the hard-protection catalog for the processes of a
     /// target, with the control plane of this process: the members of an
     /// application target, or the one process of a process target
-    /// ([`TargetBinding::processes`]).
-    fn protection(&self, processes: &[ProcessIdentity]) -> ProtectionFact;
+    /// ([`TargetBinding::processes`]). `limit` is the limit of the rule
+    /// "System executable" for a process target with the sealed facts of a
+    /// leftover in a manual plan ([`TargetBinding::leftover_limit`]); it
+    /// applies only to a list of one process.
+    fn protection(
+        &self,
+        processes: &[ProcessIdentity],
+        limit: Option<svalnir_core::policy::LeftoverLimit>,
+    ) -> ProtectionFact;
 
     /// The home directory of the user and the state directory of Svalnir,
     /// for the catalog of protected file locations

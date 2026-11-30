@@ -371,7 +371,7 @@ The collector reads the two values only on request, for one process generation o
 
 ### Coding-agent sessions
 
-Owner decision of 2026-11-30 (Milestone 4): the attribution of processes to a session of a coding agent is an evidence source of a process generation. The build has the reading of the session marker of one process generation in the process adapter of the agent library (`ProcessCollector::collect_session_markers`, `read_session_markers`) and the attribution (see the end of this part); neither is validated on a host. The rest of this part is planned behavior.
+Owner decision of 2026-11-30 (Milestone 4): the attribution of processes to a session of a coding agent is an evidence source of a process generation. The build has the reading of the session marker of one process generation in the process adapter of the agent library (`ProcessCollector::collect_session_markers`, `read_session_markers`), the attribution (see the end of this part), and the manual stop of leftovers (`processes stop --session` and `--closed-sessions`, [INTERFACES.md](INTERFACES.md) section 4); none is validated on a host. The session record, the transcript reading, and the idle-session preference of the memory guard are planned.
 
 A coding agent is a program that starts processes for a developer, for example a development server, a file watcher, or a test runner. A session is one run of that program: one agent process generation. A process that a session started can continue to run after the session ends.
 

@@ -119,6 +119,13 @@ impl Failure {
 pub mod code {
     /// The PID belongs to a process generation that is not the planned one.
     pub const PROCESS_REPLACED: &str = "process_replaced";
+    /// A session fact of a leftover is different immediately before the
+    /// signal: for example the process is attached again, or a live agent
+    /// of its kind started (`docs/ACTION_CONTRACTS.md` section 8).
+    pub const SESSION_CHANGED: &str = "session_changed";
+    /// A session fact of a leftover is not known immediately before the
+    /// signal.
+    pub const SESSION_FACT_UNKNOWN: &str = "session_fact_unknown";
     /// The effective or the real user of the process is not the planned
     /// owner.
     pub const PROCESS_OWNER_CHANGED: &str = "process_owner_changed";

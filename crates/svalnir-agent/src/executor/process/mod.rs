@@ -82,6 +82,7 @@ mod identity;
 #[cfg(target_os = "macos")]
 mod native;
 mod record;
+mod session;
 mod step;
 
 #[cfg(test)]

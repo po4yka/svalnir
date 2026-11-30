@@ -2019,7 +2019,10 @@ fn process_envelope(
         content.correlation.step_id = svalnir_core::id::StepId::new("step_2").unwrap();
     }
     process.association = ProcessAssociation::Unattributed;
-    content.target.binding = TargetBinding::Process(ProcessBinding { process });
+    content.target.binding = TargetBinding::Process(ProcessBinding {
+        process,
+        session: None,
+    });
     Checked::new(content).unwrap()
 }
 
@@ -2116,6 +2119,7 @@ fn the_identity_of_one_process_is_checked_immediately_before_each_signal() {
     bare.target.binding =
         svalnir_core::action::TargetBinding::Process(svalnir_core::action::ProcessBinding {
             process,
+            session: None,
         });
     assert!(Checked::new(bare).is_err());
 }
@@ -2192,7 +2196,10 @@ fn a_process_target_with_an_association_is_not_an_envelope_and_gets_no_signal() 
             USER,
         );
         process.association = association;
-        content.target.binding = TargetBinding::Process(ProcessBinding { process });
+        content.target.binding = TargetBinding::Process(ProcessBinding {
+            process,
+            session: None,
+        });
         assert!(Checked::new(content).is_err());
     }
 }

@@ -1,4 +1,5 @@
-//! The builder of a manual application stop plan.
+//! The builders of a manual application stop plan and of a manual stop of
+//! the leftovers of closed coding-agent sessions.
 //!
 //! Owning specifications: `docs/ACTION_CONTRACTS.md` section 8 for the
 //! target, the hard protections, and the strategies, and
@@ -10,14 +11,20 @@ use super::context::{
 use super::mode::{PlanMode, StopKind};
 use super::protections::{ProcessProtection, process_protection};
 use super::reason::{Omission, OmissionReason, push_reason};
+use std::collections::BTreeSet;
+
 use crate::action::{
-    ActionClass, ApplicationBinding, CandidateBindingError, Plan, PlanLimits, PlanTarget,
-    PlannedStep, ProcessBinding, TargetBinding,
+    ActionClass, ApplicationBinding, CandidateBindingError, MAX_LEFTOVER_TARGETS, Plan, PlanError,
+    PlanLimits, PlanTarget, PlannedStep, ProcessBinding, TargetBinding, TriggerClass,
 };
 use crate::id::{StepId, TargetId};
-use crate::policy::{ApplicationCandidate, ProtectionContext, ProtectionFact, hard_protection};
-use crate::process::ProcessAssociation;
+use crate::policy::{
+    ApplicationCandidate, LeftoverLimit, ProtectionContext, ProtectionFact, hard_protection,
+    process_target_protection,
+};
+use crate::process::{ProcessAssociation, ProcessIdentity};
 use crate::quantity::Nanoseconds;
+use crate::session::SessionFacts;
 
 /// The strategy of a manual application stop.
 ///
@@ -109,7 +116,15 @@ pub struct StopRequest<'a> {
 /// bound, the steps fit in the execution deadline, and a grace period ends
 /// before the plan expires.
 fn check_limits(request: &StopRequest<'_>, lifetime: Nanoseconds) -> Result<(), PlanBuildError> {
-    let limits: &StopLimits = &request.limits;
+    check_durations(request.strategy, &request.limits, lifetime)
+}
+
+/// The check of [`check_limits`] for a strategy and its durations.
+fn check_durations(
+    strategy: StopStrategy,
+    limits: &StopLimits,
+    lifetime: Nanoseconds,
+) -> Result<(), PlanBuildError> {
     let zero: Nanoseconds = Nanoseconds::ZERO;
     let window: Nanoseconds = limits.verification_window;
     if limits.execution_deadline == zero
@@ -121,7 +136,7 @@ fn check_limits(request: &StopRequest<'_>, lifetime: Nanoseconds) -> Result<(), 
     }
     // The time that the steps need: one verification window for each step,
     // and the grace period between the two steps.
-    let needed: Option<Nanoseconds> = match request.strategy {
+    let needed: Option<Nanoseconds> = match strategy {
         StopStrategy::Graceful | StopStrategy::ImmediateForce => Some(window),
         StopStrategy::ForceAfterGrace { grace } => {
             // A plan that expires before the end of the grace period can
@@ -236,6 +251,7 @@ fn binding_of(candidate: &ApplicationCandidate) -> Result<TargetBinding, Candida
     match candidate.hard_protection {
         ProtectionFact::NotProtected => Ok(TargetBinding::Process(ProcessBinding {
             process: process.clone(),
+            session: None,
         })),
         ProtectionFact::Protected => Err(CandidateBindingError::Protected),
         ProtectionFact::Unknown => Err(CandidateBindingError::ProtectionUnknown),
@@ -387,6 +403,239 @@ pub fn build_stop_plan(
             }],
             batches: Vec::new(),
             omitted: Vec::new(),
+            preset: None,
+        },
+    })
+}
+
+/// One leftover of a closed coding-agent session for a stop plan.
+#[derive(Debug, Clone)]
+pub struct LeftoverTarget<'a> {
+    /// The identity of the target.
+    pub target_id: TargetId,
+    /// The process: its identity evidence from the inventory.
+    pub process: &'a ProcessIdentity,
+    /// The session facts of the process, which the plan seals. They are
+    /// the facts of a leftover ([`SessionFacts::is_leftover`]).
+    pub facts: SessionFacts,
+    /// The identities of the steps of the target.
+    pub steps: StopStepIds,
+}
+
+/// A request for the plan of a manual stop of the leftovers of closed
+/// coding-agent sessions: one plan with one process target for each
+/// leftover, under one approval.
+#[derive(Debug, Clone)]
+pub struct LeftoverStopRequest<'a> {
+    /// The leftovers, at most [`MAX_LEFTOVER_TARGETS`].
+    pub targets: Vec<LeftoverTarget<'a>>,
+    /// The facts of the control plane, for the catalog of hard
+    /// protections.
+    pub protection: &'a ProtectionContext<'a>,
+    /// The strategy of each target.
+    pub strategy: StopStrategy,
+    /// The durations and their bounds. The execution deadline covers the
+    /// steps of each target, which the coordinator runs one after another.
+    pub limits: StopLimits,
+}
+
+/// The reasons that the protections and the identity evidence give for one
+/// leftover: the hard protections with the limit of the rule "System
+/// executable" for a manual plan ([`LeftoverLimit`]), the user protections
+/// of `[protections]`, and the facts that are not known.
+fn leftover_reasons(
+    context: &PlanContext<'_>,
+    protection: &ProtectionContext<'_>,
+    target: &LeftoverTarget<'_>,
+) -> Vec<OmissionReason> {
+    use OmissionReason as Reason;
+    let process: &ProcessIdentity = target.process;
+    let mut reasons: Vec<Reason> = Vec::new();
+    let mut add = |reason: Reason| push_reason(&mut reasons, reason);
+    // A manual plan: the trigger of the plan that the context seals.
+    let limit: Option<LeftoverLimit> =
+        LeftoverLimit::for_target(&TriggerClass::Manual, Some(&target.facts));
+    match process_target_protection(process, protection, limit) {
+        ProtectionFact::NotProtected => {}
+        ProtectionFact::Protected => add(Reason::HardProtected),
+        ProtectionFact::Unknown => add(Reason::ProtectionUnknown),
+    }
+    let user: ProcessProtection = process_protection(
+        context.protections,
+        context.home_directory,
+        std::slice::from_ref(process),
+    );
+    if user.bundle_id {
+        add(Reason::ProtectedBundleId);
+    }
+    if user.executable_path {
+        add(Reason::ProtectedExecutablePath);
+    }
+    if process.uid != context.principal.uid {
+        add(Reason::OtherUser);
+    }
+    // A process with an application or job association is a target only
+    // through its instance, and an identity of another boot is not
+    // evidence of a process of this boot.
+    if !matches!(process.association, ProcessAssociation::Unattributed)
+        || process.boot_id != context.clock.boot_id
+    {
+        add(Reason::MembershipNotVerified);
+    }
+    if user.home_unresolved {
+        add(Reason::HomeDirectoryUnknown);
+    }
+    if user.path_not_canonical {
+        add(Reason::PathNotCanonical);
+    }
+    if user.executable_unknown {
+        add(Reason::ExecutableUnknown);
+    }
+    reasons
+}
+
+/// Checks that each target has the facts of a leftover and that no two
+/// identities of the targets and their steps are equal.
+fn check_leftover_targets(targets: &[LeftoverTarget<'_>]) -> Result<(), PlanBuildError> {
+    let mut identities: BTreeSet<&str> = BTreeSet::new();
+    for target in targets {
+        if !target.facts.is_leftover() {
+            return Err(PlanBuildError::Plan(PlanError::Binding));
+        }
+        let fresh: bool = [
+            target.target_id.as_str(),
+            target.steps.graceful.as_str(),
+            target.steps.force.as_str(),
+        ]
+        .into_iter()
+        .all(|identity| identities.insert(identity));
+        if !fresh {
+            return Err(PlanBuildError::DuplicateIdentity);
+        }
+    }
+    Ok(())
+}
+
+/// Builds the plan of a manual stop of the leftovers of closed
+/// coding-agent sessions: one plan with one process target
+/// ([`TargetBinding::Process`]) for each leftover that no protection leaves
+/// out, each with its sealed session facts ([`ProcessBinding::session`]),
+/// under one approval.
+///
+/// A leftover is left out, with its reasons in `preview.omitted`, when:
+///
+/// - The catalog of hard protections does not give `NotProtected` for it,
+///   with the limit of the rule "System executable" for the sealed facts of
+///   a leftover in a manual plan ([`LeftoverLimit`]). Each other rule of
+///   the catalog applies.
+/// - A process claims a bundle identifier of
+///   `[protections].protected_bundle_ids`, or an executable is at or below a
+///   path of `[protections].protected_executable_paths`.
+/// - The process is of another user or of another boot, or it has an
+///   application or job association: such a process is a target only
+///   through its instance.
+///
+/// With no target left, the result has no plan. The steps of each target
+/// are those of the strategy, in the sequence of the targets.
+///
+/// # Errors
+///
+/// Returns a [`PlanBuildError`] as [`build_stop_plan`] does, and also
+/// [`PlanBuildError::TooManyEntries`] for more than
+/// [`MAX_LEFTOVER_TARGETS`] targets, [`PlanBuildError::Limits`] for an
+/// execution deadline that does not end before the plan expires, [`PlanBuildError::DuplicateIdentity`]
+/// for two equal identities, and [`PlanBuildError::Plan`] with
+/// [`PlanError::Binding`] for facts that are not those of a leftover.
+pub fn build_leftover_stop_plan(
+    context: &PlanContext<'_>,
+    request: &LeftoverStopRequest<'_>,
+) -> Result<PlanOutcome, PlanBuildError> {
+    context.validity()?;
+    context.canonical_authority()?;
+    let count: usize = request.targets.len();
+    if count > MAX_LEFTOVER_TARGETS {
+        return Err(PlanBuildError::TooManyEntries {
+            count,
+            limit: MAX_LEFTOVER_TARGETS,
+        });
+    }
+    check_durations(request.strategy, &request.limits, context.lifetime)?;
+    // The coordinator runs the steps of the targets one after another and
+    // dispatches no step after the plan expired, so the execution deadline
+    // of all the targets ends before the plan expires.
+    if request.limits.execution_deadline >= context.lifetime {
+        return Err(PlanBuildError::Limits);
+    }
+    if request.protection.principal != context.principal.uid {
+        return Err(PlanBuildError::Principal);
+    }
+    check_leftover_targets(&request.targets)?;
+    let kind: StopKind = request.strategy.kind();
+    let mode: PlanMode = PlanMode::Stop(kind);
+    let mut targets: Vec<PlanTarget> = Vec::new();
+    let mut steps: Vec<PlannedStep> = Vec::new();
+    let mut previews: Vec<TargetPreview> = Vec::new();
+    let mut omitted: Vec<Omission> = Vec::new();
+    for target in &request.targets {
+        let reasons: Vec<OmissionReason> = leftover_reasons(context, request.protection, target);
+        if !reasons.is_empty() {
+            omitted.push(Omission {
+                target_id: target.target_id.clone(),
+                path: None,
+                reasons,
+                charge: None,
+                estimate: SizeEstimate::default(),
+            });
+            continue;
+        }
+        let step = |step_id: &StepId, action_class: ActionClass| PlannedStep {
+            step_id: step_id.clone(),
+            action_class,
+            target_id: target.target_id.clone(),
+        };
+        let graceful: PlannedStep =
+            step(&target.steps.graceful, ActionClass::RequestApplicationExit);
+        let force: PlannedStep = step(&target.steps.force, ActionClass::ForceApplicationExit);
+        match kind {
+            StopKind::Graceful => steps.push(graceful),
+            StopKind::ForceAfterGrace => steps.extend([graceful, force]),
+            StopKind::ImmediateForce => steps.push(force),
+        }
+        targets.push(PlanTarget {
+            target_id: target.target_id.clone(),
+            binding: TargetBinding::Process(ProcessBinding {
+                process: target.process.clone(),
+                session: Some(target.facts.clone()),
+            }),
+        });
+        previews.push(TargetPreview {
+            target_id: target.target_id.clone(),
+            path: None,
+            estimate: SizeEstimate::default(),
+        });
+    }
+    let plan: Option<Plan> = if targets.is_empty() {
+        None
+    } else {
+        Some(context.seal(PlanParts {
+            targets,
+            steps,
+            limits: PlanLimits {
+                work: None,
+                execution_deadline: request.limits.execution_deadline,
+                grace: request.strategy.grace(),
+                verification_window: request.limits.verification_window,
+                escalation: kind.escalation(),
+            },
+        })?)
+    };
+    Ok(PlanOutcome {
+        mode,
+        plan,
+        preview: PlanPreview {
+            targets: previews,
+            batches: Vec::new(),
+            omitted,
             preset: None,
         },
     })

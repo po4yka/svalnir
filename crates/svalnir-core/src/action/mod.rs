@@ -68,9 +68,9 @@ pub use owner::{
 pub use plan::{
     AdmittedRepository, ApplicationBinding, CandidateBindingError, ClientRole, Escalation,
     ExecutorRole, FileBinding, FileObjectType, MAX_ADMITTED_REPOSITORIES, MAX_APPLICATION_MEMBERS,
-    MAX_PLAN_TARGETS, PLAN_SCHEMA_VERSION, Plan, PlanApproval, PlanContent, PlanError, PlanLimits,
-    PlanTarget, PlannedStep, Principal, ProcessBinding, RepositoryKind, TargetBinding, Trigger,
-    Validity,
+    MAX_LEFTOVER_TARGETS, MAX_PLAN_TARGETS, PLAN_SCHEMA_VERSION, Plan, PlanApproval, PlanContent,
+    PlanError, PlanLimits, PlanTarget, PlannedStep, Principal, ProcessBinding, RepositoryKind,
+    TargetBinding, Trigger, Validity,
 };
 pub use reconciliation::StepReconciliation;
 pub use state::{

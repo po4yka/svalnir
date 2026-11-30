@@ -21,7 +21,8 @@ use svalnir_core::grant::{
 use svalnir_core::id::{IncidentId, PlanId};
 use svalnir_core::plan::{CleanupMode, PlanMode};
 use svalnir_core::policy::{
-    ControlPlaneProcess, ProtectionContext, ProtectionFact, hard_protection,
+    ControlPlaneProcess, LeftoverLimit, ProtectionContext, ProtectionFact, hard_protection,
+    process_target_protection,
 };
 use svalnir_core::process::{ProcessIdentity, Uid};
 use svalnir_core::rule::{RuleMode, RuleRef, RuleRegistry};
@@ -247,15 +248,21 @@ impl AuthoritySource for SharedAuthority {
             .map_or(TriggerStanding::Unknown, |standing| (*standing).clone())
     }
 
-    fn protection(&self, processes: &[ProcessIdentity]) -> ProtectionFact {
+    fn protection(
+        &self,
+        processes: &[ProcessIdentity],
+        limit: Option<LeftoverLimit>,
+    ) -> ProtectionFact {
         let records = self.records();
-        hard_protection(
-            processes,
-            &ProtectionContext {
-                principal: records.principal,
-                control_plane: records.control_plane.as_deref(),
-            },
-        )
+        let context: ProtectionContext<'_> = ProtectionContext {
+            principal: records.principal,
+            control_plane: records.control_plane.as_deref(),
+        };
+        // The limit applies to the one process of a process target only.
+        match (processes, limit) {
+            ([process], Some(limit)) => process_target_protection(process, &context, Some(limit)),
+            _ => hard_protection(processes, &context),
+        }
     }
 
     fn protected_locations(&self) -> ProtectedLocations {
@@ -391,7 +398,7 @@ mod tests {
         let tool: ProcessIdentity = process(4_242, "/opt/tools/bin/tool");
         // With no control plane in the records, the fact is not known.
         assert_eq!(
-            authority.protection(std::slice::from_ref(&tool)),
+            authority.protection(std::slice::from_ref(&tool), None),
             ProtectionFact::Unknown
         );
         authority.records().control_plane = Some(vec![ControlPlaneProcess {
@@ -399,7 +406,7 @@ mod tests {
             start_time: ProcessStartTime::new(1_000),
         }]);
         assert_eq!(
-            authority.protection(std::slice::from_ref(&tool)),
+            authority.protection(std::slice::from_ref(&tool), None),
             ProtectionFact::NotProtected
         );
         // An ancestor of the agent, a process of a different user, and a
@@ -410,13 +417,45 @@ mod tests {
         let system: ProcessIdentity = process(4_243, "/bin/sleep");
         for protected in [&ancestor, &other_user, &system] {
             assert_eq!(
-                authority.protection(std::slice::from_ref(protected)),
+                authority.protection(std::slice::from_ref(protected), None),
                 ProtectionFact::Protected,
                 "{protected:?}"
             );
         }
         // No list is not "not protected".
-        assert_ne!(authority.protection(&[]), ProtectionFact::NotProtected);
+        assert_ne!(
+            authority.protection(&[], None),
+            ProtectionFact::NotProtected
+        );
+        // The limit of the rule "System executable" applies to one process
+        // with the facts of a leftover in a manual plan, and to nothing else.
+        let mut script: ProcessIdentity = tool.clone();
+        if let Some(executable) = script.executable.as_mut() {
+            executable.path = LosslessPath::from_bytes("/usr/bin/python3").unwrap();
+        }
+        let facts = svalnir_core::session::SessionFacts {
+            markers: svalnir_core::session::SessionMarkers::from_names(["GEMINI_CLI"]),
+            attribution: svalnir_core::session::SessionAttribution::Detached,
+            leftover: true,
+        };
+        let limit = svalnir_core::policy::LeftoverLimit::for_target(
+            &svalnir_core::action::TriggerClass::Manual,
+            Some(&facts),
+        );
+        assert!(limit.is_some());
+        assert_eq!(
+            authority.protection(std::slice::from_ref(&script), None),
+            ProtectionFact::Protected
+        );
+        assert_eq!(
+            authority.protection(std::slice::from_ref(&script), limit),
+            ProtectionFact::NotProtected
+        );
+        // Two members are an instance: the limit does not apply.
+        assert_eq!(
+            authority.protection(&[script, tool.clone()], limit),
+            ProtectionFact::Protected
+        );
     }
 
     #[cfg(unix)]

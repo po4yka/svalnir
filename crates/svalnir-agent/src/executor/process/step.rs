@@ -16,13 +16,15 @@ use std::collections::BTreeMap;
 
 use svalnir_core::action::{
     ActionClass, Attribution, DispatchConsumption, DispatchReceipt, DispatchState, Escalation,
-    ExecutorRole, NativeResult, RequestEnvelope, StopReason, TargetBinding, TargetEffect,
-    TargetResult, check_dispatch_recording,
+    ExecutorRole, NativeResult, ProcessBinding, RequestEnvelope, StopReason, TargetBinding,
+    TargetEffect, TargetResult, check_dispatch_recording,
 };
 use svalnir_core::id::{
     BootId, ClockDomainId, ExecutorEpochId, OperationId, ProcessGenerationId, StepId,
 };
-use svalnir_core::policy::{ProtectionContext, ProtectionFact, hard_protection};
+use svalnir_core::policy::{
+    LeftoverLimit, ProtectionContext, ProtectionFact, hard_protection, process_target_protection,
+};
 use svalnir_core::process::{AttributionMethod, Pid, ProcessAssociation, ProcessIdentity, Uid};
 use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::time::{MonotonicNanos, WallTime};
@@ -33,6 +35,7 @@ use super::control::{
 };
 use super::identity::{GenerationState, Revalidation, observe, revalidate};
 use super::record::{ExecutorError, Failure, Outcome, RecordBase, code};
+use super::session::{SessionCheck, check_leftover};
 use crate::platform::process::{ProcessSource, QueryFailure};
 
 /// The number of consecutive polls with no clock value after which an
@@ -681,7 +684,13 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
                 return Err(skip(Failure::limits(code::GRACE_NOT_EXPIRED)));
             }
         }
-        if let Some(failure) = self.refusal(envelope.principal.uid, members, input.protection) {
+        let limit: Option<LeftoverLimit> = envelope
+            .target
+            .binding
+            .leftover_limit(&envelope.trigger.class);
+        if let Some(failure) =
+            self.refusal(envelope.principal.uid, members, input.protection, limit)
+        {
             return Err(skip(failure));
         }
         Ok(window)
@@ -695,6 +704,7 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
         principal: Uid,
         members: &[ProcessIdentity],
         protection: ProtectionFact,
+        limit: Option<LeftoverLimit>,
     ) -> Option<Failure> {
         match protection {
             ProtectionFact::NotProtected => {}
@@ -737,7 +747,14 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
             principal,
             control_plane: None,
         };
-        if hard_protection(members, &context) == ProtectionFact::Protected {
+        // The limit of the rule "System executable" applies to the one
+        // process of a process target with the sealed facts of a leftover
+        // in a manual plan only.
+        let fact: ProtectionFact = match (members, limit) {
+            ([process], Some(limit)) => process_target_protection(process, &context, Some(limit)),
+            _ => hard_protection(members, &context),
+        };
+        if fact == ProtectionFact::Protected {
             return Some(Failure::eligibility(code::TARGET_PROTECTED));
         }
         None
@@ -837,9 +854,30 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
         member: &ProcessIdentity,
         backend: Backend<'_>,
     ) -> Result<Acted, ExecutorError> {
-        // The calls of the earlier members took time. The limits are read
-        // again, before the identity check, so that the identity query
-        // stays the last query before the call.
+        // The session facts of a leftover are read again before the
+        // identity check, so that the identity query stays the last query
+        // before the call. A fact that is different or not known permits no
+        // call; a process that exited is still reported as exited.
+        let session_block: Option<Outcome> = match &envelope.target.binding {
+            TargetBinding::Process(ProcessBinding {
+                session: Some(sealed),
+                ..
+            }) => match check_leftover(&self.source, member, sealed) {
+                SessionCheck::Same => None,
+                SessionCheck::Changed => Some(Outcome::skipped(
+                    Failure::eligibility(code::SESSION_CHANGED),
+                    true,
+                )),
+                SessionCheck::Unknown | SessionCheck::NotInReport => Some(Outcome::skipped(
+                    Failure::evidence(code::SESSION_FACT_UNKNOWN),
+                    true,
+                )),
+            },
+            _ => None,
+        };
+        // The calls of the earlier members and the session check took
+        // time. The limits are read again, before the identity check, so
+        // that the identity query stays the last query before the call.
         let limit: Option<Outcome> = match self.clock.monotonic_now() {
             Ok(now) => expired(envelope, now),
             Err(_) => Some(Outcome::skipped(
@@ -852,6 +890,12 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
             return Ok(Acted::NotIssued);
         }
         let (state, outcome): (GenerationState, Outcome) = match revalidate(&self.source, member) {
+            Revalidation::Same if session_block.is_some() => (
+                GenerationState::Running,
+                session_block.unwrap_or_else(|| {
+                    Outcome::skipped(Failure::evidence(code::SESSION_FACT_UNKNOWN), true)
+                }),
+            ),
             Revalidation::Same => match self.call(kind, member, backend) {
                 Call::NotIssued(outcome) => (GenerationState::Running, outcome),
                 Call::Issued(result) => {

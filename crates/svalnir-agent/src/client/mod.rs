@@ -36,14 +36,16 @@ use svalnir_core::grant::{
 };
 use svalnir_core::id::{ApplicationInstanceId, PlanId, RequestId, StepId, TargetId};
 use svalnir_core::plan::{
-    PlanBuildError, PlanContext, PlanOutcome, StopLimits, StopRequest, StopStepIds, StopStrategy,
-    build_stop_plan, manual_plan_lifetime,
+    LeftoverStopRequest, LeftoverTarget, PlanBuildError, PlanContext, PlanOutcome, StopLimits,
+    StopRequest, StopStepIds, StopStrategy, build_leftover_stop_plan, build_stop_plan,
+    manual_plan_lifetime,
 };
 use svalnir_core::policy::{
     ApplicationCandidate, ContinuityGeneration, EvaluationClock, ProtectionContext,
 };
 use svalnir_core::process::VerifiedMembership;
 use svalnir_core::quantity::Nanoseconds;
+use svalnir_core::session::{ProcessKey, SessionFacts, SessionId, SessionReport, SessionState};
 use svalnir_core::time::WallTime;
 
 use crate::journal::{
@@ -52,7 +54,7 @@ use crate::journal::{
 };
 use crate::observe::{self, CoordinatorPresence, StoredAuthority};
 use crate::platform::memory::{ClockError, CollectionContext};
-use crate::platform::process::{ProcessSnapshot, application_candidates};
+use crate::platform::process::{ProcessRecord, ProcessSnapshot, application_candidates};
 
 /// Which process holds the coordinator lock of a journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +618,214 @@ pub fn build_manual_stop(input: &ManualStopPlan<'_>) -> Result<PlanOutcome, Manu
     build_stop_plan(&context, &request).map_err(ManualStopError::Build)
 }
 
+/// What a stop of leftovers selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftoverSelection {
+    /// The leftovers of one closed set of sessions (`--session`).
+    Session(SessionId),
+    /// The leftovers of each closed session (`--closed-sessions`).
+    AllClosed,
+}
+
+/// Why a selection has no leftover to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LeftoverSelectionError {
+    /// The session is open or its state is not known: only the leftovers of
+    /// a closed session are stopped.
+    #[error("the session is not closed")]
+    NotClosed,
+    /// The report has no such session, or the session has no leftover.
+    #[error("the reading has no leftover of the selection")]
+    NoLeftover,
+}
+
+/// One leftover of a selection: its record of the inventory and its session
+/// facts.
+#[derive(Debug, Clone)]
+pub struct SelectedLeftover<'a> {
+    /// The record of the process in the inventory.
+    pub record: &'a ProcessRecord,
+    /// The session facts that the plan seals.
+    pub facts: SessionFacts,
+}
+
+/// The leftovers of a selection.
+#[derive(Debug, Clone)]
+pub struct LeftoverSelectionResult<'a> {
+    /// The leftovers that the inventory has, sorted by generation.
+    pub leftovers: Vec<SelectedLeftover<'a>>,
+    /// The leftovers of the report that the inventory does not have with the
+    /// same start time: they exited, or their identity changed, after the
+    /// reading.
+    pub not_in_inventory: Vec<ProcessKey>,
+}
+
+/// The leftovers of `selection` in `report`, each with its record in
+/// `snapshot`: the same process ID and the same start time. A process is
+/// never selected by its name.
+///
+/// # Errors
+///
+/// Returns [`LeftoverSelectionError::NotClosed`] for a session that is not
+/// a closed set, and [`LeftoverSelectionError::NoLeftover`] when the report
+/// has no leftover of the selection.
+pub fn select_leftovers<'a>(
+    snapshot: &'a ProcessSnapshot,
+    report: &SessionReport,
+    selection: LeftoverSelection,
+) -> Result<LeftoverSelectionResult<'a>, LeftoverSelectionError> {
+    let keys: Vec<ProcessKey> = match selection {
+        LeftoverSelection::Session(id) => {
+            if id.state() != SessionState::Closed {
+                return Err(LeftoverSelectionError::NotClosed);
+            }
+            report
+                .session(&id)
+                .map_or_else(Vec::new, |session| session.processes.clone())
+        }
+        LeftoverSelection::AllClosed => report
+            .processes
+            .iter()
+            .filter(|process| process.leftover)
+            .map(|process| process.process)
+            .collect(),
+    };
+    let mut leftovers: Vec<SelectedLeftover<'a>> = Vec::new();
+    let mut not_in_inventory: Vec<ProcessKey> = Vec::new();
+    for key in keys {
+        let Some(attributed) = report.process(&key).filter(|process| process.leftover) else {
+            continue;
+        };
+        match snapshot
+            .find_pid(key.pid)
+            .filter(|record| record.identity.start_time == key.start_time)
+        {
+            Some(record) => leftovers.push(SelectedLeftover {
+                record,
+                facts: SessionFacts::of(attributed),
+            }),
+            None => not_in_inventory.push(key),
+        }
+    }
+    if leftovers.is_empty() && not_in_inventory.is_empty() {
+        return Err(LeftoverSelectionError::NoLeftover);
+    }
+    leftovers.sort_by(|left, right| {
+        left.record
+            .identity
+            .generation_id
+            .cmp(&right.record.identity.generation_id)
+    });
+    Ok(LeftoverSelectionResult {
+        leftovers,
+        not_in_inventory,
+    })
+}
+
+/// The strategy and the durations of a stop of `count` leftovers with the
+/// grace period `grace`: the durations of [`manual_stop`], with an
+/// execution deadline for the steps of each target, which the coordinator
+/// runs one after another.
+#[must_use]
+pub fn leftover_stop(
+    mode: StopMode,
+    grace: Nanoseconds,
+    count: usize,
+) -> (StopStrategy, StopLimits) {
+    let (strategy, limits) = manual_stop(mode, grace);
+    let count: u64 = u64::try_from(count.max(1)).unwrap_or(u64::MAX);
+    let deadline: Nanoseconds =
+        Nanoseconds::new(limits.execution_deadline.get().saturating_mul(count));
+    (
+        strategy,
+        StopLimits {
+            execution_deadline: deadline,
+            max_execution_deadline: deadline,
+            ..limits
+        },
+    )
+}
+
+/// The inputs of the plan of a stop of leftovers.
+#[derive(Debug, Clone)]
+pub struct LeftoverStopPlan<'a> {
+    /// The identity text of the plan, from [`new_id`].
+    pub plan_id: &'a str,
+    /// The principal of the plan.
+    pub principal: &'a Principal,
+    /// The revision in effect, which the plan binds.
+    pub active: &'a ActiveRevision,
+    /// The validated configuration of the revision.
+    pub config: &'a ValidatedConfig,
+    /// The clock of the plan.
+    pub clock: &'a EvaluationClock,
+    /// The wall-clock time of the plan.
+    pub created_wall: WallTime,
+    /// The canonical home directory, for the protections of the
+    /// configuration.
+    pub home_directory: Option<&'a LosslessPath>,
+    /// The leftovers, from [`select_leftovers`].
+    pub leftovers: &'a [SelectedLeftover<'a>],
+    /// The protection context of the client.
+    pub protection: &'a ProtectionContext<'a>,
+    /// The strategy, from [`leftover_stop`].
+    pub strategy: StopStrategy,
+    /// The durations, from [`leftover_stop`].
+    pub limits: StopLimits,
+}
+
+/// Builds the plan of a manual stop of leftovers with
+/// [`build_leftover_stop_plan`], as each client does: one plan with one
+/// process target for each leftover that no protection leaves out, with
+/// its sealed session facts, the revision in effect, no grant, and the
+/// lifetime of a manual plan of the configuration. The preview has each
+/// protected leftover with its reasons.
+///
+/// # Errors
+///
+/// Returns [`ManualStopError::Identity`] for an identity that is not
+/// valid, and [`ManualStopError::Build`] when the builder refuses the
+/// request.
+pub fn build_leftover_stop(input: &LeftoverStopPlan<'_>) -> Result<PlanOutcome, ManualStopError> {
+    let identity = |suffix: &str| format!("{}-{suffix}", input.plan_id);
+    let lifetime: Nanoseconds = manual_plan_lifetime(input.config)
+        .ok_or(ManualStopError::Build(PlanBuildError::Lifetime))?;
+    let context = PlanContext {
+        plan_id: PlanId::new(input.plan_id).map_err(|_| ManualStopError::Identity)?,
+        principal: input.principal.clone(),
+        authority: AuthorityBinding {
+            policy_revision: input.active.revision.revision_id.clone(),
+            action_grants: Vec::new(),
+            privilege_grant: None,
+        },
+        clock: input.clock,
+        created_wall: input.created_wall,
+        lifetime,
+        protections: input.config.protections(),
+        home_directory: input.home_directory,
+    };
+    let mut targets: Vec<LeftoverTarget<'_>> = Vec::new();
+    for (index, leftover) in input.leftovers.iter().enumerate() {
+        let id = |suffix: &str| identity(&format!("p{index}{suffix}"));
+        targets.push(LeftoverTarget {
+            target_id: TargetId::new(id("")).map_err(|_| ManualStopError::Identity)?,
+            process: &leftover.record.identity,
+            facts: leftover.facts.clone(),
+            steps: StopStepIds {
+                graceful: StepId::new(id("-graceful")).map_err(|_| ManualStopError::Identity)?,
+                force: StepId::new(id("-force")).map_err(|_| ManualStopError::Identity)?,
+            },
+        });
+    }
+    let request = LeftoverStopRequest {
+        targets,
+        protection: input.protection,
+        strategy: input.strategy,
+        limits: input.limits,
+    };
+    build_leftover_stop_plan(&context, &request).map_err(ManualStopError::Build)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -669,6 +879,98 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn empty_snapshot() -> ProcessSnapshot {
+        use svalnir_core::id::{BootId, ClockDomainId};
+        use svalnir_core::observation::Reading;
+        use svalnir_core::time::MonotonicNanos;
+        ProcessSnapshot {
+            boot_id: BootId::new("boot_1").unwrap(),
+            clock_domain: ClockDomainId::new("clock_1").unwrap(),
+            started_monotonic_ns: MonotonicNanos::new(1),
+            finished_monotonic_ns: MonotonicNanos::new(2),
+            captured_at: WallTime::from_unix(1_800_000_000, 0).unwrap(),
+            sleep_time: Reading::Available(Nanoseconds::ZERO),
+            records: Vec::new(),
+            omissions: crate::platform::process::Omissions::default(),
+            launch_services_unavailable: None,
+            application_list_may_be_stale: false,
+            responsible_process_unavailable: None,
+        }
+    }
+
+    /// A report in which process 300 is a leftover of Gemini CLI.
+    fn leftover_report() -> SessionReport {
+        use svalnir_core::file::LosslessPath;
+        use svalnir_core::observation::Reading;
+        use svalnir_core::process::{Pid, ProcessStartTime, Uid};
+        use svalnir_core::session::{
+            SessionMarkers, SessionProcess, SessionSnapshot, attribute_sessions,
+        };
+        attribute_sessions(&SessionSnapshot {
+            principal: Uid::new(501),
+            processes: vec![SessionProcess {
+                pid: Pid::new(300).unwrap(),
+                start_time: Some(ProcessStartTime::new(7)),
+                parent_pid: Some(Pid::new(1).unwrap()),
+                uid: Uid::new(501),
+                executable: Some(LosslessPath::from_bytes("/Users/u/project/server").unwrap()),
+                markers: Reading::Available(SessionMarkers::from_names(["GEMINI_CLI"])),
+            }],
+            complete: true,
+        })
+    }
+
+    #[test]
+    fn a_selection_takes_only_the_leftovers_of_a_closed_set() {
+        use svalnir_core::session::AgentKind;
+        let snapshot: ProcessSnapshot = empty_snapshot();
+        let report: SessionReport = leftover_report();
+        assert_eq!(report.processes.len(), 1);
+        assert!(report.processes[0].leftover);
+        // An open or unknown session is refused, and a closed set with no
+        // leftover in the report gives no leftover.
+        assert!(matches!(
+            select_leftovers(
+                &snapshot,
+                &report,
+                LeftoverSelection::Session(SessionId::Unknown(AgentKind::GeminiCli))
+            ),
+            Err(LeftoverSelectionError::NotClosed)
+        ));
+        assert!(matches!(
+            select_leftovers(
+                &snapshot,
+                &report,
+                LeftoverSelection::Session(SessionId::Closed(AgentKind::ClaudeCode))
+            ),
+            Err(LeftoverSelectionError::NoLeftover)
+        ));
+        // The leftover is not in the inventory: it is reported apart, and
+        // no record is selected for it.
+        for selection in [
+            LeftoverSelection::AllClosed,
+            LeftoverSelection::Session(SessionId::Closed(AgentKind::GeminiCli)),
+        ] {
+            let selected = select_leftovers(&snapshot, &report, selection).unwrap();
+            assert_eq!(selected.leftovers.len(), 0);
+            assert_eq!(selected.not_in_inventory, vec![report.processes[0].process]);
+        }
+    }
+
+    #[test]
+    fn the_deadline_of_a_stop_of_leftovers_covers_each_target() {
+        let grace: Nanoseconds = Nanoseconds::new(10_000_000_000);
+        let (_, one) = manual_stop(StopMode::ForceAfterGrace, grace);
+        let (strategy, three) = leftover_stop(StopMode::ForceAfterGrace, grace, 3);
+        assert_eq!(strategy, StopStrategy::ForceAfterGrace { grace });
+        assert_eq!(
+            three.execution_deadline.get(),
+            one.execution_deadline.get() * 3
+        );
+        assert_eq!(three.max_execution_deadline, three.execution_deadline);
+        assert_eq!(three.verification_window, one.verification_window);
+    }
+
     #[test]
     fn an_absent_state_directory_is_made_private_with_its_parents() {
         let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));

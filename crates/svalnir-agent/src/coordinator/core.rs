@@ -873,8 +873,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         // The catalog of hard protections, for the members of an
         // application target and for the one process of a process target.
         for target in &plan.targets {
+            let limit = target.binding.leftover_limit(&plan.trigger.class);
             if let Some(processes) = target.binding.processes()
-                && self.authority.protection(processes) != ProtectionFact::NotProtected
+                && self.authority.protection(processes, limit) != ProtectionFact::NotProtected
             {
                 return Err(Box::new(admission_error(
                     code::TARGET_PROTECTED,

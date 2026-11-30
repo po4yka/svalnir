@@ -466,6 +466,23 @@ impl Debug for ProcessReading {
     }
 }
 
+/// A change of the session report of `processes stop`: a test makes a
+/// disposable child of the test a leftover in the report, which the host
+/// does not show, while the executor reads the host again before the
+/// signal.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct SessionReading(
+    pub(crate) Arc<dyn Fn(&mut svalnir_core::session::SessionReport) + Send + Sync>,
+);
+
+#[cfg(test)]
+impl Debug for SessionReading {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SessionReading")
+    }
+}
+
 /// The values that a test sets in place of the host.
 #[cfg(test)]
 #[derive(Debug, Clone, Default)]
@@ -505,6 +522,9 @@ pub(crate) struct TestSeams {
     /// The path of the executable of this process, for `cli link`. `None`:
     /// no executable, so no test links the test binary.
     pub(crate) own_executable: Option<PathBuf>,
+    /// A change of the session report of `processes stop`. `None`: the
+    /// reading of the host, unchanged.
+    pub(crate) session_reading: Option<SessionReading>,
 }
 
 /// The discovery environment of a test.
@@ -693,6 +713,24 @@ impl Seams {
         }
         #[cfg(not(test))]
         let _ = snapshot;
+    }
+
+    /// Applies the change of the session report of `processes stop` that a
+    /// test set. A build that is not a test changes nothing.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the values of the test"
+        )
+    )]
+    pub(crate) fn edit_session_reading(&self, report: &mut svalnir_core::session::SessionReport) {
+        #[cfg(test)]
+        if let Some(SessionReading(edit)) = &self.test.session_reading {
+            edit(report);
+        }
+        #[cfg(not(test))]
+        let _ = report;
     }
 
     /// The service host.

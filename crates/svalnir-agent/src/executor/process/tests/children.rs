@@ -33,10 +33,10 @@ use super::fake::{content, context, job, receipt};
 use crate::platform::process::{DarwinProcessSource, ProcessSource, generation_id};
 
 /// The environment variable that makes [`child_entry`] wait.
-const CHILD_VARIABLE: &str = "SVALNIR_TEST_PROCESS_EXECUTOR_CHILD";
+pub(super) const CHILD_VARIABLE: &str = "SVALNIR_TEST_PROCESS_EXECUTOR_CHILD";
 
 /// The full name of [`child_entry`] for the test harness.
-const CHILD_TEST: &str = "executor::process::tests::children::child_entry";
+pub(super) const CHILD_TEST: &str = "executor::process::tests::children::child_entry";
 
 /// The longest life of a child, so that a child that a failed test leaves
 /// does not stay.
@@ -64,10 +64,10 @@ fn child_entry() {
 }
 
 /// A child process that is killed and collected when the value is dropped.
-struct ChildGuard(Child);
+pub(super) struct ChildGuard(pub(super) Child);
 
 impl ChildGuard {
-    fn pid(&self) -> Pid {
+    pub(super) fn pid(&self) -> Pid {
         Pid::new(i32::try_from(self.0.id()).unwrap()).unwrap()
     }
 
@@ -89,7 +89,7 @@ impl Drop for ChildGuard {
     }
 }
 
-fn child_command(program: &std::path::Path) -> Command {
+pub(super) fn child_command(program: &std::path::Path) -> Command {
     let mut command: Command = Command::new(program);
     command
         .env(CHILD_VARIABLE, "1")
@@ -136,7 +136,7 @@ fn spawn_child_that_ignores_term(source: DarwinProcessSource) -> ChildGuard {
 }
 
 /// The identity of a live child as a plan has it.
-fn identity(source: DarwinProcessSource, process: Pid) -> ProcessIdentity {
+pub(super) fn identity(source: DarwinProcessSource, process: Pid) -> ProcessIdentity {
     let info = source.process_info(process).unwrap();
     let path = source.executable_path(process).unwrap();
     let file = source.file_evidence(&path).ok();

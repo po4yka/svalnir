@@ -33,11 +33,13 @@ use crate::id::{
     MountId, PlanId, RootId, SessionId, StepId, TargetId, VolumeId,
 };
 use crate::policy::{
-    ApplicationCandidate, EvaluationClock, ProtectionContext, ProtectionFact, hard_protection,
+    ApplicationCandidate, EvaluationClock, LeftoverLimit, ProtectionContext, ProtectionFact,
+    hard_protection, process_target_protection,
 };
 use crate::process::{ProcessAssociation, ProcessIdentity, Uid, VerifiedMembership};
 use crate::quantity::{EntryCount, Nanoseconds};
 use crate::rule::{HardLinkPolicy, RuleRef};
+use crate::session::SessionFacts;
 use crate::time::{MonotonicNanos, WallTime};
 
 /// The schema version of a plan and of a request envelope.
@@ -51,14 +53,20 @@ use crate::time::{MonotonicNanos, WallTime};
 /// one process. Version 4 added the target of an owner operation. Version 5
 /// added the admitted repositories of a file target ([`AdmittedRepository`]).
 /// Version 6 added the hard-link policy of a file target
-/// ([`FileBinding::hard_links`]).
-pub const PLAN_SCHEMA_VERSION: u32 = 6;
+/// ([`FileBinding::hard_links`]). Version 7 added the sealed session facts
+/// of a process target ([`ProcessBinding::session`]).
+pub const PLAN_SCHEMA_VERSION: u32 = 7;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 
 /// The largest number of targets and of steps in one plan.
 pub const MAX_PLAN_TARGETS: usize = 4096;
+
+/// The largest number of process targets with sealed session facts in one
+/// plan: the leftovers of closed coding-agent sessions
+/// ([`ProcessBinding::session`]).
+pub const MAX_LEFTOVER_TARGETS: usize = 64;
 
 /// The largest number of members in one application binding.
 pub const MAX_APPLICATION_MEMBERS: usize = 1024;
@@ -398,14 +406,35 @@ pub struct ProcessBinding {
     /// The process: its generation identity, its process ID, its start
     /// time, its owner, its boot, and its executable.
     pub process: ProcessIdentity,
+    /// The session facts of a leftover of a closed coding-agent session,
+    /// for a stop of leftovers (`docs/RESOURCE_MODEL.md` section 11):
+    /// the markers, the attribution `detached`, and the leftover condition.
+    /// `None` for each other process target. The executor reads the facts
+    /// again immediately before each signal and gives no signal when one is
+    /// different or not known. The key is required: a binding with no
+    /// `session` key is not decoded.
+    #[serde(deserialize_with = "required_option::deserialize")]
+    pub session: Option<SessionFacts>,
 }
 
 impl ProcessBinding {
     /// The hard protection of the process, from the catalog of the policy
-    /// module. It is the protection of an instance with this one member:
-    /// only `NotProtected` permits a step.
-    pub fn hard_protection(&self, context: &ProtectionContext<'_>) -> ProtectionFact {
-        hard_protection(std::slice::from_ref(&self.process), context)
+    /// module. It is the protection of an instance with this one member,
+    /// with the limit of the rule "System executable" for the sealed facts
+    /// of a leftover in a plan with the trigger class `trigger`
+    /// ([`LeftoverLimit`]): only `NotProtected` permits a step.
+    pub fn hard_protection(
+        &self,
+        context: &ProtectionContext<'_>,
+        trigger: &TriggerClass,
+    ) -> ProtectionFact {
+        process_target_protection(&self.process, context, self.leftover_limit(trigger))
+    }
+
+    /// The limit of the rule "System executable" for this target in a plan
+    /// with the trigger class `trigger`.
+    pub fn leftover_limit(&self, trigger: &TriggerClass) -> Option<LeftoverLimit> {
+        LeftoverLimit::for_target(trigger, self.session.as_ref())
     }
 }
 
@@ -442,6 +471,17 @@ impl TargetBinding {
             Self::File(_) | Self::OwnerOperation(_) => None,
             Self::Application(application) => Some(&application.members),
             Self::Process(binding) => Some(std::slice::from_ref(&binding.process)),
+        }
+    }
+
+    /// The limit of the rule "System executable" for this target in a plan
+    /// with the trigger class `trigger`: only a process target with the
+    /// sealed facts of a leftover in a manual plan has it
+    /// ([`ProcessBinding::leftover_limit`]).
+    pub fn leftover_limit(&self, trigger: &TriggerClass) -> Option<LeftoverLimit> {
+        match self {
+            Self::Process(binding) => binding.leftover_limit(trigger),
+            Self::File(_) | Self::OwnerOperation(_) | Self::Application(_) => None,
         }
     }
 
@@ -768,6 +808,14 @@ pub(super) fn check_process_binding(
     if !matches!(trigger, TriggerClass::Manual) {
         return Err(PlanError::Trigger);
     }
+    // Sealed session facts are those of a leftover, or there are none.
+    if binding
+        .session
+        .as_ref()
+        .is_some_and(|facts| !facts.is_leftover())
+    {
+        return Err(PlanError::Binding);
+    }
     let process: &ProcessIdentity = &binding.process;
     let is_single: bool = matches!(process.association, ProcessAssociation::Unattributed);
     let owner_agrees: bool = process.uid == principal && process.uid.get() != ROOT_UID;
@@ -1028,6 +1076,16 @@ impl Check for PlanContent {
         }
         let count_agrees = |count: usize| (1..=MAX_PLAN_TARGETS).contains(&count);
         if !count_agrees(self.targets.len()) || !count_agrees(self.steps.len()) {
+            return Err(PlanError::Count);
+        }
+        let leftovers: usize = self
+            .targets
+            .iter()
+            .filter(|target| {
+                matches!(&target.binding, TargetBinding::Process(binding) if binding.session.is_some())
+            })
+            .count();
+        if leftovers > MAX_LEFTOVER_TARGETS {
             return Err(PlanError::Count);
         }
         self.check_trigger()?;

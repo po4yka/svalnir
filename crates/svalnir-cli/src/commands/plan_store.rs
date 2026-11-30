@@ -93,8 +93,9 @@ impl PlanDocument {
     }
 }
 
-/// What a stop request names: one process generation (`--target`), or one
-/// application or managed-job instance (`--group`).
+/// What a stop request names: one process generation (`--target`), one
+/// application or managed-job instance (`--group`), or the leftovers of
+/// closed coding-agent sessions (`--session`, `--closed-sessions`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub(crate) enum StopKey {
@@ -102,6 +103,9 @@ pub(crate) enum StopKey {
     Process(ProcessGenerationId),
     /// The verified members of one application or managed-job instance.
     Group(ApplicationInstanceId),
+    /// The leftovers of a closed set of sessions: its session identity, or
+    /// `closed` for the leftovers of each closed session.
+    Sessions(String),
 }
 
 impl StopKey {
@@ -113,6 +117,7 @@ impl StopKey {
         match self {
             Self::Process(target) => format!("stop-{target}"),
             Self::Group(instance) => format!("stop-group-{instance}"),
+            Self::Sessions(selection) => format!("stop-sessions-{selection}"),
         }
     }
 }

@@ -722,7 +722,7 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
 fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
     let plan = seal(file_content(&ActionClass::EvictRegenerableData));
     let value = serde_json::to_value(&plan).unwrap();
-    assert_eq!(value["content"]["schema_version"], json!(6));
+    assert_eq!(value["content"]["schema_version"], json!(7));
     assert_eq!(
         value["content"]["targets"][0]["binding"]["layout"],
         json!("layout-v1")
@@ -792,6 +792,7 @@ fn process_content(escalation: Escalation) -> PlanContent {
     let mut content = application_content(escalation);
     content.targets[0].binding = TargetBinding::Process(crate::action::ProcessBinding {
         process: single_process("proc_9", 4_299),
+        session: None,
     });
     content
 }
@@ -905,6 +906,7 @@ fn one_process_generation_is_one_target() {
     let process = |generation: &str, pid: i32| {
         TargetBinding::Process(crate::action::ProcessBinding {
             process: single_process(generation, pid),
+            session: None,
         })
     };
     two_targets(process("proc_8", 4_298)).unwrap();
@@ -958,7 +960,11 @@ fn the_hard_protections_of_the_catalog_apply_to_a_process_target() {
     let protection = |change: &dyn Fn(&mut crate::process::ProcessIdentity)| {
         let mut process = single_process("proc_9", 4_299);
         change(&mut process);
-        crate::action::ProcessBinding { process }.hard_protection(&context)
+        crate::action::ProcessBinding {
+            process,
+            session: None,
+        }
+        .hard_protection(&context, &TriggerClass::Manual)
     };
     assert_eq!(protection(&|_| {}), ProtectionFact::NotProtected);
     // A process of the operating system, a process of the control plane,
@@ -995,8 +1001,12 @@ fn the_hard_protections_of_the_catalog_apply_to_a_process_target() {
     };
     let binding = crate::action::ProcessBinding {
         process: single_process("proc_9", 4_299),
+        session: None,
     };
-    assert_eq!(binding.hard_protection(&unknown), ProtectionFact::Unknown);
+    assert_eq!(
+        binding.hard_protection(&unknown, &TriggerClass::Manual),
+        ProtectionFact::Unknown
+    );
 }
 
 #[test]

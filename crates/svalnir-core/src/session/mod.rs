@@ -176,6 +176,41 @@ impl SessionMarkers {
     }
 }
 
+/// The session facts of a process target that a stop plan seals: the
+/// markers of the process, its attribution, and whether it was a leftover
+/// at the reading of the plan (`docs/RESOURCE_MODEL.md` section 11). The
+/// executor reads them again immediately before each signal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionFacts {
+    /// The markers: the agent kinds, never a value.
+    pub markers: SessionMarkers,
+    /// The attribution.
+    pub attribution: SessionAttribution,
+    /// The process was a leftover of a closed session.
+    pub leftover: bool,
+}
+
+impl SessionFacts {
+    /// The facts of a leftover: at least one marker, `detached`, and the
+    /// leftover condition true. Only such facts permit the limit of the rule
+    /// "System executable" for a manual stop.
+    pub fn is_leftover(&self) -> bool {
+        !self.markers.is_empty()
+            && self.attribution == SessionAttribution::Detached
+            && self.leftover
+    }
+
+    /// The facts of an attributed process of a report.
+    pub fn of(process: &AttributedProcess) -> Self {
+        Self {
+            markers: process.markers.clone(),
+            attribution: process.attribution,
+            leftover: process.leftover,
+        }
+    }
+}
+
 impl ObservationValue for SessionMarkers {
     fn accepts_unit(unit: &Unit) -> bool {
         matches!(unit, Unit::State)

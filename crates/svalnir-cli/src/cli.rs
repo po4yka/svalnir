@@ -544,8 +544,9 @@ pub struct TargetRef {
     pub target: String,
 }
 
-/// What `processes stop` stops: one process generation, or the verified
-/// members of one application or managed-job instance.
+/// What `processes stop` stops: one process generation, the verified
+/// members of one application or managed-job instance, or the leftovers of
+/// closed coding-agent sessions.
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct StopSubject {
@@ -558,6 +559,14 @@ pub struct StopSubject {
     /// only because it has the same name.
     #[arg(long, value_name = "INSTANCE_ID")]
     pub group: Option<String>,
+    /// Identifier of a closed set of coding-agent sessions, the
+    /// `session_id` `ses-KIND-closed` of `svalnir processes sessions`. The
+    /// plan binds each leftover of it, with its session facts.
+    #[arg(long, value_name = "SESSION_ID")]
+    pub session: Option<String>,
+    /// The leftovers of each closed coding-agent session.
+    #[arg(long)]
+    pub closed_sessions: bool,
 }
 
 #[derive(Debug, Args)]

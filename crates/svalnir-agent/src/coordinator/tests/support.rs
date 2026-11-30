@@ -466,7 +466,11 @@ impl AuthoritySource for TestAuthority {
         }
     }
 
-    fn protection(&self, _processes: &[ProcessIdentity]) -> ProtectionFact {
+    fn protection(
+        &self,
+        _processes: &[ProcessIdentity],
+        _limit: Option<svalnir_core::policy::LeftoverLimit>,
+    ) -> ProtectionFact {
         self.records().protection
     }
 
@@ -1260,8 +1264,10 @@ pub(super) fn process_stop_content(
 ) -> PlanContent {
     let mut content: PlanContent = stop_content(plan, vec![process.clone()], escalation, now);
     process.association = ProcessAssociation::Unattributed;
-    content.targets[0].binding =
-        TargetBinding::Process(svalnir_core::action::ProcessBinding { process });
+    content.targets[0].binding = TargetBinding::Process(svalnir_core::action::ProcessBinding {
+        process,
+        session: None,
+    });
     content
 }
 

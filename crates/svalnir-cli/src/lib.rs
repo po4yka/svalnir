@@ -53,6 +53,9 @@ mod evict_tests;
 mod intervention_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod leftover_stop_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod mcp_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

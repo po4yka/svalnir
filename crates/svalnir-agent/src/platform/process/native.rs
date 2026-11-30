@@ -23,6 +23,7 @@
 //! | File of a descriptor | `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` |
 //! | Mapped files | `proc_pidinfo(PROC_PIDREGIONPATHINFO2)`, confirmed with `PROC_PIDREGIONPATHINFO`, one region per call |
 //! | Arguments | `sysctl(CTL_KERN, KERN_PROCARGS2)`; the environment is not read |
+//! | Session marker names | `sysctl(CTL_KERN, KERN_PROCARGS2)` with a buffer of `kern.argmax` bytes; only the names of the environment strings are compared, and no string or value is kept |
 //! | Apple platform code | `SecCodeCopyGuestWithAttributes(kSecGuestAttributePid)`, `SecCodeCheckValidity` with `anchor apple`, `kSecCodeInfoPlatformIdentifier` |
 //! | Owner of a denied process | `proc_pidinfo(PROC_PIDT_SHORTBSDINFO)` |
 //!
@@ -1002,6 +1003,125 @@ fn arguments(pid: Pid, max_bytes: usize) -> Result<RawArguments, QueryFailure> {
     parse_procargs(written, length < buffer.len())
 }
 
+/// The size of the largest argument area of a process (`kern.argmax`).
+fn argument_area_size() -> Result<usize, QueryFailure> {
+    let mut name: [c_int; 2] = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    let mut value: c_int = 0;
+    let mut length: libc::size_t = size_of::<c_int>();
+    // SAFETY: `name` is a live array of 2 integers. `value` is a live,
+    // writable `int` and `length` holds its size, so the kernel writes at
+    // most that number of bytes. The call sets no new value.
+    let status: c_int = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            2,
+            (&raw mut value).cast::<c_void>(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(last_failure());
+    }
+    if length != size_of::<c_int>() {
+        return Err(QueryFailure::Inconsistent);
+    }
+    usize::try_from(value)
+        .ok()
+        .filter(|size| *size > 0)
+        .ok_or(QueryFailure::Inconsistent)
+}
+
+/// The names of `names` that the environment strings of a `KERN_PROCARGS2`
+/// buffer have. The buffer is an `int` count, the executable path, NUL
+/// padding, the count of NUL-terminated arguments, and then the
+/// NUL-terminated environment strings, which end at an empty string or at
+/// the end of the area. Only the name of each environment string is
+/// compared; no string and no value is kept.
+///
+/// `complete` is false when the buffer can be the start of a longer area.
+/// A buffer that is not complete, that has fewer arguments than the count,
+/// or that ends in a string with no NUL gives [`QueryFailure::Inconsistent`]:
+/// a cut buffer is not "no name".
+pub(super) fn parse_procargs_environment(
+    buffer: &[u8],
+    complete: bool,
+    names: &[&'static str],
+) -> Result<Vec<&'static str>, QueryFailure> {
+    if !complete {
+        return Err(QueryFailure::Inconsistent);
+    }
+    let count: [u8; 4] = buffer
+        .get(..4)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(QueryFailure::Inconsistent)?;
+    let count: usize =
+        usize::try_from(i32::from_ne_bytes(count)).map_err(|_| QueryFailure::Inconsistent)?;
+    let rest: &[u8] = buffer.get(4..).unwrap_or_default();
+    // The executable path, then the padding.
+    let mut position: usize = rest
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or(QueryFailure::Inconsistent)?;
+    while rest.get(position) == Some(&0) {
+        position += 1;
+    }
+    // The arguments: each is read past and dropped.
+    for _ in 0..count {
+        let tail: &[u8] = rest.get(position..).unwrap_or_default();
+        let end: usize = tail
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or(QueryFailure::Inconsistent)?;
+        position += end + 1;
+    }
+    let mut strings: Vec<&[u8]> = Vec::new();
+    loop {
+        let tail: &[u8] = rest.get(position..).unwrap_or_default();
+        if tail.is_empty() {
+            break;
+        }
+        let end: usize = tail
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or(QueryFailure::Inconsistent)?;
+        if end == 0 {
+            break;
+        }
+        strings.push(tail.get(..end).unwrap_or_default());
+        position += end + 1;
+    }
+    Ok(super::source::environment_names_in(strings, names))
+}
+
+fn environment_names(pid: Pid, names: &[&'static str]) -> Result<Vec<&'static str>, QueryFailure> {
+    let mut name: [c_int; 3] = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.get()];
+    // The buffer has the size of the largest argument area, so a written
+    // length below it shows a complete area.
+    let size: usize = argument_area_size()?.saturating_add(1);
+    let mut buffer: Vec<u8> = vec![0; size];
+    let mut length: libc::size_t = buffer.len();
+    // SAFETY: `name` is a live array of 3 integers. `buffer` is a live,
+    // writable allocation and `length` holds its size, so the kernel writes
+    // at most that number of bytes. The call sets no new value.
+    let status: c_int = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast::<c_void>(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(last_failure());
+    }
+    let written: &[u8] = buffer.get(..length).ok_or(QueryFailure::Inconsistent)?;
+    parse_procargs_environment(written, length < buffer.len(), names)
+}
+
 fn process_owner(pid: Pid) -> Result<(Uid, Uid), QueryFailure> {
     let mut info: MaybeUninit<libc::proc_bsdshortinfo> = MaybeUninit::zeroed();
     let size: c_int = c_int::try_from(size_of::<libc::proc_bsdshortinfo>())
@@ -1348,5 +1468,13 @@ impl ProcessSource for DarwinProcessSource {
 
     fn apple_platform_code(&self, pid: Pid) -> Result<bool, QueryFailure> {
         apple_platform_code(pid)
+    }
+
+    fn environment_names(
+        &self,
+        pid: Pid,
+        names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        environment_names(pid, names)
     }
 }

@@ -17,6 +17,7 @@
 //! | [`application_candidates`], [`control_plane`] | The instances of a snapshot as candidates of a memory-guard evaluation, with their hard protection |
 //! | [`collect_path_uses`] | The paths that the processes of the user use now (open files, mapped files, working directory, executable, arguments), in a scope; for the use check of a file rule |
 //! | [`ProcessCollector::collect_context`] | The working directory and the listening TCP ports of one process generation, on request, for a person; not a policy input |
+//! | [`ProcessCollector::collect_session_markers`], [`read_session_markers`] | The coding-agent session markers of one process generation, on request: the names of the environment strings only, never a value |
 //!
 //! # Identity
 //!
@@ -55,6 +56,7 @@ mod inventory;
 #[cfg(target_os = "macos")]
 mod native;
 mod rank;
+mod session;
 mod source;
 mod uses;
 
@@ -65,6 +67,11 @@ mod context_smoke_tests;
 mod context_tests;
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod session_smoke_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod smoke_tests;
@@ -94,9 +101,11 @@ pub use inventory::{
 #[cfg(target_os = "macos")]
 pub use native::DarwinProcessSource;
 pub use rank::{RankMetric, RankValue, RankedProcess, Ranking, rank_processes};
+pub use session::{SESSION_MARKER_METRIC, read_session_markers};
 pub use source::{
     ProcessSource, QueryFailure, RawArguments, RawListeningSocket, RawListeningSockets, RawPaths,
     RawProcessInfo, RawUsage, RawVnode, RunningApplication, SocketFamily, Timebase, VnodeObject,
+    environment_names_in,
 };
 pub use uses::{
     InventoryGap, MAX_NAME_BYTES, MAX_UNKNOWN_PROCESSES, PathInventory, PathUseKind,

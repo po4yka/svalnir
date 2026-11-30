@@ -716,7 +716,7 @@ No screen may label an accepted request as reclaimed capacity or verified termin
 
 Keep ordinary output and logs free of credentials, process environments, raw argument lists, file contents, and transient authorization material. Target names and paths can still be sensitive metadata.
 
-Owner decision of 2026-11-30 (planned, not in this build): the session source of a coding agent reads the environment strings of one process to find a session marker, and it can read the content of the transcript of a session ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 11). The rule of this section stays: no environment string, no value of a marker, and no transcript content is in a log, a journal record, a store, a diagnostics export, or a result of the MCP server. A client shows transcript content on the host only.
+Owner decision of 2026-11-30: the session source of a coding agent reads the environment strings of one process to find a session marker, and it can read the content of the transcript of a session ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 11). The build has the marker reading, which compares the names only; it is not validated on a host. The transcript reading is planned. The rule of this section stays: no environment string, no value of a marker, and no transcript content is in a log, a journal record, a store, a diagnostics export, or a result of the MCP server. A client shows transcript content on the host only.
 
 History/export requests carry bounded scope and principal checks. A diagnostic export is a deliberate, reviewable local action with redaction and size limits. It is not an automatic upload. Exported IDs and redacted labels must preserve enough structure to explain outcomes without becoming reusable authorization tokens.
 

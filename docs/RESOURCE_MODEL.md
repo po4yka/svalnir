@@ -362,7 +362,7 @@ The collector reads the two values only on request, for one process generation o
 
 ### Coding-agent sessions
 
-Owner decision of 2026-11-30 (Milestone 4): the attribution of processes to a session of a coding agent is an evidence source of a process generation. This part is planned behavior. No build has it, and no collector reads the evidence below.
+Owner decision of 2026-11-30 (Milestone 4): the attribution of processes to a session of a coding agent is an evidence source of a process generation. The build has the reading of the session marker of one process generation in the process adapter of the agent library (`ProcessCollector::collect_session_markers`, `read_session_markers`); it is not validated on a host. The rest of this part is planned behavior.
 
 A coding agent is a program that starts processes for a developer, for example a development server, a file watcher, or a test runner. A session is one run of that program: one agent process generation. A process that a session started can continue to run after the session ends.
 
@@ -374,7 +374,16 @@ The attribution uses three evidence sources. Each one is read on request, for on
 | Agent ancestor | The parent chain of the process, where each member is a process ID together with its start time | The chain ends at a live agent process generation, or it does not. A parent that exited, and a process ID that another process uses now, end the chain |
 | Session record | The record that the coding agent keeps for its session in its configuration folder | The record is evidence only when its process ID and start time are those of a live agent process generation. The collector reads it with a size bound and follows no link. An unknown form gives "unavailable" |
 
-The agent table is in the code. It has one entry for each supported coding agent: the kind of the agent, its marker names, and the location and the form of its session record. Each entry comes from the documentation of that agent, and the table has more than one agent from the start. This document gives no marker name: a name is recorded here when its adapter is added, with its source.
+The agent table is in the code (`svalnir_core::session::AGENT_TABLE`). It has one entry for each supported coding agent: the kind of the agent, its marker names, the marker names that carry a session identifier, and, when a source is added, the location and the form of its session record. Each name comes from the documentation of that agent, and the table has more than one agent from the start. The table has these entries, from the documentation that was read on 2026-11-30:
+
+| Kind | Marker names | Session identifier | Source |
+| --- | --- | --- | --- |
+| `claude_code` | `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ID` | `CLAUDE_CODE_SESSION_ID` | [Claude Code environment variables][claude-code-env] |
+| `gemini_cli` | `GEMINI_CLI` | None | [Gemini CLI shell tool][gemini-cli-shell] |
+
+Claude Code also sets `CLAUDECODE`, but its documentation says that IDE extensions set that variable in their integrated terminals too, so it is not a marker. The documentation of the Codex CLI, of the Copilot CLI, and of other agents that were read gives no variable that the agent sets in the processes that it starts, and Cursor documents `CURSOR_AGENT` only for the terminal of its editor and `CURSOR_SANDBOX` only for sandboxed commands, so the table has no entry for them.
+
+The marker reading compares the name of each environment string (the bytes before the first `=`) with the marker names, and gives for each agent kind with a marker whether a name of a session identifier was present. It never gives the identifier. The collector reads the argument area with a buffer of `kern.argmax` bytes, checks the identity evidence of the process generation before and after the query, and gives `permission_denied` with no query for a process of another user. The observation has the metric `process.session_marker` and the unit `state`.
 
 A session has one of three states:
 
@@ -495,6 +504,8 @@ Archived man pages establish field semantics; implementation must use the select
 - [Apple: Dispatch memory-pressure source][pressure]
 - [Apple WWDC22: Profile and optimize your app's memory][footprint]
 - [Apple Developer Technical Support: Full Disk Access checking][fda]
+- [Claude Code: environment variables][claude-code-env]
+- [Gemini CLI: shell tool][gemini-cli-shell]
 
 [statfs]: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/statfs.2.html
 [stat]: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/stat.2.html
@@ -510,3 +521,5 @@ Archived man pages establish field semantics; implementation must use the select
 [pressure]: https://developer.apple.com/documentation/dispatch/dispatch_source_type_memorypressure
 [footprint]: https://developer.apple.com/videos/play/wwdc2022/10106/
 [fda]: https://developer.apple.com/forums/thread/835851
+[claude-code-env]: https://code.claude.com/docs/en/env-vars
+[gemini-cli-shell]: https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/shell.md

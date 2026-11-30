@@ -1367,6 +1367,7 @@ P1 · M · M4 · merges 1
 - **Safety**: No other environment string is kept, logged, or returned. A process that refuses the query is `unknown`, not "no marker".
 - **Accept**: Disposable child processes with and without the marker; a buffer that is cut gives `unknown`.
 - **Depends**: `SES-01`.
+- **State**: In code, not validated on a host: the agent table `svalnir_core::session::AGENT_TABLE` with two agents, `claude_code` (`CLAUDE_CODE_CHILD_SESSION`, and `CLAUDE_CODE_SESSION_ID` as the name of a session identifier) and `gemini_cli` (`GEMINI_CLI`), each name with its documentation in `docs/RESOURCE_MODEL.md` section 11; the source query `ProcessSource::environment_names` (`KERN_PROCARGS2` with a buffer of `kern.argmax` bytes); and `ProcessCollector::collect_session_markers` and `read_session_markers`, which give the kinds and no value. The documentation of the other agents that were read gives no marker, so the table has no entry for them. No command reads the marker before `SES-04`.
 
 ### SES-03 — Session attribution as a pure function
 

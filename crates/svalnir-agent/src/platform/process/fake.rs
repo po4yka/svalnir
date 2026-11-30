@@ -100,6 +100,8 @@ pub(super) struct FakeSource {
     pub(super) sockets: BTreeMap<Pid, Result<RawListeningSockets, QueryFailure>>,
     /// The `max_descriptors` argument of each socket query, in call order.
     pub(super) socket_ceilings: RefCell<Vec<usize>>,
+    /// The environment strings (`NAME=value`) of each PID.
+    pub(super) environments: BTreeMap<Pid, Result<Vec<String>, QueryFailure>>,
 }
 
 impl FakeSource {
@@ -124,6 +126,7 @@ impl FakeSource {
             directories: BTreeMap::new(),
             sockets: BTreeMap::new(),
             socket_ceilings: RefCell::new(Vec::new()),
+            environments: BTreeMap::new(),
         }
     }
 
@@ -296,5 +299,21 @@ impl ProcessSource for FakeSource {
             .get(&pid)
             .cloned()
             .unwrap_or(Err(QueryFailure::Gone))
+    }
+
+    fn environment_names(
+        &self,
+        pid: Pid,
+        names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        let strings: &Vec<String> = match self.environments.get(&pid) {
+            Some(Ok(strings)) => strings,
+            Some(Err(failure)) => return Err(*failure),
+            None => return Err(QueryFailure::Gone),
+        };
+        Ok(super::source::environment_names_in(
+            strings.iter().map(String::as_bytes),
+            names,
+        ))
     }
 }

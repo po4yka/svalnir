@@ -489,13 +489,88 @@ pub trait ProcessSource {
         let _ = pid;
         Err(QueryFailure::Unsupported)
     }
+
+    /// The names of `names` that the environment of the process has, from
+    /// the environment strings after the arguments of the argument area.
+    ///
+    /// The query compares the name of each environment string (the bytes
+    /// before the first `=`) with `names` only. It keeps and returns no
+    /// other string and no value. The result has each found name once, in
+    /// the order of `names`.
+    ///
+    /// The default implementation is for a source with no such query.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`QueryFailure`] when the process refuses the query, and
+    /// [`QueryFailure::Inconsistent`] when the argument area is not complete
+    /// in the buffer: a cut buffer is not "no name".
+    fn environment_names(
+        &self,
+        pid: Pid,
+        names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        let _ = (pid, names);
+        Err(QueryFailure::Unsupported)
+    }
+}
+
+/// The names of `names` that the environment strings `strings` have: each
+/// string is `NAME=value`, and only `NAME` is compared, byte for byte. Each
+/// found name is in the result once, in the order of `names`. No string and
+/// no value is kept.
+pub fn environment_names_in<'a>(
+    strings: impl IntoIterator<Item = &'a [u8]>,
+    names: &[&'static str],
+) -> Vec<&'static str> {
+    let mut present: Vec<bool> = vec![false; names.len()];
+    for string in strings {
+        let name: &[u8] = string
+            .iter()
+            .position(|byte| *byte == b'=')
+            .map_or(string, |end| string.get(..end).unwrap_or_default());
+        for (index, candidate) in names.iter().enumerate() {
+            if name == candidate.as_bytes()
+                && let Some(slot) = present.get_mut(index)
+            {
+                *slot = true;
+            }
+        }
+    }
+    names
+        .iter()
+        .zip(present)
+        .filter_map(|(name, found)| found.then_some(*name))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use svalnir_core::observation::UnavailableReason;
 
-    use super::{QueryFailure, Timebase};
+    use super::{QueryFailure, Timebase, environment_names_in};
+
+    #[test]
+    fn only_the_name_before_the_first_equals_sign_is_compared() {
+        let strings: [&[u8]; 6] = [
+            b"PATH=/usr/bin",
+            b"GEMINI_CLI=1",
+            b"OTHER=GEMINI_CLI=1",
+            b"gemini_cli=1",
+            b"CLAUDE_CODE_SESSION_ID",
+            b"GEMINI_CLI=again",
+        ];
+        let names: [&'static str; 3] = ["CLAUDE_CODE_SESSION_ID", "GEMINI_CLI", "ABSENT"];
+        assert_eq!(
+            environment_names_in(strings, &names),
+            vec!["CLAUDE_CODE_SESSION_ID", "GEMINI_CLI"]
+        );
+        assert_eq!(
+            environment_names_in([b"GEMINI_CLIX=1".as_slice()], &names).len(),
+            0
+        );
+        assert_eq!(environment_names_in(std::iter::empty(), &names).len(), 0);
+    }
 
     #[test]
     fn a_timebase_converts_with_the_ratio() {

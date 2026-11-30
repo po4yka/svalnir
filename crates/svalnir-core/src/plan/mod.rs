@@ -45,6 +45,7 @@ mod explain;
 mod mode;
 mod owner;
 mod paths;
+mod protections;
 mod reason;
 mod stop;
 #[cfg(test)]
@@ -68,5 +69,6 @@ pub use explain::{
 };
 pub use mode::{CleanupMode, PlanMode, StopKind, mode_of};
 pub use owner::{OwnerPlanRequest, build_owner_plan};
+pub use protections::{ExcludedPaths, ProcessProtection, process_protection};
 pub use reason::{Omission, OmissionReason};
 pub use stop::{StopLimits, StopRequest, StopStepIds, StopStrategy, build_stop_plan};

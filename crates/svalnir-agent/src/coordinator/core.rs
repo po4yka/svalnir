@@ -10,13 +10,15 @@ use svalnir_core::action::{
     RecordingMode, ResourceEffect, ResourceLease, StopFence, StopReason, TargetBinding,
     TargetResult, VolatileJournalError, WorkCharge, critical_exception_applies,
 };
+use svalnir_core::file::LosslessPath;
 use svalnir_core::grant::{ActionRequest, EvidenceStamp, IncidentBudget};
 use svalnir_core::id::{
     AdapterId, ExecutorEpochId, OperationId, PlanId, RequestId, RootId, StepId, TargetId, VolumeId,
 };
 use svalnir_core::observation::Observation;
 use svalnir_core::plan::{
-    ApplyRefusal, CurrentRevisions, PlanMode, RevisionChange, check_apply, mode_of,
+    ApplyRefusal, CurrentRevisions, ExcludedPaths, PlanMode, ProcessProtection, RevisionChange,
+    check_apply, mode_of, process_protection,
 };
 use svalnir_core::policy::{ContinuityGeneration, ProtectionFact};
 use svalnir_core::quantity::{Bytes, Nanoseconds};
@@ -40,7 +42,7 @@ use crate::journal::{
     ClaimedRequest, CoordinationStart, CoordinatorLock, CoordinatorLockError, CoordinatorRole,
     OperationJournalError, RequestBody, RequestCompletion, VolatileRecord,
 };
-use crate::platform::volume::MountTable;
+use crate::platform::volume::{Locality, MountTable};
 use crate::protection::ProtectedLocations;
 
 /// The largest number of admitted operations that wait for the active
@@ -873,6 +875,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             }
         }
         self.check_file_protection(plan)?;
+        self.check_user_protections(plan)?;
         self.check_owner_bindings(plan, time)?;
         Ok(None)
     }
@@ -929,6 +932,77 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             };
             if let Some((code, family)) = refusal {
                 return Err(Box::new(admission_error(code, family, &plan.plan_id)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The `[protections]` table of the policy revision in effect, for each
+    /// target of the plan (`docs/ACTION_CONTRACTS.md` section 4).
+    ///
+    /// The builder applied the table of the configuration that its process
+    /// had. This check applies the table of the revision in effect now, with
+    /// the predicates of the builders ([`ExcludedPaths`] and
+    /// [`process_protection`]), so a plan that a different process built
+    /// does not reach the executor with an excluded path or a protected
+    /// process. A target that the table covers refuses the plan with
+    /// `target_protected`. A table that is not known, a `~/` path that does
+    /// not resolve, or evidence that the table cannot be applied to refuses
+    /// it with `target_protection_unknown`.
+    fn check_user_protections(&self, plan: &Plan) -> Result<(), Box<ActionError>> {
+        let refuse = |code: &'static str, family: ErrorFamily| {
+            Box::new(admission_error(code, family, &plan.plan_id))
+        };
+        let Some(protections) = self.authority.protections() else {
+            return Err(refuse(
+                code::TARGET_PROTECTION_UNKNOWN,
+                ErrorFamily::Evidence,
+            ));
+        };
+        let locations: ProtectedLocations = self.authority.protected_locations();
+        let home: Option<LosslessPath> = locations
+            .home_directory()
+            .and_then(|home| LosslessPath::from_path(home).ok());
+        let excluded: ExcludedPaths = ExcludedPaths::resolve(&protections, home.as_ref());
+        let has_file: bool = plan.targets.iter().any(|target| {
+            matches!(
+                target.binding,
+                TargetBinding::File(_) | TargetBinding::OwnerOperation(_)
+            )
+        });
+        let mounts: Option<MountTable> = if has_file {
+            MountTable::read().ok()
+        } else {
+            None
+        };
+        for target in &plan.targets {
+            let (is_protected, is_unknown): (bool, bool) = match &target.binding {
+                TargetBinding::File(file) => excluded_verdict(
+                    &excluded,
+                    &file.root_path,
+                    Some(&file.relative_entry),
+                    mounts.as_ref(),
+                ),
+                TargetBinding::OwnerOperation(owner) => {
+                    excluded_verdict(&excluded, &owner.root_path, None, mounts.as_ref())
+                }
+                TargetBinding::Application(_) | TargetBinding::Process(_) => {
+                    let verdict: ProcessProtection = process_protection(
+                        &protections,
+                        home.as_ref(),
+                        target.binding.processes().unwrap_or_default(),
+                    );
+                    (verdict.is_protected(), verdict.is_unknown())
+                }
+            };
+            if is_protected {
+                return Err(refuse(code::TARGET_PROTECTED, ErrorFamily::Eligibility));
+            }
+            if is_unknown {
+                return Err(refuse(
+                    code::TARGET_PROTECTION_UNKNOWN,
+                    ErrorFamily::Evidence,
+                ));
             }
         }
         Ok(())
@@ -2008,4 +2082,62 @@ impl<J: CoordinatorJournal> Coordinator<J> {
 /// Whether a call of an operation was, or possibly was, submitted.
 pub(super) fn possibly_submitted(operation: &Operation) -> bool {
     !matches!(operation.dispatch(), DispatchState::NotSubmitted)
+}
+
+/// Whether `[protections].excluded_paths` covers the entry at `root` and
+/// `relative` (the root itself with no `relative`), as `(protected,
+/// unknown)`. The excluded paths are compared with the joined path and, for
+/// an entry on a local volume, with the forms that the symbolic links of its
+/// directory and of the entry resolve to, as the catalog of protected file
+/// locations does. A form that fails for a cause other than absence gives an
+/// unknown result.
+fn excluded_verdict(
+    excluded: &ExcludedPaths,
+    root: &LosslessPath,
+    relative: Option<&LosslessPath>,
+    mounts: Option<&MountTable>,
+) -> (bool, bool) {
+    let root_path: std::path::PathBuf = root.to_path_buf();
+    let path: std::path::PathBuf = match relative {
+        Some(relative) => {
+            let relative: std::path::PathBuf = relative.to_path_buf();
+            let is_plain: bool = relative
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
+                && relative.components().next().is_some();
+            if !is_plain {
+                return (false, true);
+            }
+            root_path.join(relative)
+        }
+        None => root_path.clone(),
+    };
+    if !root_path.is_absolute() {
+        return (false, true);
+    }
+    let mut forms: Vec<std::path::PathBuf> = vec![path.clone()];
+    let is_local: bool =
+        mounts.is_some_and(|mounts| mounts.path_locality(&root_path) == Locality::Local);
+    let mut unknown: bool = excluded.is_unresolved();
+    if is_local {
+        let mut resolve = |resolved: std::io::Result<std::path::PathBuf>| match resolved {
+            Ok(form) => forms.push(form),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => unknown = true,
+        };
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            resolve(std::fs::canonicalize(parent).map(|directory| directory.join(name)));
+        }
+        resolve(std::fs::canonicalize(&path));
+    }
+    let covered: bool = forms.iter().any(|form| {
+        LosslessPath::from_path(form).map_or_else(
+            |_| {
+                unknown = true;
+                false
+            },
+            |form| excluded.overlaps(&form),
+        )
+    });
+    (covered, unknown)
 }

@@ -8,7 +8,7 @@ use super::context::{
     PlanBuildError, PlanContext, PlanOutcome, PlanParts, PlanPreview, SizeEstimate, TargetPreview,
 };
 use super::mode::{PlanMode, StopKind};
-use super::paths::{PathSet, is_canonical};
+use super::protections::{ProcessProtection, process_protection};
 use super::reason::{Omission, OmissionReason, push_reason};
 use crate::action::{
     ActionClass, ApplicationBinding, CandidateBindingError, Plan, PlanLimits, PlanTarget,
@@ -170,32 +170,12 @@ fn target_reasons(
         add(Reason::HardProtected);
     }
     // A protection applies to a claimed identifier, verified or not.
-    let bundle_protected: bool = candidate.processes.iter().any(|process| {
-        let ProcessAssociation::Application {
-            bundle_identifier, ..
-        } = &process.association
-        else {
-            return false;
-        };
-        protections
-            .protected_bundle_ids
-            .iter()
-            .any(|protected| protected.as_str().eq_ignore_ascii_case(bundle_identifier))
-    });
-    if bundle_protected {
+    let user: ProcessProtection =
+        process_protection(protections, context.home_directory, &candidate.processes);
+    if user.bundle_id {
         add(Reason::ProtectedBundleId);
     }
-    let protected_paths: PathSet = PathSet::resolve(
-        protections.protected_executable_paths.iter(),
-        context.home_directory,
-    );
-    let executables = || {
-        candidate
-            .processes
-            .iter()
-            .filter_map(|process| process.executable.as_ref())
-    };
-    if executables().any(|executable| protected_paths.covers(&executable.path)) {
+    if user.executable_path {
         add(Reason::ProtectedExecutablePath);
     }
     if candidate
@@ -215,10 +195,10 @@ fn target_reasons(
     if matches!(binding, Err(CandidateBindingError::Membership)) || other_boot {
         add(Reason::MembershipNotVerified);
     }
-    if protected_paths.unresolved {
+    if user.home_unresolved {
         add(Reason::HomeDirectoryUnknown);
     }
-    if !executables().all(|executable| is_canonical(&executable.path)) {
+    if user.path_not_canonical {
         add(Reason::PathNotCanonical);
     }
     let is_unknown: bool = recorded == ProtectionFact::Unknown
@@ -227,11 +207,7 @@ fn target_reasons(
     if is_unknown {
         add(Reason::ProtectionUnknown);
     }
-    let executables_known: bool = candidate
-        .processes
-        .iter()
-        .all(|process| process.executable.is_some());
-    if !protections.protected_executable_paths.is_empty() && !executables_known {
+    if user.executable_unknown {
         add(Reason::ExecutableUnknown);
     }
     reasons

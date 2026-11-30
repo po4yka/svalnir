@@ -747,10 +747,16 @@ impl Driver {
             || PaseoAgents::new(false, None),
             |config| PaseoAgents::from_settings(&config.cleanup().projects, home.as_deref()),
         );
+        // The `[protections]` table of the policy revision in effect, which
+        // admission applies to each target of a plan.
+        let protections: Option<svalnir_core::config::Protections> = effective
+            .as_ref()
+            .map(|config| config.protections().clone());
         self.effective = effective;
         let mut records = self.authority.records();
         records.state = state;
         records.project_layouts = layouts;
+        records.protections = protections;
         records.project_agents = agents;
         true
     }

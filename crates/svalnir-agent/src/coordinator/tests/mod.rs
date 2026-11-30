@@ -21,4 +21,5 @@ mod recording;
 mod review;
 mod stop;
 mod support;
+mod user_protections;
 mod volatile;

@@ -136,6 +136,12 @@ pub trait AuthoritySource: Debug {
         crate::platform::volume::MountTable::read().ok()
     }
 
+    /// The `[protections]` table of the policy revision in effect. The
+    /// coordinator applies it to each target of a plan at admission, with
+    /// the predicates of the plan builders. `None` when the table is not
+    /// known, which refuses the plan.
+    fn protections(&self) -> Option<svalnir_core::config::Protections>;
+
     /// The approved roots of this process for an automatic operation, as
     /// the owner of the records resolved them from the rule declarations
     /// and the configuration in effect. A process with no automatic

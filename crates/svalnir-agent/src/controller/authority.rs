@@ -67,6 +67,10 @@ pub struct AuthorityRecords {
     /// owner of the records sets the locations before a plan with a file
     /// target is applied.
     pub locations: ProtectedLocations,
+    /// The `[protections]` table of the policy revision in effect. `None`
+    /// when no configuration of an active revision is known: admission then
+    /// refuses each plan, because an unknown table is not an empty one.
+    pub protections: Option<svalnir_core::config::Protections>,
     /// The approved roots of this process for an automatic operation. The
     /// owner of the records resolves them from the rule declarations and
     /// the configuration in effect before it applies an automatic plan.
@@ -111,6 +115,7 @@ impl AuthorityRecords {
             plans: Vec::new(),
             control_plane: None,
             locations: ProtectedLocations::default(),
+            protections: None,
             automatic_roots: ApprovedRoots::default(),
             environment: None,
             project_layouts: Vec::new(),
@@ -255,6 +260,10 @@ impl AuthoritySource for SharedAuthority {
 
     fn protected_locations(&self) -> ProtectedLocations {
         self.records().locations.clone()
+    }
+
+    fn protections(&self) -> Option<svalnir_core::config::Protections> {
+        self.records().protections.clone()
     }
 
     fn automatic_roots(&self) -> ApprovedRoots {

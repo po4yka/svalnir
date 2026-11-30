@@ -263,6 +263,9 @@ pub(super) struct Records {
     /// default names two directories that do not exist, so no entry of a
     /// test tree is protected.
     pub(super) locations: ProtectedLocations,
+    /// The `[protections]` table of the policy revision in effect. The
+    /// default protects no path and no process.
+    pub(super) protections: Option<svalnir_core::config::Protections>,
     /// The approved roots of an automatic operation.
     pub(super) automatic_roots: ApprovedRoots,
     /// The activity of the producer at the fresh check of an eviction
@@ -334,6 +337,7 @@ impl TestAuthority {
                 Some(PathBuf::from("/svalnir-test-no-home")),
                 Some(PathBuf::from("/svalnir-test-no-state")),
             ),
+            protections: Some(protections_of(&[], &[])),
             automatic_roots: ApprovedRoots::default(),
             activity: ProducerActivity::Inactive,
             unit_use: crate::rules::in_use::UnitUse::NotInUse,
@@ -478,6 +482,10 @@ impl AuthoritySource for TestAuthority {
         }
     }
 
+    fn protections(&self) -> Option<svalnir_core::config::Protections> {
+        self.records().protections.clone()
+    }
+
     fn automatic_roots(&self) -> ApprovedRoots {
         self.records().automatic_roots.clone()
     }
@@ -498,6 +506,29 @@ impl AuthoritySource for TestAuthority {
         records.use_checks.lock().unwrap().push(path.to_path_buf());
         records.unit_use.clone()
     }
+}
+
+/// The `[protections]` table of a configuration with the lists
+/// `excluded` and `executables`. An explicit `excluded_paths` replaces the
+/// personal folders of the template, so the table protects only what the
+/// lists name.
+pub(super) fn protections_of(
+    excluded: &[&str],
+    executables: &[&str],
+) -> svalnir_core::config::Protections {
+    let list = |items: &[&str]| -> String {
+        let quoted: Vec<String> = items.iter().map(|item| format!("\"{item}\"")).collect();
+        format!("[{}]", quoted.join(", "))
+    };
+    let text: String = format!(
+        "schema_version = 1\n[protections]\nexcluded_paths = {}\nprotected_executable_paths = {}\n",
+        list(excluded),
+        list(executables)
+    );
+    parse_and_validate(&text)
+        .config()
+        .map(|config| config.protections().clone())
+        .unwrap()
 }
 
 fn observation<T>(

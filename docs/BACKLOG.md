@@ -1,0 +1,1624 @@
+# Feature backlog
+
+Date: 2026-11-30. Svalnir revision at that date: `cb994a8`.
+
+This document is one backlog of proposed tasks, with the owner decisions of 2026-11-30. It merges the task sets of local feature analyses, which are untracked research notes and are not necessary to read this document. Each task is written in Svalnir terms only.
+
+This document is not a specification. A task is a proposal: nothing here is implemented, and nothing here is evidence for a validation family. Where this document differs from a specification, the specification applies until the task that changes it is done. [ROADMAP.md](../ROADMAP.md) owns the milestones.
+
+## How to read a task
+
+The line below a title gives: priority (P1 to P3), size (S, M, L), milestone (M3 = Milestone 3, M4 = Milestone 4, Later = after the first release), and the number of tasks of the analyses that the task merges (0 for a task that comes from an owner decision). A "Decision" line gives the owner decision of 2026-11-30 that applies to the task; where it differs from another field of the task, the decision applies.
+
+Each task has these fields:
+
+- **Behavior**: what Svalnir does after the task.
+- **Changes**: the crates that change, and the specification to change first.
+- **Accept**: the check that shows the behavior, with fixtures.
+- **Depends**: the tasks that come first. No field means no dependency.
+- **Safety**: only when the task has a constraint beyond the common ones below.
+
+## Common constraints
+
+Each task obeys these constraints. A task repeats one only to make it more specific.
+
+- **C-SPEC.** Change the owning specification first. Align each other document in the same change. Keep the stable identifiers.
+- **C-PLAN.** A file removal, a Trash transfer, and a signal are steps of a sealed plan that the journal has, that the user approved, and that the coordinator admitted. No new path deletes or signals outside a plan.
+- **C-CHECK.** Each file cleanup rule keeps the catalog of protected file locations, the use check, the repository check, and the marker of its producer, at discovery, at admission, and before each step.
+- **C-LIFE.** A new rule starts in the lifecycle state `proposed`. A released build evicts nothing under it. A new mode is manual only unless the task says otherwise.
+- **C-READ.** A read-only task changes no file outside the state directory. It runs no producer tool, unless the task names a fixed, root-owned system tool and starts it with the constraints of an owner-operation executable.
+- **C-ACCT.** Logical size, allocated size, private allocated size, the reclaim estimate, a Trash transfer, and the observed capacity change are separate figures. An unavailable figure is not zero.
+- **C-GUI.** A view uses the tokens, surfaces, and patterns of `DESIGN.md`, and records a new one there in the same change. The check is a screenshot in the two themes and with Reduce Motion. No work blocks the event thread.
+- **C-FIX.** Tests use temporary directories, disposable child processes, injected observations, and controlled clocks. No test touches real user data or an unrelated application.
+- **C-ORIGIN.** Each task is an independent implementation. No task copies code, rule text, or assets from another project.
+
+## Owner decisions of 2026-11-30
+
+The owner answered each open point of this backlog and of the analyses. A task that a decision changes has a "Decision" line. Six tasks are withdrawn and keep their ID. Six tasks are new (`CLN-20`, `EXE-05`, `RULE-25`, `GUI-09`, `DEV-08`, `DEV-09`).
+
+Decisions that change a present statement of a specification. Each one needs the specification change before the code:
+
+- A coding agent can apply a worktree removal plan for `no_work_seen` and `landed = yes` (`WT-01`, `WT-03`).
+- The worktree rule gets default locations: the catalog of tool folders that exist (`WT-05`).
+- Svalnir runs fixed `simctl` and `docker` commands as owner operations and, for `docker`, as a read (`RULE-11`, `RULE-13`, `RULE-14`).
+- A saved scan of the window stores an FSEvents identifier (`SCAN-08`).
+- The agent can scan on a schedule, and a time-based eviction of approved rules comes back to the roadmap (`SCAN-11`, `CLN-20`).
+- The capacity report reads local snapshots through system tools, and a manual snapshot removal exists (`STOR-17`, `STOR-18`).
+- Svalnir empties reviewed Trash entries and puts back its own transfers; the window gets one `permanent` mode (`TRASH-02`, `TRASH-03`).
+- A leftover of a closed session that runs a system executable is not hard-protected for a manual stop, and the session attribution orders the candidates of the memory guard (`SES-01`, `SES-06`, `SES-12`).
+- Svalnir can read the content of a transcript of a coding agent, and can show the command line of one process on request (`SES-05`, `GUI-09`).
+- A manual plan accepts a unit with a hard link name outside the unit, and the executor can add mode bits to a directory inside a target (`EXE-05`, `EXE-04`).
+- Named editors and Electron applications get cache rules; aged logs and crash reports get rules; browser profiles stay protected (`RULE-20`, `RULE-21`, `RULE-22`).
+- Content-signature build directories and four more unmarked names are accepted for a manual plan (`RULE-05`, `RULE-25`).
+- A stop of many processes is one plan with several targets, which changes the plan schema (`SES-06`).
+- The clear rules are a new implementation, and the specification must not call them a port (`DEV-09`).
+
+Decisions with no task:
+
+- Downloaded cloud data is outside the product.
+- Svalnir installs no hook in another tool.
+- The update check stays outside the roadmap.
+- No Shortcuts integration. The CLI and `svalnir mcp` are the automation interfaces.
+- No security reports (credential search in transcripts, key file audit, permissions of coding agents).
+- No scan sounds, no cleanup streak, and no scripted demo mode.
+- The interface is English only. No localization task exists.
+- `doctor` gives a hint for the Paseo source (`CLN-19`).
+
+## Areas
+
+| Prefix | Area | Tasks |
+| --- | --- | --- |
+| `ACC` | Access and privacy consent | 5 |
+| `SETUP` | First run and install lifecycle | 6 |
+| `SCAN` | Scanner engine and saved scans | 12 |
+| `STOR` | Storage attribution and browsing | 18 |
+| `TRASH` | Trash | 3 |
+| `DUP` | Duplicate files | 3 |
+| `APP` | Application storage and uninstall | 10 |
+| `PRIV` | Privileged helper | 2 |
+| `CLN` | Cleanup overview, selection, and results | 20 |
+| `HIST` | History | 2 |
+| `EXE` | Executor and admission contracts | 5 |
+| `WT` | Git worktrees | 5 |
+| `RULE` | Rule catalog | 25 |
+| `AGT` | Coding agents and the MCP server | 8 |
+| `SES` | Coding-agent sessions | 12 |
+| `GUI` | Client interface | 9 |
+| `DEV` | Engineering practice and release | 9 |
+
+Total: 154 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave them. By priority: 33 P1, 60 P2, 61 P3. By milestone: 43 in Milestone 3, 87 in Milestone 4, 24 after the first release. No task waits for an owner decision.
+
+## Recommended first wave
+
+The 33 P1 tasks, in an order that respects their dependencies:
+
+1. Foundations that other tasks need: `SCAN-01`, `STOR-01`, `WT-01`, and the P2 task `RULE-01`.
+2. Access and first run: `ACC-01`, `ACC-03`, `ACC-04`, `SETUP-01`, `SETUP-03`, `SETUP-02`, `SETUP-04`.
+3. One view of the cleanup: `CLN-01`, `CLN-02`, `CLN-14`, `CLN-07`, `CLN-10`.
+4. Units that the present contract refuses: `EXE-01`, `EXE-02`.
+5. Storage attribution: `STOR-02`, `STOR-03`, `STOR-04`, `STOR-05`, `STOR-06`, `STOR-13`.
+6. Worktrees: `WT-04`, `WT-05`, `WT-02`.
+7. Coding agents as an origin: `AGT-01`, `AGT-02`.
+8. Sessions, in Milestone 4, after the specification of `SES-01`: `SES-02`, `SES-03`, `SES-04`, `SES-06`.
+
+## ACC: Access and privacy consent
+
+### ACC-01 — Consent-gated folders in a scan
+
+P1 · M · M3 · merges 2
+
+- **Behavior**: When the scanning process has no Full Disk Access, the scan does not open a consent-gated directory of the home directory. It records the directory as a region that it did not measure, with the cause `consent_required`, and continues. A small table gives each gated area a name (Mail, Messages, Safari, the iCloud Drive folder, Photos libraries, Calendars, Contacts, device backups, the Trash), and the scan output shows that name for a denied region.
+- **Changes**: `svalnir-agent` (`scan`, `capability`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md` (regions and coverage).
+- **Safety**: The scan never causes a privacy prompt. A gated region makes the coverage partial; it is not zero bytes.
+- **Accept**: With an injected probe "no Full Disk Access", a fixture home with a gated folder gives one region with `consent_required`, no open of that folder, and partial coverage. With the probe "granted", the folder is measured.
+
+### ACC-02 — Rule roots in locations that macOS guards
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: A root of a rule declaration can carry `needs_full_disk_access`. A discovery or an inspection skips such a root with the reason `access_not_granted` when the capability probe does not report Full Disk Access, and does not open it.
+- **Changes**: `svalnir-core` (`rule`), `svalnir-agent` (`rules`, `capability`). Specification first: `docs/CLEANUP_RULES.md` (rule declaration).
+- **Accept**: A fixture rule with a guarded root gives no unit and the stable reason without the capability, and its units with the capability.
+
+### ACC-03 — Open System Settings from a capability row
+
+P1 · S · M3 · merges 4
+
+- **Behavior**: A capability row of Diagnostics with a privacy cause gets a button "Open System Settings". It opens the Full Disk Access pane or the Files and Folders pane with a fixed URL. When the window becomes active again, the client runs the probes of the window process again and reads the status record of the agent again. A scan with denied regions shows the same control.
+- **Changes**: `svalnir-gui` (Diagnostics, Storage, the one platform module). Specification first: `DESIGN.md` (Diagnostics), `docs/INTERFACES.md` (capability report).
+- **Safety**: The client opens a fixed URL only. It changes no permission and no system setting.
+- **Accept**: A fixture capability state "denied" shows the button; a model test shows that an activation event starts one new probe run. C-GUI screenshots.
+
+### ACC-04 — Consent for guarded folders before the first scan
+
+P1 · M · M3 · merges 1
+
+- **Decision (2026-11-30)**: The choice is in the configuration. `svalnir scan` leaves out the same folders by default, so the CLI and the window agree.
+- **Behavior**: Before the first scan of the home directory, the window shows one step that lists Desktop, Documents, and Downloads. The user includes or leaves out each folder. A folder that the user leaves out is not opened and is a region with a stated cause. macOS thus shows at most the prompts that the user asked for, one at a time.
+- **Changes**: `svalnir-gui` (Storage, `data/live.rs`), `svalnir-agent` (`scan` request). Specification first: `DESIGN.md` (Storage), `docs/INTERFACES.md` (configuration, if the choice is stored there).
+- **Accept**: With all folders left out, a fixture scan opens none of the three. The stored choice applies to the next scan. C-GUI screenshots.
+- **Depends**: `ACC-01`.
+
+### ACC-05 — Drag helper for Full Disk Access
+
+P3 · M · Later · merges 1
+
+- **Behavior**: After "Open System Settings" for the Full Disk Access pane, the window shows a small panel with one sentence and the Svalnir application icon, which the user can drag into the list of the pane.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`.
+- **Accept**: Host check only, with a signed build. C-GUI screenshots of the panel.
+- **Depends**: `ACC-03`, the Developer ID signature.
+
+## SETUP: First run and install lifecycle
+
+### SETUP-01 — `svalnir setup`: a guided first run in the CLI
+
+P1 · M · M3 · merges 1
+
+- **Behavior**: `svalnir setup` on a TTY runs these steps: the capability report (Full Disk Access, notifications, agent state); the candidate project folders that exist; a proposal for `[cleanup.projects]` search roots; the state of the agent with the install command. Each write is a configuration document that `config apply` validates, after a confirmation. With no TTY the command prints the proposal and writes nothing.
+- **Changes**: `svalnir-cli`, `svalnir-agent` (`client`). Specification first: `docs/INTERFACES.md` (command list, configuration).
+- **Safety**: The command enables no guard and no rule. It installs no service without the explicit `agent install` step.
+- **Accept**: With a fixture home, the command proposes the existing folders only, writes nothing on a refusal, and writes one validated revision on an approval.
+- **Depends**: `SETUP-05` (optional).
+
+### SETUP-02 — First-run flow in the GPUI client
+
+P1 · L · M3 · merges 2
+
+- **Behavior**: When the client finds no state directory or no installed agent, it shows a setup view in place of an empty Overview. The view has the steps of `SETUP-01`: the capability summary with the fix for each denied capability, the project folders with a folder picker, the state of the agent, and the link of the CLI (`SETUP-03`). The user can leave the view at each step.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (a new first-run surface).
+- **Safety**: Each write uses the path that the CLI uses (`client`). The client is never a transient coordinator.
+- **Accept**: Fixture states "no state directory" and "no agent" show the view; a complete state shows Overview. C-GUI screenshots.
+- **Depends**: `ACC-03`, `SETUP-01`, `SETUP-03`.
+
+### SETUP-03 — Link the CLI from the application bundle
+
+P1 · S · M3 · merges 1
+
+- **Behavior**: An action of the client and a CLI command make a symbolic link `~/.local/bin/svalnir` to the `svalnir` executable of the bundle. The action never replaces a file or a link that it did not make, and reports when the directory is not in `PATH`. A second command removes the link that it made.
+- **Changes**: `svalnir-cli`, `svalnir-gui`, `svalnir-agent` (`client`). Specification first: `docs/INTERFACES.md`.
+- **Accept**: Fixture home: a new link is made; an existing foreign file gives a refusal with a stable reason; the removal deletes only a link whose target is the bundle executable.
+
+### SETUP-04 — Complete uninstall of Svalnir
+
+P1 · M · M3 · merges 1
+
+- **Behavior**: `svalnir uninstall` lists each registered part of Svalnir on the host (the `LaunchAgent` definition and its service, the status item process, the CLI link, later the helper and the login item), removes each one through the `ServiceHost` interface, and then reads the state again to confirm. The state directory and the log stay unless the user gives an explicit option, and the command prints their paths.
+- **Changes**: `svalnir-cli`. Specification first: `docs/INTERFACES.md` (command list and section 4).
+- **Safety**: The removal of the state directory needs a second explicit option and a confirmation that states that the journal is lost.
+- **Accept**: With a fake `ServiceHost`, the command removes each part, reports a part that stays, and is idempotent on a second run.
+
+### SETUP-05 — Suggested search roots for the project rules
+
+P3 · S · M4 · merges 1
+
+- **Behavior**: `clean inspect --suggest-roots` lists the directories of a fixed list of usual names in the home directory that exist and hold one or more project markers. It writes nothing.
+- **Changes**: `svalnir-agent` (`rules::projects`), `svalnir-cli`. Specification first: `docs/CLEANUP_RULES.md` (search roots).
+- **Accept**: Fixture home with two marked folders and one unmarked folder gives the two.
+
+### SETUP-06 — Login item of the GPUI client
+
+P3 · S · Later · merges 1
+
+- **Behavior**: A "Start at login" item in the menu of the status item, off by default. It registers and unregisters the main application with the service-management API of the platform and shows the state that the platform reports.
+- **Changes**: `svalnir-gui` (`status_item`). Specification first: `docs/INTERFACES.md` section 4.
+- **Accept**: With a fake registration port, the item shows each state; `SETUP-04` removes the registration.
+- **Depends**: the Developer ID signature.
+
+## SCAN: Scanner engine and saved scans
+
+### SCAN-01 — Benchmark fixture, result digest, and parity tool
+
+P1 · M · M3 · merges 2
+
+- **Decision (2026-11-30)**: The benchmarks are in a sixth workspace crate for development only.
+- **Behavior**: A development-only harness generates a deterministic directory tree from a seed (file count, files for each folder, a share of hard links, symbolic links, an unreadable folder, and APFS clones when the volume supports them) in a temporary directory and deletes it. A benchmark program runs the scan and prints the time, the system-call counts, and a digest of the result. A parity tool compares the digests of two scan methods.
+- **Changes**: a sixth workspace crate for development only (not published, in no artifact), `svalnir-agent` (`scan`). Specification first: `docs/VALIDATION.md` section 10.
+- **Accept**: The same seed gives the same digest in two runs. The harness is in no release artifact.
+
+### SCAN-02 — Benchmark suites and a budgets file
+
+P2 · M · M3 · merges 1
+
+- **Decision (2026-11-30)**: The suites also measure the removal of a tree of 100,000 entries by the filesystem executor, with a budget. An optimization of the executor needs that measurement first.
+- **Behavior**: Suites for the measures of `docs/VALIDATION.md` section 10: scan throughput, peak footprint, and cancellation latency on generated trees; policy evaluation; journal writes. A tracked budgets file gives a limit for each measure, and a run reports each measure against its limit.
+- **Changes**: the harness of `SCAN-01`. Specification first: `docs/VALIDATION.md`.
+- **Accept**: A run prints each measure and its budget; an injected slow path fails the budget check.
+- **Depends**: `SCAN-01`.
+
+### SCAN-03 — Bulk directory listing in the scanner
+
+P2 · M · M3 · merges 5
+
+- **Decision (2026-11-30)**: The task is in the first release.
+- **Behavior**: The scanner reads the names and the metadata of the entries of an open directory in batches with `getattrlistbulk(2)` on the directory descriptor (name, type, device, file identifier, link count, logical and allocated size, flags, times). It keeps the per-entry path for a volume that does not support the call. The result, the regions, and the totals stay equal to the present method.
+- **Changes**: `svalnir-agent` (`scan`, `platform`). Specification first: `docs/RESOURCE_MODEL.md` section 8.
+- **Safety**: The FFI is small, with documented buffer and lifetime invariants. Private allocated bytes keep their present source, or the task states the new source.
+- **Accept**: The parity tool of `SCAN-01` shows equal digests for the two methods on each fixture. The benchmark shows the change in system calls.
+- **Depends**: `SCAN-01`.
+
+### SCAN-04 — Bounded parallel traversal
+
+P2 · L · M3 · merges 4
+
+- **Decision (2026-11-30)**: The task is in the first release. The dependency `rayon` is permitted for the agent library, after the `cargo-deny` check.
+- **Behavior**: The scanner can measure sibling subtrees on a bounded pool of worker threads. The worker count is a field of `ScanLimits` with a hard maximum; the default is 1 for the agent and a small number for a scan that the user starts. The result equals the sequential result for totals, hard-link deduplication, regions, and bounded lists. Cancellation and the entry limit apply to all workers.
+- **Changes**: `svalnir-agent` (`scan`). Specification first: `docs/RESOURCE_MODEL.md`, `docs/ARCHITECTURE.md` (bounded background work).
+- **Safety**: The agent stays at one worker in a resource emergency.
+- **Accept**: Equal digests for 1 and N workers on each fixture; a cancel stops all workers in the latency budget. 
+- **Depends**: `SCAN-01`, `SCAN-03`.
+
+### SCAN-05 — Time limit of a scan
+
+P2 · S · M3 · merges 1
+
+- **Behavior**: `ScanLimits` gets an optional longest duration, measured on the scan clock. At the limit the scan stops as it does at the entry limit and records the stop cause `deadline`; the result has partial coverage and its totals so far. `scan` and the MCP `scan` tool accept the limit.
+- **Changes**: `svalnir-agent` (`scan`), `svalnir-cli`. Specification first: `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md`.
+- **Accept**: With a controlled clock, a scan stops at the limit with the cause and partial coverage.
+
+### SCAN-06 — Two-phase scan with a provisional result
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: A scan request can name deferred subtrees. The default for a scan that contains `~/Library/Containers` is the children of that folder. The scan measures all other entries first and publishes a result marked provisional, then measures the deferred subtrees and publishes the final result.
+- **Changes**: `svalnir-agent` (`scan`), `svalnir-gui` (Storage). Specification first: `docs/RESOURCE_MODEL.md`.
+- **Accept**: A fixture scan gives two results; the provisional one carries the mark and the list of open regions; the final totals equal a one-phase scan.
+- **Depends**: `SCAN-01`.
+
+### SCAN-07 — Directory index of a saved scan
+
+P2 · M · M4 · merges 2
+
+- **Decision (2026-11-30)**: The bound is a count of 200,000 directories for each scan.
+- **Behavior**: A scan can keep a bounded index of its directories: for each directory up to a count limit of 200,000 directories for each scan (the largest first), its parent, its name, the logical and allocated totals, the entry count, and the bytes of its direct files. The Storage screen opens a child folder from the index with no new scan. A directory outside the bound says so.
+- **Changes**: `svalnir-agent` (`scan`, `store`), `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md` (saved scan).
+- **Accept**: The index totals of each directory equal a direct scan of it on the fixture; the bound is enforced; a stored scan of another schema version is refused.
+- **Depends**: `SCAN-01`.
+
+### SCAN-08 — New scan that measures only changed subtrees
+
+P3 · L · M4 · merges 2
+
+- **Decision (2026-11-30)**: A stored FSEvents identifier is permitted for the saved scan of the window only.
+- **Behavior**: With the index of `SCAN-07`, a new scan of the same root measures again only the subtrees that changed since the saved scan, and takes the other records from the index. A lost or coalesced event, another volume identity, or an index of another version gives a full scan. The result states which parts are from the index and their age.
+- **Changes**: `svalnir-agent` (`scan`, `platform::fsevents`, `runtime::invalidation`). Specification first: `docs/RESOURCE_MODEL.md`. The decision that the agent stores no event identifier changes for the saved scan only: the saved scan stores the event identifier from before its start and the identity of the volume. The candidate catalog of the agent stays as it is.
+- **Accept**: Fixture: a change in one subtree gives one new measurement and equal totals to a full scan; an injected lost event gives a full scan.
+- **Depends**: `SCAN-07`.
+
+### SCAN-09 — Saved scans in the GPUI client and the age of a result
+
+P2 · M · M3 · merges 1
+
+- **Behavior**: When a scan of the Storage screen ends complete, the client saves it in the store through the function that `scan --save` uses. At the start, the client loads the newest saved scan of the default root on a background thread and shows it with its age and a control for a new scan.
+- **Changes**: `svalnir-gui` (`data`), `svalnir-agent` (`store`). Specification first: `DESIGN.md` (Storage), `docs/INTERFACES.md`.
+- **Safety**: The `HOME` check applies before the save, as for `scan --save`.
+- **Accept**: A fixture store with one saved scan shows it with its age; a canceled scan saves nothing.
+
+### SCAN-10 — List and difference of saved scans
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: `svalnir scan list` prints the saved scans with the root, the time, the totals, and the coverage. `svalnir scan diff A B` prints the change of the totals, of each category, and of each direct child of the root, or "not comparable" with a reason.
+- **Changes**: `svalnir-cli`, `svalnir-agent` (`store`). Specification first: `docs/INTERFACES.md`.
+- **Accept**: Two fixture scans give the expected differences; scans of different roots are not comparable.
+- **Depends**: `SCAN-09`; `STOR-03` for the category rows.
+
+### SCAN-11 — Scheduled read-only scan by the agent
+
+P3 · M · Later · merges 1
+
+- **Decision (2026-11-30)**: Accepted. The agent can run a read-only scan on a schedule; the table is off by default.
+- **Behavior**: A configuration table (off by default) lets the agent run a saved scan of one root each day or each week when the newest saved scan is older than the interval. The scan runs with one worker, at low I/O priority, and not in a resource emergency.
+- **Changes**: `svalnir-agent` (`runtime`), `svalnir-core` (`config`). Specification first: `docs/POLICY_SPEC.md`, `docs/INTERFACES.md`.
+- **Accept**: With a controlled clock, the scan starts only when due, and never in the warning band or in an incident.
+- **Depends**: `SCAN-09`.
+
+### SCAN-12 — Parallel measurement of the units of an inspection
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: The inspection and the discovery for a manual eviction measure up to N units at the same time (the smaller of 8 and the available parallelism), with the present result order and the present bounds for each unit.
+- **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md` (inspection).
+- **Accept**: The result of 1 and N workers is equal on the fixtures; a cancel stops all workers.
+
+## STOR: Storage attribution and browsing
+
+### STOR-01 — Storage categories in the resource model
+
+P1 · S · M3 · merges 3
+
+- **Decision (2026-11-30)**: A list of Svalnir with developer categories, in the first release, as `README.md` states.
+- **Behavior**: A specification change. Define the storage categories as a closed, versioned list with stable identifiers, a display name, and a one-sentence definition (a proposal to review: applications, developer data, caches, build output, container storage, documents, pictures, media, cloud folders, Trash, system, other). Each counted byte belongs to exactly one category. `DESIGN.md` section 10 takes the categories from this list.
+- **Changes**: `docs/RESOURCE_MODEL.md` first, then `DESIGN.md` sections 2, 10, and 12, and `README.md`.
+- **Accept**: The consistency check of the specifications passes; the gap note in `DESIGN.md` section 12 is corrected.
+
+### STOR-02 — Path classifier in the core
+
+P1 · L · M3 · merges 1
+
+- **Behavior**: A pure classifier. A rule has a stable identifier, a matcher, a kind, a category, a label, an explanation, and a confidence (`high`, `medium`, `low`). Matchers are a path relative to the home directory (with a one-component wildcard), a directory name with a marker, and a file extension. The first rule that matches gives the category; no match gives the category of the parent.
+- **Changes**: `svalnir-core` (a new module). Specification first: `docs/RESOURCE_MODEL.md`.
+- **Safety**: The classifier is not a policy input. A category never permits a removal.
+- **Accept**: Table tests for each rule; a property test shows one category for each path; the rule identifiers are unique.
+- **Depends**: `STOR-01`.
+
+### STOR-03 — Category totals in the scan result
+
+P1 · M · M3 · merges 3
+
+- **Behavior**: The traversal carries the classification context down the stack and adds each counted object to one category. The scan result gets the totals of each category (logical, allocated, entries) and a bounded list of the recognized locations with their rule, label, and size. A hard-linked object is counted one time.
+- **Changes**: `svalnir-agent` (`scan`, `store`). Specification first: `docs/RESOURCE_MODEL.md`.
+- **Accept**: The sum of the category totals equals the scan total on each fixture; the saved-scan schema version changes with no migration.
+- **Depends**: `SCAN-01`, `STOR-02`.
+
+### STOR-04 — Category breakdown in the CLI, the report, and the charts
+
+P1 · M · M3 · merges 3
+
+- **Behavior**: `scan` and `report` print the category totals of the newest saved scan with its age, in text and JSON; the MCP `report` tool returns them. Storage gets a grouping choice: by child folder or by category. The cell band of Overview and the capacity grid show the categories in the fixed order of the categorical palette, with a legend.
+- **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md` sections 2 and 10.
+- **Accept**: JSON schema test; fixture screenshots (C-GUI); an old scan shows its age and no fresh claim.
+- **Depends**: `STOR-03`.
+
+### STOR-05 — Largest items in the Storage screen
+
+P1 · M · M3 · merges 2
+
+- **Behavior**: After a scan, Storage shows a section "Largest items" with two bounded lists of the scan result: files and directories. Each row has the name, the parent path with a middle ellipsis, the size in the shown metric in mono text, and the modification time.
+- **Changes**: `svalnir-gui`, `svalnir-agent` (`scan`, if the directory list is not in the result). Specification first: `DESIGN.md` (Storage).
+- **Accept**: A fixture scan shows the two lists in order; keyboard navigation reaches each row. C-GUI screenshots.
+
+### STOR-06 — Large-file review with filters
+
+P1 · M · M3 · merges 1
+
+- **Behavior**: The saved scan keeps for each large file its kind (video, audio, image, PDF, archive, document, model, virtual machine, other, from the extension), its modification time, and its access time as a separate reading. `scan` and `report` can filter the list by kind, minimum size, and age. The list in Storage has the same filters.
+- **Changes**: `svalnir-agent` (`scan`, `store`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md`.
+- **Safety**: The access time is evidence for a review only. It is not a policy input and permits nothing.
+- **Accept**: Fixture files of each kind and age give the expected filter results.
+
+### STOR-07 — Labels and reports of special large items
+
+P3 · M · M4 · merges 3
+
+- **Behavior**: The large-file list labels: a restore image, a virtual machine bundle as one row, an unfinished download by its extension, and a macOS installer application by its bundle identifier. A read-only filter over a saved scan lists installer images (`.dmg`, `.pkg`, `.iso`, `.xip`, `.ipsw`) and device software updates. A second report lists each device backup folder with the device name, the system version, and the date from its `Info.plist`, with a bound on the file size that is read.
+- **Changes**: `svalnir-agent` (`scan`, `capacity`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`.
+- **Safety**: A device backup is personal data. It is listed and is never a unit of a rule.
+- **Accept**: Fixtures for each label; a malformed or oversized `Info.plist` gives "unknown", not an error.
+- **Depends**: `STOR-06`; `ACC-01` for the backup folder.
+
+### STOR-08 — Totals and a view of personal files by kind
+
+P3 · M · M4 · merges 2
+
+- **Behavior**: A scan can add, for six kinds by file extension (video, image, audio, archive, installer image, document), the total size, the file count, and a bounded list of the largest files. `scan` prints the kind totals. Storage gets a view "By kind" with filters by name, by the first folder below the home directory, and by age.
+- **Changes**: `svalnir-agent` (`scan`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`, `DESIGN.md`.
+- **Accept**: Fixture totals by kind; the bound of each list holds.
+- **Depends**: `STOR-02`, `STOR-03`, `STOR-13`.
+
+### STOR-09 — Folder table with sort, filter, share bars, and a details panel
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: Below the folder chart, a table lists the children of the open folder: name, size in the shown metric with a share bar, entry count, modification time, and category. The headers sort the table, a field filters by name, and a selected row opens a details panel.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (Storage, table component).
+- **Accept**: Fixture screenshots (C-GUI); sort and filter model tests.
+- **Depends**: `SCAN-07` for sizes without a new scan; `STOR-11`.
+
+### STOR-10 — Selection of the scan root in the Storage screen
+
+P2 · S · M3 · merges 1
+
+- **Behavior**: The idle state and the breadcrumb of Storage get "Choose folder…", which opens the system folder dialog through the path prompt of the pinned GPUI and scans the selected folder. The client keeps the last roots in its preferences.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`. Check the API of the pinned `gpui-kit` first.
+- **Accept**: A model test with an injected selection starts one scan of that root.
+
+### STOR-11 — Row actions: Show in Finder and Copy path
+
+P2 · S · M3 · merges 2
+
+- **Behavior**: Each row of the GUI that has one path (a Storage segment, a large-file row, a unit of an inspection, a target of a plan, a target in History) gets "Show in Finder" and "Copy path", with key bindings. Show in Finder uses the workspace API through the one platform module of the client.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (row actions).
+- **Safety**: The action opens no file and follows no link in the path.
+- **Accept**: A model test with a fake platform port records the selected path for each row kind.
+
+### STOR-12 — Quick Look preview of a listed file
+
+P3 · M · M4 · merges 2
+
+- **Behavior**: A row of a listed file has "Preview" (Space), which shows the system Quick Look panel for that file. The client keeps no thumbnail cache and decodes no file itself.
+- **Changes**: `svalnir-gui` (platform module). Specification first: `DESIGN.md`.
+- **Accept**: A model test with a fake panel port; a host check of the panel.
+- **Depends**: `STOR-11`.
+
+### STOR-13 — Manual Trash plan of scan entries in the GPUI client
+
+P1 · L · M3 · merges 2
+
+- **Behavior**: In "Largest items" (and later in the folder table), the user selects entries of a saved scan and opens "Review Trash plan…". The client calls the shared functions that `clean plan --mode trash --scan SCAN_ID --entry PATH` uses, shows the sealed plan with each target and the repository warning, and applies it as a request of the queue of the journal after a confirmation.
+- **Changes**: `svalnir-gui`, `svalnir-agent` (`client::cleanup`). Specification first: `DESIGN.md` section 12 (it records the gap), `docs/INTERFACES.md`.
+- **Safety**: The mode is `trash` only; the window offers no `permanent` plan. The client needs an agent as the holder of the coordinator lock and is never a transient coordinator. A Trash transfer is not reported as reclaimed capacity.
+- **Accept**: Fixture: a selection gives a plan with exactly the named entries; with no agent the apply is refused and nothing is written; a selected directory with a repository shows the warning.
+- **Depends**: `STOR-05`, `SCAN-09`.
+
+### STOR-14 — Stale marks and a bounded new measurement after an operation
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: When an operation of the journal settles, the client marks each segment and each row of the shown scan that contains a target of that operation as stale. It then measures only the affected direct children again, with a bound, and shows the new figures.
+- **Changes**: `svalnir-gui` (`data`), `svalnir-agent` (`scan`). Specification first: `DESIGN.md`.
+- **Accept**: A fixture operation marks the right rows; the new measurement touches only those subtrees.
+- **Depends**: `STOR-13` or the present Cleanup section.
+
+### STOR-15 — Expansion of the "Other" segment
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: In the tiles layout, the segment "Other (N items)" can expand in place. A click, or Enter with the keyboard mark on it, gives the segment a larger rectangle of the lattice and shows its members as tiles. A second action closes it.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (LED matrix layouts, motion).
+- **Accept**: C-GUI screenshots of the open and closed state; with Reduce Motion the change has no animation.
+
+### STOR-16 — Groups of the capacity that the scan does not explain
+
+P2 · M · M4 · merges 2
+
+- **Decision (2026-11-30)**: The report also has a read-only entry for the size of the Apple Intelligence models, with the mark "not supported by a documented interface". A failed read is "unavailable".
+- **Behavior**: The capacity report gets labeled entries beside the one unexplained figure: the other volumes of the APFS container, the installed applications, the media libraries of the user as one size each, the mail and message stores as one size each, and the system data. Each entry has its source and its sample time, or "unavailable" with a reason.
+- **Changes**: `svalnir-agent` (`capacity`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md` (capacity report).
+- **Safety**: Shared APFS storage is not counted two times. A library is one size; the report lists nothing inside it.
+- **Accept**: Injected readings give the entries; the sum never exceeds the used capacity of the container.
+- **Depends**: `ACC-01`, `APP-01`.
+
+### STOR-17 — List of the local snapshots through system tools
+
+P2 · S · M4 · merges 2
+
+- **Decision (2026-11-30)**: A read through the fixed system tools is accepted.
+- **Behavior**: The capacity report fills the local snapshot entry: the count and the date of each snapshot from `/usr/bin/tmutil listlocalsnapshots` (and the APFS snapshot list of `diskutil` in property-list form). The report states that a snapshot has no size in this reading.
+- **Changes**: `svalnir-agent` (`capacity`, a tool adapter). Specification first: `docs/RESOURCE_MODEL.md`. The present statement "always unavailable" changes.
+- **Safety**: C-READ: both are fixed, root-owned system tools, started with a constrained environment and a time limit.
+- **Accept**: Recorded tool outputs give the list; a tool failure or a timeout gives "unavailable" with a reason, not zero.
+
+### STOR-18 — Manual removal of local snapshots
+
+P3 · M · Later · merges 1
+
+- **Decision (2026-11-30)**: Accepted as a manual operation after the first release. The automatic removal of local snapshots stays excluded.
+- **Behavior**: An owner operation of the kind `clear` that runs the fixed snapshot deletion command of `tmutil` for one snapshot date of the list of `STOR-17`. The plan never has the newest snapshot or the snapshot of the last completed backup.
+- **Changes**: `svalnir-agent` (`rules::producers`), `svalnir-core`. Specification first: `docs/CLEANUP_RULES.md` section 9, `docs/ACTION_CONTRACTS.md` section 7.
+- **Safety**: Manual only, with `--include-clear`. The result is `UnknownOutcome` unless the tool exits with status 0 and the snapshot is gone from a new list.
+- **Accept**: With a fake tool: the protected snapshots are refused at the plan and at admission.
+- **Depends**: `STOR-17`.
+
+### STOR-19 — Inspection of downloaded cloud data
+
+Withdrawn · owner decision of 2026-11-30
+
+- **Reason**: Downloaded cloud data is outside the product.
+
+### STOR-20 — Eviction of the local copy of a cloud file
+
+Withdrawn · owner decision of 2026-11-30
+
+- **Reason**: Downloaded cloud data is outside the product. An executor touches no dataless object.
+
+## TRASH: Trash
+
+### TRASH-01 — Trash usage reading
+
+P2 · M · M3 · merges 4
+
+- **Behavior**: A read-only reading of the Trash of the user on the startup data volume: the number of top-level entries, the allocated bytes, and the private allocated bytes when available, from a bounded scan, with its sample time. A separate reading covers the Trash of iCloud Drive when it exists. `disk`, `report`, Overview, and Storage show it with the label "in Trash". Without access it is unavailable with the cause.
+- **Changes**: `svalnir-agent` (`capacity`, `observe`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`.
+- **Safety**: The figure is not reclaimed capacity and not a reclaim estimate.
+- **Accept**: Fixture Trash gives the figures; the consent case gives "unavailable"; the scan bound is enforced.
+- **Depends**: `ACC-01`.
+
+### TRASH-02 — Removal of reviewed Trash entries as a sealed plan
+
+P2 · L · Later · merges 2
+
+- **Decision (2026-11-30)**: Accepted. The action class is `DeleteSelectedFiles` with the Trash as the root, with no new grant rules. The window also gets this plan; it is the one `permanent` file mode of the window.
+- **Behavior**: `clean plan --mode permanent --trash [--entry NAME ...]` makes a plan of entries of the Trash reading: with no entry, it lists the entries and makes no plan; one explicit selection binds each entry that the listing showed. An entry that appeared after the listing is not in the plan.
+- **Changes**: `svalnir-core` (`plan`), `svalnir-agent` (`client::cleanup`, `executor`), `svalnir-cli`. Specification first: `docs/ACTION_CONTRACTS.md`, `docs/INTERFACES.md`.
+- **Safety**: Each entry is bound by identity. The plan is manual, permanent, and never available to a coding agent. The repository check and the use check apply.
+- **Accept**: Fixture Trash: a replaced entry is refused at the step; a new entry stays; the result has the observed capacity change.
+- **Depends**: `TRASH-01`.
+
+### TRASH-03 — Put-back of a Trash transfer
+
+P3 · M · Later · merges 1
+
+- **Decision (2026-11-30)**: Accepted. The specification must state that a put-back is a new approved plan and that the journal stays "not an undo mechanism".
+- **Behavior**: A new manual plan mode restores entries that Svalnir moved to Trash, from the journal evidence of the transfer. For each entry: the Trash item must have the recorded identity, the original path must be vacant, and the parent directory must exist. Each failed condition is a refusal with a reason.
+- **Changes**: `svalnir-core` (`plan`, `action`), `svalnir-agent` (`executor`), `svalnir-cli`. Specification first: `docs/ACTION_CONTRACTS.md`.
+- **Safety**: A restore never replaces an existing file. The specification must state that this is a new operation and not an undo of the journal.
+- **Accept**: Fixture: a restore to a vacant path; refusals for a changed identity, an occupied path, and a missing parent.
+
+## DUP: Duplicate files
+
+### DUP-01 — Duplicate detection
+
+P2 · L · M4 · merges 3
+
+- **Decision (2026-11-30)**: The scope is each file below the folder that the user names, personal files also. A new hash dependency (for example BLAKE3) is permitted after the `cargo-deny` check.
+- **Behavior**: A read-only, bounded, cancellable job finds the groups of identical regular files below one root that the user names, or among the large files of a saved scan. Stages: candidates with the same logical size above a minimum size; then a hash of samples (start, middle, end); then a full hash of the remaining candidates. A file with a link count above 1, a dataless file, and a file in a protected location or in a repository are not candidates. A group reports the bytes that a removal returns as the private figure.
+- **Changes**: `svalnir-agent` (a new module beside `scan`), `svalnir-core` (result types). Specification first: `docs/RESOURCE_MODEL.md`, `ROADMAP.md` Milestone 4 ("duplicate review").
+- **Safety**: The job opens files read-only with no link followed. APFS clones are reported as groups with no reclaim.
+- **Accept**: Fixtures: equal files, equal size with different content, hard links, clones, a file that changes during the job (the group is dropped), and a cancel.
+- **Depends**: `SCAN-01`, `ACC-01`.
+
+### DUP-02 — Duplicates in the CLI and the MCP server, with a Trash plan that keeps one copy
+
+P2 · M · M4 · merges 4
+
+- **Behavior**: A command prints the groups in text and JSON and can save the result with an identity. `clean plan --mode trash --duplicates RESULT --entry PATH...` makes a sealed plan. For each target the plan binds a kept copy: a second file identity that must exist and have equal content at the step. The planner refuses a selection that names each copy of a group.
+- **Changes**: `svalnir-cli`, `svalnir-core` (`plan`), `svalnir-agent` (`executor`, `client::cleanup`). Specification first: `docs/ACTION_CONTRACTS.md`, `docs/INTERFACES.md`.
+- **Safety**: The content of the target and of the kept copy is compared again immediately before the step. The MCP server reads the result and makes no plan of this kind unless the owner decides so.
+- **Accept**: Fixture: a kept copy that changed or is gone refuses the step; a selection of all copies is refused at the plan.
+- **Depends**: `DUP-01`.
+
+### DUP-03 — Duplicate review in Storage
+
+P3 · M · M4 · merges 3
+
+- **Behavior**: Storage gets a Duplicates section: start a detection for a folder, show progress with the stage, and list the groups with the bytes that a removal returns. Each group has one suggested copy to keep, from a fixed order (a copy outside Downloads and outside a temporary directory, then a name with no copy suffix, then the shortest path). The user marks copies; at least one stays unmarked in each group. The marked copies go to the plan of `DUP-02`.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`.
+- **Accept**: C-GUI screenshots; a model test shows that the last copy of a group cannot be marked.
+- **Depends**: `DUP-02`, `STOR-13`.
+
+## APP: Application storage and uninstall
+
+### APP-01 — Inventory of installed applications and of their data
+
+P2 · L · M4 · merges 3
+
+- **Decision (2026-11-30)**: Entries of the class `name_only` are listed with the mark of weak evidence and are never selected by default.
+- **Behavior**: A read-only inventory of the application bundles in `/Applications`, `/System/Applications`, and `~/Applications` (one level of subfolders). For each application: the bundle identifier, the team identifier, the application groups, the allocated size of the bundle, and a list of the data that evidence connects to it. Each data entry has an evidence class: `identifier_exact` (a Library entry with the exact bundle identifier), `app_group` (a group container that the entitlements name), or `name_only` (a name match with no identifier).
+- **Changes**: `svalnir-agent` (a new inventory module), `svalnir-core` (types). Specification first: `docs/RESOURCE_MODEL.md`, `ROADMAP.md` Milestone 4 ("application storage maps").
+- **Safety**: C-READ. A name match is never treated as identifier evidence. Apple system applications are listed and are never a target.
+- **Accept**: Fixture bundles and Library entries give each evidence class; a bundle with no `Info.plist` gives "unknown".
+- **Depends**: `ACC-01`.
+
+### APP-02 — Application storage in the CLI and the client
+
+P3 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: An application row can show the Finder icon of the bundle, read through the workspace API. Record the exception in `DESIGN.md`. Tool logos are not used.
+- **Behavior**: `svalnir apps storage` prints the inventory in text and JSON. The Applications screen gets a second view "Storage" beside the process groups: a table with the application, the bundle size, the data size, a two-part bar, and the time of the last use when it is available.
+- **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md` (Applications).
+- **Accept**: JSON schema test; C-GUI screenshots.
+- **Depends**: `APP-01`, `STOR-11`.
+
+### APP-03 — Read-only inventory of application caches
+
+P2 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: The inspection is in Milestone 4.
+- **Behavior**: An inspection that lists each child of `~/Library/Caches` and each cache directory of a sandbox container, with its measured size and its owner evidence: the bundle identifier in the name, the installed application of that identifier, or "no owner found". It has no removal mode.
+- **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Accept**: Fixture caches give each evidence case; the unit count is bounded.
+- **Depends**: `APP-01` for the full attribution; it can start with the identifier in the name only.
+
+### APP-04 — Explanation catalog for attributed caches
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: A data file in the repository with one entry for each known cache family: a key, the bundle identifiers and aliases, a display name, a kind, and one sentence on the consequence of a removal. The inspection of `APP-03` shows the entry of a unit.
+- **Changes**: `svalnir-agent`, a tracked data file. Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: C-ORIGIN: each sentence is written for Svalnir from the documentation of the producer.
+- **Accept**: A test checks that each entry has all fields and a unique key.
+- **Depends**: `APP-03`.
+
+### APP-05 — Uninstall plan for one application
+
+P2 · L · M4 · merges 2
+
+- **Decision (2026-11-30)**: A Trash plan with no helper, in Milestone 4. An application that the user cannot move (an App Store or installer-package application) is refused with a stated reason.
+- **Behavior**: `apps uninstall APP` and the row action "Move to Trash…" make one sealed `MoveToTrash` plan with the bundle and the data entries that the user selects. Entries of the classes `identifier_exact` and `app_group` are selected by default; a `name_only` entry needs an explicit selection. A running application is refused; the plan does not stop it.
+- **Changes**: `svalnir-core` (`plan`), `svalnir-agent` (`client`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md`, `ROADMAP.md` Milestone 4 ("uninstall assistance").
+- **Safety**: Trash only, manual only, never for a coding agent. Each target is bound by identity. A group container that a second installed application also names is refused. A hard-protected application is refused.
+- **Accept**: Fixtures: a shared group container, a running application, a replaced bundle, and a bundle that the user cannot move (the step fails with a stated reason; see `PRIV-01`).
+- **Depends**: `APP-01`, `STOR-13`.
+
+### APP-06 — Report of data that removed applications left
+
+P3 · L · M4 · merges 4
+
+- **Behavior**: A read-only report lists the Library entries whose name has the form of a bundle identifier that no installed application, no application group, and no Launch Services record claims, and that did not change in a quiet period. It covers containers, group containers, application support, caches, logs, HTTP storages, and WebKit data. Apple identifiers are left out. A unit can go to a manual Trash plan through `STOR-13`; the report has no removal mode of its own.
+- **Changes**: `svalnir-agent` (inventory), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`.
+- **Safety**: The absence of an application is weak evidence: an application on another volume or a command-line tool can own the data. Each row states this.
+- **Accept**: Fixtures: an owned entry, an orphan, a recently changed orphan (not listed), and an Apple identifier (not listed).
+- **Depends**: `APP-01`, `ACC-02`.
+
+### APP-07 — Owner operations for a package-manager uninstall
+
+P3 · M · Later · merges 1
+
+- **Behavior**: The inventory records when a package manager installed an item: a Homebrew cask that links exactly one application, a formula installed on request, a global npm package, a pipx environment, a uv tool, or a Cargo-installed binary. The uninstall of such an item is an owner operation with the fixed uninstall command of that manager.
+- **Changes**: `svalnir-agent` (`rules::producers`, inventory). Specification first: `docs/CLEANUP_RULES.md` section 9.
+- **Safety**: The item name is an argument. The declaration must bind it from the inventory record and validate its form; no free text reaches the command.
+- **Accept**: With fake tools: the command is rebuilt at admission; an item that the inventory does not have is refused.
+- **Depends**: `APP-01`, `APP-05`.
+
+### APP-08 — Uninstall plan for a command-line tool that a script installed
+
+P3 · M · Later · merges 1
+
+- **Behavior**: The inventory lists a tool when a shim in `~/.local/bin` leads, through its link chain or its script, into one hidden folder of the home directory that has the name of the tool. The Trash plan has the folder, the shims, and the service definitions that name the folder.
+- **Changes**: `svalnir-agent` (inventory), `svalnir-core` (`plan`). Specification first: `docs/ACTION_CONTRACTS.md`.
+- **Safety**: The usual locations of credentials stay protected. A shell profile line is reported and is never edited.
+- **Accept**: Fixture tool folder with two shims and one service definition gives one plan; a folder with a credentials file is refused.
+- **Depends**: `APP-01`, `APP-05`.
+
+### APP-09 — Notice when an application is removed
+
+P3 · M · Later · merges 1
+
+- **Behavior**: A configuration option, off by default, makes the agent watch the application folders with its FSEvents adapter. When a bundle of the inventory is gone after a quiet period, the agent records a notice with the data entries of that application. The client shows the notice and offers the review of `APP-06`.
+- **Changes**: `svalnir-agent` (`runtime`, `notify`), `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `docs/POLICY_SPEC.md`.
+- **Safety**: The notice starts no plan. It is not one of the urgent dialog kinds.
+- **Accept**: With injected events and a controlled clock, one notice is recorded after the quiet period; an update of the bundle in place gives none.
+- **Depends**: `APP-01`, `APP-06`.
+
+### APP-10 — Finder Services item and a drop on the Dock icon
+
+P3 · S · Later · merges 1
+
+- **Behavior**: `Svalnir.app` declares a Services item for an application bundle and accepts a bundle that the user drops on its Dock icon. Each one opens the Applications screen with the storage of that application and the uninstall plan view. Nothing is planned without the review.
+- **Changes**: `svalnir-gui`, `packaging/`. Specification first: `docs/INTERFACES.md`.
+- **Accept**: A model test with an injected open event; the artifact test checks the bundle declaration.
+- **Depends**: `APP-05`.
+
+## PRIV: Privileged helper
+
+### PRIV-01 — Helper operation: move an administrator-owned bundle to the Trash of the user
+
+P3 · L · Later · merges 1
+
+- **Behavior**: A third typed operation of the helper protocol for a step of an uninstall plan whose target the user cannot move. The helper opens each path component with no link followed, checks that the source is an application bundle directory in an application folder with the identity that the plan binds, and moves it to the Trash of the calling user.
+- **Changes**: `svalnir-privileged` (`request`, `validation`, `executor`), `svalnir-core`. Specification first: `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md`, `docs/ACTION_CONTRACTS.md`.
+- **Safety**: The operation is typed and narrow: it is not a general move or delete service. It needs the registration, the grant enrollment, and the durable record store of the helper, which are planned after the first release.
+- **Accept**: Failure-path tests: a replaced component, a link in the path, a source outside an application folder, and a caller that is not verified.
+- **Depends**: `APP-05`, the helper registration.
+
+### PRIV-02 — Helper lifecycle: administrator gate, idle exit, and version check
+
+P3 · M · Later · merges 1
+
+- **Behavior**: The helper serves a caller in the group `admin` directly; for another caller it needs an authorization right that the helper defines, and it validates the request again after the authorization. It exits after an idle period. The agent compares the version of the helper with its own before a request and reports a mismatch.
+- **Changes**: `svalnir-privileged` (`service`, `transport`). Specification first: `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md`.
+- **Accept**: Tests with a fake transport for each caller class, the idle exit, and a version mismatch.
+- **Depends**: the helper registration.
+
+## CLN: Cleanup overview, selection, and results
+
+### CLN-01 — One inspection summary of all rules
+
+P1 · M · M3 · merges 3
+
+- **Behavior**: `svalnir clean inspect --all` (no `--rule`) runs the inspection of each registered rule with the roots of the configuration and gives one result with one row for each rule: the rule ID, the kind (`evict`, `clear`, owner `prune`, owner `clear`, inspection only), the lifecycle state, the resolved root or the stable reason for no root, the number of units, and the sum of the reclaim figures. A second table sums by mode class: automatic under an enabled guard, manual eviction, manual eviction with consent, owner operation, inspection only. The MCP `inspect` tool accepts the same request. The summary is bounded and cancellable, and a rule that fails gives a row with the error.
+- **Changes**: `svalnir-agent` (`rules`, `client::cleanup`), `svalnir-cli`. Specification first: `docs/INTERFACES.md` (the command and section 17), `docs/CLEANUP_RULES.md` (inspection).
+- **Safety**: C-READ. The sums are estimates and carry that label; shared bytes are shown apart, as for one rule.
+- **Accept**: A fixture registry with rules of each kind gives one row each; a failing rule does not stop the others; JSON schema test.
+
+### CLN-02 — `clean explain PATH`: which rule claims a path and why
+
+P1 · M · M4 · merges 1
+
+- **Behavior**: `svalnir clean explain PATH` answers for one path: the rule and layout that would make it a unit (or the unit that holds it), each predicate of `docs/CLEANUP_RULES.md` section 6 with its result and stable reason, the protection of the catalog or of the configuration that applies, and the modes that the rule permits. A path that no rule claims says so.
+- **Changes**: `svalnir-agent` (`rules`, `protection`), `svalnir-cli`. Specification first: `docs/INTERFACES.md`, `docs/CLEANUP_RULES.md`.
+- **Safety**: C-READ. The output has no raw process arguments.
+- **Accept**: Fixtures for a unit, a path in a unit, a protected path, a unit that a process uses, and an unclaimed path.
+
+### CLN-03 — A common order of regret for cleanup candidates
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: A pure function in the core gives each candidate a class from facts that Svalnir already has: `nothing_to_redo` (the declaration says that no tool needs the data again), `orphan` (the project is gone), `quiet` (the project is quiet), `rebuild` (a tool builds the data again at a time cost), and `download` (a tool downloads the data again). The class orders a list and a selection; it permits nothing.
+- **Changes**: `svalnir-core` (`rule`, `policy`). Specification first: `docs/CLEANUP_RULES.md`, `docs/POLICY_SPEC.md`.
+- **Accept**: Table tests for each class; the order is total and stable.
+
+### CLN-04 — Manual plans from more than one rule, with selection presets
+
+P2 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: Accepted for the CLI: a preset builds one plan from more than one rule. The window uses the queue of `CLN-09`.
+- **Behavior**: `clean plan --mode evict --profile NAME` with no `--rule` builds one plan from the discovery of each rule that the preset names. Presets in code select by the class of `CLN-03`. A rule of the kind `clear` is in a plan only with `--include-clear`.
+- **Changes**: `svalnir-core` (`plan`), `svalnir-agent` (`client::cleanup`), `svalnir-cli`. Specification first: `docs/INTERFACES.md`, `docs/ACTION_CONTRACTS.md`.
+- **Safety**: Each target keeps the admission of its own rule. A released build still refuses each rule that is `proposed`.
+- **Accept**: A fixture registry gives one plan with targets of two rules; the plan lists the rule of each target.
+- **Depends**: `CLN-01`, `CLN-03`.
+
+### CLN-05 — A manual plan to a free-space target
+
+P2 · S · M4 · merges 1
+
+- **Behavior**: `clean plan --mode evict --profile NAME --until-available SIZE` selects candidates in the order of `CLN-03` until the sum of their reclaim estimates reaches the difference between the target and the available capacity now. The plan states that the sum is an estimate.
+- **Changes**: `svalnir-agent` (`client::cleanup`), `svalnir-cli`. Specification first: `docs/INTERFACES.md`.
+- **Accept**: Fixture candidates: the selection stops at the target; a target that the candidates cannot reach gives all candidates and a note.
+- **Depends**: `CLN-03`, `CLN-04`.
+
+### CLN-06 — Cleanup browser in the GPUI client
+
+P2 · L · M4 · merges 1
+
+- **Behavior**: The Cleanup section of Storage gets a list of the units of all rules from `CLN-01`, with a group control (rule, project, class of `CLN-03`), a sort control (reclaim figure, age, name), a text filter, and a detail view of one unit: path, rule, layout, facts, predicates, and the reason of a refusal.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (Storage, Cleanup).
+- **Accept**: C-GUI screenshots; model tests for the group, sort, and filter; a canceled inspection keeps no partial result.
+- **Depends**: `CLN-01`, `CLN-03`.
+
+### CLN-07 — Reclaim chart in the Cleanup section
+
+P1 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: The chart is built now, on fixtures, before the first rule promotion. In a released build each tile is dim and states the lifecycle reason.
+- **Behavior**: The Cleanup section gets one chart above the rule list: the tiles layout of the LED matrix with one tile for each rule that has a reclaim figure. The area of a tile is the sum of the reclaim figures of the rule. A tile selects its rule block; the keyboard reaches each tile.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (data visualization).
+- **Safety**: The chart label says "estimate". A rule with no figure has no tile and stays in the list.
+- **Accept**: C-GUI screenshots with a fixture inspection; accessible labels for each tile.
+
+### CLN-08 — Reclaim mark in the storage charts
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: A segment of the folder chart shows the part of it that eligible units of the summary of `CLN-01` cover, as a texture at the end of the segment. The legend row adds "NN reclaimable (estimate)".
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`.
+- **Accept**: C-GUI screenshots; a segment with no unit has no mark.
+- **Depends**: `CLN-01`.
+
+### CLN-09 — Approval queue for several rule plans
+
+P2 · L · M4 · merges 1
+
+- **Decision (2026-11-30)**: Accepted. One queue dialog replaces the rule "the window has at most one plan dialog" for cleanup plans; each plan still needs its own approval.
+- **Behavior**: Build the "Approval queue" of `DESIGN.md` section 7 for the Cleanup section. Each rule block and each tile gets a selection checkbox. "Review N plans" makes one sealed plan for each selected rule, one after the other, on a background thread, and shows them as a queue. The user approves or dismisses each plan; nothing is applied as a group.
+- **Changes**: `svalnir-gui`, `svalnir-agent` (`client::cleanup`). Specification first: `DESIGN.md` section 7.
+- **Safety**: Each plan is a separate request of the queue of the journal with its own confirmation. A plan that expires in the queue is refused and made again on request.
+- **Accept**: Model tests: dismissal of one plan leaves the others; a closed window cancels the preparation.
+- **Depends**: `CLN-07`.
+
+### CLN-10 — Outcome line with the observed capacity change
+
+P1 · S · M3 · merges 1
+
+- **Behavior**: Build the "Outcome line" pattern of `DESIGN.md` section 6 for a cleanup plan. Before the apply, the plan dialog shows the estimate with the measure name. After the operation has a final state, the rule block shows one line with the removed bytes that the executor verified and the observed capacity change from the journal, each with its label, or the state `UnknownOutcome`.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` section 6.
+- **Safety**: C-ACCT. An animated value ends at the measured value.
+- **Accept**: Fixture operations for a complete, a partial, and an unknown result; C-GUI screenshots.
+
+### CLN-11 — Stable tile geometry and the Removal pattern
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: Build the "Removal" pattern of `DESIGN.md` section 6 for the reclaim chart. While an operation of a rule runs and after it ends, the tile of the rule loses cells from its end, in steps that follow the recorded target results. The other tiles keep their place until a new inspection.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` section 6.
+- **Accept**: C-GUI screenshots at three points of a fixture operation; with Reduce Motion the tile changes in one step.
+- **Depends**: `CLN-07`.
+
+### CLN-12 — Settled after-sample of the available capacity
+
+P2 · S · M3 · merges 1
+
+- **Behavior**: After the last step of a filesystem operation, the coordinator takes the after-sample again at an interval until two samples in sequence differ by less than a bound, or until a limit of samples. The result records the state of the sample: settled or not settled.
+- **Changes**: `svalnir-agent` (`coordinator`, `journal`). Specification first: `docs/ACTION_CONTRACTS.md` (resource observations). The journal version changes, with no migration.
+- **Safety**: The wait does not hold a lease that blocks another operation longer than the present bound.
+- **Accept**: With injected samples and a controlled clock: a settled case, a not-settled case at the limit.
+
+### CLN-13 — Explanation when the observed capacity did not grow
+
+P2 · S · M4 · merges 1
+
+- **Behavior**: The result of a cleanup operation compares the removed private bytes with the observed capacity change. When the change is less than a quarter of the removed bytes, the result adds a note with the likely causes that Svalnir can read: local snapshots exist, or writes of other processes in the same interval.
+- **Changes**: `svalnir-agent` (`coordinator`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md`.
+- **Safety**: The note is a hint, labeled as such. It changes no result state.
+- **Accept**: Injected observations give the note only below the bound.
+- **Depends**: `CLN-12`; `STOR-17` (optional).
+
+### CLN-14 — Exclusion editor in the GUI and in the CLI
+
+P1 · M · M3 · merges 1
+
+- **Behavior**: A list of the path exclusions of the configuration in effect, each with its scope and its measured size or the reason for no size. A row action "Exclude" on a Storage segment and on a unit of an inspection adds a path. Each change is a new configuration document that goes through validation and `config apply`. The CLI has the same list, add, and remove commands.
+- **Changes**: `svalnir-gui`, `svalnir-cli`, `svalnir-core` (`config`). Specification first: `docs/POLICY_SPEC.md`, `docs/INTERFACES.md`.
+- **Safety**: An exclusion only adds protection. The default protections of the personal folders cannot be removed through this editor.
+- **Accept**: Fixture configuration: an add and a remove give a validated revision; an invalid path is refused with a reason; a default protection has no remove control.
+
+### CLN-15 — Report of large generated directories that no layout explains
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: `clean inspect --rule project.dependency-directory --unexplained [--min-size SIZE]` lists the directories in the search roots that Git ignores, that no layout claims, and that are larger than the size (default 200 MB), with the project markers beside them. The report is the review input for new layouts.
+- **Changes**: `svalnir-agent` (`rules::projects`, `rules::git`), `svalnir-cli`. Specification first: `docs/CLEANUP_RULES.md` section 12.
+- **Safety**: C-READ. The Git query is the read-only query with the constrained environment.
+- **Accept**: Fixture project with one claimed and one unclaimed ignored directory lists the unclaimed one only.
+
+### CLN-16 — Checkout recency rank of one repository
+
+P2 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: For a manual plan, a checkout below the newest N of its repository counts as quiet before the quiet period ends. An automatic path does not use the rank.
+- **Behavior**: The project activity assessment groups the main checkout and the linked worktrees of one repository through the common Git directory, ranks them by their newest activity time, and gives each unit the evidence `checkout_rank`. A selection preset can keep the newest N checkouts of a repository.
+- **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` (project activity).
+- **Accept**: A fixture repository with three checkouts gives the ranks; a checkout with unknown activity has no rank.
+- **Depends**: `CLN-03`.
+
+### CLN-17 — Growth by rule
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: The capacity history also stores, at most one time each hour, the unit total of each rule from the last summary of `CLN-01`. `report` shows the rules that grew most in the window and a note for a growth above a limit.
+- **Changes**: `svalnir-agent` (`capacity`, `store`), `svalnir-cli`. Specification first: `docs/RESOURCE_MODEL.md`.
+- **Safety**: The history is bounded. The note authorizes no action.
+- **Accept**: With a controlled clock and injected totals: the retention bound and the growth order.
+- **Depends**: `CLN-01`.
+
+### CLN-18 — Projects view
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: `clean inspect --projects` and a GUI view give one row for each project in the search roots: its repository, its checkouts, the activity state, the unit total, and, for a linked worktree, the branch, the verdict, and the fact `landed`.
+- **Changes**: `svalnir-agent` (`rules`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md`.
+- **Accept**: A fixture root with two repositories gives the rows; C-GUI screenshots.
+- **Depends**: `CLN-01`, `WT-04`, `CLN-16`.
+
+### CLN-19 — Small inputs and notes of the inspection
+
+P3 · S · M4 · merges 3
+
+- **Behavior**: Four small additions. (a) `[cleanup.projects].busy_markers`: a list of at most 8 relative file paths; a project whose root has a regular, not empty file at such a path has the activity state `busy`. (b) `clean inspect` in the CLI process adds a note to the row of a rule when an environment variable of the documented list would move the cache of its producer; Svalnir keeps its decision that no root comes from the environment. (c) After the banners of the agent exist, a notice kind for reclaimable space, at most one time in seven days. (d) `doctor` and the inspection of `project.dependency-directory` print one line with the key `paseo_agents` when a trusted Paseo executable exists and the source is off; the default of the key does not change.
+- **Changes**: `svalnir-core` (`config`), `svalnir-agent` (`rules::projects`, `notify`), `svalnir-cli`. Specification first: `docs/POLICY_SPEC.md` section 3, `docs/CLEANUP_RULES.md`.
+- **Safety**: The value of an environment variable is not printed in a log.
+- **Accept**: A fixture for each part; split the task into four changes.
+- **Depends**: (c) needs `CLN-01` and the banner work of the agent.
+
+### CLN-20 — Scheduled eviction under approved rules
+
+P2 · L · Later · merges 0
+
+- **Decision (2026-11-30)**: Time-based cleanup comes back to the roadmap as an automatic eviction of approved rules. The update check stays outside the roadmap.
+- **Behavior**: A new standing policy, off by default. At a configured interval (minimum one day), the agent evicts the units of the approved rules that the policy names, with a byte budget and a unit budget for each run, the quiet period, and each check of the rule. The policy needs no disk pressure. A run does not start in a memory incident or while the agent is paused. With no promoted rule, a run does nothing.
+- **Changes**: `svalnir-core` (`config`, `policy`, `grant`), `svalnir-agent` (`controller`, `runtime`), `svalnir-cli`, `svalnir-gui` (Automation). Specification first: `ROADMAP.md` (the decision of 2026-11-20 on time-based schedules changes), `docs/POLICY_SPEC.md`, `docs/ACTION_CONTRACTS.md` (budgets).
+- **Safety**: Only a rule in an approved lifecycle state with an automatic mode. A clear rule, an owner operation, and a user-configured layout are never in a run. The activation is an explicit grant, as for a guard. Each run is an automatic plan that only the controller of the agent admits, with outcome verification.
+- **Accept**: Policy simulation with a controlled clock: due and not due, the pause, an exhausted budget, and a restart in the middle of a run with no repeated removal.
+- **Depends**: the promotion of one or more rules (`docs/VALIDATION.md` section 13).
+
+## HIST: History
+
+### HIST-01 — Deletion of the local history
+
+P2 · S · M3 · merges 1
+
+- **Behavior**: `history prune --before TIME` and a control in History delete the settled operation records and the metric samples before a time. The command prints the count first and needs a confirmation.
+- **Changes**: `svalnir-agent` (`journal`, `store`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md` (journal), `docs/INTERFACES.md`.
+- **Safety**: An operation that is not settled, an `UnknownOutcome` operation that holds leases, and the usage rows of an open incident are never deleted.
+- **Accept**: Fixture journal: only settled records before the time are gone; a second run deletes nothing.
+
+### HIST-02 — Totals of the effects of all operations
+
+P3 · M · M4 · merges 2
+
+- **Behavior**: A small counter record for each action class and year: the count of operations, the bytes of verified removals, the bytes moved to the Trash, the sum of the observed capacity changes, and the count of results that are not established. `history --totals` and a stat row on the History screen show it. The counters stay when `HIST-01` deletes records.
+- **Changes**: `svalnir-agent` (`journal`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md`.
+- **Safety**: C-ACCT: the four byte figures are never added together.
+- **Accept**: Fixture operations of each class give the counters; a prune keeps them.
+- **Depends**: `HIST-01`.
+
+## EXE: Executor and admission contracts
+
+### EXE-01 — Admit a unit whose hard links are all in the unit
+
+P1 · M · M4 · merges 1
+
+- **Behavior**: A rule declaration gets a third hard-link policy, "confined": a unit is accepted when the scan finds each name of each hard-linked object in the unit. Now a unit with a hard-linked file is refused whole, so a layout whose producer makes hard links (for example the `target` directory of Cargo) gives no candidate on a usual host. The measurement counts such an object one time.
+- **Changes**: `svalnir-core` (`rule`), `svalnir-agent` (`rules`, `scan`). Specification first: `docs/CLEANUP_RULES.md` section 6, `docs/RESOURCE_MODEL.md` section 8.
+- **Safety**: A link count that is larger than the names found in the unit refuses the unit, as now. The policy is set for each layout in the declaration; the default stays "refuse".
+- **Accept**: Fixtures: links confined to the unit (accepted, counted one time), one name outside the unit (refused), and a link added between discovery and admission (refused).
+
+### EXE-02 — Remove a unit with confined hard links in the filesystem executor
+
+P1 · M · M4 · merges 1
+
+- **Behavior**: The file binding of a plan target records the hard-link policy of its rule. For the confined policy, the measurement before the first removal call counts the names of each object in the tree and refuses the tree when a count differs from the link count of the object. The removal then proceeds as for a unit with no hard links.
+- **Changes**: `svalnir-core` (`plan`, `action`), `svalnir-agent` (`executor`). Specification first: `docs/ACTION_CONTRACTS.md`. The plan schema version changes, with no migration.
+- **Safety**: The check runs in the executor on descriptors, not on path strings, and before any removal call.
+- **Accept**: Failure-path tests: a name added outside the tree after admission refuses the step with nothing removed; a stored plan of the old schema version is refused.
+- **Depends**: `EXE-01`.
+
+### EXE-03 — Admit the submodules of a clean Swift Package Manager checkout
+
+P2 · L · M4 · merges 1
+
+- **Behavior**: In the repository-check exception of `docs/CLEANUP_RULES.md` section 6, a submodule of an admitted checkout does not refuse the unit when each condition is true: `.gitmodules` at the `HEAD` of the checkout gives the path one name and one URL; the submodule is at the commit that the checkout records; and the submodule is clean, with no local commit, by the same Git checks as the checkout. The sealed plan lists the submodule with the identity of its Git directory.
+- **Changes**: `svalnir-agent` (`rules::git`, `rules::projects`, `executor`), `svalnir-core` (`plan`). Specification first: `docs/CLEANUP_RULES.md` section 6.
+- **Safety**: Manual eviction only. The check before each step runs the Git checks again and needs the same list. The executor removes only a Git object of that list, compared by identity.
+- **Accept**: Fixtures: a clean submodule (accepted), a dirty one, one at another commit, one with a local commit, and a nested submodule (each refused or handled as the specification states).
+- **Depends**: land after `EXE-02`, which also raises the plan schema version.
+
+### EXE-04 — Remove a unit that holds a directory with no write permission
+
+P3 · S · M4 · merges 1
+
+- **Decision (2026-11-30)**: Accepted, inside the bound target only.
+- **Behavior**: When `unlinkat` in a directory of the target fails with `EACCES`, and the directory is below the target, has the owner of the plan, and has no owner write or search bit, the executor adds those two bits to that directory through its descriptor and tries one more time. Some producers make read-only directories in a cache.
+- **Changes**: `svalnir-agent` (`executor`). Specification first: `docs/ACTION_CONTRACTS.md`.
+- **Safety**: The mode change is through the open descriptor of a directory inside the bound target only, never on the target root and never on a file of another owner.
+- **Accept**: Fixture with a read-only inner directory is removed; a directory of another owner gives the present error.
+
+### EXE-05 — Manual plan for a unit with a hard link name outside the unit
+
+P2 · M · M4 · merges 0
+
+- **Decision (2026-11-30)**: A manual plan accepts such a unit with a reclaim estimate of 0 for those objects.
+- **Behavior**: For a manual eviction only, a unit is accepted when a hard-linked object has a name outside the unit, for example a dependency directory that a package manager linked from its store. The reclaim estimate of such an object is 0, and the plan shows those bytes apart. The executor removes only the names in the unit; the object stays through its other name.
+- **Changes**: `svalnir-core` (`rule`, `plan`), `svalnir-agent` (`rules`, `executor`). Specification first: `docs/CLEANUP_RULES.md` section 6, `docs/RESOURCE_MODEL.md` section 8.
+- **Safety**: No automatic path accepts such a unit. The policy is set for each layout in the declaration. The store of the package manager is never a target through this path.
+- **Accept**: Fixture with a store and a linked unit: after the removal the store content is equal, the link counts are one less, and the result reports 0 reclaimed bytes for those objects.
+- **Depends**: `EXE-01`, `EXE-02`.
+
+## WT: Git worktrees
+
+### WT-01 — Worktree removal: specification
+
+P1 · S · M4 · merges 1
+
+- **Decision (2026-11-30)**: The design is the Trash transfer. A plan exists for the verdict `no_work_seen`, and also for `has_work` after a confirmation that lists each changed and untracked item. A coding agent can apply a plan only for a worktree with `no_work_seen` and `landed = yes`; this is the one exception to the rule `coding_agent_repository_target`.
+- **Behavior**: A specification change. Decide and write the removal mode of `git.linked-worktree` (the open point of `ROADMAP.md` Milestone 4 item 7 and of `docs/CLEANUP_RULES.md` section 12). The design is a manual plan with ordered Trash transfers of the work tree and of the worktree record, so the Trash keeps the work. The specification states the facts that admission needs, the durable record, what "work at risk" is, the confirmation for a worktree with work, and the exception for a coding agent.
+- **Changes**: `docs/CLEANUP_RULES.md`, `docs/ACTION_CONTRACTS.md`, `ROADMAP.md`.
+- **Accept**: The consistency check of the specifications; the open point is closed with the decision and its reason.
+
+### WT-02 — Worktree removal: plan and executor
+
+P1 · L · M4 · merges 2
+
+- **Decision (2026-11-30)**: A plan for a worktree with the verdict `has_work` needs a confirmation that lists the work. The tests cover that confirmation and its refusal.
+- **Behavior**: `clean plan --mode trash --rule git.linked-worktree --worktree PATH` makes a sealed plan for one linked worktree from a new inspection. The plan binds the identity of the work tree directory, of the record directory below `.git/worktrees`, and of the `.git` file. Admission needs the verdict of the inspection (no work seen, or the explicit consent that the design of `WT-01` defines) and runs the Git checks again. The executor does the steps in the order of the specification and verifies each one.
+- **Changes**: `svalnir-core` (`action`, `plan`), `svalnir-agent` (`rules::worktrees`, `executor`, `coordinator`). Specification first: `WT-01`.
+- **Safety**: Manual only. The main work tree is never a target. A locked worktree and a worktree that a process uses are refused. The Git queries are read-only with the constrained environment; the executor runs no Git command that writes.
+- **Accept**: Failure-path tests: a new commit or a changed file between plan and step, a replaced directory, a partial effect after the first step (the result states what stays), and a locked worktree.
+- **Depends**: `WT-01`, `WT-04`.
+
+### WT-03 — Worktree removal in the CLI, the MCP server, and the GUI
+
+P2 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: The MCP `apply` tool accepts a worktree plan only for `no_work_seen` and `landed = yes`.
+- **Behavior**: `clean inspect --rule git.linked-worktree` marks each worktree that can get a plan. The Cleanup section gets a plan control for one worktree and a confirmation that lists the branch, the facts, the targets, and the place where the work stays. The MCP `plan` tool can make the plan; `apply` follows the limits of `clean apply --coding-agent`.
+- **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md` section 17, `DESIGN.md`.
+- **Accept**: JSON schema test; C-GUI screenshots of the confirmation; an agent request for a worktree with work is refused.
+- **Depends**: `WT-02`.
+
+### WT-04 — Worktree fact "landed"
+
+P1 · S · M4 · merges 1
+
+- **Behavior**: The inspection of `git.linked-worktree` gets a fact `landed`: `yes` when the `HEAD` of the worktree is an ancestor of the default branch, `no`, or `unknown` with a reason. The default branch is the target of `refs/remotes/origin/HEAD`, or a configured name.
+- **Changes**: `svalnir-agent` (`rules::worktrees`, `rules::git`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: A read-only Git query with the constrained environment and a time limit. No fetch.
+- **Accept**: Fixture repositories for each value; a repository with no remote gives `unknown`.
+
+### WT-05 — Worktree locations of coding tools as optional search roots
+
+P1 · M · M4 · merges 3
+
+- **Decision (2026-11-30)**: The catalog is on by default for the folders that exist. `docs/CLEANUP_RULES.md` must change its statement that the rule has no default location.
+- **Behavior**: A catalog in code of the documented worktree folders of coding tools (for example `~/.claude/worktrees`, `~/.codex/worktrees`, `~/.cursor/worktrees`, `~/conductor/workspaces`, `~/.t3/worktrees`), each with a tool name. The catalog is on by default for the folders that exist, and a configuration key turns it off. The inspection of `git.linked-worktree` then reads these folders also, and marks a worktree whose repository is gone or whose record is gone as orphaned.
+- **Changes**: `svalnir-agent` (`rules::worktrees`), `svalnir-core` (`config`). Specification first: `docs/CLEANUP_RULES.md`, `docs/POLICY_SPEC.md`.
+- **Safety**: A catalog root is a search root only. It permits no automatic mode.
+- **Accept**: Fixture home with two tool folders: the default gives the worktrees with the tool name and the orphan mark; the key set to off gives nothing; a catalog folder that does not exist gives no root and no error.
+
+### WT-06 — Preservation store for worktree files, with a durable record
+
+Withdrawn · owner decision of 2026-11-30
+
+- **Reason**: The removal of a worktree uses Trash transfers (`WT-01`). The Trash keeps the work, so Svalnir needs no preservation store.
+
+### WT-07 — Preservation of uncommitted work and of commits on no branch
+
+Withdrawn · owner decision of 2026-11-30
+
+- **Reason**: As `WT-06`. Svalnir runs no Git command that writes.
+
+### WT-08 — List, restore, and prune the preserved work
+
+Withdrawn · owner decision of 2026-11-30
+
+- **Reason**: As `WT-06`. There is no preserved set to list or restore.
+
+## RULE: Rule catalog
+
+Each task of this area obeys C-CHECK and C-LIFE. A new rule comes only after a check of the documentation of its producer: the default root, the marker, the unit, the kept children, the producer executables, and the consequence of a removal. A clear rule is for a manual eviction with `--include-clear` only. Where a producer has a safe cleanup command of its own, prefer an owner operation.
+
+### RULE-01 — Check of the rule registry against the specification
+
+P2 · S · M3 · merges 2
+
+- **Behavior**: `svalnir policy rules --format json` prints each rule declaration of the registry: identity, revision, lifecycle state, modes, roots, markers, and owner command. Tests read `docs/CLEANUP_RULES.md` with `include_str!` and compare its tables with the registry: the rule IDs, the revisions, the layout names, and the owner commands.
+- **Changes**: `svalnir-cli`, `svalnir-agent` (`rules`, tests). Specification first: `docs/INTERFACES.md` (the command).
+- **Accept**: A rule that is in the code and not in the table, or a different revision, fails the test.
+
+### RULE-02 — A fixture pair check for each layout
+
+P3 · S · M4 · merges 1
+
+- **Behavior**: A test reads the layout catalog and fails when a layout has no fixture that matches and no fixture that does not match (a directory with the name and no marker). The fixtures are data.
+- **Changes**: `svalnir-agent` (`rules::projects` tests).
+- **Accept**: A new layout with no pair fails the test.
+
+### RULE-03 — Layout additions for JavaScript and web projects
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: Layouts of `project.dependency-directory` for generated directories of web frameworks and bundlers that the catalog does not have, each with a project marker and, where one exists, an inner marker. The task starts from the report of `CLN-15` and the documentation of each producer.
+- **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12 (the catalog and the names that stay outside the rule).
+- **Accept**: A fixture pair for each layout (`RULE-02`); the overlap check across nested project directories still passes; the rule revision changes.
+
+### RULE-04 — Layout additions for the other ecosystems
+
+P3 · L · M4 · merges 1
+
+- **Behavior**: As `RULE-03`, for Python environments and tool outputs, JVM, Elixir, Haskell, native build systems, game engines, infrastructure tools, and documentation generators. Split the task by language family when it starts.
+- **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12.
+- **Accept**: As `RULE-03`.
+- **Depends**: `RULE-02`.
+
+### RULE-05 — Build directories found by content, for a manual plan only
+
+P3 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: Accepted, for a manual plan only. Section 12 changes for the content-signature form.
+- **Behavior**: A layout form with a content signature in place of a name: for example a directory with a valid `CACHEDIR.TAG` file and the internal files of one build tool. The unit is for a manual plan only, as the unmarked layouts are.
+- **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12.
+- **Accept**: Fixtures: a valid signature, a tag file with wrong content, and a directory with the tag and foreign files (refused).
+
+### RULE-06 — Clear rules for JavaScript, TypeScript, and web tool caches
+
+P2 · L · M4 · merges 5
+
+- **Behavior**: Clear rules for the documented global caches of tools of this family that the registry does not have: package-runner caches, downloaded browser builds of test tools (a unit is one build directory; a build that a project lockfile in the search roots names is kept), downloaded engine binaries, Electron and native-header download caches, framework caches, and emulator downloads.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12 ("Clear rules").
+- **Accept**: For each rule: a fixture root with the marker, a root with no marker (refused), a unit in use (refused), and the kept children.
+
+### RULE-07 — Clear rules for Python tool caches
+
+P2 · M · M4 · merges 3
+
+- **Behavior**: Clear rules for the package and environment caches of Python tools that the registry does not have (for example Poetry, Conda packages, and pre-commit environments). A cache whose units are cloned repositories needs an analysis of the repository check first; without an exception the rule is an inspection only.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12.
+- **Accept**: As `RULE-06`; the repository case gives a refusal with the stable reason.
+
+### RULE-08 — Clear rules for JVM, Android, Dart, and mobile tool caches
+
+P3 · M · M4 · merges 4
+
+- **Behavior**: Clear rules for the parts that `gradle.caches` keeps on purpose (wrapper distributions, downloaded JDKs), each with its own rule and its own consequence text, and for the Android build cache, the Dart pub cache, and the Coursier and Ivy caches.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12.
+- **Accept**: As `RULE-06`.
+
+### RULE-09 — Clear rules for native, systems, and other language tool caches
+
+P3 · L · M4 · merges 3
+
+- **Behavior**: Clear rules, in groups by producer, for compiler caches, build-system disk caches, the Git checkouts cache of Cargo (with the repository-check analysis), and the package caches of Haskell, PHP, Julia, and similar tools. Split by producer group.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12.
+- **Accept**: As `RULE-06`.
+- **Depends**: `RULE-23` for a producer with an owner command.
+
+### RULE-10 — Rules for the Xcode and Apple tool cache family
+
+P2 · L · M4 · merges 4
+
+- **Decision (2026-11-30)**: A device support folder is regenerable data: a manual eviction with consent.
+- **Behavior**: Rules with the inspection and the manual eviction with consent: `xcode.device-support` (a unit is one OS version directory of a platform folder, with the mark "older than the newest of this platform"), the cache directory of Xcode, the module caches and the compilation cache of the DerivedData root, the preview and Interface Builder support data, the documentation cache, the simulator caches, and old archives as an inspection only.
+- **Changes**: `svalnir-agent` (`rules::clear`, `rules`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: The process evidence of `xcode.inactive-derived-data` applies: a running Xcode or build service refuses the units. An archive is user data and has no removal mode.
+- **Accept**: Fixtures for each rule; with injected process evidence of a running Xcode each unit is refused.
+
+### RULE-11 — Simulator owner operations
+
+P2 · M · M4 · merges 3
+
+- **Decision (2026-11-30)**: Both operations are accepted. The specification changes its statement that Svalnir runs no `simctl` command.
+- **Behavior**: A revision of `simulator.devices` with two owner operations: `xcrun simctl delete unavailable` (kind `prune`: the devices whose runtime is not installed) and `xcrun simctl delete UDID` (kind `clear`) for one selected device whose `device.plist` has the state "shut down". The plan is made from the device records; no lookup command runs.
+- **Changes**: `svalnir-agent` (`rules::owner_tools`, `rules::producers`). Specification first: `docs/CLEANUP_RULES.md` section 9, `ROADMAP.md` Milestone 4 item 3.
+- **Safety**: The UDID argument is bound from the device record and has a fixed form. The executable is verified before the suspended start, as for each owner operation. A booted device is refused at the plan and at admission.
+- **Accept**: With a fake tool: the command is rebuilt at admission; a device that booted after the plan is refused; a non-zero exit gives `UnknownOutcome`.
+
+### RULE-12 — Owner operations for simulator runtimes and Xcode components
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: Two owner operations of the kind `clear`: the runtime deletion command of `simctl` for one runtime that no device of the user names, and the component deletion command of `xcodebuild` for a named component of the selected Xcode.
+- **Changes**: `svalnir-agent` (`rules::owner_tools`). Specification first: `docs/CLEANUP_RULES.md` section 9.
+- **Accept**: With fake tools: a runtime that a device names is refused.
+- **Depends**: `RULE-11`.
+
+### RULE-13 — Read-only usage report of a container engine
+
+P2 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: Accepted. The executable must pass the present trust rule of the owner-operation executables, with no relaxation; an executable that fails it gives "tool not trusted" and no command runs.
+- **Behavior**: A revision of `container.build-cache` adds an optional inspection through the engine: the usage query of the engine in JSON form. It reports the totals and the reclaimable figure of the engine for images, containers, volumes, and the build cache, each labeled as a figure of the engine.
+- **Changes**: `svalnir-agent` (`rules::owner_tools`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: The executable follows the trust rule of the owner-operation executables. A stopped engine is not started: the query has a short time limit and gives "engine not running".
+- **Accept**: Recorded outputs give the report; a timeout and a malformed output give "unavailable".
+
+### RULE-14 — Container build cache: owner operation and user-side caches
+
+P3 · M · M4 · merges 3
+
+- **Decision (2026-11-30)**: Accepted, the prune command also, with the trust rule of `RULE-13`.
+- **Behavior**: (a) An owner operation of the kind `prune` for `container.build-cache` with the fixed build-cache prune command of the engine, and a separate rule for dangling images. (b) Clear rules for files of the user that are outside the engine VM: the local buildx cache and the caches and logs of local VM tools.
+- **Changes**: `svalnir-agent` (`rules::owner_tools`, `rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 9.
+- **Safety**: Volumes and containers are never a target. Images that a container uses are never a target.
+- **Accept**: With a fake tool for (a); fixtures as `RULE-06` for (b).
+- **Depends**: `RULE-13`.
+
+### RULE-15 — A rule family for superseded versions
+
+P2 · L · M4 · merges 4
+
+- **Behavior**: A declaration form "versioned installation": a directory whose children are versions, an optional link or pointer file that names the active version, and a count of the newest versions to keep. A unit is one version directory that is not active and not in the kept count. First users: the old versions of self-updating command-line tools, the cache and log directories of older IDE versions, old NDK versions and system images that no virtual device names, and old wrapper distributions.
+- **Changes**: `svalnir-core` (`rule`), `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md` (a new declaration form).
+- **Safety**: The active version is read again before each step. A version that a process uses is refused by the use check. A settings directory is listed and is never a unit.
+- **Accept**: Fixtures: the active link moves between plan and step (refused); the version order handles pre-release names; a directory with no parseable version is not a unit.
+
+### RULE-16 — Inventories of toolchains and version managers (inspection only)
+
+P3 · M · M4 · merges 4
+
+- **Behavior**: Inspection-only rules for the fixed documented locations of installed language versions and SDK parts: version managers, toolchain managers, JDK folders, Android virtual devices (with "running" from process evidence), and the installed tool versions of `mise.installs` with the target of each `latest` link. Each lists the versions with their size, marks the default or in-use version from the configuration files, and prints the owner command that removes one. Svalnir makes no statement about which version is safe to remove.
+- **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Accept**: Fixture installs give the lists with a bound of entries; no tool runs.
+
+### RULE-17 — Inventory of local model stores
+
+P2 · M · M4 · merges 3
+
+- **Behavior**: An inspection-only rule for the documented stores of local model runners and of the model hub cache. For a store with manifests and shared blobs: one entry for each manifest with the bytes of the blobs that only this manifest names, and the shared bytes apart. A second rule lists the blobs that no manifest names, for a manual eviction with consent.
+- **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: A model is large and slow to download again: the consequence text says so. A running model server refuses the units.
+- **Accept**: Fixture store with two manifests and one shared blob gives the right private and shared figures.
+
+### RULE-18 — Caches and logs of coding-agent tools
+
+P2 · M · M4 · merges 2
+
+- **Behavior**: Clear rules with a minimum age for the scratch and log folders of coding agents: shell snapshots, debug files, paste caches, and tool logs. Transcripts, settings, credentials, and memory files are never a unit.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: The kept children are an explicit list in the declaration, and the test fixtures include each of them. The transcript folders are also an activity source of the project rule and must stay.
+- **Accept**: Fixture tool folder: only aged scratch files are units; each kept child stays.
+
+### RULE-19 — Inspection of editor workspace storage
+
+P3 · M · M4 · merges 2
+
+- **Behavior**: An inspection-only rule that lists each entry of the workspace storage directory of the editors of one family with the project folder that its `workspace.json` names, and marks an entry whose local folder is absent.
+- **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: The storage can hold unsaved state and chat history: no removal mode. A remote or virtual folder is "not checked", not "absent".
+- **Accept**: Fixtures: a present folder, an absent folder, and a remote URI.
+
+### RULE-20 — Rules for editor and IDE caches
+
+P3 · M · M4 · merges 3
+
+- **Decision (2026-11-30)**: Accepted for named editors, in Milestone 4.
+- **Behavior**: Clear rules for the documented cache directories of code editors and IDEs. A unit is one cache directory of one product. A running product refuses its units.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Accept**: As `RULE-06`, with injected process evidence of the running product.
+- **Depends**: `RULE-21` for the editors that have the Chromium cache shape.
+
+### RULE-21 — Rule for the HTTP caches of Electron applications
+
+P3 · M · M4 · merges 4
+
+- **Decision (2026-11-30)**: Electron applications only. A browser profile stays protected with its caches.
+- **Behavior**: A clear rule for the HTTP cache, the code cache, and the GPU cache directories of the data folder of an Electron application, with the marker of the producer. A unit is one cache directory. The profile folder of a browser stays protected whole, with its caches. Cookies, history, storage, and extension data are never a unit. A running process of the application refuses its units.
+- **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: The allowed directory names are a closed list. A profile directory itself is never a unit.
+- **Accept**: Fixture profile: only the listed cache directories are units; a running application refuses them.
+
+### RULE-22 — Rules for logs, crash reports, and stale temporary files
+
+P3 · M · Later · merges 3
+
+- **Decision (2026-11-30)**: Aged log files (default 30 days, minimum 7), completed crash reports, and the diagnostic reports of the user, for a manual eviction.
+- **Behavior**: Rules with a minimum age for a manual eviction: completed crash reports of a crash database with its settings file, the diagnostic reports of the user, and aged regular files below `~/Library/Logs` (the directories stay; the folders of producers that have their own rule are left out).
+- **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
+- **Safety**: The minimum age has a floor in code. The log of the Svalnir agent is never a unit.
+- **Accept**: With a controlled clock: only aged files are units; a file that a process has open is refused.
+
+### RULE-23 — Owner operations for more producers
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: Owner-operation declarations in the form of section 9 for cleanup commands that take no free argument, for producers that the registry does not have (for example the package cleanup of Conda and the garbage collection of a toolchain manager).
+- **Changes**: `svalnir-agent` (`rules::producers`). Specification first: `docs/CLEANUP_RULES.md` section 9.
+- **Accept**: With fake tools, as for the present ten owner operations.
+
+### RULE-24 — Configured locations for two more rules
+
+P3 · S · M4 · merges 1
+
+- **Behavior**: `[[cleanup.caches.locations]]` accepts `mise.installs` and `nuget.http-cache`, which validation now refuses with `unknown_value`. The configured path names the directory of the producer and needs its marker.
+- **Changes**: `svalnir-core` (`config`), `svalnir-agent` (`rules`). Specification first: `docs/POLICY_SPEC.md` section 3, `docs/CLEANUP_RULES.md` section 4.
+- **Safety**: A configured location never permits an automatic mode.
+- **Accept**: A configuration with each rule validates; a path with no marker gives no root.
+- **Depends**: `RULE-01` first is useful.
+
+### RULE-25 — Four more unmarked layouts for a manual plan
+
+P3 · S · M4 · merges 0
+
+- **Decision (2026-11-30)**: `--allow-unmarked` also covers `node_modules`, `__pycache__`, `.nox`, and `.turbo`.
+- **Behavior**: The four names get a layout with `+unmarked` for a directory with no project marker, for a manual plan with `--allow-unmarked` only. `.build` and `DerivedData` stay outside the list (owner decision of 2026-11-23).
+- **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12; `AGENTS.md` (the count of unmarked layouts becomes fourteen).
+- **Safety**: No automatic path can bind an unmarked layout. The use check and the repository check apply.
+- **Accept**: A fixture pair for each name; with no option there is no unit; the rule revision changes.
+
+## AGT: Coding agents and the MCP server
+
+### AGT-01 — Switch for changes from coding agents
+
+P1 · S · M3 · merges 1
+
+- **Decision (2026-11-30)**: The default of the key is on, as the present behavior.
+- **Behavior**: A configuration key decides if a request of a coding agent can change state. `clean apply --coding-agent` and the MCP `apply` tool read the key from the configuration revision in effect at each call. With the key off, each apply is refused with a stable reason; the read-only tools and `plan` continue to work. The Automation screen shows the state.
+- **Changes**: `svalnir-core` (`config`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md` section 17, `docs/POLICY_SPEC.md`.
+- **Safety**: The MCP server cannot change the key.
+- **Accept**: With the key off, an apply with a valid digest is refused and the journal has no request.
+
+### AGT-02 — Coding-agent origin in the journal
+
+P1 · M · M3 · merges 1
+
+- **Behavior**: A request that comes through `svalnir mcp` is recorded as such: a client role `coding_agent` and an optional declared client name from the MCP `initialize` (bounded length, printable characters only). `history`, `operations show`, and the History screen show the origin and can filter by it.
+- **Changes**: `svalnir-agent` (`client`, `journal`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md` (principal of a request), `docs/INTERFACES.md`. The journal version changes, with no migration.
+- **Safety**: The declared name is a label that the client gives. It is not an identity and is not a policy input.
+- **Accept**: A request through the MCP path has the role; an overlong or non-printable name is cut or refused as the specification states.
+
+### AGT-03 — MCP contract file and tests
+
+P2 · S · M3 · merges 1
+
+- **Behavior**: A tracked file holds each MCP tool name, its input schema, its annotations, and the error codes. A test compares it with the live tool list. A removed or renamed tool or field fails the test; an addition needs an update of the file.
+- **Changes**: `svalnir-cli` (`mcp`, tests). Specification first: `docs/INTERFACES.md` section 17.
+- **Accept**: A renamed field fails the test.
+
+### AGT-04 — Complete the skill and the MCP tool descriptions
+
+P2 · S · M3 · merges 1
+
+- **Behavior**: `skills/svalnir/SKILL.md` and the tool descriptions get: the summary inspection of `CLN-01` as a step; the three project states (`quiet`, `active`, `busy`) and what each means for a plan; the options `include_active` and `min_size` as choices that the user makes; and the meaning of each refusal reason.
+- **Changes**: `skills/svalnir/SKILL.md`, `svalnir-cli` (`mcp`). Specification first: `docs/INTERFACES.md` section 17.
+- **Accept**: The skill pin check passes; the contract test of `AGT-03` is updated.
+- **Depends**: `CLN-01` for the summary step.
+
+### AGT-05 — MCP output schemas and cursors
+
+P3 · M · Later · merges 1
+
+- **Behavior**: Each tool publishes an output schema for its structured content (the JSON envelope of `docs/INTERFACES.md` section 7 with the response type of the command). The schemas are open: a client must accept an unknown field. `inspect` and `operations` get a cursor for a long result.
+- **Changes**: `svalnir-cli` (`mcp`). Specification first: `docs/INTERFACES.md` section 17.
+- **Accept**: Each live response validates against its schema; a cursor walk returns each row one time.
+- **Depends**: `AGT-03`.
+
+### AGT-06 — Install the skill and the MCP entry for coding agents
+
+P2 · M · Later · merges 2
+
+- **Decision (2026-11-30)**: The command prints by default and writes with `--write`.
+- **Behavior**: `svalnir mcp status` lists the coding agents that Svalnir knows, with the state of the skill and of the MCP entry. `svalnir mcp setup --client NAME` prints the exact command or the configuration snippet. With `--write` it makes the change: through the CLI of the client when the client owns its file, or as a merge that keeps each other key. A second command removes the entry that Svalnir made.
+- **Changes**: `svalnir-cli`. Specification first: `docs/INTERFACES.md`.
+- **Safety**: The default prints and writes nothing. A write keeps a copy of the file and refuses a file that it cannot parse.
+- **Accept**: Fixture configuration files of each client: add, add again (no change), remove, and a file that the command cannot parse (refused).
+- **Depends**: `AGT-03`.
+
+### AGT-07 — An `owner` mode for prune rules in the MCP `plan` tool
+
+P3 · S · Later · merges 1
+
+- **Decision (2026-11-30)**: Accepted for each rule whose command has the kind `prune`.
+- **Behavior**: The MCP `plan` tool accepts the mode `owner` for a rule whose command has the kind `prune`. A `clear` command stays out. `apply` then permits a stored plan of that kind.
+- **Changes**: `svalnir-cli` (`mcp`), `svalnir-agent` (`client::cleanup`). Specification first: `docs/INTERFACES.md` section 17.
+- **Accept**: A `clear` rule is refused at the plan and at the apply.
+
+### AGT-08 — A brief for a coding agent
+
+P3 · S · Later · merges 1
+
+- **Behavior**: `svalnir mcp brief [TARGET]` prints a text for a coding agent: the readings of `CLN-01` for the target, the rules of use (inspect, plan, show to the user, apply only with the digest), and the open choices. The client gets "Copy brief" in the Cleanup section.
+- **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`.
+- **Accept**: A snapshot test of the text for a fixture summary.
+- **Depends**: `CLN-01`.
+
+### AGT-09 — A session-end hook that prepares a plan
+
+Withdrawn · owner decision of 2026-11-30
+
+- **Reason**: Svalnir installs no hook in another tool.
+
+## SES: Coding-agent sessions
+
+`ROADMAP.md` records the attribution of processes to a coding-agent session as considered, with no milestone. The owner decision of 2026-11-30 puts the area in Milestone 4. Each code task of this area waits for the specification of `SES-01`. Each stop task obeys C-PLAN: identity evidence checked again before a signal, hard protections, the configured protections, and exit verification.
+
+### SES-01 — Specify the coding-agent session as an evidence source
+
+P1 · S · M3 · merges 1
+
+- **Decision (2026-11-30)**: The area is in Milestone 4. The marker list has several coding agents from the start. A leftover of a closed session that runs a system executable can be stopped by hand: the catalog of hard protections gets that one exception. Svalnir can read the content of a transcript of a coding agent; the statement "by name and time only" changes for the session functions. The attribution is a policy input only for the candidate order of `SES-12`.
+- **Behavior**: A specification change only. Move the subject to a milestone in `ROADMAP.md`. Define in `docs/RESOURCE_MODEL.md` the session as an evidence source of a process generation: the marker, the session record, the states `open`, `closed`, and `unknown`, and what "leftover" means. State in `docs/POLICY_SPEC.md` that the attribution is not a policy input unless a later decision says so.
+- **Changes**: `ROADMAP.md`, `docs/RESOURCE_MODEL.md`, `docs/POLICY_SPEC.md`, `docs/INTERFACES.md`.
+- **Accept**: The consistency check of the specifications.
+
+### SES-02 — Read the session marker of one process generation
+
+P1 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: The marker list covers several coding agents from the start, each from its documentation.
+- **Behavior**: A collector function reads, for one process generation on request, the environment marker that a coding agent gives to the processes that it starts. It reads the `KERN_PROCARGS2` buffer after the arguments and compares each string with the fixed marker names only.
+- **Changes**: `svalnir-agent` (`platform`, `ProcessCollector`). Specification first: `SES-01`.
+- **Safety**: No other environment string is kept, logged, or returned. A process that refuses the query is `unknown`, not "no marker".
+- **Accept**: Disposable child processes with and without the marker; a buffer that is cut gives `unknown`.
+- **Depends**: `SES-01`.
+
+### SES-03 — Session attribution as a pure function
+
+P1 · M · M4 · merges 1
+
+- **Behavior**: A pure function in the core takes one process snapshot (generations with the parent and the start time), the marker readings, and optional session records, and returns a report: the sessions, each with its state and its processes, and the processes with a marker and no live session ("leftovers").
+- **Changes**: `svalnir-core`. Specification first: `SES-01`.
+- **Safety**: A PID that was used again is told apart by the start time. A process is never attributed by its name.
+- **Accept**: Table tests with synthetic snapshots: an open session, a closed session with leftovers, a reused PID, and unknown readings.
+- **Depends**: `SES-02`.
+
+### SES-04 — `svalnir processes sessions` (read-only)
+
+P1 · M · M4 · merges 1
+
+- **Behavior**: A read-only command in the process of the CLI. Options select the state (`closed` by default) and add the working directory and the listening TCP ports of each process. Text and JSON output.
+- **Changes**: `svalnir-cli`, `svalnir-agent` (`observe`). Specification first: `docs/INTERFACES.md`.
+- **Accept**: JSON schema test with a fixture report; the output has no raw arguments and no environment.
+- **Depends**: `SES-03`.
+
+### SES-05 — Session record and project name source
+
+P2 · M · M4 · merges 1
+
+- **Decision (2026-11-30)**: The source can read the content of the transcript of the session, for example for the session title. The content is not written to a log, the journal, or a diagnostics export.
+- **Behavior**: A source in the agent library gives, for one agent process generation, the optional record that the coding agent keeps for its session: the session ID, the working directory, and the status (`busy`, `idle`, another text, or absent). The record is trusted only when its PID and start time match the process generation.
+- **Changes**: `svalnir-agent`. Specification first: `SES-01`.
+- **Safety**: The file is read with a size bound and no link followed. The format belongs to another tool and can change: an unknown form gives "unavailable".
+- **Accept**: Fixture home with a valid record, a stale record of another generation, and a malformed file.
+- **Depends**: `SES-03`.
+
+### SES-06 — Stop the leftovers of closed sessions from the CLI
+
+P1 · L · M4 · merges 1
+
+- **Decision (2026-11-30)**: One plan has several process targets, under one approval. A leftover that runs a system executable is not hard-protected for this manual stop.
+- **Behavior**: `processes stop --session SESSION_ID` and `processes stop --closed-sessions`, each exclusive with the present target options. From one process reading, a shared client function takes the leftover processes, removes each protected one with its reason, and builds one sealed stop plan with one process target for each leftover. The confirmation lists each bound process. The plan schema version changes, with no migration.
+- **Changes**: `svalnir-agent` (`client`), `svalnir-cli`. Specification first: `docs/INTERFACES.md`, `docs/ACTION_CONTRACTS.md`.
+- **Safety**: The marker is read again immediately before each signal, with the identity evidence. A process of a session that became open again is refused.
+- **Accept**: Disposable child processes: a verified exit, a protected process (skipped with a reason), and a process whose session opened again (refused).
+- **Depends**: `SES-03`, `SES-04`.
+
+### SES-07 — Sessions section in the Applications screen (read-only)
+
+P2 · L · M4 · merges 1
+
+- **Behavior**: A "Coding-agent sessions" section below the application groups. A card for each session: closed sessions first, then open ones (the longest idle first), then unknown ones. A card has the project name or the working directory, the state, and the process rows with the footprint.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (Applications).
+- **Accept**: C-GUI screenshots with fixtures for each state and for "unavailable".
+- **Depends**: `SES-03`; `SES-05` for the status fields.
+
+### SES-08 — Stop controls for closed sessions in the window
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: On the card of a `closed` session, "Stop leftovers"; above the section, "Stop all leftovers". Each opens the stop dialog of `DESIGN.md` section 7 with the sealed plans of `SES-06`. The rule of one stop confirmation at a time applies.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` section 7.
+- **Safety**: The requests go through the queue of the journal and need an agent as the holder of the coordinator lock.
+- **Accept**: Model tests: with no agent the control is refused and nothing is written.
+- **Depends**: `SES-06`, `SES-07`.
+
+### SES-09 — End an open session by hand
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: An explicit option of the stop command for an `open` session: plans for the agent process generation and for its listed background processes. A `busy` session needs a second explicit option, and the confirmation states that work in progress is lost.
+- **Changes**: `svalnir-cli`, `svalnir-gui`, `svalnir-agent` (`client`). Specification first: `docs/INTERFACES.md`.
+- **Safety**: Manual only. No timer and no schedule ends a session.
+- **Accept**: Disposable processes for an idle and a busy fixture session.
+- **Depends**: `SES-05`, `SES-06`.
+
+### SES-10 — Result summary of a session stop
+
+P3 · S · M4 · merges 1
+
+- **Behavior**: After the operations of one session stop settle, the CLI result and the History detail show the count of verified exits, of skipped, and of unknown outcomes, and the footprint of the stopped processes before the stop, with that label.
+- **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`.
+- **Safety**: The footprint before the stop is not reported as reclaimed memory.
+- **Accept**: Fixture operations give the counts and the label.
+- **Depends**: `SES-06`.
+
+### SES-11 — Leftover count in the menu of the status item
+
+P3 · S · M4 · merges 1
+
+- **Behavior**: One line in the menu of the item with the count of processes of closed sessions, or no line when the count is 0 or the report is unavailable, and a command that opens the window at the sessions section.
+- **Changes**: `svalnir-gui` (`status_item`). Specification first: `DESIGN.md`.
+- **Accept**: Model tests for the three cases.
+- **Depends**: `SES-07`.
+
+### SES-12 — Idle coding-agent session as a preferred candidate of the memory guard
+
+P3 · L · M4 · merges 1
+
+- **Decision (2026-11-30)**: Accepted: an idle session is a preferred candidate under pressure. No timer ends a session.
+- **Behavior**: An optional configuration table (agent kind, an idle period with a minimum of 30 minutes) makes the background processes of an idle session preferred candidates of the memory guard in a pressure incident. Without pressure nothing is stopped.
+- **Changes**: `svalnir-core` (`policy`, `config`), `svalnir-agent` (`controller`). Specification first: `docs/POLICY_SPEC.md`.
+- **Safety**: System pressure stays the trigger. The incident budgets, the observation windows, and the protections apply unchanged.
+- **Accept**: Policy simulation with recorded observations: no pressure gives no action; pressure selects the idle session first.
+- **Depends**: `SES-03`, `SES-05`.
+
+## GUI: Client interface
+
+### GUI-01 — Protection controls for an executable in the window
+
+P2 · M · M4 · merges 1
+
+- **Behavior**: In the detail of a process row and of an application group: "Protect this executable" and, for a configured protection that matches, "Remove protection". The control makes a configuration document that differs from the active one in that one entry and sends it through validation and `config apply`.
+- **Changes**: `svalnir-gui`, `svalnir-agent` (`client`). Specification first: `docs/POLICY_SPEC.md`, `DESIGN.md`.
+- **Safety**: A hard protection has no remove control and shows its reason.
+- **Accept**: Fixture configuration: add and remove give a validated revision; a hard-protected row has no control.
+
+### GUI-02 — Copy control for detail values
+
+P3 · S · M3 · merges 1
+
+- **Behavior**: A copy control on the mono values that a person uses in a terminal: a target ID, a PID, an executable path, a working directory, a port, an operation ID, and a plan digest.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (a component).
+- **Accept**: A model test with a fake pasteboard port; accessible label for each control.
+
+### GUI-03 — About view of the window
+
+P3 · S · M3 · merges 1
+
+- **Behavior**: An About dialog from the application menu and the menu of the status item: the name, the client version and the agent version of the status record, the license name (GPL-3.0-only) with the no-warranty statement, and a link to the notices file of the bundle.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`.
+- **Accept**: C-GUI screenshots; a version mismatch of client and agent is shown.
+
+### GUI-04 — Command table, palette, and keyboard commands
+
+P3 · M · Later · merges 2
+
+- **Behavior**: The window defines each command one time (identity, title, default keys, when it applies). The key bindings, a command palette, and a sheet that lists each binding read that table. New bindings: stop a running scan or inspection, and focus the filter of the front screen. The menu of the status item gets links to Storage and to History.
+- **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (keyboard).
+- **Accept**: A test shows that each binding of the window comes from the table and that no two commands share keys in one context.
+
+### GUI-05 — Journal change watch of the window
+
+P3 · S · Later · merges 1
+
+- **Behavior**: The data layer of the window watches the journal file, its write-ahead log file, and the state directory for a change and starts one refresh when an event arrives, with a minimum interval between two refreshes. The timer refresh stays as the fallback.
+- **Changes**: `svalnir-gui` (`data`). Specification first: `docs/ARCHITECTURE.md`.
+- **Safety**: The watch is read-only and bounded; a burst of events gives one refresh.
+- **Accept**: With injected events and a controlled clock: the debounce and the fallback.
+
+### GUI-06 — Menu bar item: selectable title parts and a low-space tone
+
+P3 · S · Later · merges 1
+
+- **Behavior**: A preference of the client for the title of the item: the grid only (now), or the grid with the available capacity as text, or with the percent. The grid gets the documented low-space tone when the disk guard is in its warning band or in an incident.
+- **Changes**: `svalnir-gui` (`status_item`). Specification first: `DESIGN.md`.
+- **Accept**: Model tests for each title form; a host check in the light and the dark menu bar.
+
+### GUI-07 — Terminal dashboard
+
+P3 · L · Later · merges 1
+
+- **Behavior**: `svalnir ui`: a read-only terminal dashboard with the readings of `status`, `monitor`, and the summary of `CLN-01`, and a detail of one rule. Plans and applies stay in the ordinary commands. Color follows `--color` and `NO_COLOR`.
+- **Changes**: `svalnir-cli`. Specification first: `docs/INTERFACES.md`. A new dependency needs the `cargo-deny` license check.
+- **Accept**: Snapshot tests of the frames with fixture readings; with no TTY the command refuses with a stated reason.
+- **Depends**: `CLN-01`.
+
+### GUI-08 — A redacted diagnostics text for a problem report
+
+P3 · S · M3 · merges 1
+
+- **Behavior**: `svalnir doctor --report` and a Diagnostics button "Copy report": the capability summary, the versions, and the agent state as text, with the home path replaced by `~` and the account name and host name replaced by placeholders. The user reviews the text before it leaves the host; Svalnir sends nothing.
+- **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`.
+- **Accept**: A test with a fixture account shows that the name, the host name, and the home path are not in the text.
+
+### GUI-09 — Command line of one process on request
+
+P2 · S · M4 · merges 0
+
+- **Decision (2026-11-30)**: An on-request display of the full command line of one process is accepted.
+- **Behavior**: An explicit option of `processes show` and a control in the detail of one process show the full command line of that one process generation, read at the time of the request.
+- **Changes**: `svalnir-agent` (`ProcessCollector`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md`, `docs/THREAT_MODEL.md` (the statement on raw process arguments).
+- **Safety**: The value is not stored, not written to a log, the journal, or a diagnostics export, and is not a policy input. The MCP server does not return it.
+- **Accept**: A disposable child process shows its arguments with the option and not without it; the log and the journal of the test have no argument text.
+
+## DEV: Engineering practice and release
+
+### DEV-01 — Design-token lint
+
+P3 · S · M3 · merges 2
+
+- **Behavior**: A new step of `scripts/check.sh` fails on a literal color, a literal font or pixel size outside the spacing scale, a literal corner radius, or a literal duration in `crates/svalnir-gui/src` outside the theme and motion modules. A marker comment permits one line with a reason.
+- **Changes**: `scripts/`, `CONTRIBUTING.md` (static checks).
+- **Accept**: A fixture file with each literal fails; the present code passes or each exception has a reason.
+
+### DEV-02 — Snapshot renderer of the screens
+
+P3 · M · M3 · merges 2
+
+- **Behavior**: A script or an example target renders each of the seven screens for each named fixture, in the light and the dark theme and with Reduce Motion, to image files in a run directory that Git ignores. Check first if the pinned GPUI has a headless renderer; if not, the script starts the client with a fixture and captures the window.
+- **Changes**: `svalnir-gui` (example target), `scripts/`, `CONTRIBUTING.md`.
+- **Accept**: One run gives the full set of images; the images are not evidence for a validation family.
+
+### DEV-03 — Render benchmarks of the client and a comparison of two builds in CI
+
+P3 · M · M4 · merges 1
+
+- **Behavior**: GPUI benchmarks with a fixture model: the first render of Overview, a switch to each screen, a Storage chart with 1,000 children, and a History table at its bound. A script runs the scan benchmark and these benchmarks for two revisions and reports the difference against the budgets.
+- **Changes**: `svalnir-gui` (benches), `scripts/`, `.github/workflows/`. Check the bench API of the pinned `gpui-kit` first.
+- **Accept**: The comparison reports an injected regression.
+- **Depends**: `SCAN-01`, `SCAN-02`.
+
+### DEV-04 — `SECURITY.md`
+
+P2 · S · M3 · merges 1
+
+- **Decision (2026-11-30)**: The channel is the private vulnerability reporting of GitHub for the repository. The file comes before the first release.
+- **Behavior**: A root `SECURITY.md`: a private report path, the facts that a report needs, and the classes that the project wants reports for (a deletion or a signal that no approved plan has, a path replacement, a bypass of a protection, a caller that the helper does not verify).
+- **Changes**: `SECURITY.md`, `README.md`, `CONTRIBUTING.md`.
+- **Accept**: The Markdown link check passes.
+
+### DEV-05 — State directory of a debug build
+
+P3 · S · M3 · merges 1
+
+- **Behavior**: A debug build of the three executables uses a separate default state directory and a separate `LaunchAgent` label, unless an environment variable names a directory. A development run thus never reads or writes the journal of an installed release.
+- **Changes**: `svalnir-agent` (`client`, `runtime`). Specification first: `docs/INTERFACES.md` section 4, `CONTRIBUTING.md`.
+- **Accept**: A debug build resolves the development directory; a release build resolves the present one.
+
+### DEV-06 — Installer package artifact
+
+P3 · S · Later · merges 2
+
+- **Decision (2026-11-30)**: The added artifact of the first release is an installer package, not a disk image.
+- **Behavior**: `scripts/package.sh` also makes an installer package that installs `Svalnir.app` in `/Applications`, with the system tools `pkgbuild` and `productbuild` only. The package has no install script that runs with root rights. `scripts/check-artifacts.sh` tests the package: its payload has the bundle with the four executables, and the signature of the bundle verifies. No disk image is made.
+- **Changes**: `scripts/`, `packaging/README.md`.
+- **Accept**: The artifact test passes for an unsigned package of the ad-hoc signed bundle.
+- **Depends**: the Developer ID application signature and the Developer ID installer signature for a release.
+
+### DEV-07 — Release workflow for the Homebrew cask
+
+P2 · S · Later · merges 1
+
+- **Behavior**: A job of the release workflow that runs for a release that is not a prerelease, takes the checksum of the signed application archive from the checksums file, and opens a pull request with the new version and checksum in the cask repository.
+- **Changes**: `.github/workflows/release.yml`. Specification first: `CONTRIBUTING.md` (CI and releases).
+- **Safety**: The job needs a token with access to the cask repository only. A remote write needs the authorization of the owner.
+- **Accept**: Workflow lint; a dry run on a test tag.
+- **Depends**: the Developer ID signature and the notarization.
+
+### DEV-08 — Record the platform decisions
+
+P2 · S · M3 · merges 0
+
+- **Decision (2026-11-30)**: The first release supports Apple silicon only and the current major release of macOS only.
+- **Behavior**: A specification change. `README.md` and `CONTRIBUTING.md` state the architecture and the macOS version, which `README.md` now leaves open. The packaging contract states the one architecture.
+- **Changes**: `README.md`, `CONTRIBUTING.md`, `packaging/README.md`, `scripts/check-artifacts.sh`.
+- **Accept**: The consistency check of the specifications; the artifact test fails for an executable of another architecture.
+
+### DEV-09 — Correct the origin statement of the clear rules
+
+P2 · S · M3 · merges 0
+
+- **Decision (2026-11-30)**: The clear rules are a new implementation from the documentation of each producer, not a port.
+- **Behavior**: A specification change. Reword the sentence of `docs/CLEANUP_RULES.md` section 12 that calls the clear rules a port of the rules of another project, and search each document for the same statement about the owner commands. `THIRD_PARTY_NOTICES.md` does not change.
+- **Changes**: `docs/CLEANUP_RULES.md`, and each document that the search finds.
+- **Accept**: The consistency check of the specifications; the search shows no occurrence that contradicts the new sentence.
+

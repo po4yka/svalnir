@@ -23,6 +23,7 @@ The checkout contains the design documents and a Cargo workspace with a Mileston
 | --- | --- |
 | `README.md` | Product scope, first-release requirements, proposed commands, and contract ownership |
 | `ROADMAP.md` | Milestones, their order, and the acceptance criteria of the first release |
+| `docs/BACKLOG.md` | Proposed tasks and the owner decisions of 2026-11-30. Not a specification: a specification applies until the task that changes it is done |
 | `LICENSE` | Project licensing |
 | `PROJECT_REFERENCES.md` | Local, untracked research notes on design influences; can be absent. Not a provenance or notice record |
 | `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md` | Component boundaries and trust boundaries |

@@ -1,6 +1,6 @@
 # Roadmap and release criteria
 
-This document has the milestones of Svalnir and the acceptance criteria of the first release. Each item is planned behavior, not a statement that something ships. The [README](README.md) gives the product scope, and the specifications in `docs/` own the contracts.
+This document has the milestones of Svalnir and the acceptance criteria of the first release. Each item is planned behavior, not a statement that something ships. The [README](README.md) gives the product scope, and the specifications in `docs/` own the contracts. [docs/BACKLOG.md](docs/BACKLOG.md) has proposed tasks and the owner decisions of 2026-11-30; it is not a specification, and this document changes only when a task of it is done.
 
 ## Milestone 1 — Core model and observation
 

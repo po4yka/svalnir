@@ -395,6 +395,88 @@ fn clean_inspect_reports_the_units_of_a_proposed_clear_rule() {
     assert!(world.exists(".hex/hex.config"));
 }
 
+#[test]
+fn clean_inspect_all_gives_one_row_for_each_rule() {
+    let world = World::new(None);
+    world.write(".hex/packages/hexpm/jason-1.4.tar", b"tar");
+    world.write(".hex/hex.config", b"api_key");
+    let outcome = json(&world.environment, &["clean", "inspect", "--all"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    let result: Value = outcome.result();
+    assert_eq!(result["all"], true);
+    assert_eq!(result["estimate_label"], "estimate");
+    let rows = result["rows"].as_array().unwrap();
+    let row = |rule: &str| {
+        rows.iter()
+            .find(|row| row["rule"] == rule)
+            .unwrap_or_else(|| panic!("no row for {rule}: {result}"))
+            .clone()
+    };
+    let hex: Value = row("hex.packages");
+    for field in [
+        "rule",
+        "revision",
+        "kind",
+        "lifecycle",
+        "mode_class",
+        "status",
+        "root",
+        "units",
+        "eligible_units",
+        "reclaim_estimate_bytes",
+        "upper_bound_units",
+        "units_without_figure",
+        "shared_bytes",
+        "complete",
+    ] {
+        assert!(hex.get(field).is_some(), "{field}: {hex}");
+    }
+    assert_eq!(hex["kind"], "clear");
+    assert_eq!(hex["lifecycle"], "proposed");
+    assert_eq!(hex["mode_class"], "inspection_only");
+    assert_eq!(hex["status"]["state"], "inspected");
+    assert_eq!(hex["units"], 1);
+    assert_eq!(hex["root"]["state"], "resolved");
+    // The project rule has no search root: its row has the failure, and
+    // the rows after it are still there.
+    let project: Value = row("project.dependency-directory");
+    assert_eq!(project["status"]["state"], "failed", "{project}");
+    assert_eq!(project["status"]["error"]["code"], "no_search_roots");
+    assert_eq!(
+        row("xcode.inactive-derived-data")["status"]["state"],
+        "not_available"
+    );
+    let totals = result["totals"].as_array().unwrap();
+    let classes: Vec<&str> = totals
+        .iter()
+        .map(|total| total["mode_class"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            "automatic",
+            "manual_eviction",
+            "manual_eviction_with_consent",
+            "owner_operation",
+            "inspection_only"
+        ]
+    );
+    assert_eq!(totals[4]["rules"], serde_json::json!(rows.len()));
+    // The summary removes nothing.
+    assert!(world.exists(".hex/packages/hexpm/jason-1.4.tar"));
+    // `--all` takes no project option.
+    let refused = json(
+        &world.environment,
+        &["clean", "inspect", "--all", "--no-mise"],
+    );
+    assert_eq!(
+        refused.error_code(),
+        "option_not_accepted",
+        "{}",
+        refused.stdout
+    );
+}
+
 impl World {
     /// A bare clone `NAME` in `repositories` of the shared cache of Swift
     /// Package Manager, cloned from a repository with one commit.

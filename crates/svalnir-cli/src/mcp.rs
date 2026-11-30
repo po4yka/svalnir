@@ -1028,6 +1028,20 @@ fn project_roots(arguments: &Arguments<'_>, command: &mut Vec<String>) -> Result
 
 fn build_inspect(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     let mut command: Vec<String> = vec!["clean".to_owned(), "inspect".to_owned()];
+    if arguments.flag("all")? {
+        // The summary takes the roots of the configuration and of mise.
+        if arguments.text("rule")?.is_some()
+            || !arguments.texts("roots")?.is_empty()
+            || arguments.flag("no_mise")?
+            || arguments.flag("allow_unmarked")?
+        {
+            return Err(
+                "`all` takes no `rule`, `roots`, `no_mise`, or `allow_unmarked`".to_owned(),
+            );
+        }
+        command.push("--all".to_owned());
+        return Ok(command);
+    }
     option(&mut command, "rule", Some(arguments.required_text("rule")?));
     project_roots(arguments, &mut command)?;
     switch(
@@ -1180,16 +1194,17 @@ static TOOLS: [Tool; 8] = [
     Tool {
         name: "inspect",
         title: "Inspect a cleanup rule",
-        description: "Report what one reviewed cleanup rule finds, the sizes, and why. This tool changes no file. Use it before `plan`, and show the sizes to the user.",
+        description: "Report what one reviewed cleanup rule finds, the sizes, and why, or, with `all`, one summary row for each rule with the sums by mode class. This tool changes no file. Use it before `plan`, and show the sizes to the user: each sum is an estimate.",
         properties: || {
             json!({
-                "rule": text_property("The ID of a reviewed rule with the inspection mode, for example `project.dependency-directory` or `go.build-cache`."),
+                "rule": text_property("The ID of a reviewed rule with the inspection mode, for example `project.dependency-directory` or `go.build-cache`. Required when `all` is not true."),
+                "all": flag_property("Inspect each rule of the registry and give one summary row for each rule. It takes no other argument."),
                 "roots": list_property(ROOT_DESCRIPTION),
                 "no_mise": flag_property("Do not add the project roots that mise records."),
                 "allow_unmarked": flag_property(UNMARKED_DESCRIPTION),
             })
         },
-        required: &["rule"],
+        required: &[],
         read_only: true,
         destructive: false,
         idempotent: true,

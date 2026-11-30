@@ -1220,6 +1220,22 @@ Explain skipped candidates with stable reason categories, not only free-form err
 
 Two conditions have no category of their own. A lifecycle record or a producer record that is absent, is not a plain file, is too large, or cannot be decoded is in the category unsupported version/layout. A name below a unit that is not valid UTF-8 is in the category protected data: a rule preserves content that it cannot classify, and the unit is skipped. Process evidence that is older than its expiry is in the category missing quiescence. A source of the data that is not on a local filesystem (`source_not_local`) is in the category protected data, with the other reasons of predicate 4.
 
+### Inspection summary
+
+The inspection summary (`clean inspect --all`, and the `inspect` tool of `svalnir mcp` with `all`; [INTERFACES.md](INTERFACES.md) section 4) runs the inspection of each rule of the registry, in the sequence of the registry, and gives one row for each rule. The summary is a report: it gives no candidate and no authority, it runs no producer tool, and it changes no file. Each inspection keeps its own bounds and reads the cancellation; the summary reads the cancellation between two rules, and a cancelled summary gives no result, not a part of one. A rule that fails, for example a rule with no search root (`no_search_roots`), gives a row with the status `failed` and the stable code of the failure, and the other rules continue. A rule that this build does not inspect (`svalnir.expired-temporary`, `xcode.inactive-derived-data`, `simulator.devices`, and `container.build-cache`) gives a row with the status `not_available`.
+
+The kind of a row is `clear` for a clear rule, `owner_prune` or `owner_clear` for a rule with an owner operation (the kind of its command), `evict` for another rule with the manual eviction, and `inspection_only` for each other rule. The mode class of a row is the class that the lifecycle state of the rule permits now:
+
+| Mode class | Rule |
+| --- | --- |
+| `automatic` | A layout permits the automatic eviction, `[disk_guard]` of the configuration requests the guard (`enabled = true`), and its `approved_rules` names the rule. The class reads the configuration, not the standing of the guard |
+| `owner_operation` | A rule with an owner operation whose scope layout permits a manual action |
+| `manual_eviction_with_consent` | A clear rule with a layout that permits the manual eviction |
+| `manual_eviction` | Another rule with a layout that permits the manual eviction |
+| `inspection_only` | Each other rule. Each rule of a released build is `proposed`, so each row of a released build has this class |
+
+The reclaim figure of a row is the sum of the reclaim estimates of its units with no refusal and no blocker (`eligible_units`): the private allocated bytes of a unit when they are available, else its allocated bytes as an upper estimate, which `upper_bound_units` counts. A unit with no reclaim figure (the figures `not_known_linked_into_projects` and `not_known_cloned_storage`, the whole cache of an owner operation, and a linked worktree) adds nothing, and `units_without_figure` counts it. The shared bytes of the complete clone families of the units are a separate sum and are not a reclaim figure. A second table sums the rows by mode class. Each sum is an estimate and has that label: it is not a promise of a capacity change (section 7).
+
 ## 14. Outcomes, failure, and backoff
 
 Use the common operation states from [ACTION_CONTRACTS.md](ACTION_CONTRACTS.md). Rule-specific evidence enriches those states rather than creating incompatible definitions of success.

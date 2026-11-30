@@ -449,10 +449,15 @@ pub struct ProjectRootArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("selection").required(true).args(["rule", "all"])))]
 pub struct CleanInspectArgs {
     /// Reviewed cleanup rule with the inspection mode.
     #[arg(long, value_name = "RULE_ID")]
-    pub rule: String,
+    pub rule: Option<String>,
+    /// Inspect each rule of the registry and give one summary row for each
+    /// rule. It takes no project option.
+    #[arg(long)]
+    pub all: bool,
     #[command(flatten)]
     pub projects: ProjectRootArgs,
     /// Also show a distinctive directory with no project marker of a

@@ -56,6 +56,8 @@ use crate::rules::{
 };
 use crate::scan::CancellationToken;
 
+pub mod summary;
+
 /// The time that the execution of a manual cleanup plan can use.
 pub const EXECUTION_DEADLINE: Nanoseconds = Nanoseconds::new(30 * 60 * 1_000_000_000);
 

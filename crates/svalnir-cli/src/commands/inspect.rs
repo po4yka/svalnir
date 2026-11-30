@@ -774,8 +774,12 @@ pub(crate) fn inspect(
             "the rule registry of this build is not usable; the command made no change",
         )
     })?;
-    let rule: &str = arguments.rule.as_str();
     let config: ValidatedConfig = proposal_config(environment)?;
+    let Some(rule) = arguments.rule.as_deref() else {
+        // `--all`: the roots come from the configuration and from mise.
+        no_project_roots(arguments)?;
+        return super::summary::inspect_all(registry, config, invocation);
+    };
     let locations: ProtectedLocations = ProtectedLocations::resolve(
         environment.home.as_deref(),
         environment.state_directory().ok().as_deref(),

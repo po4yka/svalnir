@@ -78,6 +78,8 @@ mod start_failure;
 #[cfg(target_os = "macos")]
 pub(crate) mod stop;
 #[cfg(unix)]
+pub(crate) mod summary;
+#[cfg(unix)]
 pub(crate) mod uninstall;
 pub(crate) mod worktree;
 

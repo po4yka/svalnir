@@ -432,6 +432,32 @@ fn the_plan_tool_cannot_give_the_consent_to_a_clear_rule() {
 }
 
 #[test]
+fn the_inspect_tool_gives_the_summary_of_each_rule_with_all() {
+    let (environment, _directory) = environment();
+    let session = serve(
+        &environment,
+        &[
+            initialize(),
+            call(1, "inspect", &json!({"all": true})),
+            call(
+                2,
+                "inspect",
+                &json!({"all": true, "rule": "go.build-cache"}),
+            ),
+            call(3, "inspect", &json!({})),
+        ],
+    );
+    let summary = &response(&session, 1)["result"];
+    assert_eq!(summary["isError"], false, "{summary}");
+    let result = &summary["structuredContent"]["response"]["result"];
+    assert_eq!(result["all"], true, "{result}");
+    assert_ne!(result["rows"].as_array().unwrap().len(), 0);
+    for id in [2, 3] {
+        assert_eq!(response(&session, id)["result"]["isError"], true, "{id}");
+    }
+}
+
+#[test]
 fn the_disk_tool_has_the_result_of_the_command() {
     let (environment, _directory) = environment();
     let session = serve(

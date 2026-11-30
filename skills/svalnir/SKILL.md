@@ -22,11 +22,12 @@ If the `svalnir` MCP server is available, use its tools: `disk`, `scan`, `report
 2. Find regenerable data. Do not remove data in this step.
 
    ```console
+   svalnir clean inspect --all
    svalnir clean inspect --rule project.dependency-directory
    svalnir clean inspect --rule go.build-cache
    ```
 
-   `clean inspect` changes no file. It reports what one reviewed rule finds, the sizes, and why. To measure a directory, use `svalnir scan PATH --save`.
+   `clean inspect` changes no file. `--all` gives one row for each rule (its kind, lifecycle state, mode class, root, units, and reclaim estimate) and the sums by mode class; a rule that fails has a row with its error. `--rule` reports what one reviewed rule finds, the sizes, and why. Each sum is an estimate, and the shared bytes are not a reclaim figure: say so to the user. To measure a directory, use `svalnir scan PATH --save`.
 
 3. Prepare a plan. A plan changes no file.
 

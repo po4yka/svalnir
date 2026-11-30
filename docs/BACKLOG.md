@@ -712,6 +712,7 @@ P1 · M · M3 · merges 3
 - **Changes**: `svalnir-agent` (`rules`, `client::cleanup`), `svalnir-cli`. Specification first: `docs/INTERFACES.md` (the command and section 17), `docs/CLEANUP_RULES.md` (inspection).
 - **Safety**: C-READ. The sums are estimates and carry that label; shared bytes are shown apart, as for one rule.
 - **Accept**: A fixture registry with rules of each kind gives one row each; a failing rule does not stop the others; JSON schema test.
+- **State**: In code, not validated on a host: `svalnir_agent::client::cleanup::summary` (`inspect_each_rule`, `summarize`), `clean inspect --all`, and `all` of the MCP `inspect` tool, with the fields of `docs/INTERFACES.md` section 4 and the rules of `docs/CLEANUP_RULES.md` section 13, "Inspection summary". The four rules with no inspection in this build give the status `not_available`. The GPUI client does not show the summary yet (`CLN-06`).
 
 ### CLN-02 — `clean explain PATH`: which rule claims a path and why
 

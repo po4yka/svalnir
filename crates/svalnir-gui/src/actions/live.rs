@@ -38,6 +38,7 @@ use svalnir_agent::{
     },
     rules::ReviewedRules,
     runtime::journal_path,
+    scan::CancellationToken,
 };
 use svalnir_core::{
     action::{ClientRole, Plan, PlanApproval},
@@ -560,7 +561,7 @@ impl ActionPort for LivePort {
         Some(OperationPhase::of(operation.state()))
     }
 
-    fn inspect_rules(&self) -> Result<CleanupSnapshot, String> {
+    fn inspect_rules(&self, cancel: &CancellationToken) -> Result<CleanupSnapshot, String> {
         let registry: ReviewedRules = self
             .registry()
             .map_err(|_| "The rule registry of this build is not usable.".to_owned())?;
@@ -568,6 +569,7 @@ impl ActionPort for LivePort {
             &registry,
             self.state_directory.as_deref(),
             &self.environment,
+            cancel,
         )
     }
 
@@ -1502,7 +1504,7 @@ mod tests {
         CleanupRequest {
             rule: rule.to_owned(),
             kind,
-            cancel: svalnir_agent::scan::CancellationToken::new(),
+            cancel: CancellationToken::new(),
             options: CleanupOptions {
                 include_clear,
                 ..CleanupOptions::default()

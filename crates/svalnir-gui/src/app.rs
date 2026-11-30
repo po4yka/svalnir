@@ -652,8 +652,7 @@ pub fn after_last_window_closed(item: bool, model: &Entity<AppModel>, cx: &mut A
         model.set_active(false, cx);
         model.set_topics(&[], cx);
         model.close_stop(cx);
-        model.close_cleanup(cx);
-        model.cancel_scan();
+        model.cancel_window_work(cx);
     });
 }
 

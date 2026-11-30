@@ -560,20 +560,55 @@ fn inspect_clear(
     inspection
 }
 
-/// Inspects each rule of `registry`. Read-only.
+/// The derived data of Xcode: this build has no inspection of it. Its orphan
+/// layout is for a manual eviction only.
+fn xcode_inspection(registry: &ReviewedRules) -> RuleInspection {
+    let xcode: &Rule = registry.xcode_derived_data().rule();
+    let mut derived: RuleInspection = empty_inspection(
+        xcode,
+        RuleFamily::Xcode,
+        Some(PlanKind::Evict),
+        cleanup::permits_evict(registry, xcode),
+    );
+    derived.notes = vec![format!(
+        "The layout {XCODE_ORPHAN_LAYOUT} is the project directory whose project is gone; it is for a manual eviction only."
+    )];
+    derived.problem = Some(
+        "This build has no inspection for this rule. A plan of the evict mode finds its units."
+            .to_owned(),
+    );
+    derived
+}
+
+/// The reason of an inspection that `cancel` stopped. Its partial result is
+/// not a snapshot.
+pub(super) const INSPECTION_CANCELLED: &str = "The inspection was cancelled.";
+
+/// Inspects each rule of `registry`. Read-only. Each inspection of a rule
+/// takes `cancel` and stops at its next check; `cancel` is also read between
+/// the rules.
 ///
 /// # Errors
 ///
-/// Returns the reason when no configuration is available.
+/// Returns the reason when no configuration is available, and
+/// [`INSPECTION_CANCELLED`] when `cancel` is set before the last rule.
 pub(super) fn inspect_rules(
     registry: &ReviewedRules,
     state_directory: Option<&Path>,
     environment: &LiveEnvironment,
+    cancel: &CancellationToken,
 ) -> Result<CleanupSnapshot, String> {
     let config: ValidatedConfig = inspection_config(state_directory)
         .ok_or_else(|| "No valid configuration is available for the inspection.".to_owned())?;
     let host: Host = Host::new(config, state_directory, environment);
-    let cancel: CancellationToken = CancellationToken::new();
+    let stopped = || -> Result<(), String> {
+        if cancel.is_cancelled() {
+            Err(INSPECTION_CANCELLED.to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    stopped()?;
     let mut rules: Vec<RuleInspection> = Vec::new();
     // The rules that search the projects of the user.
     let projects: &Rule = registry.projects().rule();
@@ -584,10 +619,12 @@ pub(super) fn inspect_rules(
         cleanup::permits_evict(registry, projects),
     );
     project.project_options = true;
-    inspect_projects(&host, registry, &cancel, &mut project);
+    inspect_projects(&host, registry, cancel, &mut project);
     rules.push(project);
+    stopped()?;
     // The package and build caches, with the owner command of a producer.
     for cache in registry.caches() {
+        stopped()?;
         let rule: &Rule = cache.rule();
         let producer: Option<&ProducerRule> = registry.producer(rule.reference.id.as_str());
         let (family, plan, permits): (RuleFamily, Option<PlanKind>, bool) = match producer {
@@ -610,17 +647,18 @@ pub(super) fn inspect_rules(
                     cache_locations: &inspection_host.cache_locations,
                 },
                 InspectionLimits::default(),
-                &cancel,
+                cancel,
                 host.evidence.as_ref(),
             ),
         );
         if let Some(producer) = producer {
-            add_owner(&mut inspection, &owner_inspection(&host, producer, &cancel));
+            add_owner(&mut inspection, &owner_inspection(&host, producer, cancel));
         }
         rules.push(inspection);
     }
     // The producers with an owner command that are not a cache rule.
     for producer in registry.producers() {
+        stopped()?;
         if registry
             .cache(producer.rule().reference.id.as_str())
             .is_some()
@@ -633,36 +671,22 @@ pub(super) fn inspect_rules(
             Some(PlanKind::Owner),
             cleanup::permits_owner(producer),
         );
-        add_owner(&mut inspection, &owner_inspection(&host, producer, &cancel));
+        add_owner(&mut inspection, &owner_inspection(&host, producer, cancel));
         rules.push(inspection);
     }
     // The clear rules: manual only, and each plan needs the consent.
     for clear in registry.clear().all() {
-        rules.push(inspect_clear(&host, registry, clear, &cancel));
+        stopped()?;
+        rules.push(inspect_clear(&host, registry, clear, cancel));
     }
     // The linked Git worktrees.
     let worktrees: &Rule = registry.worktrees().rule();
     let mut worktree: RuleInspection =
         empty_inspection(worktrees, RuleFamily::Worktree, None, false);
-    inspect_worktrees(&host, registry, &cancel, &mut worktree);
+    inspect_worktrees(&host, registry, cancel, &mut worktree);
     rules.push(worktree);
-    // The derived data of Xcode: this build has no inspection of it. Its
-    // orphan layout is for a manual eviction only.
-    let xcode: &Rule = registry.xcode_derived_data().rule();
-    let mut derived: RuleInspection = empty_inspection(
-        xcode,
-        RuleFamily::Xcode,
-        Some(PlanKind::Evict),
-        cleanup::permits_evict(registry, xcode),
-    );
-    derived.notes = vec![format!(
-        "The layout {XCODE_ORPHAN_LAYOUT} is the project directory whose project is gone; it is for a manual eviction only."
-    )];
-    derived.problem = Some(
-        "This build has no inspection for this rule. A plan of the evict mode finds its units."
-            .to_owned(),
-    );
-    rules.push(derived);
+    stopped()?;
+    rules.push(xcode_inspection(registry));
     Ok(CleanupSnapshot {
         rules,
         captured_at: SystemTime::now(),
@@ -1238,11 +1262,29 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_inspection_gives_no_snapshot() {
+        let home = Home::with_cargo_cache();
+        let environment = home.environment(ProducerProcesses::NotRunning);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let result = inspect_rules(&registry(), Some(&home.state), &environment, &cancel);
+        assert!(
+            matches!(&result, Err(reason) if reason == INSPECTION_CANCELLED),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn the_inspection_lists_the_units_of_a_clear_rule_and_the_problem_of_a_rule_with_no_root() {
         let home = Home::with_cargo_cache();
         let environment = home.environment(ProducerProcesses::NotRunning);
-        let snapshot = inspect_rules(&registry(), Some(&home.state), &environment)
-            .unwrap_or_else(|reason| panic!("{reason}"));
+        let snapshot = inspect_rules(
+            &registry(),
+            Some(&home.state),
+            &environment,
+            &CancellationToken::new(),
+        )
+        .unwrap_or_else(|reason| panic!("{reason}"));
         let cargo = snapshot
             .rules
             .iter()

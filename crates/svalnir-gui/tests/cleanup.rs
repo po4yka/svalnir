@@ -15,8 +15,12 @@ use gpui_kit::{
 use std::sync::Arc;
 use svalnir_gui::{
     actions::{ActionState, Slot, fixture::ActionScript},
-    app::open_main_window,
-    data::fixture::{FixtureScenario, FixtureSource},
+    app::{after_last_window_closed, open_main_window},
+    data::{
+        fixture::{FixtureScenario, FixtureSource},
+        model::Loadable,
+        store::AppModel,
+    },
     shell::{
         nav::{self, Screen},
         window::MainWindow,
@@ -309,4 +313,77 @@ fn the_orphan_layout_of_xcode_is_listed(cx: &mut TestAppContext) {
     let (handle, _view) = open(FixtureSource::new(FixtureScenario::Healthy), cx);
     let layout = label(handle, &format!("cleanup-layout-{XCODE}-1"), cx).expect("layout");
     assert_eq!(layout, "Layout derived-data-orphan-v1: proposed");
+}
+
+/// A model on a fixture source whose first host reading is in, so that an
+/// inspection starts at once. No inspection has run.
+fn idle_model(cx: &mut TestAppContext) -> Entity<AppModel> {
+    cx.update(gpui_kit::init);
+    let model: Entity<AppModel> = cx.update(|cx| {
+        cx.new(|cx| AppModel::new(Arc::new(FixtureSource::new(FixtureScenario::Healthy)), cx))
+    });
+    cx.run_until_parked();
+    model
+}
+
+fn is_loading(model: &Entity<AppModel>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| matches!(model.read(cx).cleanup, Loadable::Loading))
+}
+
+#[gpui_kit::test]
+fn a_cancel_during_an_inspection_stops_it_and_keeps_no_result(cx: &mut TestAppContext) {
+    let model = idle_model(cx);
+    cx.update(|cx| {
+        model.update(cx, |model, cx| {
+            model.inspect_cleanup(cx);
+            assert!(model.is_inspecting());
+            // The work has not run: the cancel comes while it is in flight.
+            model.cancel_inspection(cx);
+            assert!(!model.is_inspecting());
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        is_loading(&model, cx),
+        "a cancelled inspection has no result"
+    );
+    cx.update(|cx| assert!(!model.read(cx).is_inspecting()));
+}
+
+#[gpui_kit::test]
+fn the_last_window_close_cancels_a_running_inspection(cx: &mut TestAppContext) {
+    let model = idle_model(cx);
+    cx.update(|cx| {
+        model.update(cx, AppModel::inspect_cleanup);
+        assert!(model.read(cx).is_inspecting());
+        after_last_window_closed(true, &model, cx);
+        assert!(!model.read(cx).is_inspecting());
+    });
+    cx.run_until_parked();
+    assert!(
+        is_loading(&model, cx),
+        "the result of the cancelled inspection is dropped"
+    );
+}
+
+#[gpui_kit::test]
+fn a_new_inspection_after_a_cancel_runs_normally(cx: &mut TestAppContext) {
+    let model = idle_model(cx);
+    cx.update(|cx| {
+        model.update(cx, |model, cx| {
+            model.inspect_cleanup(cx);
+            model.cancel_inspection(cx);
+            model.inspect_cleanup(cx);
+            assert!(model.is_inspecting());
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let model: &AppModel = model.read(cx);
+        assert!(!model.is_inspecting());
+        let Loadable::Ready(snapshot) = &model.cleanup else {
+            panic!("the second inspection has a result");
+        };
+        assert!(snapshot.rules.len() > 1);
+    });
 }

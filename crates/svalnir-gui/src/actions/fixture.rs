@@ -12,6 +12,7 @@ use crate::data::{
     model::OperationPhase,
 };
 use std::time::{Duration, Instant, SystemTime};
+use svalnir_agent::scan::CancellationToken;
 
 /// The answer of the fixture path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +238,10 @@ impl ActionPort for FixturePort {
         None
     }
 
-    fn inspect_rules(&self) -> Result<CleanupSnapshot, String> {
+    fn inspect_rules(&self, cancel: &CancellationToken) -> Result<CleanupSnapshot, String> {
+        if cancel.is_cancelled() {
+            return Err("The inspection was cancelled.".to_owned());
+        }
         match self.scenario {
             FixtureScenario::Unavailable => {
                 Err("The rule registry of this fixture cannot be read.".to_owned())

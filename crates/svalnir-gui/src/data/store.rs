@@ -267,6 +267,11 @@ pub struct AppModel {
     pub cleanup_book: CleanupBook,
     /// The inspection of the cleanup rules that runs or waits.
     inspection: Inspection,
+    /// The cancellation of the inspection that runs.
+    inspection_cancel: Option<CancellationToken>,
+    /// The number of the latest inspection start or cancel: a result of an
+    /// earlier number is dropped.
+    inspection_run: u64,
     /// The state of the scan of the Storage screen.
     pub scan: ScanState,
     /// A refusal that does not replace a finished result.
@@ -354,6 +359,8 @@ impl AppModel {
             cleanup: Loadable::Loading,
             cleanup_book: CleanupBook::default(),
             inspection: Inspection::Idle,
+            inspection_cancel: None,
+            inspection_run: 0,
             scan: ScanState::Idle,
             scan_notice: None,
             default_root: None,
@@ -679,6 +686,15 @@ impl AppModel {
         cx.notify();
     }
 
+    /// The work that only an open window needs ends: the preparation of a
+    /// cleanup plan and the folder-size scan are cancelled, and so is the
+    /// inspection of the cleanup rules, which keeps no result.
+    pub fn cancel_window_work(&mut self, cx: &mut Context<Self>) {
+        self.close_cleanup(cx);
+        self.cancel_scan();
+        self.cancel_inspection(cx);
+    }
+
     /// Inspects the cleanup rules on a background thread, unless an
     /// inspection runs. The inspection is read-only and bounded. It does
     /// not start while memory pressure is not normal, and it waits for the
@@ -702,15 +718,25 @@ impl AppModel {
             }
         }
         self.inspection = Inspection::Running;
+        let cancel: CancellationToken = CancellationToken::new();
+        self.inspection_cancel = Some(cancel.clone());
+        self.inspection_run = self.inspection_run.wrapping_add(1);
+        let run: u64 = self.inspection_run;
         cx.notify();
         let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = cx
-                .background_spawn(async move { port.inspect_rules() })
+                .background_spawn(async move { port.inspect_rules(&cancel) })
                 .await;
             if this
                 .update(cx, |model, cx| {
+                    // A cancelled inspection, and one that a later start
+                    // replaced, record nothing.
+                    if model.inspection_run != run {
+                        return;
+                    }
                     model.inspection = Inspection::Idle;
+                    model.inspection_cancel = None;
                     model.cleanup = loaded(result);
                     cx.notify();
                 })
@@ -720,6 +746,21 @@ impl AppModel {
             }
         })
         .detach();
+    }
+
+    /// Cancels the inspection of the cleanup rules that runs or waits. The
+    /// inspection stops at its next check; its result is dropped, the
+    /// earlier result stays, and a later call of [`Self::inspect_cleanup`]
+    /// starts a new inspection.
+    pub fn cancel_inspection(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.inspection_cancel.take() {
+            cancel.cancel();
+        }
+        if self.inspection != Inspection::Idle {
+            self.inspection = Inspection::Idle;
+            cx.notify();
+        }
+        self.inspection_run = self.inspection_run.wrapping_add(1);
     }
 
     /// Whether an inspection of the cleanup rules runs or waits for the

@@ -37,6 +37,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
+use svalnir_agent::scan::CancellationToken;
 use svalnir_core::{action::ActionClass, action::Plan, policy::PolicyId};
 
 /// The control that an action belongs to. A control shows the state of
@@ -673,12 +674,14 @@ pub trait ActionPort: Send + Sync + Debug {
     fn admission_state(&self, request: &str) -> Option<ActionState>;
 
     /// Inspects each cleanup rule of this build. Read-only: it makes no plan
-    /// and removes nothing.
+    /// and removes nothing. The inspection stops at its next check when
+    /// `cancel` is set, and then gives an error, not a partial snapshot.
     ///
     /// # Errors
     ///
-    /// Returns the reason when no rule can be inspected.
-    fn inspect_rules(&self) -> Result<CleanupSnapshot, String>;
+    /// Returns the reason when no rule can be inspected or when `cancel`
+    /// stopped the inspection.
+    fn inspect_rules(&self, cancel: &CancellationToken) -> Result<CleanupSnapshot, String>;
 
     /// Makes the sealed plan of `request`. Nothing is recorded.
     ///

@@ -1133,6 +1133,7 @@ pub(super) fn principal() -> Principal {
         uid: user(),
         session: None,
         role: ClientRole::Cli,
+        client_name: None,
     }
 }
 

@@ -599,7 +599,7 @@ impl ServiceState {
                 }
             }
         };
-        let latest_intervention: Option<HistoryRecord> = history::collect(environment, 1)
+        let latest_intervention: Option<HistoryRecord> = history::collect(environment, 1, None)
             .ok()
             .and_then(|view| view.into_records().into_iter().next());
         Self {

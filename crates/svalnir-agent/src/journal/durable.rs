@@ -148,7 +148,7 @@ fn earlier_admission(
         return Err(OperationJournalError::Expired);
     }
     let consumer: Principal = decode("plan_consumption", &consumption.principal)?;
-    if &consumer != principal {
+    if !consumer.same_requester(principal) {
         return Err(OperationJournalError::Conflict);
     }
     if let Some(rejection) = &consumption.rejection {
@@ -368,7 +368,7 @@ impl OperationJournal {
         check_new_admission(&plan, operation)?;
         coordination::check_work_gate(&transaction, operation.executor_epoch())?;
         check_admission_capacity(&transaction, path, limits)?;
-        row::insert_operation(&transaction, operation, &plan.trigger)?;
+        row::insert_operation(&transaction, operation, &plan.trigger, principal)?;
         insert_consumption(
             &transaction,
             &approval.plan_id,
@@ -685,7 +685,7 @@ impl OperationJournal {
             return Ok(None);
         }
         let consumer: Principal = decode("plan_consumption", &consumption.principal)?;
-        if &consumer != principal {
+        if !consumer.same_requester(principal) {
             return Err(OperationJournalError::Conflict);
         }
         let missing = || OperationJournalError::row("plan_consumption", "operation_id");
@@ -835,7 +835,7 @@ impl OperationJournal {
                     None,
                     operation.admitted_at().unix_seconds(),
                 )?;
-                row::insert_operation(&transaction, operation, &plan.trigger)?
+                row::insert_operation(&transaction, operation, &plan.trigger, &record.principal)?
             }
             Some(stored) => {
                 // The stored consumption is the consumption of this
@@ -848,7 +848,10 @@ impl OperationJournal {
                     })
                     .map(|consumption| decode("plan_consumption", &consumption.principal))
                     .transpose()?;
-                if consumer.as_ref() != Some(&record.principal) {
+                if !consumer
+                    .as_ref()
+                    .is_some_and(|consumer| consumer.same_requester(&record.principal))
+                {
                     return Err(OperationJournalError::Conflict);
                 }
                 let mut current: Operation = row::load_operation(&transaction, stored.seq)?;

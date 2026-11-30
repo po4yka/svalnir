@@ -27,6 +27,7 @@ fn rearm_request(
             uid: user(),
             session: None,
             role: svalnir_core::action::ClientRole::Cli,
+            client_name: None,
         },
         body: RequestBody::Rearm {
             policy: PolicyId::MemoryGuard,

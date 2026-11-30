@@ -17,7 +17,7 @@ use super::error::OperationJournalError;
 ///
 /// It is independent of the configuration, CLI, IPC, and state-store
 /// versions.
-pub const JOURNAL_VERSION: u32 = 6;
+pub const JOURNAL_VERSION: u32 = 7;
 
 /// The `application_id` of a Svalnir operation journal: the ASCII text
 /// `SVLJ`. The catalog store has a different value, so that one file is
@@ -38,7 +38,10 @@ pub(super) const APPLICATION_ID: i64 = 0x5356_4C4A;
 ///   rejected as old.
 /// - `operation`: the operation without its steps (`header`), the stop
 ///   fence, and `revision`, which each write of the operation or of one of
-///   its steps increases.
+///   its steps increases. `client_role` and `client_name` are copies of the
+///   role and of the declared client name of the principal of the apply
+///   that admitted the operation, for the filter of the history; the
+///   consumption of the plan has the principal. Version 7 added them.
 /// - `step`: one row for each step, with the intent (the request
 ///   envelope) and the dispatch consumption.
 /// - `incident_usage`: the consumed budget of each budget generation of an
@@ -109,8 +112,11 @@ CREATE TABLE operation (
     stop_fence INTEGER NOT NULL DEFAULT 0 CHECK (stop_fence IN (0, 1)),
     admitted_unix_s INTEGER NOT NULL,
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    client_role TEXT NOT NULL,
+    client_name TEXT CHECK (client_name IS NULL OR client_role = 'coding_agent'),
     header TEXT NOT NULL CHECK (json_valid(header))
 ) STRICT;
+CREATE INDEX operation_by_client_role ON operation (client_role, seq);
 CREATE INDEX operation_unsettled ON operation (seq) WHERE settled = 0;
 CREATE INDEX operation_by_incident ON operation (incident_id, seq) WHERE incident_id IS NOT NULL;
 CREATE TABLE step (

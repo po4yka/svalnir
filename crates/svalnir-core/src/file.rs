@@ -96,7 +96,8 @@ impl LosslessPath {
 /// Whether the character changes how the text around it is shown and has no
 /// glyph of its own: zero-width characters, bidirectional controls, and line
 /// and paragraph separators.
-fn is_invisible_format(character: char) -> bool {
+#[must_use]
+pub fn is_invisible_format(character: char) -> bool {
     matches!(
         character,
         '\u{00AD}'

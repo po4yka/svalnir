@@ -164,14 +164,52 @@ pub fn phase_icon(phase: OperationPhase) -> Option<IconName> {
 pub fn operation_label(operation: &OperationDetail, now: SystemTime) -> String {
     let (state, _) = phase_pill(operation.phase, &operation.state_text);
     format!(
-        "Operation {}, {state}, admitted {}, trigger {}, {}, {}, {}",
+        "Operation {}, {state}, admitted {}, trigger {}, {}, {}, {}, {}",
         operation.operation_id,
         ago(operation.admitted_at, now),
         operation.trigger,
+        origin_text(operation),
         steps_text(&operation.steps),
         effects_text(&operation.effects),
         observed_lines(operation).join("; ")
     )
+}
+
+/// The label of a client role of the journal, for the origin filter.
+#[must_use]
+pub fn origin_label(role: &str) -> &str {
+    match role {
+        "cli" => "Command line",
+        "gui" => "Window",
+        "agent" => "Agent",
+        "coding_agent" => "Coding agent",
+        other => other,
+    }
+}
+
+/// `text` between quotation marks, with a quotation mark and a backslash
+/// in it escaped, so that a declared name cannot end the quotation.
+#[must_use]
+pub fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The line below the trigger: who started the operation. The declared
+/// name of a coding agent is a label that the client gives, not an
+/// identity, so the text says that it is declared.
+#[must_use]
+pub fn origin_text(operation: &OperationDetail) -> String {
+    match (operation.origin.as_str(), &operation.client_name) {
+        ("agent", _) => "Started by a guard".to_owned(),
+        ("cli", _) => "Started by the user, command line".to_owned(),
+        ("gui", _) => "Started by the user, window".to_owned(),
+        ("coding_agent", Some(name)) => format!(
+            "Started by a coding agent (declares itself {})",
+            quoted(name)
+        ),
+        ("coding_agent", None) => "Started by a coding agent".to_owned(),
+        (other, _) => format!("Started by the client role {other}"),
+    }
 }
 
 /// A column that the table of operations sorts by.
@@ -246,6 +284,8 @@ pub struct HistoryView {
     pub class: Option<String>,
     /// The outcome to show. `None`: each one.
     pub outcome: Option<OperationPhase>,
+    /// The client role of the origin to show. `None`: each one.
+    pub origin: Option<String>,
     /// The sort column.
     pub sort: SortColumn,
     /// True: ascending (oldest first, A to Z, most severe first).
@@ -268,6 +308,10 @@ impl HistoryView {
             && self
                 .outcome
                 .is_none_or(|outcome| outcome == operation.phase)
+            && self
+                .origin
+                .as_ref()
+                .is_none_or(|origin| *origin == operation.origin)
     }
 
     /// The operations of `operations` that pass the filter, in the sort
@@ -324,6 +368,14 @@ impl HistoryView {
             self.outcome = None;
             cleared = true;
         }
+        if self
+            .origin
+            .as_ref()
+            .is_some_and(|origin| !values.origins.contains(origin))
+        {
+            self.origin = None;
+            cleared = true;
+        }
         cleared
     }
 
@@ -363,6 +415,8 @@ pub struct FilterValues {
     pub classes: Vec<String>,
     /// The outcomes, the most severe first.
     pub outcomes: Vec<OperationPhase>,
+    /// The client roles of the origins.
+    pub origins: Vec<String>,
 }
 
 /// The filter values of `operations`.
@@ -380,6 +434,9 @@ pub fn filter_values(operations: &[OperationDetail]) -> FilterValues {
         }
         if !values.outcomes.contains(&operation.phase) {
             values.outcomes.push(operation.phase);
+        }
+        if !values.origins.contains(&operation.origin) {
+            values.origins.push(operation.origin.clone());
         }
     }
     values.outcomes.sort_by_key(|phase| outcome_rank(*phase));
@@ -644,11 +701,7 @@ fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Ve
             pill = pill.icon(icon);
         }
         let state_column: AnyElement = state_cell(operation, pill, entity, model, tokens);
-        let origin: &str = if operation.automatic {
-            "Started by a guard"
-        } else {
-            "Started by the user"
-        };
+        let origin: String = origin_text(operation);
         // One class on each line: a class name does not break in a word.
         let mut classes = v_flex().gap(tokens::SPACE_1).min_w_0();
         for class in &operation.action_classes {
@@ -802,7 +855,7 @@ fn filter_group(
         .into_any_element()
 }
 
-/// The three filters of the bounded read.
+/// The four filters of the bounded read.
 fn filter_bar(
     values: &FilterValues,
     view: &HistoryView,
@@ -826,6 +879,12 @@ fn filter_bar(
     let trigger_values: Vec<String> = triggers.clone();
     let class_values: Vec<String> = classes.clone();
     let outcome_values: Vec<OperationPhase> = outcomes.clone();
+    let origins: Vec<String> = values.origins.clone();
+    let origin_index: Option<usize> = view
+        .origin
+        .as_ref()
+        .and_then(|origin| origins.iter().position(|value| value == origin));
+    let origin_values: Vec<String> = origins.clone();
     v_flex()
         .id("history-filters")
         .gap(tokens::SPACE_2)
@@ -861,6 +920,20 @@ fn filter_bar(
             outcome_index,
             move |view, pick| {
                 view.outcome = pick.and_then(|index| outcome_values.get(index).copied());
+            },
+            screen,
+            tokens,
+        ))
+        .child(filter_group(
+            "origin",
+            "Origin",
+            origins
+                .iter()
+                .map(|role| origin_label(role).to_owned())
+                .collect(),
+            origin_index,
+            move |view, pick| {
+                view.origin = pick.and_then(|index| origin_values.get(index).cloned());
             },
             screen,
             tokens,
@@ -1132,11 +1205,7 @@ fn detail_summary(
     tokens: &Tokens,
 ) -> Vec<AnyElement> {
     let (state, tone) = phase_pill(operation.phase, &operation.state_text);
-    let origin: &str = if operation.automatic {
-        "a guard"
-    } else {
-        "the user"
-    };
+    let origin: String = origin_text(operation);
     vec![
         h_flex()
             .gap(tokens::SPACE_2)
@@ -1156,7 +1225,7 @@ fn detail_summary(
         fact(
             "history-detail-trigger",
             "Trigger",
-            format!("{}, started by {origin}", operation.trigger),
+            format!("{}. {origin}", operation.trigger),
             mono,
             false,
             tokens,
@@ -1354,6 +1423,76 @@ mod tests {
         );
     }
 
+    fn with_origin(origin: &str, client_name: Option<&str>) -> OperationDetail {
+        OperationDetail {
+            operation_id: format!("op-{origin}"),
+            phase: OperationPhase::Completed,
+            state_text: "Completed".to_owned(),
+            admitted_at: SystemTime::UNIX_EPOCH,
+            trigger: "manual".to_owned(),
+            automatic: origin == "agent",
+            origin: origin.to_owned(),
+            client_name: client_name.map(str::to_owned),
+            action_classes: Vec::new(),
+            steps: Vec::new(),
+            effects: Vec::new(),
+            resources: Vec::new(),
+            plan_id: String::new(),
+            step_details: Vec::new(),
+            targets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_origin_names_the_client_and_marks_a_declared_name() {
+        assert_eq!(
+            origin_text(&with_origin("coding_agent", Some("claude-code"))),
+            "Started by a coding agent (declares itself \"claude-code\")"
+        );
+        assert_eq!(
+            origin_text(&with_origin("coding_agent", None)),
+            "Started by a coding agent"
+        );
+        assert_eq!(
+            origin_text(&with_origin("agent", None)),
+            "Started by a guard"
+        );
+        assert_eq!(
+            origin_text(&with_origin("cli", None)),
+            "Started by the user, command line"
+        );
+        assert_eq!(
+            origin_text(&with_origin("coding_agent", Some("x\") (y"))),
+            "Started by a coding agent (declares itself \"x\\\") (y\")"
+        );
+        assert_eq!(origin_label("coding_agent"), "Coding agent");
+        assert_eq!(origin_label("gui"), "Window");
+    }
+
+    #[test]
+    fn the_origin_filter_shows_the_operations_of_one_client_role() {
+        let operations = vec![
+            with_origin("cli", None),
+            with_origin("coding_agent", Some("zed")),
+            with_origin("agent", None),
+        ];
+        let values: FilterValues = filter_values(&operations);
+        assert_eq!(values.origins, ["cli", "coding_agent", "agent"]);
+        let mut view = HistoryView {
+            origin: Some("coding_agent".to_owned()),
+            ..HistoryView::default()
+        };
+        let shown: Vec<&str> = view
+            .visible(&operations)
+            .iter()
+            .map(|operation| operation.operation_id.as_str())
+            .collect();
+        assert_eq!(shown, ["op-coding_agent"]);
+        // A value that left the read does not filter in secret.
+        assert!(view.keep_values_of(&filter_values(&operations[..1])));
+        assert_eq!(view.origin, None);
+    }
+
     #[test]
     fn no_observation_is_not_a_change_of_zero() {
         let operation = OperationDetail {
@@ -1363,6 +1502,8 @@ mod tests {
             admitted_at: SystemTime::UNIX_EPOCH,
             trigger: "manual".to_owned(),
             automatic: false,
+            origin: "cli".to_owned(),
+            client_name: None,
             action_classes: Vec::new(),
             steps: Vec::new(),
             effects: Vec::new(),

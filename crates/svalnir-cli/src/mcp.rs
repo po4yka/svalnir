@@ -29,6 +29,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use svalnir_core::action::{ClientName, MAX_CLIENT_NAME_CHARS};
 use svalnir_core::byte_size::parse_byte_size;
 use svalnir_core::duration::parse_duration;
 
@@ -282,6 +283,7 @@ pub(crate) fn serve(
     let mut server = Server {
         environment,
         legacy: None,
+        client_name: None,
         log: Log::new(),
     };
     loop {
@@ -350,6 +352,9 @@ struct Server<'a> {
     environment: &'a Environment,
     /// The version that `initialize` selected.
     legacy: Option<&'static str>,
+    /// The name that the client declared in `initialize`: a label for the
+    /// record of an `apply` request, not an identity.
+    client_name: Option<ClientName>,
     log: Log,
 }
 
@@ -486,7 +491,10 @@ impl Server<'_> {
     ) -> Value {
         let requested: Option<&Value> = params.get("_meta").and_then(|meta| meta.get(VERSION_KEY));
         match method {
-            "initialize" => self.initialize(id, params),
+            "initialize" => {
+                self.declare_client(params, stderr);
+                self.initialize(id, params)
+            }
             "server/discover" => result_response(
                 id,
                 Some(Era::Modern),
@@ -557,6 +565,46 @@ impl Server<'_> {
         }
     }
 
+    /// Records the `clientInfo.name` of an `initialize` request
+    /// (`docs/INTERFACES.md` section 17). A name with more than 64
+    /// characters is cut; a name with a character that is not printable,
+    /// an empty name, and a value that is not a string give no name. Each
+    /// of these writes one line to the log. A later `initialize` replaces
+    /// the name.
+    fn declare_client(&mut self, params: &Map<String, Value>, stderr: &mut dyn Write) {
+        let declared: Option<&Value> = params.get("clientInfo").and_then(|info| info.get("name"));
+        self.client_name = match declared {
+            None => None,
+            Some(Value::String(text)) => match ClientName::declared(text) {
+                Ok(name) => {
+                    if text.chars().count() > MAX_CLIENT_NAME_CHARS {
+                        self.log.write(
+                            stderr,
+                            &format!(
+                                "the client name of `initialize` has more than {MAX_CLIENT_NAME_CHARS} characters; the record has its first {MAX_CLIENT_NAME_CHARS}"
+                            ),
+                        );
+                    }
+                    Some(name)
+                }
+                Err(error) => {
+                    self.log.write(
+                        stderr,
+                        &format!("the client name of `initialize` is not recorded: {error}"),
+                    );
+                    None
+                }
+            },
+            Some(_) => {
+                self.log.write(
+                    stderr,
+                    "the client name of `initialize` is not a string; it is not recorded",
+                );
+                None
+            }
+        };
+    }
+
     fn initialize(&mut self, id: Value, params: &Map<String, Value>) -> Value {
         let requested: Option<&str> = params.get("protocolVersion").and_then(Value::as_str);
         // The requested version when this server supports it, and else
@@ -606,7 +654,16 @@ impl Server<'_> {
             }
         };
         let result: Map<String, Value> = match tool.command(&Arguments { map: arguments }) {
-            Ok(command) => self.run_tool(tool, command, stderr),
+            Ok(mut command) => {
+                // The record of an `apply` request has the name that the
+                // client declared. The name is a label, not an identity.
+                if tool.name == "apply"
+                    && let Some(name) = &self.client_name
+                {
+                    option(&mut command, "client-name", Some(name.as_str()));
+                }
+                self.run_tool(tool, command, stderr)
+            }
             // An argument that is not valid is an error of the tool, which
             // the model can correct.
             Err(message) => tool_error(&message),

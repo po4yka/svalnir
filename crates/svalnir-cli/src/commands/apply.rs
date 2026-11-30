@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use svalnir_agent::journal::OperationJournal;
-use svalnir_core::action::{Operation, Plan};
+use svalnir_core::action::{Operation, Plan, Principal};
 use svalnir_core::file::LosslessPath;
 use svalnir_core::grant::AuthorityState;
 use svalnir_core::id::{OperationId, PlanId, RequestId, TargetId};
@@ -246,6 +246,8 @@ pub(crate) struct ApplyFlow<'a> {
     pub(crate) what: &'static str,
     /// True for `--require-agent`: only an agent may execute the plan.
     pub(crate) require_agent: bool,
+    /// The principal of the apply request.
+    pub(crate) principal: Principal,
 }
 
 fn existing_view(
@@ -553,6 +555,7 @@ pub(crate) fn run(
         control_plane: flow.control_plane.clone(),
         request_id: invocation.request_id.clone(),
         require_agent: flow.require_agent,
+        principal: flow.principal.clone(),
     })?;
     match applied {
         Applied::Refused(error) => Err(session::action_error(&error, flow.what).into()),
@@ -593,6 +596,7 @@ pub(crate) fn run(
         &flow.summary,
         flow.what,
         flow.require_agent,
+        &flow.principal,
     );
     Err(crate::host::unsupported_platform("clean apply").into())
 }

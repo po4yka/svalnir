@@ -451,6 +451,11 @@ pub struct CleanApplyArgs {
     /// repository, and nothing changes.
     #[arg(long)]
     pub coding_agent: bool,
+    /// The name that the coding agent declares about itself, which
+    /// `svalnir mcp` takes from the MCP `initialize` request. A label for
+    /// the history, not an identity: no check reads it.
+    #[arg(long, hide = true, requires = "coding_agent", value_name = "NAME")]
+    pub client_name: Option<String>,
     #[command(flatten)]
     pub apply: ApplyOptions,
 }
@@ -757,6 +762,25 @@ pub struct HistoryArgs {
     /// Maximum number of records.
     #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u32).range(1..))]
     pub limit: Option<u32>,
+    /// Only the operations whose apply request came from a client of this
+    /// role. The filter applies before the limit.
+    #[arg(long, value_enum, value_name = "ROLE")]
+    pub origin: Option<OriginArg>,
+}
+
+/// The client role of the request that admitted an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum OriginArg {
+    /// The command-line client.
+    Cli,
+    /// The GPUI client.
+    Gui,
+    /// The agent, for automatic work.
+    Agent,
+    /// A coding agent (`clean apply --coding-agent`, as `svalnir mcp`
+    /// gives it).
+    CodingAgent,
 }
 
 #[derive(Debug, Args)]

@@ -968,6 +968,7 @@ impl<'a> Run<'a> {
                 uid: self.input.principal,
                 session: None,
                 role: ClientRole::Agent,
+                client_name: None,
             },
             // The builder makes a plan with no grant. The grant of the
             // guard is added with the automatic trigger.

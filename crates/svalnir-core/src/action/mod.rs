@@ -21,6 +21,7 @@
 pub mod budget;
 pub mod checked;
 pub mod class;
+pub mod client_name;
 pub mod envelope;
 pub mod error;
 pub mod journal;
@@ -40,6 +41,7 @@ pub use budget::{
 };
 pub use checked::{Check, Checked};
 pub use class::{ActionClass, TriggerClass};
+pub use client_name::{ClientName, ClientNameError, MAX_CLIENT_NAME_CHARS, is_unprintable};
 pub use envelope::{
     Correlation, EnvelopeContent, EnvelopeError, EvidenceBinding, RecordingMode, RequestEnvelope,
     Reservation, StepLimits,

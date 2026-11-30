@@ -143,6 +143,7 @@ mod durable;
 mod effects;
 mod error;
 mod incident;
+mod origin;
 mod owner_process;
 mod record;
 mod recovery;
@@ -174,6 +175,7 @@ pub use self::coordination::{
 pub use self::effects::MAX_RESOURCE_EFFECTS_BYTES;
 pub use self::error::{AdmissionStop, OperationJournalError, SequenceViolation};
 pub use self::incident::IncidentUsage;
+pub use self::origin::OperationOrigin;
 pub use self::owner_process::{
     DescendantChange, MAX_OWNER_DESCENDANTS, OwnerProcess, ProcessRecord,
 };

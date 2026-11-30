@@ -30,6 +30,7 @@ fn disk_plan_of(plan: &str, count: u64, generation: Generation) -> Plan {
     Plan::seal(PlanContent {
         principal: Principal {
             role: ClientRole::Agent,
+            client_name: None,
             ..principal()
         },
         trigger: Trigger {

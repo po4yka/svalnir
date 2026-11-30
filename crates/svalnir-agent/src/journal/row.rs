@@ -8,7 +8,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use svalnir_core::action::{Operation, RequestEnvelope, Step, Trigger};
+use svalnir_core::action::{ClientName, Operation, Principal, RequestEnvelope, Step, Trigger};
 use svalnir_core::id::{IncidentId, OperationId, StepId};
 
 use super::error::OperationJournalError;
@@ -107,6 +107,7 @@ pub(super) fn insert_operation(
     connection: &Connection,
     operation: &Operation,
     trigger: &Trigger,
+    principal: &Principal,
 ) -> Result<i64, OperationJournalError> {
     let generation: Option<i64> = trigger
         .budget_generation
@@ -116,8 +117,8 @@ pub(super) fn insert_operation(
     connection.execute(
         "INSERT INTO operation \
          (operation_id, plan_id, executor_epoch, incident_id, budget_generation, state, settled, \
-         admitted_unix_s, header) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         admitted_unix_s, header, client_role, client_name) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             operation.operation_id().as_str(),
             operation.plan_id().as_str(),
@@ -128,6 +129,8 @@ pub(super) fn insert_operation(
             operation.state().is_settled(),
             operation.admitted_at().unix_seconds(),
             header_of(operation)?,
+            principal.role.as_str(),
+            principal.client_name.as_ref().map(ClientName::as_str),
         ],
     )?;
     let seq: i64 = connection.last_insert_rowid();

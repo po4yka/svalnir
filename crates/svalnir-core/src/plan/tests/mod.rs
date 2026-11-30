@@ -77,6 +77,7 @@ fn principal() -> Principal {
         uid: USER,
         session: None,
         role: ClientRole::Cli,
+        client_name: None,
     }
 }
 

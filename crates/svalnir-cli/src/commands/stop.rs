@@ -752,6 +752,7 @@ pub(crate) fn stop(
                 StopKey::Sessions(_) => "the stop of the leftovers",
             },
             require_agent: false,
+            principal: session::principal(),
         },
         invocation,
     )

@@ -10,18 +10,18 @@
 
 use serde::Serialize;
 use svalnir_agent::journal::OperationJournal;
-use svalnir_core::action::{Operation, OperationState, ResourceEffect, TriggerClass};
+use svalnir_core::action::{ClientRole, Operation, OperationState, ResourceEffect, TriggerClass};
 use svalnir_core::id::{OperationId, PlanId};
 use svalnir_core::plan::{PlanMode, mode_of};
 use svalnir_core::quantity::Bytes;
 use svalnir_core::time::WallTime;
 
-use super::operation_view::{EffectCounts, WorkView};
+use super::operation_view::{EffectCounts, OriginView, WorkView};
 use super::plan_store::PlanDocument;
 use super::plan_view;
 use super::session::{self, journal_error};
 use super::{CommandFailure, Invocation};
-use crate::cli::HistoryArgs;
+use crate::cli::{HistoryArgs, OriginArg};
 use crate::environment::Environment;
 use crate::output::{ErrorBody, ExitStatus, Kind};
 use crate::text::{escape, human_byte_delta, human_bytes, put_line};
@@ -84,6 +84,8 @@ pub(crate) struct HistoryRecord {
     /// The time at which a user acknowledged the `UnknownOutcome` result.
     /// The state stays `UnknownOutcome`.
     pub(crate) acknowledged_at: Option<WallTime>,
+    /// The client role and the declared name of the apply request.
+    pub(crate) origin: Option<OriginView>,
 }
 
 impl HistoryRecord {
@@ -110,6 +112,7 @@ impl HistoryRecord {
             resource_effects: recorded
                 .or_else(|| measurements.map(|measurements| measurements.resource_effects.clone())),
             acknowledged_at: None,
+            origin: None,
         }
     }
 
@@ -118,10 +121,12 @@ impl HistoryRecord {
         journal: &OperationJournal,
         environment: &Environment,
         operation: &Operation,
+        origin: Option<OriginView>,
     ) -> Self {
         // A document is used only when it agrees with the stored plan.
         let stored = super::clean::load_for_report(journal, environment, operation.plan_id());
         Self {
+            origin,
             acknowledged_at: super::operation_view::acknowledged_at(
                 journal,
                 operation.operation_id(),
@@ -151,6 +156,9 @@ impl HistoryRecord {
             ),
             self.operation_id
         );
+        if let Some(origin) = &self.origin {
+            put_line!(out, "    Origin: {}", origin.text());
+        }
         if let Some(at) = self.acknowledged_at {
             put_line!(out, "    Acknowledged: {at}; the outcome stays unknown");
         }
@@ -254,18 +262,41 @@ impl HistoryView {
     }
 }
 
-/// Reads the newest operations.
-pub(crate) fn collect(environment: &Environment, limit: usize) -> Result<HistoryView, ErrorBody> {
+/// Reads the newest operations, with `origin` only those whose apply
+/// request came from a client of that role. The filter applies before the
+/// limit.
+pub(crate) fn collect(
+    environment: &Environment,
+    limit: usize,
+    origin: Option<&ClientRole>,
+) -> Result<HistoryView, ErrorBody> {
     let Some(journal) = session::open_existing_journal(environment)? else {
         return Ok(HistoryView::new(false, limit, Vec::new()));
     };
     let records: Vec<HistoryRecord> = journal
-        .recent_operations(limit)
+        .recent_operations_with_origin(limit, origin)
         .map_err(|error| journal_error(&error))?
         .iter()
-        .map(|operation| HistoryRecord::read(&journal, environment, operation))
+        .map(|(operation, origin)| {
+            HistoryRecord::read(
+                &journal,
+                environment,
+                operation,
+                Some(OriginView::of(origin)),
+            )
+        })
         .collect();
     Ok(HistoryView::new(true, limit, records))
+}
+
+/// The client role of `--origin`.
+const fn origin_role(origin: OriginArg) -> ClientRole {
+    match origin {
+        OriginArg::Cli => ClientRole::Cli,
+        OriginArg::Gui => ClientRole::Gui,
+        OriginArg::Agent => ClientRole::Agent,
+        OriginArg::CodingAgent => ClientRole::CodingAgent,
+    }
 }
 
 pub(crate) fn history(
@@ -284,7 +315,8 @@ pub(crate) fn history(
             ),
         });
     }
-    let view: HistoryView = collect(invocation.environment, limit)?;
+    let origin: Option<ClientRole> = arguments.origin.map(origin_role);
+    let view: HistoryView = collect(invocation.environment, limit, origin.as_ref())?;
     invocation.emit(Kind::Report, &view, HistoryView::render)?;
     Ok(ExitStatus::Success)
 }

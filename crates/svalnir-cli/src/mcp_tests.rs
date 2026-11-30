@@ -717,6 +717,208 @@ mod round_trip {
         assert_eq!(remaining(&project), 0);
     }
 
+    /// An `initialize` request with the client name `name`.
+    fn initialize_as(name: &Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": name, "version": "1"},
+        }})
+    }
+
+    #[test]
+    fn an_apply_of_the_server_is_a_request_of_a_coding_agent_with_its_declared_name() {
+        use svalnir_agent::journal::{JournalOptions, OperationJournal};
+        use svalnir_core::action::ClientRole;
+
+        let (environment, directory, project) = world();
+        let planned = serve(
+            &environment,
+            &[
+                initialize(),
+                call(1, "plan", &json!({"mode": "evict", "rule": RULE})),
+            ],
+        );
+        let plan = &response(&planned, 1)["result"]["structuredContent"]["approval"];
+        let plan_id: String = plan["plan_id"].as_str().unwrap().to_owned();
+        let digest: String = plan["digest"].as_str().unwrap().to_owned();
+
+        // An agent holds the lock and reads the queue; it serves no
+        // request, so each apply waits to its end and the plan stays.
+        let path: PathBuf = directory.path().join("state/operations.sqlite");
+        let lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent).unwrap();
+        let mut journal = OperationJournal::open(&path, &JournalOptions::default()).unwrap();
+        let epoch = svalnir_core::id::ExecutorEpochId::new("epoch_test_agent").unwrap();
+        journal
+            .begin_coordination(
+                &lock,
+                &epoch,
+                svalnir_core::time::WallTime::from_unix(1_000_000_000, 0).unwrap(),
+            )
+            .unwrap();
+        let apply = call(
+            1,
+            "apply",
+            &json!({"plan_id": plan_id, "digest": digest, "timeout": "1s"}),
+        );
+        let mut principal_of = |name: Value| {
+            let session = serve(&environment, &[initialize_as(&name), apply.clone()]);
+            let waited = &response(&session, 1)["result"]["structuredContent"];
+            assert_eq!(
+                waited["response"]["result"]["wait"], "timed_out",
+                "{waited}"
+            );
+            let claimed = journal.claim_next_request(&epoch).unwrap().unwrap();
+            (claimed.request.principal, session.stderr)
+        };
+
+        let (principal, _) = principal_of(json!("claude-code"));
+        assert_eq!(principal.role, ClientRole::CodingAgent);
+        assert_eq!(
+            principal
+                .client_name
+                .as_ref()
+                .map(svalnir_core::action::ClientName::as_str),
+            Some("claude-code")
+        );
+        // An overlong name is cut to its first 64 characters.
+        let (principal, log) = principal_of(json!("ü".repeat(100)));
+        assert_eq!(
+            principal
+                .client_name
+                .as_ref()
+                .map(|name| name.as_str().to_owned()),
+            Some("ü".repeat(64))
+        );
+        assert!(log.contains("more than 64 characters"), "{log}");
+        // A name with a character that is not printable, and a value that
+        // is not a string, give no name, and the role stays.
+        for name in [
+            json!("agent\u{202e}txt.exe"),
+            json!("a\nb"),
+            json!("   "),
+            json!(7),
+        ] {
+            let (principal, log) = principal_of(name);
+            assert_eq!(principal.role, ClientRole::CodingAgent);
+            assert_eq!(principal.client_name, None);
+            assert!(
+                log.contains("is not recorded") || log.contains("not a string"),
+                "{log}"
+            );
+        }
+        assert_eq!(remaining(&project), 3);
+    }
+
+    #[test]
+    fn the_history_shows_and_filters_the_origin_of_an_operation() {
+        let (environment, _directory, project) = world();
+        let planned = run(
+            &environment,
+            &[
+                "clean", "plan", "--mode", "evict", "--rule", RULE, "--format", "json",
+            ],
+        );
+        assert_eq!(planned.status, ExitStatus::Success, "{}", planned.stdout);
+        let envelope: Value = serde_json::from_str(&planned.stdout).unwrap();
+        let plan = &envelope["result"]["explanation"]["plan"];
+        let plan_id: String = plan["plan_id"].as_str().unwrap().to_owned();
+        let digest: String = plan["digest"].as_str().unwrap().to_owned();
+
+        // A name that is not printable is refused, and nothing changes.
+        let refused = run(
+            &environment,
+            &[
+                "clean",
+                "apply",
+                "--plan",
+                &plan_id,
+                "--digest",
+                &digest,
+                "--yes",
+                "--coding-agent",
+                "--client-name",
+                "a\u{1b}[2J",
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(refused.status, ExitStatus::Usage, "{}", refused.stdout);
+        let envelope: Value = serde_json::from_str(&refused.stdout).unwrap();
+        assert_eq!(envelope["error"]["code"], "invalid_client_name");
+        assert_eq!(remaining(&project), 3);
+
+        // With no agent, the command line is the transient coordinator of
+        // the request of the coding agent.
+        let applied = run(
+            &environment,
+            &[
+                "clean",
+                "apply",
+                "--plan",
+                &plan_id,
+                "--digest",
+                &digest,
+                "--yes",
+                "--coding-agent",
+                "--client-name",
+                "claude-code",
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+        assert_eq!(remaining(&project), 0);
+        let envelope: Value = serde_json::from_str(&applied.stdout).unwrap();
+        let operation_id: String = envelope["result"]["operation"]["operation_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let shown = run(
+            &environment,
+            &[
+                "operations",
+                "show",
+                "--operation",
+                &operation_id,
+                "--format",
+                "json",
+            ],
+        );
+        let envelope: Value = serde_json::from_str(&shown.stdout).unwrap();
+        let origin = &envelope["result"]["operation"]["origin"];
+        assert_eq!(origin["role"], "coding_agent", "{envelope}");
+        assert_eq!(origin["client_name"], "claude-code");
+        let text = run(
+            &environment,
+            &["operations", "show", "--operation", &operation_id],
+        );
+        assert!(
+            text.stdout
+                .contains("Origin: coding agent (declared name \"claude-code\""),
+            "{}",
+            text.stdout
+        );
+
+        let history = |origin: &str| -> Value {
+            let listed = run(
+                &environment,
+                &["history", "--origin", origin, "--format", "json"],
+            );
+            assert_eq!(listed.status, ExitStatus::Success, "{}", listed.stdout);
+            serde_json::from_str(&listed.stdout).unwrap()
+        };
+        let coding = history("coding_agent");
+        let records = coding["result"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1, "{coding}");
+        assert_eq!(records[0]["origin"]["role"], "coding_agent");
+        assert_eq!(records[0]["origin"]["client_name"], "claude-code");
+        assert_eq!(history("cli")["result"]["records"], json!([]));
+        let unknown = run(&environment, &["history", "--origin", "robot"]);
+        assert_eq!(unknown.status, ExitStatus::Usage);
+    }
+
     #[test]
     fn a_plan_is_applied_only_with_its_digest() {
         let (environment, directory, project) = world();

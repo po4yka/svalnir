@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use svalnir_core::action::{ClientRole, Principal};
+use svalnir_core::action::{ClientName, ClientRole, Principal};
 use svalnir_core::authority::AuthorityBinding;
 use svalnir_core::config::{ValidatedConfig, parse_and_validate};
 use svalnir_core::digest::ContentDigest;
@@ -164,6 +164,18 @@ pub fn principal(role: ClientRole) -> Principal {
         uid: observe::current_uid(),
         session: None,
         role,
+        client_name: None,
+    }
+}
+
+/// The principal of a request of a coding agent, with the name that the
+/// agent declares (`docs/ACTION_CONTRACTS.md` section 3). The name is a
+/// label: it is not an identity, and no decision reads it.
+#[must_use]
+pub fn coding_agent_principal(client_name: Option<ClientName>) -> Principal {
+    Principal {
+        client_name,
+        ..principal(ClientRole::CodingAgent)
     }
 }
 

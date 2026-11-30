@@ -40,7 +40,7 @@ use svalnir_agent::rules::projects::PaseoAgents;
 use svalnir_agent::runtime::host::{EpochIds, SystemAgentClock, SystemMeasurements};
 use svalnir_agent::runtime::{AgentClock, ClockHandle, ThreadIdle};
 use svalnir_core::action::{
-    ActionError, Operation, OperationState, Plan, PlanApproval, TargetBinding,
+    ActionError, Operation, OperationState, Plan, PlanApproval, Principal, TargetBinding,
 };
 use svalnir_core::authority::Generation;
 use svalnir_core::file::LosslessPath;
@@ -114,6 +114,9 @@ pub(crate) struct ExecutionInput<'a> {
     /// `agent_not_running`, and this process is never a transient
     /// coordinator.
     pub(crate) require_agent: bool,
+    /// The principal of the apply request: its client role and, for a
+    /// coding agent, its declared name.
+    pub(crate) principal: Principal,
 }
 
 /// The result of an apply request.
@@ -415,7 +418,7 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
         plan_id: input.plan.plan_id.clone(),
         digest: input.plan.digest().clone(),
     };
-    let principal = session::principal();
+    let principal: Principal = input.principal.clone();
     let epoch: ExecutorEpochId =
         ExecutorEpochId::new(session::new_id("client")).map_err(|_| session::identity_error())?;
     let (dependencies, clock, authority) = dependencies(input, &epoch)?;

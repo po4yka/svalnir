@@ -213,6 +213,27 @@ fn examine(target: &LosslessPath, locations: &[Location]) -> Result<Finding, Inc
     Ok(Finding::Clear)
 }
 
+/// The principal of an apply request: the command line, or for
+/// `--coding-agent` a coding agent with the name that it declares. The
+/// name is checked first, then the switch of the configuration in effect,
+/// so a refused request changes nothing.
+///
+/// # Errors
+///
+/// Returns `invalid_client_name`, or the refusal of [`check_switch`].
+pub(crate) fn request_principal(
+    arguments: &crate::cli::CleanApplyArgs,
+    journal: Option<&svalnir_agent::journal::OperationJournal>,
+    plan_id: &svalnir_core::id::PlanId,
+) -> Result<svalnir_core::action::Principal, ErrorBody> {
+    if !arguments.coding_agent {
+        return Ok(super::session::principal());
+    }
+    let principal = super::session::coding_agent_principal(arguments.client_name.as_deref())?;
+    check_switch(journal, plan_id)?;
+    Ok(principal)
+}
+
 /// Refuses each request of a coding agent when the revision in effect has
 /// `[coding_agents].allow_changes = false` (`docs/POLICY_SPEC.md` section
 /// 3, "Coding agents"). The key is read at each call. With no revision in

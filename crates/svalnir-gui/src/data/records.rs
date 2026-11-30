@@ -814,6 +814,12 @@ pub struct OperationDetail {
     pub trigger: String,
     /// Whether a guard started the operation.
     pub automatic: bool,
+    /// The client role of the apply request that admitted the operation,
+    /// in its journal spelling: `cli`, `gui`, `agent`, or `coding_agent`.
+    pub origin: String,
+    /// The name that a coding agent declared about itself. A label that
+    /// the client gives, not an identity.
+    pub client_name: Option<String>,
     /// The names of the action classes of the steps, each one time.
     pub action_classes: Vec<String>,
     /// The state name of each step, in the order of the plan.

@@ -38,9 +38,11 @@ fn open(
 ) -> (AnyWindowHandle, Entity<MainWindow>) {
     cx.update(gpui_kit::init);
     cx.update(nav::bind_keys);
+    // The window is tall enough for each control of the fixtures that a
+    // test presses without a scroll: the History filter has four rows.
     let (handle, view) = cx.update(|cx| {
         open_main_window(
-            Bounds::new(Point::default(), size(px(1280.0), px(900.0))),
+            Bounds::new(Point::default(), size(px(1280.0), px(1100.0))),
             Arc::new(source),
             None,
             cx,

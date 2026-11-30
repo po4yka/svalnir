@@ -36,6 +36,29 @@ pub(crate) fn principal() -> Principal {
     svalnir_agent::client::principal(ClientRole::Cli)
 }
 
+/// The principal of a request of a coding agent (`--coding-agent`), with
+/// the name that it declares. The name is a label, not an identity.
+///
+/// # Errors
+///
+/// Returns `invalid_client_name` for a name that is not 1 to 64 printable
+/// characters (`docs/ACTION_CONTRACTS.md` section 3).
+pub(crate) fn coding_agent_principal(name: Option<&str>) -> Result<Principal, ErrorBody> {
+    let name: Option<svalnir_core::action::ClientName> = name
+        .map(svalnir_core::action::ClientName::new)
+        .transpose()
+        .map_err(|error| {
+            ErrorBody::new(
+                "invalid_client_name",
+                ErrorFamily::Request,
+                ErrorStage::Arguments,
+                format!("{error}; a client name has 1 to 64 printable characters; the command made no change"),
+            )
+            .with_fields(&["client_name"])
+        })?;
+    Ok(svalnir_agent::client::coding_agent_principal(name))
+}
+
 /// A new identity text: the prefix, the wall-clock time, the process ID,
 /// and a counter of this process.
 pub(crate) fn new_id(prefix: &str) -> String {

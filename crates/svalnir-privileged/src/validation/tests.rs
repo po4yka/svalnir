@@ -511,6 +511,7 @@ fn refuses_each_role_other_than_the_agent_for_each_operation() {
     for role in [
         ClientRole::Cli,
         ClientRole::Gui,
+        ClientRole::CodingAgent,
         ClientRole::from_wire("administrator"),
     ] {
         let caller: CallerIdentity = caller_with(agent_code(), USER, role);

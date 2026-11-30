@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use svalnir_agent::coordinator::{OperationView, Phase, WorkTotals};
-use svalnir_agent::journal::OperationJournal;
+use svalnir_agent::journal::{OperationJournal, OperationOrigin};
 use svalnir_core::action::{
-    DispatchState, Durability, Operation, OperationState, ResourceEffect, TargetEffect,
-    TargetResult, TriggerClass,
+    ClientName, ClientRole, DispatchState, Durability, Operation, OperationState, ResourceEffect,
+    TargetEffect, TargetResult, TriggerClass,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{ExecutorEpochId, OperationId, PlanId, TargetId};
@@ -157,6 +157,57 @@ pub(crate) struct StopFenceView {
     pub(crate) durable_stop_fence: bool,
 }
 
+/// The origin of an operation: the client role of the apply request that
+/// admitted it and, for a coding agent, the name that the agent declared
+/// (`docs/ACTION_CONTRACTS.md` section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct OriginView {
+    pub(crate) role: ClientRole,
+    /// A label that the client gives, not an identity.
+    pub(crate) client_name: Option<ClientName>,
+}
+
+impl OriginView {
+    pub(crate) fn of(origin: &OperationOrigin) -> Self {
+        Self {
+            role: origin.role.clone(),
+            client_name: origin.client_name.clone(),
+        }
+    }
+
+    /// The text form, for example `coding agent (declared name "x")`.
+    pub(crate) fn text(&self) -> String {
+        let role: &str = match self.role {
+            ClientRole::Cli => "command line",
+            ClientRole::Gui => "window",
+            ClientRole::Agent => "agent",
+            ClientRole::CodingAgent => "coding agent",
+            ClientRole::Unrecognized(_) => self.role.as_str(),
+        };
+        match &self.client_name {
+            Some(name) => format!(
+                "{} (declared name \"{}\", a label that the client gives)",
+                escape(role),
+                escape(&name.as_str().replace('\\', "\\\\").replace('"', "\\\""))
+            ),
+            None => escape(role),
+        }
+    }
+}
+
+/// The origin that the journal has for an operation. `None` when the
+/// journal has no row, or when the row cannot be read.
+pub(crate) fn recorded_origin(
+    journal: &OperationJournal,
+    operation_id: &OperationId,
+) -> Option<OriginView> {
+    journal
+        .operation_origin(operation_id)
+        .ok()
+        .flatten()
+        .map(|origin| OriginView::of(&origin))
+}
+
 /// One operation.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct OperationReport {
@@ -195,6 +246,9 @@ pub(crate) struct OperationReport {
     /// (`operations acknowledge`). The acknowledgment released the leases
     /// of the operation and did not change its result.
     pub(crate) acknowledged_at: Option<WallTime>,
+    /// The client role and the declared name of the apply request, from
+    /// the journal. `None` when this view has no journal record.
+    pub(crate) origin: Option<OriginView>,
     pub(crate) notes: Vec<&'static str>,
 }
 
@@ -256,6 +310,7 @@ impl OperationReport {
             resource_effects: None,
             degraded_recording: None,
             acknowledged_at: None,
+            origin: None,
             notes: Vec::new(),
         }
         .with_notes()
@@ -282,6 +337,7 @@ impl OperationReport {
             self.resource_effects = recorded_effects(journal, &self.operation_id);
         }
         self.acknowledged_at = acknowledged_at(journal, &self.operation_id);
+        self.origin = recorded_origin(journal, &self.operation_id);
         self.with_notes()
     }
 
@@ -368,6 +424,9 @@ impl OperationReport {
         );
         if let Some(phase) = self.phase {
             put_line!(out, "  Phase: {phase}");
+        }
+        if let Some(origin) = &self.origin {
+            put_line!(out, "  Origin: {}", origin.text());
         }
         if let Some(stop) = &self.stop
             && stop.durable_stop_fence

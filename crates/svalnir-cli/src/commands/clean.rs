@@ -1121,13 +1121,10 @@ pub(crate) fn apply(
     let plan_id: PlanId = parse_plan_id(&arguments.plan.plan)?;
     let environment: &Environment = invocation.environment;
     let journal: Option<OperationJournal> = session::open_existing_journal(environment)?;
+    // The principal of the request, and for a coding agent the switch of
+    // the configuration in effect, before each other check.
+    let principal = super::coding_agent::request_principal(arguments, journal.as_ref(), &plan_id)?;
     let stored: StoredPlan = load_plan(journal.as_ref(), environment, &plan_id)?;
-    // The switch of the configuration in effect comes before each other
-    // check, so a request of a coding agent with the switch off changes
-    // nothing: no request, no plan document.
-    if arguments.coding_agent {
-        super::coding_agent::check_switch(journal.as_ref(), &plan_id)?;
-    }
     // The digest that was shown for the approval must be that of the
     // stored plan. The approval then binds the same digest.
     if let Some(expected) = &arguments.digest
@@ -1235,6 +1232,7 @@ pub(crate) fn apply(
             summary,
             what: "the apply of the plan",
             require_agent: arguments.require_agent,
+            principal,
         },
         invocation,
     )

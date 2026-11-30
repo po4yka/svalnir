@@ -25,7 +25,7 @@ use std::{
 use svalnir_agent::{
     capability::{self, Requirement, WorkerRole},
     client::{self, CodingAgentChanges},
-    journal::{AgentRecord, OperationJournal},
+    journal::{AgentRecord, OperationJournal, OperationOrigin},
     observe::{
         self, AgentRecordsReading, ClientClock, ControllerReading, CooldownReading, Freshness,
         GenerationReading, Host, IncidentReading, JournalReading, JournalUsage, PauseReading,
@@ -848,7 +848,11 @@ fn effect_row(effect: &ResourceEffect) -> EffectRow {
     }
 }
 
-fn operation_detail(operation: &Operation, resources: Vec<EffectRow>) -> OperationDetail {
+fn operation_detail(
+    operation: &Operation,
+    resources: Vec<EffectRow>,
+    origin: &OperationOrigin,
+) -> OperationDetail {
     let (phase, state_text) = OperationPhase::of(operation.state());
     let steps: Vec<String> = operation
         .steps()
@@ -907,6 +911,11 @@ fn operation_detail(operation: &Operation, resources: Vec<EffectRow>) -> Operati
         admitted_at: system_time(operation.admitted_at()),
         trigger: operation.trigger_class().as_str().to_owned(),
         automatic: operation.trigger_class().is_automatic(),
+        origin: origin.role.as_str().to_owned(),
+        client_name: origin
+            .client_name
+            .as_ref()
+            .map(|name| name.as_str().to_owned()),
         action_classes,
         steps,
         effects,
@@ -932,17 +941,18 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
         }
     };
     snapshot.journal_present = true;
-    let operations: Vec<Operation> = match journal.recent_operations(HISTORY_ROWS_MAX) {
-        Ok(operations) => operations,
-        Err(error) => {
-            snapshot
-                .problems
-                .push(format!("The operations cannot be read: {error}."));
-            return snapshot;
-        }
-    };
+    let operations: Vec<(Operation, OperationOrigin)> =
+        match journal.recent_operations_with_origin(HISTORY_ROWS_MAX, None) {
+            Ok(operations) => operations,
+            Err(error) => {
+                snapshot
+                    .problems
+                    .push(format!("The operations cannot be read: {error}."));
+                return snapshot;
+            }
+        };
     let mut effects_failed: bool = false;
-    for operation in &operations {
+    for (operation, origin) in &operations {
         let resources: Vec<EffectRow> = match journal.resource_effects(operation.operation_id()) {
             Ok(effects) => effects.iter().map(effect_row).collect(),
             Err(error) => {
@@ -957,7 +967,7 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
         };
         snapshot
             .operations
-            .push(operation_detail(operation, resources));
+            .push(operation_detail(operation, resources, origin));
     }
     snapshot
 }

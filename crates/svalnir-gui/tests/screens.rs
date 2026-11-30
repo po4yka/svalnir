@@ -592,7 +592,7 @@ fn history_filters_sorts_and_opens_the_detail_of_one_operation(cx: &mut TestAppC
     click(handle, "history-details-op_fixture_0000", cx);
     assert_eq!(
         label(handle, "history-detail-trigger", cx).as_deref(),
-        Some("Trigger: manual, started by the user")
+        Some("Trigger: manual. Started by a coding agent (declares itself \"claude-code\")")
     );
     assert!(
         label(handle, "history-detail-step-step_fixture_0000_2", cx)

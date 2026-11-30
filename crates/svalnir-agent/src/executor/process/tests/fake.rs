@@ -461,6 +461,7 @@ pub(super) fn content(
             uid: Uid::new(user),
             session: None,
             role: ClientRole::Cli,
+            client_name: None,
         },
         executor: ExecutorRole::User,
         authority: AuthorityBinding {

@@ -56,7 +56,7 @@ If the `svalnir` MCP server is available, use its tools: `disk`, `scan`, `report
 
    The MCP `apply` tool requires the `digest` that `plan` or `show` returned. If the plan changed, Svalnir refuses the apply with `plan_digest_mismatch`. Then prepare a new plan and ask the user again. Always give the three last options of this command: the MCP `apply` tool gives them too. The apply needs a running Svalnir agent. If it gives `agent_not_running`, tell the user to run the `clean apply` command in a terminal, or to start the agent with `svalnir agent install`.
 
-7. Report the result: the targets that Svalnir removed, the targets that it skipped or refused, and the change of the available capacity. Other processes also change the free space, so do not call the change exact. To read the operation again, use `svalnir operations show --operation OPERATION_ID`.
+7. Report the result: the targets that Svalnir removed, the targets that it skipped or refused, and the change of the available capacity. Other processes also change the free space, so do not call the change exact. To read the operation again, use `svalnir operations show --operation OPERATION_ID`. Svalnir records an apply with `--coding-agent` with the origin `coding_agent`, and `svalnir history --origin coding_agent` lists these operations.
 
 ## Rules
 

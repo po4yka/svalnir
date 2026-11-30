@@ -7,6 +7,7 @@ mod coordination;
 mod durable;
 mod failure;
 mod incident;
+mod origin;
 mod rearm;
 mod review;
 mod volatile;
@@ -109,12 +110,14 @@ fn principal() -> Principal {
         uid: Uid::new(501),
         session: None,
         role: ClientRole::Cli,
+        client_name: None,
     }
 }
 
 fn other_principal() -> Principal {
     Principal {
         role: ClientRole::Gui,
+        client_name: None,
         ..principal()
     }
 }
@@ -243,6 +246,7 @@ fn application_plan(plan: &str, class: TriggerClass, escalation: Escalation) -> 
     Plan::seal(PlanContent {
         principal: Principal {
             role: ClientRole::Agent,
+            client_name: None,
             ..principal()
         },
         trigger: Trigger {

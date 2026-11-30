@@ -22,6 +22,7 @@ use thiserror::Error;
 use super::budget::WorkCharge;
 use super::checked::{Check, Checked};
 use super::class::{ActionClass, TriggerClass};
+use super::client_name::ClientName;
 use super::owner::{OwnerOperationBinding, check_owner_binding};
 use super::state::PlanState;
 use crate::authority::{AuthorityBinding, Generation, required_option};
@@ -54,8 +55,10 @@ use crate::time::{MonotonicNanos, WallTime};
 /// added the admitted repositories of a file target ([`AdmittedRepository`]).
 /// Version 6 added the hard-link policy of a file target
 /// ([`FileBinding::hard_links`]). Version 7 added the sealed session facts
-/// of a process target ([`ProcessBinding::session`]).
-pub const PLAN_SCHEMA_VERSION: u32 = 7;
+/// of a process target ([`ProcessBinding::session`]). Version 8 added the
+/// client role `coding_agent` and the declared client name of a
+/// [`Principal`].
+pub const PLAN_SCHEMA_VERSION: u32 = 8;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -93,6 +96,9 @@ wire_enum! {
         Gui => "gui",
         /// The agent, for automatic work.
         Agent => "agent",
+        /// A coding agent: a request of `clean apply --coding-agent`, which
+        /// the `apply` tool of `svalnir mcp` gives.
+        CodingAgent => "coding_agent",
     }
 }
 
@@ -123,7 +129,7 @@ wire_enum! {
 /// The transport gives these values. A value that a payload supplies does
 /// not replace them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "PrincipalRecord")]
 pub struct Principal {
     /// The authenticated user.
     pub uid: Uid,
@@ -131,6 +137,51 @@ pub struct Principal {
     pub session: Option<SessionId>,
     /// The role of the client.
     pub role: ClientRole,
+    /// The name that a coding agent declares about itself, only with the
+    /// role [`ClientRole::CodingAgent`]. A label, not an identity: no
+    /// decision reads it (`docs/ACTION_CONTRACTS.md` section 3).
+    pub client_name: Option<ClientName>,
+}
+
+/// The serialized form of a [`Principal`], before the check of the name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrincipalRecord {
+    uid: Uid,
+    session: Option<SessionId>,
+    role: ClientRole,
+    client_name: Option<ClientName>,
+}
+
+/// Why a stored principal is not decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a client name needs the client role `coding_agent`")]
+pub struct ClientNameWithoutRole;
+
+impl Principal {
+    /// True when `other` is the same requester: the same user, session,
+    /// and client role. The declared client name is a label and is not
+    /// compared (`docs/ACTION_CONTRACTS.md` section 3).
+    #[must_use]
+    pub fn same_requester(&self, other: &Self) -> bool {
+        self.uid == other.uid && self.session == other.session && self.role == other.role
+    }
+}
+
+impl TryFrom<PrincipalRecord> for Principal {
+    type Error = ClientNameWithoutRole;
+
+    fn try_from(record: PrincipalRecord) -> Result<Self, Self::Error> {
+        if record.client_name.is_some() && record.role != ClientRole::CodingAgent {
+            return Err(ClientNameWithoutRole);
+        }
+        Ok(Self {
+            uid: record.uid,
+            session: record.session,
+            role: record.role,
+            client_name: record.client_name,
+        })
+    }
 }
 
 /// The trigger of a plan: a manual approval or an automatic incident.

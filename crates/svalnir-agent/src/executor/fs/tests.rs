@@ -274,6 +274,7 @@ fn envelope_content(class: ActionClass, target: &str, file: FileBinding) -> Enve
             uid: principal_uid,
             session: None,
             role: ClientRole::Cli,
+            client_name: None,
         },
         executor: ExecutorRole::User,
         authority: AuthorityBinding {

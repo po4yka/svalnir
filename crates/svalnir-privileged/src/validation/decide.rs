@@ -520,7 +520,10 @@ fn check_caller(
         (OperationKind::EvictEntries | OperationKind::QueryStepStatus, ClientRole::Agent) => true,
         (
             OperationKind::EvictEntries | OperationKind::QueryStepStatus,
-            ClientRole::Cli | ClientRole::Gui | ClientRole::Unrecognized(_),
+            ClientRole::Cli
+            | ClientRole::Gui
+            | ClientRole::CodingAgent
+            | ClientRole::Unrecognized(_),
         ) => false,
     };
     if !permitted {

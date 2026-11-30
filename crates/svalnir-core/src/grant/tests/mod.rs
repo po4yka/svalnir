@@ -456,6 +456,7 @@ fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRe
             uid: USER,
             session: None,
             role: ClientRole::Cli,
+            client_name: None,
         },
         trigger: Trigger::manual(),
         authority: AuthorityBinding {

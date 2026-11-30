@@ -363,10 +363,10 @@ A promotion record is a case record of section 12 with `validation_id: VAL-05` a
 
 ```yaml
 rule_id: xcode.inactive-derived-data
-rule_revision: r2
+rule_revision: r4
 layout: derived-data-project-v1
 lifecycle_target: automatic_eviction_validated
-record_id: VAL-05/xcode.inactive-derived-data/r2/derived-data-project-v1/automatic
+record_id: VAL-05/xcode.inactive-derived-data/r4/derived-data-project-v1/automatic
 producer_versions: []
 host_versions: []
 filesystems: []
@@ -390,7 +390,7 @@ owner_approval: null
 | `open_points_closed` | Each open point of the rule documentation that the record decides |
 | `owner_approval` | The name of the owner and the date. A record with no approval promotes nothing |
 
-The record is a tracked file under `docs/validation/`, and its evidence files are beside it or at a retained location that the record names. [validation/README.md](validation/README.md) has the owner checklist of the host procedure below, and [validation/xcode.inactive-derived-data-r2.md](validation/xcode.inactive-derived-data-r2.md) is an empty record; neither is a record of a run.
+The record is a tracked file under `docs/validation/`, and its evidence files are beside it or at a retained location that the record names. [validation/README.md](validation/README.md) has the owner checklist of the host procedure below, and [validation/xcode.inactive-derived-data-r4.md](validation/xcode.inactive-derived-data-r4.md) is an empty record; neither is a record of a run.
 
 ### Stages and the build of the run
 

@@ -596,6 +596,7 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
             path: path(b"/data/project/secret"),
             cause: RegionCause::PermissionDenied,
             native_errno: Some(13),
+            area: None,
         });
     }
     let categories: CategoryBreakdown = categories_fixture();

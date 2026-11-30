@@ -24,7 +24,7 @@ use super::model::{
 };
 use svalnir_core::storage::{Confidence, StorageCategory};
 
-/// The version of the digest encoding. A change of [`DigestView`] makes a
+/// The version of the digest encoding. A change of the encoded content makes a
 /// new version, and digests of two versions are not comparable.
 pub const SCAN_DIGEST_VERSION: u32 = 2;
 

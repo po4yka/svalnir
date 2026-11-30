@@ -28,8 +28,9 @@ use svalnir_agent::{
     platform::{process::ProcessSnapshot, volume},
     runtime::{AgentStatus, RunState, journal_path},
     scan::{
-        CancellationToken, DirectoryRecord, EntryKind, EntryRecord, RegionCause, ScanCompletion,
-        ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult, WallScanClock, run_scan,
+        CancellationToken, ConsentGate, DirectoryRecord, EntryKind, EntryRecord, RegionCause,
+        ScanCompletion, ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult,
+        WallScanClock, run_scan,
     },
 };
 use svalnir_core::{
@@ -94,6 +95,22 @@ impl LiveSource {
     pub fn from_environment() -> Self {
         Self::new(default_state_directory())
     }
+}
+
+/// The consent gate of a window scan: the home directory of the account
+/// record (or `HOME` when the record cannot be read) and the Full Disk
+/// Access state of this process (`docs/RESOURCE_MODEL.md` section 8,
+/// "Consent-gated areas"). With no known home directory, there is no gate.
+fn consent_gate() -> Option<ConsentGate> {
+    let account = svalnir_agent::platform::account::process_account_source();
+    let home: PathBuf = match account.home_directory() {
+        Ok(Some(home)) => home,
+        _ => PathBuf::from(std::env::var_os("HOME")?),
+    };
+    Some(ConsentGate {
+        home: LosslessPath::from_path(&home).ok()?,
+        full_disk_access: svalnir_agent::capability::full_disk_access(),
+    })
 }
 
 /// The state directory by the rule of the CLI: an absolute override, else
@@ -292,6 +309,9 @@ impl DataSource for LiveSource {
             volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
             // The Storage screen does not show the categories yet (`STOR-04`).
             categories: None,
+            // The window opens no consent-gated area without Full Disk
+            // Access, so macOS shows no prompt for it.
+            consent: consent_gate(),
         };
         let mut observer = ChildObserver::new(root, progress);
         let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut observer) {
@@ -478,6 +498,7 @@ impl ScanObserver for ChildObserver<'_> {
 const fn cause_text(cause: RegionCause) -> &'static str {
     match cause {
         RegionCause::PermissionDenied => "permission denied",
+        RegionCause::ConsentRequired => "needs Full Disk Access",
         RegionCause::ReadFailed => "read failed",
         RegionCause::ResourceLimit => "resource limit",
         RegionCause::NotHydrated => "not downloaded",

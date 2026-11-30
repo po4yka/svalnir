@@ -785,6 +785,7 @@ pub(in crate::rules) fn measure_unit_observed(
         },
         volume: None,
         categories: None,
+        consent: None,
     };
     let result: ScanResult = run_scan(&request, cancel, clock, observer).ok()?;
     let totals = &result.totals;

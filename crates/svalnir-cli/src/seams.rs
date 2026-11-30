@@ -503,6 +503,9 @@ pub(crate) struct TestSeams {
     /// The home directory of the account record of the effective user.
     /// `None`: no account record.
     pub(crate) account_home: Option<PathBuf>,
+    /// The Full Disk Access state of a scan. `None`: not granted. A test
+    /// never probes the protected locations of the host.
+    pub(crate) full_disk_access: Option<svalnir_agent::scan::FullDiskAccess>,
     /// The lifecycle state of each layout of each reviewed rule, in place
     /// of the state of its declaration. `None`: the registry of the build,
     /// in which each layout is `proposed`.
@@ -836,6 +839,28 @@ impl Seams {
         #[cfg(not(test))]
         {
             std::env::current_exe().ok()
+        }
+    }
+
+    /// The Full Disk Access state of this process for the consent gate of a
+    /// scan.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the value of the test"
+        )
+    )]
+    pub(crate) fn full_disk_access(&self) -> svalnir_agent::scan::FullDiskAccess {
+        #[cfg(test)]
+        {
+            self.test
+                .full_disk_access
+                .unwrap_or(svalnir_agent::scan::FullDiskAccess::NotGranted)
+        }
+        #[cfg(not(test))]
+        {
+            svalnir_agent::capability::full_disk_access()
         }
     }
 

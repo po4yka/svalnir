@@ -758,7 +758,7 @@ pub(super) enum Measured {
 
 fn region_reason(cause: RegionCause) -> SkipReason {
     match cause {
-        RegionCause::PermissionDenied => SkipReason::AccessDenied,
+        RegionCause::PermissionDenied | RegionCause::ConsentRequired => SkipReason::AccessDenied,
         RegionCause::Disappeared | RegionCause::IdentityChanged => SkipReason::IdentityChanged,
         RegionCause::ReadFailed
         | RegionCause::ResourceLimit
@@ -829,6 +829,7 @@ fn measure_unit(
         limits,
         volume: None,
         categories: None,
+        consent: None,
     };
     let scan_cancel: CancellationToken = CancellationToken::new();
     let mut observer: UnitObserver<'_> = UnitObserver {
@@ -890,6 +891,8 @@ fn scan_refusal(error: ScanError) -> Result<BTreeSet<SkipReason>, DiscoveryError
     let reason: SkipReason = match error {
         ScanError::RootUnavailable(error) => reason_of(&error),
         ScanError::RootNotDirectory => SkipReason::IdentityChanged,
+        // A unit measurement sets no consent gate; a gated root is denied.
+        ScanError::RootConsentRequired { .. } => SkipReason::AccessDenied,
         ScanError::RootNotHydrated | ScanError::RootDeviceUnsupported => {
             SkipReason::MeasurementIncomplete
         }

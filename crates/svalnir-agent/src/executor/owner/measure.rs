@@ -64,6 +64,7 @@ pub fn measure_scope(
         },
         volume: None,
         categories: None,
+        consent: None,
     };
     let result: ScanResult = run_scan(&request, cancel, clock, &mut NoObserver).ok()?;
     let complete: bool = matches!(result.completion, ScanCompletion::Finished)

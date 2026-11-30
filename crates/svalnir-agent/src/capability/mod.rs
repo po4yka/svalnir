@@ -65,5 +65,82 @@ pub fn diagnose_in(role: WorkerRole, state_directory: &std::path::Path) -> Capab
     )
 }
 
+/// The state of Full Disk Access for a scan (`docs/RESOURCE_MODEL.md`
+/// section 8, "Consent-gated areas"), from the probe of the protected
+/// locations: a refused read is "not granted", a read with no refusal is
+/// "granted", and each other result is "unknown", which the scan treats as
+/// not granted. It is the classification of the capability
+/// `privacy.full_disk_access`.
+pub fn full_disk_access_of(
+    finding: &probe::ProtectedLocationsFinding,
+) -> crate::scan::FullDiskAccess {
+    use crate::scan::FullDiskAccess;
+    use probe::ProtectedReadOutcome;
+    let refused: bool = finding
+        .attempts
+        .iter()
+        .any(|attempt| attempt.outcome == ProtectedReadOutcome::NotPermitted);
+    let listed: bool = finding
+        .attempts
+        .iter()
+        .any(|attempt| attempt.outcome == ProtectedReadOutcome::Listed);
+    if refused {
+        FullDiskAccess::NotGranted
+    } else if listed {
+        FullDiskAccess::Granted
+    } else {
+        FullDiskAccess::Unknown
+    }
+}
+
+/// The state of Full Disk Access of this process for a scan. The probe opens
+/// the protected locations of the Safari, Mail, and Messages data under the
+/// home directory of the account record, which macOS refuses with no prompt.
+pub fn full_disk_access() -> crate::scan::FullDiskAccess {
+    full_disk_access_of(&HostProbes::new().protected_locations().finding)
+}
+
+#[cfg(test)]
+mod scan_access_tests {
+    use std::path::PathBuf;
+
+    use super::full_disk_access_of;
+    use super::probe::{ProtectedAttempt, ProtectedLocationsFinding, ProtectedReadOutcome};
+    use crate::scan::FullDiskAccess;
+
+    fn finding(outcomes: &[ProtectedReadOutcome]) -> ProtectedLocationsFinding {
+        ProtectedLocationsFinding {
+            attempts: outcomes
+                .iter()
+                .map(|outcome| ProtectedAttempt {
+                    path: PathBuf::from("/Users/ada/Library/Mail"),
+                    outcome: outcome.clone(),
+                })
+                .collect(),
+            account_home: Some(PathBuf::from("/Users/ada")),
+            account_home_error: None,
+            home_variable_differs: None,
+        }
+    }
+
+    #[test]
+    fn a_refusal_wins_over_a_read_and_no_result_is_unknown() {
+        use ProtectedReadOutcome::{Absent, Listed, NotPermitted, PermissionDenied};
+        assert_eq!(
+            full_disk_access_of(&finding(&[Listed, NotPermitted])),
+            FullDiskAccess::NotGranted
+        );
+        assert_eq!(
+            full_disk_access_of(&finding(&[Listed, Absent])),
+            FullDiskAccess::Granted
+        );
+        assert_eq!(
+            full_disk_access_of(&finding(&[Absent, PermissionDenied])),
+            FullDiskAccess::Unknown
+        );
+        assert_eq!(full_disk_access_of(&finding(&[])), FullDiskAccess::Unknown);
+    }
+}
+
 #[cfg(test)]
 mod tests;

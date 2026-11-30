@@ -141,6 +141,7 @@ fn request(root: &Path, limits: ScanLimits) -> ScanRequest {
         limits,
         volume: None,
         categories: None,
+        consent: None,
     }
 }
 
@@ -1383,7 +1384,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(3));
+    assert_eq!(value["schema_version"], json!(4));
     assert_eq!(value["scan_id"], json!("scan_test"));
     // A scan with no classifier context says so; it does not report zero.
     assert_eq!(

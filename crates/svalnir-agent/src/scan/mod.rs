@@ -42,6 +42,9 @@
 //!   object.
 //! - A directory that is a dataless cloud placeholder is not read, so the
 //!   scan starts no download.
+//! - With a closed [`ConsentGate`], a consent-gated area of the home
+//!   directory is not opened, so macOS shows no privacy prompt; it is a
+//!   region with the cause `consent_required`.
 //! - A directory with several hard links (HFS+ only) is not deduplicated:
 //!   the scan reads it through each name.
 //! - The scan holds each open directory. A directory that another actor
@@ -54,6 +57,7 @@
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod categories;
+mod consent;
 mod control;
 mod digest;
 mod model;
@@ -71,8 +75,12 @@ mod walk;
 mod category_tests;
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod consent_tests;
+#[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests;
 
+pub use consent::{ConsentGate, FullDiskAccess, GuardedArea};
 pub use control::{CancellationToken, NoObserver, ScanClock, ScanObserver, WallScanClock};
 pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{

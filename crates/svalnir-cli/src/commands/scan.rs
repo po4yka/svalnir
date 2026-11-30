@@ -14,9 +14,10 @@ use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
 use svalnir_agent::rules::projects::storage_layouts;
 use svalnir_agent::scan::{
-    CancellationToken, CategoryBreakdown, CategoryUnavailable, NoObserver, PrivateAllocation,
-    PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion, ScanError, ScanLimits,
-    ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock, run_scan,
+    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, NoObserver,
+    PrivateAllocation, PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion,
+    ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
+    run_scan,
 };
 use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
 use svalnir_core::config;
@@ -386,7 +387,12 @@ fn render_gaps(result: &ScanResult, out: &mut String) {
             .map(|region| {
                 vec![
                     wire_name(&region.kind()),
-                    wire_name(&region.cause),
+                    match region.area {
+                        Some(area) => {
+                            format!("{} ({})", wire_name(&region.cause), area.display_name())
+                        }
+                        None => wire_name(&region.cause),
+                    },
                     region.path.display_label(),
                 ]
             })
@@ -536,6 +542,9 @@ fn scan_error(error: &ScanError) -> ErrorBody {
             ErrorFamily::Request,
             NextAction::CorrectRequest,
         ),
+        ScanError::RootConsentRequired { .. } => {
+            ("consent_required", ErrorFamily::Native, NextAction::None)
+        }
         ScanError::RootUnavailable(_)
         | ScanError::RootNotHydrated
         | ScanError::RootDeviceUnsupported
@@ -548,6 +557,9 @@ fn scan_error(error: &ScanError) -> ErrorBody {
     };
     let detail: String = match error {
         ScanError::RootUnavailable(source) => format!("{error}: {}", source.kind()),
+        ScanError::RootConsentRequired { .. } => format!(
+            "{error}, and this process does not have Full Disk Access; the scan does not open the area, so macOS shows no prompt"
+        ),
         other => other.to_string(),
     };
     let stage: ErrorStage = if family == ErrorFamily::Request {
@@ -726,6 +738,20 @@ fn storage_context(environment: &Environment, warnings: &mut Vec<Warning>) -> Cl
     }
 }
 
+/// The consent gate of a scan: the home directory of the account record (or
+/// `HOME` when the record cannot be read) and the Full Disk Access state of
+/// this process. With no known home directory, there is no gate.
+fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
+    let home: PathBuf = match environment.seams.account_source().home_directory() {
+        Ok(Some(home)) => home,
+        _ => environment.home.clone()?,
+    };
+    Some(ConsentGate {
+        home: LosslessPath::from_path(&home).ok()?,
+        full_disk_access: environment.seams.full_disk_access(),
+    })
+}
+
 /// Scans `root` and, with `save`, records the result.
 pub(crate) fn scan_root(
     root: &Path,
@@ -760,6 +786,7 @@ pub(crate) fn scan_root(
         limits: ScanLimits::default(),
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
         categories: Some(storage_context(environment, &mut warnings)),
+        consent: consent_gate(environment),
     };
     let result: ScanResult = match run_with_interrupt(&request, clock, &environment.interrupt) {
         // The identity is evidence, not a requirement: scan without it.

@@ -21,6 +21,7 @@ use svalnir_core::storage::{Classification, Classifier, LeafKind, Placement, Rul
 use svalnir_core::time::WallTime;
 
 use super::categories::{AboveRoot, Ancestry, AncestryProbe, CategoryTally};
+use super::consent::{ConsentGate, GuardedArea};
 use super::control::{CancellationToken, ScanClock, ScanObserver};
 use super::model::{
     CategoryBreakdown, DirectoryRecord, EntryKind, EntryRecord, LargeDirectory, LargeFile,
@@ -283,6 +284,8 @@ struct Walker<'a> {
     recognized: u64,
     /// The directories above the root that a marker question opened.
     above_root: AboveRoot,
+    /// The consent gate of the request.
+    consent: Option<ConsentGate>,
 }
 
 impl Walker<'_> {
@@ -328,6 +331,17 @@ impl Walker<'_> {
     /// Records the path of the path buffer as a region and marks the
     /// current directory as partial.
     fn record(&mut self, cause: RegionCause, error: Option<&io::Error>) {
+        self.record_area(cause, error, None);
+    }
+
+    /// Records the path of the path buffer as a region of `cause`, with the
+    /// consent-gated area of the cause `consent_required`.
+    fn record_area(
+        &mut self,
+        cause: RegionCause,
+        error: Option<&io::Error>,
+        area: Option<GuardedArea>,
+    ) {
         if let Some(frame) = self.stack.last_mut() {
             frame.partial = true;
         }
@@ -338,6 +352,7 @@ impl Walker<'_> {
                 path,
                 cause,
                 native_errno: error.and_then(io::Error::raw_os_error),
+                area,
             });
         } else {
             bump(&mut self.regions_omitted);
@@ -743,7 +758,15 @@ impl Walker<'_> {
         own_allocated: Bytes,
         addition: Subtree,
     ) {
-        let opened: Result<DirStream, (RegionCause, Option<io::Error>)> = if measured.dataless {
+        // A closed gate is checked first: the scan does not open a gated
+        // area, so macOS shows no prompt.
+        let gated: Option<GuardedArea> = self
+            .consent
+            .as_ref()
+            .and_then(|gate| gate.closed_area(&self.path));
+        let opened: Result<DirStream, (RegionCause, Option<io::Error>)> = if gated.is_some() {
+            Err((RegionCause::ConsentRequired, None))
+        } else if measured.dataless {
             Err((RegionCause::NotHydrated, None))
         } else if depth > self.limits.max_depth {
             Err((RegionCause::DepthLimit, None))
@@ -783,7 +806,7 @@ impl Walker<'_> {
         let stream: DirStream = match opened {
             Ok(stream) => stream,
             Err((cause, error)) => {
-                self.record(cause, error.as_ref());
+                self.record_area(cause, error.as_ref(), gated);
                 if let Some(rule) = recognized {
                     self.offer_location(
                         rule,
@@ -974,6 +997,14 @@ struct OpenRoot {
 }
 
 fn open_root(request: &ScanRequest) -> Result<OpenRoot, ScanError> {
+    // A root in a closed gated area is not opened, so macOS shows no prompt.
+    if let Some(area) = request
+        .consent
+        .as_ref()
+        .and_then(|gate| gate.closed_area_containing(request.root.as_bytes()))
+    {
+        return Err(ScanError::RootConsentRequired { area });
+    }
     let root: CString = CString::new(request.root.as_bytes())
         .map_err(|_| ScanError::RootPath(PathError::ContainsNul))?;
     let descriptor = native::open_root(&root).map_err(root_error)?;
@@ -1136,6 +1167,7 @@ pub(super) fn scan_with(
         locations: TopList::new(request.limits.max_recognized_locations),
         recognized: 0,
         above_root: AboveRoot::default(),
+        consent: request.consent.clone(),
     };
     walker.push_root(stream, &metadata, volume.root_object);
     let completion: ScanCompletion = walker.walk();

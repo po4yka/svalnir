@@ -21,8 +21,10 @@ use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
 use thiserror::Error;
 
+use super::consent::{ConsentGate, GuardedArea};
+
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 3;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 4;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -146,6 +148,11 @@ pub struct ScanRequest {
     /// section 8, "Storage categories"). With `None`, the result has no
     /// category totals.
     pub categories: Option<ClassifierContext>,
+    /// The consent gate of the home directory (`docs/RESOURCE_MODEL.md`
+    /// section 8, "Consent-gated areas"). With a closed gate, the scan
+    /// opens no gated area. `None`: no gate, for a root that the caller
+    /// knows to be outside the gated areas, such as a rule unit.
+    pub consent: Option<ConsentGate>,
 }
 
 /// The reason a scan did not start.
@@ -173,6 +180,13 @@ pub enum ScanError {
     /// because that downloads its content.
     #[error("the root is a dataless placeholder")]
     RootNotHydrated,
+    /// The root is in a consent-gated area and the process does not have
+    /// Full Disk Access. The scan opens nothing.
+    #[error("the root is in the consent-gated area {}", .area.display_name())]
+    RootConsentRequired {
+        /// The area.
+        area: GuardedArea,
+    },
     /// The device number of the root does not fit the device-number type.
     #[error("the device number of the root is not supported")]
     RootDeviceUnsupported,
@@ -289,6 +303,10 @@ pub enum RegionKind {
 pub enum RegionCause {
     /// The operating system denied access (`EACCES` or `EPERM`).
     PermissionDenied,
+    /// The directory is a consent-gated area and the process does not have
+    /// Full Disk Access. The scan did not open it, so macOS showed no
+    /// prompt.
+    ConsentRequired,
     /// A native call failed for a reason that is not in this list.
     ReadFailed,
     /// The process has no free file descriptor or no memory for the
@@ -325,9 +343,11 @@ impl RegionCause {
     /// The class of the region.
     pub const fn kind(self) -> RegionKind {
         match self {
-            Self::PermissionDenied | Self::ReadFailed | Self::ResourceLimit | Self::NotHydrated => {
-                RegionKind::Inaccessible
-            }
+            Self::PermissionDenied
+            | Self::ConsentRequired
+            | Self::ReadFailed
+            | Self::ResourceLimit
+            | Self::NotHydrated => RegionKind::Inaccessible,
             Self::Disappeared | Self::IdentityChanged | Self::InconsistentMetadata => {
                 RegionKind::Changed
             }
@@ -343,7 +363,7 @@ impl RegionCause {
     /// missing measurement.
     pub const fn unavailable_reason(self) -> UnavailableReason {
         match self {
-            Self::PermissionDenied => UnavailableReason::PermissionDenied,
+            Self::PermissionDenied | Self::ConsentRequired => UnavailableReason::PermissionDenied,
             Self::ReadFailed | Self::ResourceLimit => UnavailableReason::TransientFailure,
             Self::Disappeared => UnavailableReason::ResourceGone,
             Self::IdentityChanged => UnavailableReason::IdentityChanged,
@@ -369,6 +389,8 @@ pub struct ScanRegion {
     pub cause: RegionCause,
     /// The `errno` value of the failed native call, when there is one.
     pub native_errno: Option<i32>,
+    /// The consent-gated area, for the cause `consent_required`.
+    pub area: Option<GuardedArea>,
 }
 
 impl ScanRegion {

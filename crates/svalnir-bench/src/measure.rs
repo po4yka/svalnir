@@ -254,6 +254,8 @@ pub fn measure(method: ScanMethod, root: &Path) -> Result<Measurement, MeasureEr
             search_roots: Vec::new(),
             layouts: storage_layouts(&[]),
         }),
+        // The fixture is not below the home directory of the user.
+        consent: None,
     };
     let mut calls = ScannerCalls::default();
     let before: Option<TaskEvents> = task_events();

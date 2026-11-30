@@ -859,6 +859,53 @@ fn a_scan_with_an_unreadable_directory_is_partial_with_status_4() {
 }
 
 #[test]
+fn a_scan_without_full_disk_access_does_not_open_a_gated_area() {
+    let (mut environment, directory) = environment();
+    let home = directory.path().join("home");
+    std::fs::create_dir_all(home.join("Library/Mail/V10")).unwrap();
+    std::fs::write(home.join("Library/Mail/V10/message.emlx"), b"private").unwrap();
+    std::fs::write(home.join("notes.txt"), b"notes").unwrap();
+    // The test seam gives "not granted" by default; no test probes the host.
+    let outcome = run_with(
+        &environment,
+        &["scan", home.to_str().unwrap(), "--format", "json"],
+    );
+    assert_eq!(outcome.status, ExitStatus::Partial, "{}", outcome.stdout);
+    let scan = &outcome.envelope()["result"]["scan"];
+    assert_eq!(scan["regions"][0]["cause"], "consent_required");
+    assert_eq!(scan["regions"][0]["area"], "mail");
+    assert_eq!(scan["regions"][0]["native_errno"], Value::Null);
+    assert_eq!(scan["totals"]["files"], "1");
+    let text = run_with(&environment, &["scan", home.to_str().unwrap()]);
+    assert!(
+        text.stdout.contains("consent_required (Mail)"),
+        "{}",
+        text.stdout
+    );
+
+    // A root in a gated area does not start.
+    let refused = run_with(
+        &environment,
+        &[
+            "scan",
+            home.join("Library/Mail/V10").to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(refused.envelope()["error"]["code"], "consent_required");
+
+    // With Full Disk Access, the area is measured.
+    environment.seams.test.full_disk_access = Some(svalnir_agent::scan::FullDiskAccess::Granted);
+    let granted = run_with(
+        &environment,
+        &["scan", home.to_str().unwrap(), "--format", "json"],
+    );
+    assert_eq!(granted.status, ExitStatus::Success, "{}", granted.stdout);
+    assert_eq!(granted.envelope()["result"]["scan"]["totals"]["files"], "2");
+}
+
+#[test]
 fn a_scan_of_a_missing_root_or_of_a_file_is_a_request_error() {
     let (environment, directory) = environment();
     std::fs::write(directory.path().join("file"), b"data").unwrap();

@@ -287,6 +287,8 @@ Path names and extensions are compared with the case of ASCII letters ignored, a
 
 For the scan root, the path rules apply to each name of its path, and a layout applies to the root itself, with the directories above it as the project directory. A layout does not apply to a directory above the root. Below the root, each directory and each other object is placed from its parent: a child that no rule matches has the category of its parent, except that the fallback becomes `other` at the home directory.
 
+The built-in table has 67 rules. The table is data of the code (`svalnir_core::storage::BUILTIN_RULES`); a change of a rule identifier or of the category of a rule is a change of the classifier, and a change of the definition of a category is a new list version.
+
 #### Category totals of a scan
 
 A scan request can carry the context of the classifier: the home directory of the account record (`svalnir scan` uses `HOME` when the record cannot be read), the user, the configured search roots, and the layouts. The traversal places the root from its path and each directory below it from its parent, and adds each counted object to one category: the logical and the allocated bytes for the first name of an object, and one entry for each name. The allocation of the root directory object goes to the category of the root. The result has `categories`:
@@ -294,9 +296,25 @@ A scan request can carry the context of the classifier: the home directory of th
 - `availability` `available`, with `list_version`, `totals` (one row for each category of the list, in the order of the table, with `logical_bytes`, `allocated_bytes`, and `entries`), `locations`, and `locations_omitted`.
 - `availability` `unavailable`, with `cause` `not_requested` (the request had no context, for example the measurement of a rule unit) or `inconsistent`: the scan compares the sum of each measure with its total at the end, and a sum that differs, or a sum that overflows, gives no totals.
 
-A recognized location is an object at a path that a rule names, when the location that contains it has another rule: a `node_modules` directory below another `node_modules` directory of the same layout is not listed again. Each location has its path, its rule identifier, the label, the category, the confidence, the logical and the allocated bytes of the object and of each counted object below it, the counted names below it, and its coverage. A directory that the scan did not open has only its own allocation and the coverage `partial`. The list has the largest locations by allocated bytes, at most `limits.max_recognized_locations` (default 100, at most 10,000); `locations_omitted` counts the others. The version of the saved scan result is 3; a saved scan of another version is not read, and there is no migration.
+A recognized location is an object at a path that a rule names, when the location that contains it has another rule: a `node_modules` directory below another `node_modules` directory of the same layout is not listed again. Each location has its path, its rule identifier, the label, the category, the confidence, the logical and the allocated bytes of the object and of each counted object below it, the counted names below it, and its coverage. A directory that the scan did not open has only its own allocation and the coverage `partial`. The list has the largest locations by allocated bytes, at most `limits.max_recognized_locations` (default 100, at most 10,000); `locations_omitted` counts the others. The version of the saved scan result is 4 (version 4 adds the consent-gated regions below); a saved scan of another version is not read, and there is no migration.
 
-The built-in table has 67 rules. The table is data of the code (`svalnir_core::storage::BUILTIN_RULES`); a change of a rule identifier or of the category of a rule is a change of the classifier, and a change of the definition of a category is a new list version.
+#### Consent-gated areas
+
+macOS guards the data of some applications in the home directory with a privacy control that only Full Disk Access opens. A scan never causes a privacy prompt for these areas. When the scanning process does not have Full Disk Access, the scan does not open a directory of an area of the table below: it reads the metadata of the directory name in its parent, counts the directory object as each other measure counts it, and records the directory as a region with the cause `consent_required` and the area name, and continues. The region makes the coverage partial; its content is not zero bytes, and it has no storage category. A scan root in such an area does not start: the scan fails with `consent_required` and opens nothing.
+
+| Area | Path relative to the home directory |
+| --- | --- |
+| `mail` (Mail) | `Library/Mail` |
+| `messages` (Messages) | `Library/Messages` |
+| `safari` (Safari) | `Library/Safari` |
+| `icloud_drive` (iCloud Drive) | `Library/Mobile Documents` |
+| `photos_library` (Photos library) | `Pictures/*.photoslibrary` |
+| `calendars` (Calendars) | `Library/Calendars` |
+| `contacts` (Contacts) | `Library/Application Support/AddressBook` |
+| `device_backups` (Device backups) | `Library/Application Support/MobileSync` |
+| `trash` (Trash) | `.Trash` |
+
+The home directory is the home directory of the account record of the user, not `HOME`; when the record cannot be read, `svalnir scan` and the window use `HOME`. The names are compared with the case of ASCII letters ignored. The state of Full Disk Access comes from the capability probe of [section 13](#13-capabilities-and-source-support) (`privacy.full_disk_access`): a refused read of a protected location is "not granted", a read with no refusal is "granted", and no result is "unknown", which the scan treats as not granted. The probe reads only the protected locations of the probe, which macOS refuses with no prompt. This build has the gate in the scanner, in `svalnir scan`, and in the window scan of Storage, which are not validated on a host. A caller that measures a rule unit sets no gate. The gate does not cover the folders that macOS guards with a consent prompt of each folder (Desktop, Documents, Downloads); `ACC-04` in [BACKLOG.md](BACKLOG.md) is the planned choice for them.
 
 ## 9. Host memory accounting
 

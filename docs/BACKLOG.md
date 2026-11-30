@@ -112,6 +112,7 @@ P1 · M · M3 · merges 2
 - **Changes**: `svalnir-agent` (`scan`, `capability`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md` (regions and coverage).
 - **Safety**: The scan never causes a privacy prompt. A gated region makes the coverage partial; it is not zero bytes.
 - **Accept**: With an injected probe "no Full Disk Access", a fixture home with a gated folder gives one region with `consent_required`, no open of that folder, and partial coverage. With the probe "granted", the folder is measured.
+- **State**: Done in code on 2026-11-30, not validated on a host. `ScanRequest::consent` (`ConsentGate`: the home directory and `FullDiskAccess`) closes the nine areas of `docs/RESOURCE_MODEL.md` section 8, "Consent-gated areas"; a closed area is a region with `consent_required` and `area`, and a root in one fails with `RootConsentRequired`. `svalnir_agent::capability::full_disk_access` classifies the probe of the protected locations; "unknown" closes the gate. `svalnir scan` (with a test seam for the state) and the window scan of Storage set the gate; the GUI shows the cause as text only, and its views are unchanged (`ACC-03`, `STOR-05`). The saved-scan schema version is 4. `ACC-04` can add the folders that the user leaves out to the same gate.
 
 ### ACC-02 — Rule roots in locations that macOS guards
 

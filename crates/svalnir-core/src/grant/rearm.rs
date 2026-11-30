@@ -18,7 +18,7 @@ use super::pause::{ControlClock, pause_status};
 use super::state::{AuthorityState, InstanceInhibition, policy_id};
 use crate::action::ErrorFamily;
 use crate::authority::Generation;
-use crate::id::IncidentId;
+use crate::id::{IncidentId, RequestId};
 use crate::policy::{Cooldown, CooldownStatus, PolicyId, WorkUsage};
 use crate::process::Uid;
 use crate::time::WallTime;
@@ -91,6 +91,12 @@ pub struct BudgetGenerationRecord {
     /// that the incident opened with.
     #[serde(deserialize_with = "crate::authority::required_option::deserialize")]
     pub authorized_by: Option<Uid>,
+    /// The identity of the queued rearm request that made the generation.
+    /// `None` for the generation that the incident opened with, and for a
+    /// rearm that no queued request made. A request that the queue
+    /// delivers again after a restart is recognized by this identity.
+    #[serde(deserialize_with = "crate::authority::required_option::deserialize")]
+    pub request_id: Option<RequestId>,
     /// The wall-clock time at which the generation started, for history
     /// only.
     pub started_at: WallTime,
@@ -152,6 +158,7 @@ impl IncidentBudget {
                 generation,
                 basis: GenerationBasis::IncidentOpened,
                 authorized_by: None,
+                request_id: None,
                 started_at: now,
                 final_usage: None,
             }],
@@ -172,6 +179,9 @@ pub struct RearmRequest {
     pub incident_id: IncidentId,
     /// The budget generation that the user saw.
     pub generation: Generation,
+    /// The identity of the queued request, when the request came from the
+    /// queue. The generation that the rearm makes records it.
+    pub request_id: Option<RequestId>,
 }
 
 /// What the caller knows about the incident at the time of the request.
@@ -285,6 +295,10 @@ pub struct Rearm {
     /// whose end is not known. The rearm does not change them: each one
     /// inhibits its work as before.
     pub cooldowns_in_force: Vec<Cooldown>,
+    /// True when the request had made the generation before: the request
+    /// was delivered again, and `budget` is the record as it was. The caller
+    /// changes no state.
+    pub already_recorded: bool,
 }
 
 /// Whether the history of `budget` has exactly one entry for each
@@ -305,11 +319,44 @@ fn history_is_complete(budget: &IncidentBudget) -> bool {
         .is_some_and(|entry| entry.generation == budget.generation)
 }
 
+/// The rearm that the request with the identity of `request` made, when
+/// `budget` has the generation that it made. The identity must match
+/// exactly, with the same user, and the entry before it must be the
+/// generation that the request named.
+fn made_by(budget: &IncidentBudget, request: &RearmRequest) -> Option<Rearm> {
+    let id: &RequestId = request.request_id.as_ref()?;
+    let index: usize = budget
+        .history
+        .iter()
+        .position(|entry| entry.request_id.as_ref() == Some(id))?;
+    let made: &BudgetGenerationRecord = budget.history.get(index)?;
+    let previous: &BudgetGenerationRecord = budget.history.get(index.checked_sub(1)?)?;
+    if made.basis != GenerationBasis::Rearmed
+        || made.authorized_by != Some(request.principal)
+        || previous.generation != request.generation
+        || previous.generation.next() != Some(made.generation)
+    {
+        return None;
+    }
+    Some(Rearm {
+        budget: budget.clone(),
+        previous_generation: previous.generation,
+        new_generation: made.generation,
+        retained_usage: previous.final_usage?,
+        cooldowns_in_force: Vec::new(),
+        already_recorded: true,
+    })
+}
+
 /// Rearms an incident: records a new authorized budget generation.
 ///
 /// The request names the incident and the budget generation that the user
 /// saw. Only the current generation matches; an earlier generation is a
 /// conflict, so two requests for one generation give one rearm.
+///
+/// A request that the queue delivers again, with the identity of the request
+/// that made a generation of the record, gives the same result with
+/// [`Rearm::already_recorded`] set and no change of the record.
 ///
 /// The rearm is an expansion. The caller persists [`Rearm::budget`] before
 /// it uses the new generation; when the write fails, the earlier record
@@ -337,6 +384,12 @@ pub fn rearm(
     }
     if request.incident_id != budget.incident_id || request.policy != budget.policy {
         return Err(RearmRefusal::UnknownIncident);
+    }
+    // A request that the queue delivers again after a restart: its
+    // generation is in the record. The answer is the one of the first
+    // delivery, before any check that changes with time.
+    if let Some(made) = made_by(budget, request) {
+        return Ok(made);
     }
     let standing: GuardStanding = guard_standing(state, inhibition, request.policy, clock.wall);
     if let Some(reason) = standing_refusal(standing) {
@@ -391,6 +444,7 @@ pub fn rearm(
         generation: new_generation,
         basis: GenerationBasis::Rearmed,
         authorized_by: Some(request.principal),
+        request_id: request.request_id.clone(),
         started_at: clock.wall,
         final_usage: None,
     });
@@ -407,5 +461,6 @@ pub fn rearm(
         new_generation,
         retained_usage: condition.usage,
         cooldowns_in_force,
+        already_recorded: false,
     })
 }

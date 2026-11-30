@@ -12,7 +12,7 @@ use super::{
 };
 use crate::action::ErrorFamily;
 use crate::authority::Generation;
-use crate::id::{BootId, ClockDomainId, IncidentId};
+use crate::id::{BootId, ClockDomainId, IncidentId, RequestId};
 use crate::policy::{Cooldown, CooldownCause, EvaluationClock, PolicyId, WorkUsage};
 use crate::process::Uid;
 use crate::quantity::{Bytes, EntryCount, Nanoseconds};
@@ -76,6 +76,7 @@ fn request(generation: u64) -> RearmRequest {
         policy: MEMORY,
         incident_id: incident_id(),
         generation: Generation::new(generation),
+        request_id: None,
     }
 }
 
@@ -675,4 +676,78 @@ fn a_rearm_of_an_active_guard_is_accepted_and_changes_no_record() {
     assert_eq!(result.new_generation, Generation::new(2));
     assert_eq!(result.budget.history[1].started_at, wall(600));
     assert_eq!(state, enabled_state());
+}
+
+fn queued(generation: u64, id: &str) -> RearmRequest {
+    RearmRequest {
+        request_id: Some(RequestId::new(id).unwrap()),
+        ..request(generation)
+    }
+}
+
+#[test]
+fn a_request_that_is_delivered_again_gets_the_result_of_the_generation_that_it_made() {
+    let state = enabled_state();
+    let budget = memory_budget();
+    let condition = settled(memory_usage(1, 0));
+    let at = clock(0);
+    let first = rearm(
+        &state,
+        &budget,
+        &condition,
+        &queued(1, "req_a"),
+        &at,
+        wall(600),
+    )
+    .unwrap();
+    assert!(!first.already_recorded);
+    assert_eq!(
+        first.budget.history[1].request_id,
+        Some(RequestId::new("req_a").unwrap())
+    );
+    // The same request again: the generation moved, but this request made it.
+    let again = rearm(
+        &state,
+        &first.budget,
+        &settled(memory_usage(0, 0)),
+        &queued(1, "req_a"),
+        &at,
+        wall(700),
+    )
+    .unwrap();
+    assert!(again.already_recorded);
+    assert_eq!(again.budget, first.budget);
+    assert_eq!(again.previous_generation, first.previous_generation);
+    assert_eq!(again.new_generation, first.new_generation);
+    assert_eq!(again.retained_usage, first.retained_usage);
+    // A different request with the stale generation is still a conflict.
+    assert_eq!(
+        rearm(
+            &state,
+            &first.budget,
+            &settled(memory_usage(0, 0)),
+            &queued(1, "req_b"),
+            &at,
+            wall(700),
+        ),
+        Err(RearmRefusal::GenerationConflict {
+            requested: Generation::new(1),
+            current: Generation::new(2),
+        })
+    );
+    // The same identity with a generation that it did not name is not it.
+    assert!(matches!(
+        rearm(
+            &state,
+            &first.budget,
+            &settled(memory_usage(0, 0)),
+            &queued(2, "req_a"),
+            &at,
+            wall(700),
+        ),
+        Ok(Rearm {
+            already_recorded: false,
+            ..
+        })
+    ));
 }

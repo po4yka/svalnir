@@ -619,6 +619,7 @@ pub(crate) fn policy_rearm(
         policy,
         incident_id: incident_id.clone(),
         generation: Generation::new(generation),
+        request_id: None,
     };
     let result = super::execution::rearm(
         invocation.environment,

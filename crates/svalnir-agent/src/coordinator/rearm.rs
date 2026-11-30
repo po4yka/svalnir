@@ -41,13 +41,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         else {
             return None;
         };
+        let request_id: RequestId = claimed.request.request_id;
         Some(PendingRearm {
-            request_id: claimed.request.request_id,
+            request_id: request_id.clone(),
             request: RearmRequest {
                 principal: claimed.request.principal.uid,
                 policy,
                 incident_id,
                 generation,
+                request_id: Some(request_id),
             },
         })
     }

@@ -161,6 +161,12 @@ impl ControllerState {
             )
             .map_err(RearmFailure::Refused)?
         };
+        if result.already_recorded {
+            // The generation is in the record: this request made it, and
+            // the queue delivered the request again. Nothing changes, and
+            // the usage of the incident stays as it is.
+            return Ok(result);
+        }
         if !self.apply_rearm(result.budget.clone(), epoch) {
             return Err(RearmFailure::NotApplied);
         }

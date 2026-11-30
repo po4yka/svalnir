@@ -1333,6 +1333,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
                         generation: Generation::new(1),
                         basis: GenerationBasis::IncidentOpened,
                         authorized_by: None,
+                        request_id: None,
                         started_at: wall(0),
                         final_usage: Some(svalnir_core::grant::IncidentUsage::Memory {
                             consumed_slots: 3,
@@ -1343,6 +1344,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
                         generation: Generation::new(2),
                         basis: GenerationBasis::Rearmed,
                         authorized_by: Some(observe::current_uid()),
+                        request_id: None,
                         started_at: wall(50),
                         final_usage: None,
                     },

@@ -5,6 +5,7 @@ use svalnir_core::grant::{
     AuthorityState, ControlClock, DisableRequest, InstanceInhibition, Persistence, RearmRequest,
     disable,
 };
+use svalnir_core::id::RequestId;
 use svalnir_core::policy::PolicyId;
 use svalnir_core::state::PressureState;
 
@@ -58,7 +59,34 @@ fn request(bench: &Bench) -> RearmRequest {
         policy: PolicyId::MemoryGuard,
         incident_id: record.incident_id.clone(),
         generation: record.budget.generation,
+        request_id: None,
     }
+}
+
+/// The rearm request of the open memory incident with a queue identity.
+fn queued(bench: &Bench, id: &str) -> RearmRequest {
+    RearmRequest {
+        request_id: Some(RequestId::new(id).unwrap()),
+        ..request(bench)
+    }
+}
+
+/// Rearms the memory incident of `bench` with `request`.
+fn rearm_with(
+    bench: &mut Bench,
+    authority: &AuthorityState,
+    request: &RearmRequest,
+) -> Result<svalnir_core::grant::Rearm, super::super::RearmFailure> {
+    let reading: TimeReading = time(bench.now);
+    let control = ControlClock {
+        clock: &reading.clock,
+        wall: reading.wall,
+    };
+    let inhibition: InstanceInhibition = bench.inhibition.clone();
+    let epoch = bench.epoch.clone();
+    bench
+        .state
+        .rearm(authority, &inhibition, request, &control, &epoch)
 }
 
 /// Rearms the memory incident of `bench` with the authority `authority`.
@@ -220,4 +248,49 @@ fn a_restart_restores_the_rearmed_generation_from_the_durable_record() {
     assert_eq!(record.budget.generation, Generation::new(2));
     assert_eq!(record.budget.history.len(), 2);
     assert_eq!(restored.policy.memory.incident.unwrap().consumed_slots, 0);
+}
+
+#[test]
+fn a_rearm_request_delivered_again_completes_with_its_generation_and_changes_nothing() {
+    let mut bench = exhausted();
+    let authority: AuthorityState = bench.authority.clone().unwrap();
+    let request: RearmRequest = queued(&bench, "req_rearm_a");
+    let first = rearm_with(&mut bench, &authority, &request).unwrap();
+    assert_eq!(first.new_generation, Generation::new(2));
+    // One more application of the new generation uses a slot.
+    bench.run(120 * SECOND, critical(two_jobs));
+    let record_before = bench.state.memory_incident.clone().unwrap();
+    let usage_before = bench.state.policy.memory.incident;
+    // The queue delivers the request again after a restart.
+    let again = rearm_with(&mut bench, &authority, &request).unwrap();
+    assert!(again.already_recorded);
+    assert_eq!(again.previous_generation, Generation::new(1));
+    assert_eq!(again.new_generation, Generation::new(2));
+    let record = bench.state.memory_incident.clone().unwrap();
+    assert_eq!(record, record_before);
+    assert_eq!(record.budget.generation, Generation::new(2));
+    assert_eq!(record.budget.history.len(), 2);
+    assert_eq!(bench.state.policy.memory.incident, usage_before);
+}
+
+#[test]
+fn a_different_request_with_a_stale_generation_is_still_a_conflict() {
+    let mut bench = exhausted();
+    let authority: AuthorityState = bench.authority.clone().unwrap();
+    let first: RearmRequest = queued(&bench, "req_rearm_a");
+    let other: RearmRequest = queued(&bench, "req_rearm_b");
+    rearm_with(&mut bench, &authority, &first).unwrap();
+    let failure = rearm_with(&mut bench, &authority, &other).unwrap_err();
+    assert_eq!(failure.code(), "generation_conflict");
+    assert_eq!(
+        bench
+            .state
+            .memory_incident
+            .as_ref()
+            .unwrap()
+            .budget
+            .history
+            .len(),
+        2
+    );
 }

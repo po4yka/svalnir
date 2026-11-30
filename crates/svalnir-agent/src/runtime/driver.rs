@@ -1024,11 +1024,15 @@ impl Driver {
             &control,
             &self.epoch,
         ) {
-            Ok(rearm) if self.persist(time) == Persisted::Written => RequestCompletion::Rearmed {
-                incident_id: pending.request.incident_id.clone(),
-                previous_generation: rearm.previous_generation,
-                new_generation: rearm.new_generation,
-            },
+            // A request that the queue delivered again: the record has its
+            // generation already, and nothing is written.
+            Ok(rearm) if rearm.already_recorded || self.persist(time) == Persisted::Written => {
+                RequestCompletion::Rearmed {
+                    incident_id: pending.request.incident_id.clone(),
+                    previous_generation: rearm.previous_generation,
+                    new_generation: rearm.new_generation,
+                }
+            }
             Ok(_) => {
                 self.state = before;
                 RequestCompletion::Rejected {

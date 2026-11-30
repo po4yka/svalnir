@@ -173,6 +173,7 @@ fn memory_incident() -> MemoryIncidentRecord {
                     generation: Generation::new(1),
                     basis: GenerationBasis::IncidentOpened,
                     authorized_by: None,
+                    request_id: None,
                     started_at: wall(0),
                     final_usage: Some(svalnir_core::grant::IncidentUsage::Memory {
                         consumed_slots: 3,
@@ -183,6 +184,7 @@ fn memory_incident() -> MemoryIncidentRecord {
                     generation: Generation::new(2),
                     basis: GenerationBasis::Rearmed,
                     authorized_by: Some(USER),
+                    request_id: None,
                     started_at: wall(50),
                     final_usage: None,
                 },

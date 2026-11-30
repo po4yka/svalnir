@@ -1384,8 +1384,11 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(5));
+    assert_eq!(value["schema_version"], json!(6));
     assert_eq!(value["scan_id"], json!("scan_test"));
+    // Each largest directory has the modification time of its object.
+    let directory = &value["largest_directories"][0];
+    assert!(directory["modified"].is_string(), "{directory}");
     // A scan with no classifier context says so; it does not report zero.
     assert_eq!(
         value["categories"],

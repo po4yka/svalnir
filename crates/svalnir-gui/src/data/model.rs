@@ -474,6 +474,43 @@ pub struct ScanSummary {
     pub finished_at: SystemTime,
     /// The totals of the storage categories, or why there are none.
     pub categories: CategoryState,
+    /// The largest files of the scan, largest by allocated size first, as
+    /// the scan bounded them.
+    pub largest_files: Vec<LargeItem>,
+    /// The largest directories below the root, largest by allocated size
+    /// first, as the scan bounded them.
+    pub largest_directories: Vec<LargeItem>,
+}
+
+/// One entry of a list of the largest items of a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LargeItem {
+    /// The path as the scanner reported it.
+    pub path: PathBuf,
+    /// The last name, for display only.
+    pub name: String,
+    /// The path of the parent, for display only.
+    pub parent: String,
+    /// The logical size in bytes.
+    pub logical: u64,
+    /// The allocated size in bytes.
+    pub allocated: u64,
+    /// The modification time; `None` when the scan has none.
+    pub modified: Option<SystemTime>,
+    /// The kind of a file from its name extension (`FileKind`), as its
+    /// stable identifier. `None` for a directory.
+    pub kind: Option<&'static str>,
+}
+
+impl LargeItem {
+    /// The size in `metric`.
+    #[must_use]
+    pub const fn size(&self, metric: SizeMetric) -> u64 {
+        match metric {
+            SizeMetric::Allocated => self.allocated,
+            SizeMetric::Logical => self.logical,
+        }
+    }
 }
 
 /// The totals of one storage category of a scan

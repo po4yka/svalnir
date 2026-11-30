@@ -72,7 +72,7 @@ Options:
                        that the catalog does not protect at launch, so that
                        its row on Applications shows the state of the stop
   --section NAME       Scroll to a section of its screen at launch
-                       (cleanup)
+                       (cleanup, largest-items)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
                        cleanup rule RULE on Storage
   --send-plan RULE     With --fixture only: send the plan of the cleanup rule
@@ -324,7 +324,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                     .ok_or_else(|| "`--section` needs a name".to_owned())?;
                 options.section = Some(match name.as_str() {
                     "cleanup" => Section::Cleanup,
-                    other => return Err(format!("unknown section `{other}`; use cleanup")),
+                    "largest-items" => Section::LargestItems,
+                    other => {
+                        return Err(format!(
+                            "unknown section `{other}`; use cleanup or largest-items"
+                        ));
+                    }
                 });
             }
             "--open-plan" => {

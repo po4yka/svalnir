@@ -522,7 +522,7 @@ fn enter_on_the_focused_scan_button_runs_the_scan(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // Tab moves the focus through the stops. The sidebar has stops before
     // the content, so the test waits for the scan button to hold the focus.
-    for _ in 0..60 {
+    for _ in 0..12 {
         let mut focused: bool = false;
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -869,4 +869,50 @@ fn the_category_grouping_shows_the_categories_in_list_order(cx: &mut TestAppCont
     click(handle, "grouping-folders", cx);
     let folders = label_of(handle, "storage-legend-row-0", cx).expect("folder row");
     assert!(folders.starts_with("Pictures: "), "{folders}");
+}
+
+#[gpui_kit::test]
+fn the_largest_items_list_files_and_folders_and_the_keys_reach_each_row(cx: &mut TestAppContext) {
+    // A tall window, so that the card of the lists is painted.
+    cx.update(gpui_kit::init);
+    cx.update(nav::bind_keys);
+    let (handle, _view) = cx.update(|cx| {
+        open_main_window(
+            Bounds::new(Point::default(), size(px(1120.0), px(2400.0))),
+            Arc::new(FixtureSource::new(FixtureScenario::Healthy)),
+            None,
+            cx,
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.press("cmd-2", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(label_of(handle, "largest-idle", cx).is_some());
+    click(handle, "scan-start", cx);
+    let file = label_of(handle, "largest-files-row-0", cx).expect("file row");
+    assert!(
+        file.starts_with("Ventura.vmdk, in /Users/fixture/Virtual Machines.localized/"),
+        "{file}"
+    );
+    assert!(file.contains("virtual_machine, modified "), "{file}");
+    let folder = label_of(handle, "largest-directories-row-0", cx).expect("folder row");
+    assert!(folder.starts_with("CoreSimulator, in "), "{folder}");
+    assert!(label_of(handle, "largest-directories-row-5", cx).is_some());
+    // A click focuses the list and marks the row; the arrow keys, Home,
+    // and End then reach each row. (Tab into the list is not checked: the
+    // test window does not move the focus into it.)
+    click(handle, "largest-files-row-0", cx);
+    let first = label_of(handle, "largest-files", cx).unwrap();
+    assert!(first.contains("Marked: Ventura.vmdk."), "{first}");
+    press(handle, "down", cx);
+    let second = label_of(handle, "largest-files", cx).unwrap();
+    assert!(second.contains("Marked: talk-2026.mov."), "{second}");
+    press(handle, "end", cx);
+    let last = label_of(handle, "largest-files", cx).unwrap();
+    assert!(last.contains("Marked: dataset.parquet."), "{last}");
+    press(handle, "home", cx);
+    let home = label_of(handle, "largest-files", cx).unwrap();
+    assert!(home.contains("Marked: Ventura.vmdk."), "{home}");
 }

@@ -661,6 +661,7 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
             entries: EntryCount::new(1),
             coverage: Coverage::Complete,
             object: object(3),
+            modified: None,
         }],
         boundaries: Vec::new(),
         boundaries_omitted: EntryCount::new(0),

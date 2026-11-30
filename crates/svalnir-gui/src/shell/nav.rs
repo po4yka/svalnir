@@ -85,6 +85,7 @@ impl Screen {
             Self::Storage => &[
                 Section::StorageStartupVolume,
                 Section::FolderSizes,
+                Section::LargestItems,
                 Section::Cleanup,
             ],
             _ => &[],
@@ -163,6 +164,8 @@ pub enum Section {
     StorageStartupVolume,
     /// Storage: the folder sizes.
     FolderSizes,
+    /// Storage: the largest files and folders of the scan.
+    LargestItems,
     /// Storage: the cleanup rules and their manual plans.
     Cleanup,
 }
@@ -178,6 +181,7 @@ impl Section {
             Self::Policies => "Policies",
             Self::LatestIntervention => "Latest intervention",
             Self::FolderSizes => "Folder sizes",
+            Self::LargestItems => "Largest items",
             Self::Cleanup => "Cleanup",
         }
     }
@@ -191,7 +195,9 @@ impl Section {
             | Self::Agent
             | Self::Policies
             | Self::LatestIntervention => Screen::Overview,
-            Self::StorageStartupVolume | Self::FolderSizes | Self::Cleanup => Screen::Storage,
+            Self::StorageStartupVolume | Self::FolderSizes | Self::LargestItems | Self::Cleanup => {
+                Screen::Storage
+            }
         }
     }
 
@@ -208,6 +214,7 @@ impl Section {
             Self::LatestIntervention => "nav-overview-latest-intervention",
             Self::StorageStartupVolume => "nav-storage-startup-volume",
             Self::FolderSizes => "nav-storage-folder-sizes",
+            Self::LargestItems => "nav-storage-largest-items",
             Self::Cleanup => "nav-storage-cleanup",
         }
     }
@@ -435,10 +442,10 @@ mod tests {
                 ids.push(section.id());
             }
         }
-        assert_eq!(ids.len(), 9);
+        assert_eq!(ids.len(), 10);
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 9);
+        assert_eq!(ids.len(), 10);
         let titles: Vec<&str> = Screen::Overview
             .sections()
             .iter()

@@ -306,7 +306,9 @@ Each entry of the bounded list of the largest files of a scan has three readings
 - **Modification time.** `st_mtime`.
 - **Access time.** `st_atime`, a separate reading. The volume can update it late or not at all (for example with a mount option that keeps it), so it is evidence for a person only. It is not a policy input, it is not a filter of a command, and it permits nothing.
 
-A filter of the review selects entries of that bounded list: one or more kinds, a smallest allocated size, and an age of the modification time. A file with no modification time does not match an age filter. A large file that is not in the bounded list is not in a review; the list length is `limits.max_largest_files`. This build has the readings in the scanner and the filters in `svalnir scan` and `svalnir report --scan`; the Storage screen does not show them yet.
+A filter of the review selects entries of that bounded list: one or more kinds, a smallest allocated size, and an age of the modification time. A file with no modification time does not match an age filter. A large file that is not in the bounded list is not in a review; the list length is `limits.max_largest_files`. This build has the readings in the scanner and the filters in `svalnir scan` and `svalnir report --scan`. The section "Largest items" of the Storage screen shows the kind and the modification time of each listed file and has no filter yet.
+
+Each entry of the bounded list of the largest directories has the modification time `st_mtime` of the directory object: the last change of its list of names, not of the content below it, and not a policy input. The list length is `limits.max_largest_directories`. The saved-scan schema version is 6, with no migration: version 6 added this time (backlog task `STOR-05`), and the result digest does not include it, so the digests of two fixture directories of one seed stay equal.
 
 #### Consent-gated areas
 

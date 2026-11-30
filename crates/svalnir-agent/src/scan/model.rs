@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 5;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 6;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -454,6 +454,10 @@ pub struct LargeDirectory {
     pub coverage: Coverage,
     /// `st_dev` and `st_ino` of the directory.
     pub object: FileObjectEvidence,
+    /// `st_mtime` of the directory object: the last change of its list of
+    /// names, not of the content below it. `None` when the time is outside
+    /// the range of [`WallTime`].
+    pub modified: Option<WallTime>,
 }
 
 /// The totals of a scan.

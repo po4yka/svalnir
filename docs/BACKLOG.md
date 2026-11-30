@@ -378,6 +378,7 @@ P1 · M · M3 · merges 2
 - **Behavior**: After a scan, Storage shows a section "Largest items" with two bounded lists of the scan result: files and directories. Each row has the name, the parent path with a middle ellipsis, the size in the shown metric in mono text, and the modification time.
 - **Changes**: `svalnir-gui`, `svalnir-agent` (`scan`, if the directory list is not in the result). Specification first: `DESIGN.md` (Storage).
 - **Accept**: A fixture scan shows the two lists in order; keyboard navigation reaches each row. C-GUI screenshots.
+- **State**: In code on 2026-11-30, not validated on a host. Each `LargeDirectory` of a scan has `modified` (saved-scan schema version 6, no migration; the result digest does not include it). Storage has the card "Largest items" with the item lists "Files" and "Folders" (`DESIGN.md` section 5, "Item list"; section 12, "Largest items"): at most 12 rows each, in the shown metric, with the name, the parent path, the size, and the date of the modification time. A window test with a fixture moves the mark through the rows with the arrow keys, Home, and End after a click focuses the list; Tab into the list was not shown in the test window. Not done: the filters of `STOR-06` in the window.
 
 ### STOR-06 — Large-file review with filters
 

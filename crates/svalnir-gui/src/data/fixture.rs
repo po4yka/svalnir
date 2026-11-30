@@ -4,8 +4,8 @@ use super::{
     DataSource,
     model::{
         AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
-        ChildSize, GapRow, GuardRow, HostSnapshot, Measured, OperationPhase, OperationRow,
-        PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
+        ChildSize, GapRow, GuardRow, HostSnapshot, LargeItem, Measured, OperationPhase,
+        OperationRow, PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
     },
 };
 use super::{
@@ -58,6 +58,78 @@ pub fn fixture_categories(allocated: u64, logical: u64) -> Vec<CategoryRow> {
         last.logical += logical - logical_sum;
     }
     rows
+}
+
+/// The largest files of a fixture scan: name, parent below the root, size
+/// in tenths of a GB, age in days, and kind.
+const LARGE_FILES: [(&str, &str, u64, u64, &str); 6] = [
+    (
+        "Ventura.vmdk",
+        "Virtual Machines.localized/Ventura.vmwarevm",
+        412,
+        40,
+        "virtual_machine",
+    ),
+    ("talk-2026.mov", "Movies/Conference", 187, 12, "video"),
+    ("llama-7b.gguf", "Developer/models", 136, 3, "model"),
+    ("Xcode_17.xip", "Downloads", 121, 60, "archive"),
+    ("photos-2025.zip", "Pictures/Archive", 84, 200, "archive"),
+    ("dataset.parquet", "Developer/data/project", 52, 1, "other"),
+];
+
+/// The largest directories of a fixture scan: path below the root, size in
+/// tenths of a GB, and age in days.
+const LARGE_DIRECTORIES: [(&str, u64, u64); 6] = [
+    ("Library/Developer/CoreSimulator", 214, 2),
+    ("Library/Caches", 96, 0),
+    ("Developer/github/app/node_modules", 71, 5),
+    ("Library/Containers/com.docker.docker", 64, 1),
+    ("Developer/github/app/target", 48, 0),
+    ("Pictures/Photos Library.photoslibrary", 46, 30),
+];
+
+const DAY: Duration = Duration::from_hours(24);
+
+/// The largest files of the fixture scan of `root`.
+fn fixture_large_files(root: &Path) -> Vec<LargeItem> {
+    LARGE_FILES
+        .iter()
+        .map(|(name, parent, tenth_gb, days, kind)| {
+            let parent: PathBuf = root.join(parent);
+            LargeItem {
+                path: parent.join(name),
+                name: (*name).to_owned(),
+                parent: parent.display().to_string(),
+                logical: tenth_gb * GB / 10,
+                allocated: tenth_gb * GB / 10 + GB / 1000,
+                modified: SystemTime::now().checked_sub(DAY * u32::try_from(*days).unwrap_or(0)),
+                kind: Some(kind),
+            }
+        })
+        .collect()
+}
+
+/// The largest directories of the fixture scan of `root`.
+fn fixture_large_directories(root: &Path) -> Vec<LargeItem> {
+    LARGE_DIRECTORIES
+        .iter()
+        .map(|(relative, tenth_gb, days)| {
+            let path: PathBuf = root.join(relative);
+            LargeItem {
+                name: path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                parent: path
+                    .parent()
+                    .map_or_else(String::new, |parent| parent.display().to_string()),
+                logical: tenth_gb * GB / 10 * 9 / 10,
+                allocated: tenth_gb * GB / 10,
+                modified: SystemTime::now().checked_sub(DAY * u32::try_from(*days).unwrap_or(0)),
+                kind: None,
+                path,
+            }
+        })
+        .collect()
 }
 
 /// The age of the saved scan of a fixture.
@@ -569,6 +641,8 @@ impl DataSource for FixtureSource {
                 total_allocated,
                 total_logical,
             )),
+            largest_files: fixture_large_files(root),
+            largest_directories: fixture_large_directories(root),
         })
     }
 

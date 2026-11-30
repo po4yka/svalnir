@@ -3,8 +3,8 @@
 use crate::{
     data::{
         model::{
-            CategoryState, HostSnapshot, Loadable, Measured, ScanEnd, ScanProgress, ScanState,
-            ScanSummary, SizeMetric,
+            CategoryState, HostSnapshot, LargeItem, Loadable, Measured, ScanEnd, ScanProgress,
+            ScanState, ScanSummary, SizeMetric,
         },
         store::AppModel,
     },
@@ -16,7 +16,7 @@ use crate::{
     ui::chart_tip::TipContent,
     ui::{
         action_button::{ActionButton, ButtonVariant},
-        data_state::{UNAVAILABLE_TEXT, format_age, format_bytes, used_capacity},
+        data_state::{UNAVAILABLE_TEXT, date_text, format_age, format_bytes, used_capacity},
         entry::card_entry,
         legend::{Legend, LegendRow},
         pill::{StatusPill, Tone},
@@ -45,8 +45,8 @@ use crate::{
     },
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, TestSupportExt as _, Window,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, Hsla, IntoElement, ParentElement, Render,
+    Role, SharedString, Styled, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -167,6 +167,14 @@ pub struct StorageScreen {
     metric: SizeMetric,
     layout: StorageLayout,
     grouping: Grouping,
+    /// The focus stops of the two lists of "Largest items": files, then
+    /// directories.
+    list_focus: [FocusHandle; 2],
+    /// The row that the keyboard marks in each list.
+    list_mark: [usize; 2],
+    /// The focus and blur listeners of the two lists, which render the
+    /// screen again, because the mark shows only while a list has focus.
+    list_watch: Vec<gpui_kit::Subscription>,
     focused: Option<usize>,
     path_stack: Vec<PathBuf>,
     /// The size of the folder in the scan, as the parent level measured it.
@@ -195,6 +203,12 @@ impl StorageScreen {
             metric: SizeMetric::Allocated,
             layout: StorageLayout::Tiles,
             grouping: Grouping::Folders,
+            list_focus: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+            list_mark: [0, 0],
+            list_watch: Vec::new(),
             focused: None,
             path_stack: Vec::new(),
             scale: None,
@@ -329,6 +343,94 @@ impl StorageScreen {
         self.scale = None;
         self.start(cx);
     }
+}
+
+/// The most rows of each list of "Largest items".
+pub const LARGEST_ROWS: usize = 12;
+
+/// The rows of one list of "Largest items": the largest `LARGEST_ROWS`
+/// entries of `items` in `metric`, largest first.
+#[must_use]
+pub fn largest_rows(items: &[LargeItem], metric: SizeMetric) -> Vec<LargeItem> {
+    let mut rows: Vec<LargeItem> = items.to_vec();
+    rows.sort_by_key(|item| std::cmp::Reverse(item.size(metric)));
+    rows.truncate(LARGEST_ROWS);
+    rows
+}
+
+/// The next marked row of a list of `count` rows after the key `key`, or
+/// `None` for a key that the list does not take.
+#[must_use]
+pub fn list_mark_after(key: &str, mark: usize, count: usize) -> Option<usize> {
+    let last: usize = count.saturating_sub(1);
+    match key {
+        "down" => Some((mark + 1).min(last)),
+        "up" => Some(mark.saturating_sub(1)),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}
+
+/// The accessible label of a row of "Largest items".
+#[must_use]
+pub fn large_item_label(item: &LargeItem, metric: SizeMetric, utc_offset: Option<i32>) -> String {
+    let (size, unit) = format_bytes(item.size(metric));
+    let modified: String = item.modified.map_or_else(
+        || format!("modification time {UNAVAILABLE_TEXT}"),
+        |time| format!("modified {}", date_text(time, utc_offset)),
+    );
+    let kind: String = item
+        .kind
+        .map_or_else(String::new, |kind| format!(", {kind}"));
+    format!(
+        "{}, in {}, {size} {unit}{kind}, {modified}",
+        item.name, item.parent
+    )
+}
+
+/// The content of one row of "Largest items": the name and the parent
+/// path at the left, the size and the modification time at the right.
+fn large_row<R: ParentElement + IntoElement>(
+    row: R,
+    item: &LargeItem,
+    size: &str,
+    unit: &str,
+    modified: String,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    row.child(
+        v_flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(div().text_size(px(14.0)).child(item.name.clone()))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(12.0))
+                    .text_color(to_hsla(tokens.muted_foreground))
+                    .child(middle_ellipsis(&item.parent, MAX_PATH_CHARS)),
+            ),
+    )
+    .child(
+        v_flex()
+            .items_end()
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(13.0))
+                    .child(format!("{size} {unit}")),
+            )
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(12.0))
+                    .text_color(to_hsla(tokens.muted_foreground))
+                    .child(modified),
+            ),
+    )
+    .into_any_element()
 }
 
 /// The content width from which the ring has its legend at the right.
@@ -1419,6 +1521,170 @@ impl StorageScreen {
     }
 }
 
+impl StorageScreen {
+    /// The card "Largest items": the largest files and the largest
+    /// directories of the finished scan, each a list with one focus stop.
+    fn largest_card(
+        &self,
+        scan: &ScanState,
+        mono: &SharedString,
+        window: &Window,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+    ) -> AnyElement {
+        let header: ShellHeader = ShellHeader::new(IconName::Folder, "Largest items");
+        let ScanState::Done(summary) = scan else {
+            return card(
+                header,
+                caption(
+                    "largest-idle",
+                    "Scan a folder to list its largest files and folders.",
+                    tokens,
+                ),
+            );
+        };
+        let offset: Option<i32> = self
+            .model
+            .read(cx)
+            .history
+            .back()
+            .and_then(|sample| sample.utc_offset);
+        let lists: [(&'static str, &'static str, Vec<LargeItem>); 2] = [
+            (
+                "largest-files",
+                "Files",
+                largest_rows(&summary.largest_files, self.metric),
+            ),
+            (
+                "largest-directories",
+                "Folders",
+                largest_rows(&summary.largest_directories, self.metric),
+            ),
+        ];
+        let mut body = v_flex().gap(tokens::SPACE_4).child(caption(
+            "largest-caption",
+            format!(
+                "{} of the scan of {}, largest first. The scan keeps a bounded list, so an item that it did not keep is not here.",
+                self.metric.caption(),
+                summary.root.display()
+            ),
+            tokens,
+        ));
+        for (which, (id, title, rows)) in lists.into_iter().enumerate() {
+            body = body.child(
+                v_flex()
+                    .gap(tokens::SPACE_2)
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(tokens.muted_foreground))
+                            .child(title.to_uppercase()),
+                    )
+                    .child(self.largest_list(which, id, &rows, offset, mono, window, cx, tokens)),
+            );
+        }
+        card(header, body)
+    }
+
+    /// One list of "Largest items". The list is one focus stop: the arrow
+    /// keys, Home, and End move the mark, and a click marks a row.
+    #[expect(clippy::too_many_arguments, reason = "the render state of one list")]
+    fn largest_list(
+        &self,
+        which: usize,
+        id: &'static str,
+        rows: &[LargeItem],
+        offset: Option<i32>,
+        mono: &SharedString,
+        window: &Window,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+    ) -> AnyElement {
+        if rows.is_empty() {
+            return caption(
+                if which == 0 {
+                    "largest-files-empty"
+                } else {
+                    "largest-directories-empty"
+                },
+                "The scan listed no item of this kind.",
+                tokens,
+            );
+        }
+        let focus: FocusHandle = self.list_focus[which].clone();
+        let focused: bool = focus.is_focused(window);
+        let mark: usize = self.list_mark[which].min(rows.len() - 1);
+        let count: usize = rows.len();
+        let this: Entity<Self> = cx.entity();
+        let mut list = v_flex()
+            .id(id)
+            .role(Role::List)
+            .test_support()
+            .aria_label(if focused {
+                format!(
+                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them.",
+                    rows[mark].name
+                )
+            } else {
+                format!("{count} items. The arrow keys, Home, and End move between them.")
+            })
+            .track_focus(&focus)
+            .rounded(tokens::INSET_RADIUS)
+            .bg(to_hsla(tokens.inset_tint))
+            .py(tokens::SPACE_1)
+            .focus_visible(move |style| style.shadow(super::controls::focus_ring(tokens)))
+            .on_key_down(move |event, window, cx| {
+                let key: &str = event.keystroke.key.as_str();
+                this.update(cx, |screen, cx| {
+                    if let Some(next) = list_mark_after(key, screen.list_mark[which], count) {
+                        screen.list_mark[which] = next;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                });
+                window.refresh();
+            });
+        for (index, item) in rows.iter().enumerate() {
+            let marked: bool = focused && index == mark;
+            let (size, unit) = format_bytes(item.size(self.metric));
+            let modified: String = item.modified.map_or_else(
+                || UNAVAILABLE_TEXT.to_owned(),
+                |time| date_text(time, offset),
+            );
+            let click_this: Entity<Self> = cx.entity();
+            let click_focus: FocusHandle = focus.clone();
+            let mut row = h_flex()
+                .id(SharedString::from(format!("{id}-row-{index}")))
+                .role(Role::ListItem)
+                .test_support()
+                .aria_label(large_item_label(item, self.metric, offset))
+                .gap(tokens::SPACE_3)
+                .px(tokens::SPACE_3)
+                .py(tokens::SPACE_1)
+                .border_l_2()
+                .border_color(if marked {
+                    to_hsla(tokens.brand)
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .on_click(move |_, window, cx| {
+                    click_this.update(cx, |screen, cx| {
+                        screen.list_mark[which] = index;
+                        cx.notify();
+                    });
+                    click_focus.focus(window, cx);
+                });
+            if marked {
+                row = row.bg(to_hsla(tokens.surface_raised));
+            }
+            list = list.child(large_row(row, item, &size, unit, modified, mono, tokens));
+        }
+        list.into_any_element()
+    }
+}
+
 impl Render for StorageScreen {
     #[expect(clippy::too_many_lines, reason = "one build of the screen")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1507,6 +1773,15 @@ impl Render for StorageScreen {
             dark,
             tokens,
         );
+        if self.list_watch.is_empty() {
+            for handle in self.list_focus.clone() {
+                self.list_watch
+                    .push(cx.on_focus(&handle, window, |_, _, cx| cx.notify()));
+                self.list_watch
+                    .push(cx.on_blur(&handle, window, |_, _, cx| cx.notify()));
+            }
+        }
+        let largest: AnyElement = self.largest_card(&scan, &mono, window, cx, tokens);
         let title: &'static str = "Storage";
         div()
             .flex()
@@ -1551,8 +1826,12 @@ impl Render for StorageScreen {
                 ),
             )
             .child(self.anchored(
+                Section::LargestItems,
+                card_entry(largest, 2, self.activation, reduce),
+            ))
+            .child(self.anchored(
                 Section::Cleanup,
-                card_entry(cleanup, 2, self.activation, reduce),
+                card_entry(cleanup, 3, self.activation, reduce),
             ))
     }
 }
@@ -1560,6 +1839,56 @@ impl Render for StorageScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn item(name: &str, logical: u64, allocated: u64) -> LargeItem {
+        LargeItem {
+            path: PathBuf::from(format!("/r/{name}")),
+            name: name.to_owned(),
+            parent: "/r".to_owned(),
+            logical,
+            allocated,
+            modified: None,
+            kind: None,
+        }
+    }
+
+    #[test]
+    fn the_largest_rows_follow_the_metric_and_are_bounded() {
+        let items: Vec<LargeItem> = (0..20_u64)
+            .map(|index| item(&format!("i{index}"), 100 - index, index))
+            .collect();
+        let by_allocated: Vec<LargeItem> = largest_rows(&items, SizeMetric::Allocated);
+        assert_eq!(by_allocated.len(), LARGEST_ROWS);
+        assert_eq!(by_allocated[0].name, "i19");
+        let by_logical: Vec<LargeItem> = largest_rows(&items, SizeMetric::Logical);
+        assert_eq!(by_logical[0].name, "i0");
+    }
+
+    #[test]
+    fn the_keys_move_the_mark_inside_the_list() {
+        assert_eq!(list_mark_after("down", 0, 3), Some(1));
+        assert_eq!(list_mark_after("down", 2, 3), Some(2));
+        assert_eq!(list_mark_after("up", 0, 3), Some(0));
+        assert_eq!(list_mark_after("end", 0, 3), Some(2));
+        assert_eq!(list_mark_after("home", 2, 3), Some(0));
+        assert_eq!(list_mark_after("a", 1, 3), None);
+    }
+
+    #[test]
+    fn a_row_label_has_the_parent_the_size_and_the_time() {
+        let mut file: LargeItem = item("a.mov", 2_000_000_000, 2_100_000_000);
+        file.kind = Some("video");
+        file.modified = Some(SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            large_item_label(&file, SizeMetric::Allocated, None),
+            "a.mov, in /r, 2.1 GB, video, modified 1970-01-01"
+        );
+        file.modified = None;
+        assert!(
+            large_item_label(&file, SizeMetric::Logical, None)
+                .ends_with("2.0 GB, video, modification time \u{2014}")
+        );
+    }
 
     /// "Not scanned" subtracts an allocated total from allocated used space.
     /// A logical total is a different quantity, so the logical metric shows

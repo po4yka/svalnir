@@ -4,8 +4,8 @@ use super::{
     DataSource,
     model::{
         AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
-        ChildSize, GapRow, GuardRow, HostSnapshot, Measured, OperationPhase, OperationRow,
-        PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
+        ChildSize, GapRow, GuardRow, HostSnapshot, LargeItem, Measured, OperationPhase,
+        OperationRow, PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
     },
 };
 use super::{
@@ -15,6 +15,7 @@ use super::{
         MemorySnapshot, ProcessesSnapshot,
     },
 };
+use std::os::unix::ffi::OsStrExt as _;
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
@@ -141,6 +142,30 @@ impl LiveSource {
         svalnir_agent::client::active_config(&journal, &stored.state)
             .ok()
             .map(|active| active.config)
+    }
+}
+
+/// One entry of a list of the largest items, with the names for display.
+fn large_item(
+    path: &LosslessPath,
+    (logical, allocated): (u64, u64),
+    modified: Option<WallTime>,
+    kind: Option<&'static str>,
+) -> LargeItem {
+    let path: PathBuf = PathBuf::from(OsStr::from_bytes(path.as_bytes()));
+    LargeItem {
+        name: path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        parent: path
+            .parent()
+            .map_or_else(String::new, |parent| parent.display().to_string()),
+        path,
+        logical,
+        allocated,
+        modified: modified.map(system_time),
+        kind,
     }
 }
 
@@ -658,6 +683,33 @@ fn summarize(
         elapsed: result.elapsed.map(Duration::from),
         finished_at: SystemTime::now(),
         categories: category_state(&result.categories),
+        largest_files: result
+            .largest_files
+            .iter()
+            .map(|file| {
+                large_item(
+                    &file.path,
+                    (file.logical_bytes.get(), file.allocated_bytes.get()),
+                    file.modified,
+                    Some(file.kind.id()),
+                )
+            })
+            .collect(),
+        largest_directories: result
+            .largest_directories
+            .iter()
+            .map(|directory| {
+                large_item(
+                    &directory.path,
+                    (
+                        directory.logical_bytes.get(),
+                        directory.allocated_bytes.get(),
+                    ),
+                    directory.modified,
+                    None,
+                )
+            })
+            .collect(),
     }
 }
 

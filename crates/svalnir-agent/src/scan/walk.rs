@@ -202,6 +202,8 @@ struct Frame {
     placement: Option<Placement>,
     /// The rule of a recognized location at this directory.
     recognized: Option<RuleId>,
+    /// `st_mtime` of the directory object.
+    modified: Option<WallTime>,
 }
 
 /// The directories of the stack for a marker question of the classifier.
@@ -317,6 +319,7 @@ impl Walker<'_> {
             partial: false,
             placement,
             recognized,
+            modified: wall_time_of(metadata.modified),
         });
         if let Some(own) = own_allocated {
             self.private.add_allocated(own);
@@ -834,6 +837,7 @@ impl Walker<'_> {
             partial: false,
             placement,
             recognized,
+            modified: wall_time_of(measured.modified),
         });
     }
 
@@ -905,6 +909,7 @@ impl Walker<'_> {
                 entries: frame.subtree.entries,
                 coverage: coverage_of(partial),
                 object: frame.object,
+                modified: frame.modified,
             });
         }
     }

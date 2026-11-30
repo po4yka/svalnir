@@ -90,6 +90,35 @@ pub fn format_age(age: Duration) -> String {
     }
 }
 
+/// The calendar date of `time` as "YYYY-MM-DD", in the zone of
+/// `utc_offset` (seconds east of UTC), or in UTC with `None`. A time before
+/// 1970 is an em dash.
+#[must_use]
+pub fn date_text(time: SystemTime, utc_offset: Option<i32>) -> String {
+    let Ok(since) = time.duration_since(SystemTime::UNIX_EPOCH) else {
+        return UNAVAILABLE_TEXT.to_owned();
+    };
+    let seconds: i64 = i64::try_from(since.as_secs())
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(utc_offset.unwrap_or(0)));
+    // The civil date of a day number (days since 1970-01-01).
+    let days: i64 = seconds.div_euclid(86_400) + 719_468;
+    let era: i64 = days.div_euclid(146_097);
+    let day_of_era: i64 = days - era * 146_097;
+    let year_of_era: i64 =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year: i64 = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index: i64 = (5 * day_of_year + 2) / 153;
+    let day: i64 = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month: i64 = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year: i64 = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// "185.5 GB" for a value, an em dash for an unavailable value.
 #[must_use]
 pub fn measured_text(measured: &Measured<u64>) -> String {
@@ -105,6 +134,18 @@ pub fn measured_text(measured: &Measured<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_date_is_the_civil_date_of_the_zone() {
+        let time: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_hours(490_128);
+        assert_eq!(date_text(time, None), "2025-11-30");
+        assert_eq!(date_text(time, Some(-3_600)), "2025-11-29");
+        assert_eq!(date_text(SystemTime::UNIX_EPOCH, None), "1970-01-01");
+        assert_eq!(
+            date_text(SystemTime::UNIX_EPOCH + Duration::from_hours(264_384), None),
+            "2000-02-29"
+        );
+    }
 
     #[test]
     fn bytes_use_decimal_units() {

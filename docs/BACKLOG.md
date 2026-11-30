@@ -301,6 +301,7 @@ P2 · M · M3 · merges 1
 - **Changes**: `svalnir-gui` (`data`), `svalnir-agent` (`store`). Specification first: `DESIGN.md` (Storage), `docs/INTERFACES.md`.
 - **Safety**: The `HOME` check applies before the save, as for `scan --save`.
 - **Accept**: A fixture store with one saved scan shows it with its age; a canceled scan saves nothing.
+- **State**: In part, in code on 2026-11-30, not validated on a host: the window saves each scan of Storage that was not cancelled, also a partial one, as `scan --save` does (`STOR-13`), and reads the storage categories of the newest saved scan of the default root with its age for the cell band of Overview (`STOR-04`). Not done: the view of a saved scan as the result of the folder chart, and the control for a new scan of it.
 
 ### SCAN-10 — List and difference of saved scans
 
@@ -454,6 +455,7 @@ P1 · L · M3 · merges 2
 - **Safety**: The mode is `trash` only; the window offers no `permanent` plan. The client needs an agent as the holder of the coordinator lock and is never a transient coordinator. A Trash transfer is not reported as reclaimed capacity.
 - **Accept**: Fixture: a selection gives a plan with exactly the named entries; with no agent the apply is refused and nothing is written; a selected directory with a repository shows the warning.
 - **Depends**: `STOR-05`, `SCAN-09`.
+- **State**: In code on 2026-11-30, not validated on a host. `svalnir_agent::client::cleanup::trash` has the plan of scan entries that `clean plan --mode trash|permanent --scan` used in the CLI; the CLI calls it now, with the same error codes. The window saves each scan of Storage that was not cancelled, as `scan --save` does (the save part of `SCAN-09`), and "Largest items" has the selection and "Review Trash plan…", which uses the plan dialog of the Cleanup section with `PlanKind::Trash` (`docs/INTERFACES.md` section 14; `DESIGN.md` section 12, "Largest items"). Tests: with a fake agent presence (the coordinator lock), a selection gives a plan of exactly the selected entries with no reclaim estimate and a repository warning for a selected clone; an entry outside the scan record is refused; with no agent the plan and the apply are Unavailable and write nothing; the fixture window opens the plan of the selected rows and shows the warning and "Move 2 entries to the Trash". The final state line of a Trash operation says "Moved to the Trash" with the sealed size of the verified targets and that the Trash keeps the bytes; it never says "Removed" (a review finding, corrected with a test). Not done: the folder table of `STOR-09`.
 
 ### STOR-14 — Stale marks and a bounded new measurement after an operation
 

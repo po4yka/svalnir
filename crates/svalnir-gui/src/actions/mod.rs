@@ -175,6 +175,7 @@ impl Action {
             Self::Clean { proposal } => match proposal.kind {
                 cleanup::PlanKind::Evict => "Remove",
                 cleanup::PlanKind::Owner => "Run",
+                cleanup::PlanKind::Trash => "Move to Trash",
             },
             Self::Exclude { add: true, .. } => "Exclude",
             Self::Exclude { add: false, .. } => "Remove exclusion",
@@ -1456,6 +1457,7 @@ mod tests {
             removed_bytes: Some(1024),
             scope: None,
             capacity: None,
+            to_trash: false,
         };
         // An outcome of a different operation changes nothing.
         book.record_outcome(&slot, "op-2", outcome.clone());

@@ -483,6 +483,11 @@ pub struct ScanSummary {
     /// The largest directories below the root, largest by allocated size
     /// first, as the scan bounded them.
     pub largest_directories: Vec<LargeItem>,
+    /// The identity of the scan record in the catalog store, when the
+    /// window saved the scan. A Trash plan names it.
+    pub scan_id: Option<String>,
+    /// Why the window did not save the scan, when it did not.
+    pub save_problem: Option<String>,
 }
 
 /// One entry of a list of the largest items of a scan.

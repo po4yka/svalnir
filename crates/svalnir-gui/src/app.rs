@@ -76,6 +76,8 @@ Options:
   --no-full-disk-access
                        With --fixture only: each scan has regions that need
                        Full Disk Access
+  --open-trash         With --fixture only: open the Trash plan of two scan
+                       entries
   --section NAME       Scroll to a section of its screen at launch
                        (cleanup, largest-items)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
@@ -173,6 +175,8 @@ pub struct LaunchOptions {
     pub no_folder_choice: bool,
     /// With a fixture: each scan has regions that need Full Disk Access.
     pub no_full_disk_access: bool,
+    /// With a fixture: open the Trash plan of two entries at launch.
+    pub open_trash: bool,
 }
 
 /// Parses the launch arguments, without the program name.
@@ -374,6 +378,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             "--no-status-item" => options.no_status_item = true,
             "--no-folder-choice" => options.no_folder_choice = true,
             "--no-full-disk-access" => options.no_full_disk_access = true,
+            "--open-trash" => options.open_trash = true,
             "--help" | "-h" => options.help = true,
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -414,6 +419,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.no_folder_choice && options.fixture.is_none() {
         return Err("`--no-folder-choice` needs `--fixture`".to_owned());
+    }
+    if options.open_trash && options.fixture.is_none() {
+        return Err("`--open-trash` needs `--fixture`".to_owned());
     }
     if options.no_full_disk_access && options.fixture.is_none() {
         return Err("`--no-full-disk-access` needs `--fixture`".to_owned());
@@ -523,6 +531,7 @@ fn send_fixture_plan(
         kind,
         options: crate::actions::cleanup::CleanupOptions::default(),
         cancel: svalnir_agent::scan::CancellationToken::new(),
+        selection: None,
     };
     let proposal = match source.actions().prepare_cleanup(&request) {
         Ok(proposal) => proposal,
@@ -606,6 +615,31 @@ fn apply_launch_actions(
     }
     if let (Some(rule), Some(_)) = (&options.open_plan, options.fixture) {
         open_fixture_plan(handle, view, rule, cx);
+    }
+    if let (true, Some(_)) = (options.open_trash, options.fixture) {
+        open_fixture_trash(handle, view, cx);
+    }
+}
+
+/// Opens the Trash plan of two fixture entries, a file and a clone of a
+/// repository, for a screenshot of the plan dialog (`STOR-13`). The
+/// fixture path records nothing.
+fn open_fixture_trash(handle: AnyWindowHandle, view: &Entity<MainWindow>, cx: &mut App) {
+    let model: Entity<AppModel> = view.read(cx).model().clone();
+    let selection = crate::actions::cleanup::TrashSelection {
+        scan_id: "scan_fixture_1".to_owned(),
+        entries: vec![
+            PathBuf::from(
+                "/Users/fixture/Virtual Machines.localized/Ventura.vmwarevm/Ventura.vmdk",
+            ),
+            PathBuf::from("/Users/fixture/Developer/github/app-repo"),
+        ],
+    };
+    let opened = handle.update(cx, |_, window, cx| {
+        crate::screens::cleanup::open_trash(&model, selection, window, cx);
+    });
+    if let Err(error) = opened {
+        tracing::error!(%error, "cannot open the Trash plan");
     }
 }
 
@@ -968,6 +1002,7 @@ mod tests {
                 grouping: None,
                 no_folder_choice: false,
                 no_full_disk_access: false,
+                open_trash: false,
                 readings: Some(40),
                 sidebar_narrow: Some(true),
                 focus: Some(FocusTarget::Dial),

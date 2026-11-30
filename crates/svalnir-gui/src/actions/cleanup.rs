@@ -72,6 +72,10 @@ pub enum PlanKind {
     /// The fixed command of the producer on its measured scope
     /// (`clean plan --mode owner`).
     Owner,
+    /// A move to the Trash of entries of a saved scan that the user selected
+    /// (`clean plan --mode trash --scan SCAN_ID --entry PATH`). The window
+    /// offers no `permanent` plan of scan entries.
+    Trash,
 }
 
 impl PlanKind {
@@ -81,6 +85,7 @@ impl PlanKind {
         match self {
             Self::Evict => "evict",
             Self::Owner => "owner",
+            Self::Trash => "trash",
         }
     }
 }
@@ -293,6 +298,41 @@ pub struct CleanupRequest {
     /// Stops the discovery and the measurement of the plan: the window
     /// cancels it when the dialog closes or a newer request replaces it.
     pub cancel: CancellationToken,
+    /// The saved scan and its selected entries of a [`PlanKind::Trash`]
+    /// plan. `None` for a plan of a rule.
+    pub selection: Option<TrashSelection>,
+}
+
+/// The key of the Trash plan of scan entries in the plan dialog and in the
+/// state lines, in place of a rule identity.
+pub const TRASH_PLAN: &str = "scan-entries";
+
+/// The statement of the estimate of a Trash plan: a move to the Trash is
+/// not reclaimed capacity (`DESIGN.md` §7, "Wording and placement").
+pub const TRASH_STATEMENT: &str = "A move to the Trash reclaims no capacity: the Trash keeps the bytes until it is emptied, so the plan has no reclaim estimate.";
+
+/// The warning of a selected entry that holds a Git repository, or whose
+/// repository check is not complete (`code` is the stable reason).
+#[must_use]
+pub fn repository_warning(entry: &str, code: &str, path: Option<&str>) -> String {
+    match code {
+        "nested_repository" => format!(
+            "{entry} holds a Git repository{}. A move to the Trash takes its uncommitted work and its commits with it.",
+            path.map_or_else(String::new, |path| format!(" at {path}"))
+        ),
+        other => format!(
+            "{entry}: the check for a Git repository is not complete ({other}), so it can hold one."
+        ),
+    }
+}
+
+/// The entries of a saved scan that the user selected for a Trash plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashSelection {
+    /// The identity of the saved scan.
+    pub scan_id: String,
+    /// The selected entries, as the paths of the scan record.
+    pub entries: Vec<std::path::PathBuf>,
 }
 
 /// Why the control that makes a plan is off, as one sentence. `None`: the
@@ -525,6 +565,9 @@ pub struct CleanupOutcome {
     /// The available capacity of the volume, observed before and after the
     /// operation. `None` when the journal has no capacity observation.
     pub capacity: Option<(Measured<u64>, Measured<u64>)>,
+    /// Whether the plan moved its targets to the Trash. A Trash transfer is
+    /// not reclaimed capacity, so the line says "Moved to the Trash".
+    pub to_trash: bool,
 }
 
 /// The signed text of the change from `before` to `after`, for example
@@ -557,6 +600,16 @@ impl CleanupOutcome {
     #[must_use]
     pub fn removed_text(&self) -> String {
         let counted: String = format!("{} of {} targets", self.verified_targets, self.targets);
+        if self.to_trash {
+            // A move to the Trash is not reclaimed capacity (`DESIGN.md` §7).
+            return match self.removed_bytes {
+                Some(bytes) => format!(
+                    "Moved to the Trash, verified by the executor: {} in {counted} (the sealed size of each target; the Trash keeps the bytes until it is emptied)",
+                    bytes_label(bytes)
+                ),
+                None => format!("Moved to the Trash, verified by the executor: {counted}"),
+            };
+        }
         match (&self.scope, self.removed_bytes) {
             (Some(scope), _) => pair_text("Scope of the command, private allocated", scope),
             (None, Some(bytes)) => format!(
@@ -598,6 +651,29 @@ impl CleanupOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move to the Trash is not reclaimed capacity: its outcome line says
+    /// "Moved to the Trash" and never "Removed" (`STOR-13`).
+    #[test]
+    fn a_trash_outcome_is_a_move_to_the_trash() {
+        let outcome = CleanupOutcome {
+            targets: 2,
+            verified_targets: 2,
+            removed_bytes: Some(1024),
+            scope: None,
+            capacity: Some((Measured::Value(10), Measured::Value(10))),
+            to_trash: true,
+        };
+        let sentence: String = outcome.sentence(OperationPhase::Completed);
+        assert!(
+            sentence.starts_with(
+                "Moved to the Trash, verified by the executor: 1.0 KiB in 2 of 2 targets"
+            ),
+            "{sentence}"
+        );
+        assert!(sentence.contains("the Trash keeps the bytes"), "{sentence}");
+        assert!(!sentence.contains("Removed"), "{sentence}");
+    }
 
     fn inspection(plan: Option<PlanKind>, needs_clear: bool) -> RuleInspection {
         RuleInspection {
@@ -730,6 +806,7 @@ mod tests {
             removed_bytes: Some(1024),
             scope: None,
             capacity: None,
+            to_trash: false,
         };
         assert_eq!(
             outcome.capacity_text(),

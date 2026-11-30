@@ -1,7 +1,10 @@
 //! The read-only Storage screen: the volume and the folder sizes of a scan.
 
 use crate::{
-    actions::{Action, ActionState, Slot},
+    actions::{
+        Action, ActionState, Slot,
+        cleanup::{TRASH_PLAN, TrashSelection},
+    },
     data::{
         model::{
             CategoryState, HostSnapshot, LargeItem, Loadable, Measured, ScanEnd, ScanProgress,
@@ -63,6 +66,7 @@ use gpui_kit::{
     px,
 };
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -185,6 +189,10 @@ pub struct StorageScreen {
     folder_picks: Vec<GuardedFolder>,
     /// Whether the user opened the step again to change a choice.
     folders_open: bool,
+    /// The entries of "Largest items" that the user selected for a Trash
+    /// plan, as the paths of the scan record, and the scan that they belong
+    /// to. A new scan clears them.
+    selected: (Option<String>, BTreeSet<PathBuf>),
     /// The reason that the last "Open System Settings" of a scan did not
     /// open the pane. `None` after a pane opened, and before a press.
     settings_problem: Option<String>,
@@ -225,6 +233,7 @@ impl StorageScreen {
             folder_picks: Vec::new(),
             folders_open: false,
             settings_problem: None,
+            selected: (None, BTreeSet::new()),
             focused: None,
             path_stack: Vec::new(),
             scale: None,
@@ -426,6 +435,44 @@ pub fn large_item_label(item: &LargeItem, metric: SizeMetric, utc_offset: Option
         "{}, in {}, {size} {unit}{kind}, {modified}",
         item.name, item.parent
     )
+}
+
+/// The mark of a row that is selected for a Trash plan: a filled square
+/// with a check in `brand`, else an empty square with the edge of
+/// `control-border`. The row label says the state in text.
+fn selection_mark(chosen: bool, tokens: &Tokens) -> AnyElement {
+    let mark = div()
+        .flex_shrink_0()
+        .size(px(14.0))
+        .rounded(px(3.0))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center();
+    if chosen {
+        mark.bg(to_hsla(tokens.brand))
+            .border_color(to_hsla(tokens.brand))
+            .child(
+                gpui_kit::component::Icon::new(IconName::Check)
+                    .size(px(10.0))
+                    .text_color(gpui_kit::white()),
+            )
+            .into_any_element()
+    } else {
+        mark.border_color(to_hsla(tokens.control_border))
+            .into_any_element()
+    }
+}
+
+/// The mark of the list `which` now.
+fn key_mark(
+    screen: &Entity<StorageScreen>,
+    which: usize,
+    count: usize,
+    cx: &gpui_kit::App,
+) -> usize {
+    // The same clamp as the drawn mark, so Space selects the marked row.
+    screen.read(cx).list_mark[which].min(count.saturating_sub(1))
 }
 
 /// The content of one row of "Largest items": the name and the parent
@@ -804,6 +851,9 @@ impl StorageScreen {
             if let Some(m) = metrics.get(index) {
                 entity.update(cx, |screen, cx| {
                     screen.metric = m.2;
+                    // The rows of "Largest items" follow the metric, so a
+                    // selection that a row no longer shows is cleared.
+                    screen.selected.1.clear();
                     cx.notify();
                 });
             }
@@ -1704,6 +1754,81 @@ impl StorageScreen {
         control.into_any_element()
     }
 
+    /// Selects `path` for a Trash plan, or removes it from the selection.
+    fn toggle_selected(&mut self, path: PathBuf) {
+        if !self.selected.1.remove(&path) {
+            self.selected.1.insert(path);
+        }
+    }
+
+    /// The Trash plan control of "Largest items" (`STOR-13`): the count of
+    /// the selection, "Review Trash plan…", the reason when the control is
+    /// off, and the state line of the last plan.
+    fn trash_controls(
+        &self,
+        summary: &ScanSummary,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+    ) -> AnyElement {
+        let count: usize = self.selected.1.len();
+        let off: Option<String> = if count == 0 {
+            Some("Select one or more items with a click or with Space.".to_owned())
+        } else if summary.scan_id.is_none() {
+            Some(format!(
+                "The scan is not saved, so a plan cannot name its entries: {}.",
+                summary
+                    .save_problem
+                    .as_deref()
+                    .unwrap_or("no reason is known")
+            ))
+        } else {
+            None
+        };
+        let state: Option<ActionState> = self
+            .model
+            .read(cx)
+            .actions
+            .state(&Slot::Cleanup(TRASH_PLAN.to_owned()))
+            .cloned();
+        let model: Entity<AppModel> = self.model.clone();
+        let selection: Option<TrashSelection> =
+            summary.scan_id.clone().map(|scan_id| TrashSelection {
+                scan_id,
+                entries: self.selected.1.iter().cloned().collect(),
+            });
+        v_flex()
+            .gap(tokens::SPACE_2)
+            .child(caption(
+                "trash-selection",
+                match count {
+                    0 => "No item is selected for a Trash plan.".to_owned(),
+                    1 => "1 item is selected for a Trash plan.".to_owned(),
+                    n => format!("{n} items are selected for a Trash plan."),
+                },
+                tokens,
+            ))
+            .child(
+                h_flex().child(
+                    ActionButton::new("trash-review", "Review Trash plan…")
+                        .variant(ButtonVariant::Secondary)
+                        .disabled(off.is_some())
+                        .on_click(move |_, window, cx| {
+                            if let Some(selection) = selection.clone() {
+                                crate::screens::cleanup::open_trash(&model, selection, window, cx);
+                            }
+                        }),
+                ),
+            )
+            .children(off.map(|reason| caption("trash-off", format!("Plan is off: {reason}"), tokens)))
+            .child(caption(
+                "trash-note",
+                "A Trash plan moves the selected items to the Trash after a confirmation, through the agent. A move to the Trash reclaims no capacity until the Trash is emptied. The window makes no permanent plan of these items.",
+                tokens,
+            ))
+            .children(state.map(|state| action_status("trash-plan-state", &state, tokens)))
+            .into_any_element()
+    }
+
     /// The card "Largest items": the largest files and the largest
     /// directories of the finished scan, each a list with one focus stop.
     fn largest_card(
@@ -1767,6 +1892,7 @@ impl StorageScreen {
                     .child(self.largest_list(which, id, &rows, offset, mono, window, cx, tokens)),
             );
         }
+        body = body.child(self.trash_controls(summary, cx, tokens));
         card(header, body)
     }
 
@@ -1800,17 +1926,20 @@ impl StorageScreen {
         let mark: usize = self.list_mark[which].min(rows.len() - 1);
         let count: usize = rows.len();
         let this: Entity<Self> = cx.entity();
+        let key_rows: Vec<PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
         let mut list = v_flex()
             .id(id)
             .role(Role::List)
             .test_support()
             .aria_label(if focused {
                 format!(
-                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them.",
+                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them, and Space selects the marked item for a Trash plan.",
                     rows[mark].name
                 )
             } else {
-                format!("{count} items. The arrow keys, Home, and End move between them.")
+                format!(
+                    "{count} items. The arrow keys, Home, and End move between them, and Space selects the marked item for a Trash plan."
+                )
             })
             .track_focus(&focus)
             .rounded(tokens::INSET_RADIUS)
@@ -1819,8 +1948,17 @@ impl StorageScreen {
             .focus_visible(move |style| style.shadow(super::controls::focus_ring(tokens)))
             .on_key_down(move |event, window, cx| {
                 let key: &str = event.keystroke.key.as_str();
+                let toggle: Option<PathBuf> = (key == "space")
+                    .then(|| key_rows.get(key_mark(&this, which, count, cx)).cloned())
+                    .flatten();
                 this.update(cx, |screen, cx| {
-                    if let Some(next) = list_mark_after(key, screen.list_mark[which], count) {
+                    if let Some(path) = toggle {
+                        screen.toggle_selected(path);
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if let Some(next) =
+                        list_mark_after(key, screen.list_mark[which], count)
+                    {
                         screen.list_mark[which] = next;
                         cx.stop_propagation();
                         cx.notify();
@@ -1829,41 +1967,83 @@ impl StorageScreen {
                 window.refresh();
             });
         for (index, item) in rows.iter().enumerate() {
-            let marked: bool = focused && index == mark;
-            let (size, unit) = format_bytes(item.size(self.metric));
-            let modified: String = item.modified.map_or_else(
-                || UNAVAILABLE_TEXT.to_owned(),
-                |time| date_text(time, offset),
-            );
-            let click_this: Entity<Self> = cx.entity();
-            let click_focus: FocusHandle = focus.clone();
-            let mut row = h_flex()
-                .id(SharedString::from(format!("{id}-row-{index}")))
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(large_item_label(item, self.metric, offset))
-                .gap(tokens::SPACE_3)
-                .px(tokens::SPACE_3)
-                .py(tokens::SPACE_1)
-                .border_l_2()
-                .border_color(if marked {
-                    to_hsla(tokens.brand)
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .on_click(move |_, window, cx| {
-                    click_this.update(cx, |screen, cx| {
-                        screen.list_mark[which] = index;
-                        cx.notify();
-                    });
-                    click_focus.focus(window, cx);
-                });
-            if marked {
-                row = row.bg(to_hsla(tokens.surface_raised));
-            }
-            list = list.child(large_row(row, item, &size, unit, modified, mono, tokens));
+            list = list.child(self.largest_row(
+                (which, id, index),
+                item,
+                (focused && index == mark, &focus),
+                offset,
+                mono,
+                cx,
+                tokens,
+            ));
         }
         list.into_any_element()
+    }
+
+    /// One row of a list of "Largest items": the selection mark, the name
+    /// and the parent path, and the size and the modification time.
+    #[expect(clippy::too_many_arguments, reason = "the render state of one row")]
+    fn largest_row(
+        &self,
+        (which, id, index): (usize, &'static str, usize),
+        item: &LargeItem,
+        (marked, focus): (bool, &FocusHandle),
+        offset: Option<i32>,
+        mono: &SharedString,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+    ) -> AnyElement {
+        let chosen: bool = self.selected.1.contains(&item.path);
+        let (size, unit) = format_bytes(item.size(self.metric));
+        let modified: String = item.modified.map_or_else(
+            || UNAVAILABLE_TEXT.to_owned(),
+            |time| date_text(time, offset),
+        );
+        let click_this: Entity<Self> = cx.entity();
+        let click_focus: FocusHandle = focus.clone();
+        let click_path: PathBuf = item.path.clone();
+        let mut row = h_flex()
+            .id(SharedString::from(format!("{id}-row-{index}")))
+            .role(Role::ListItem)
+            .test_support()
+            .aria_label(if chosen {
+                format!(
+                    "Selected for a Trash plan: {}",
+                    large_item_label(item, self.metric, offset)
+                )
+            } else {
+                large_item_label(item, self.metric, offset)
+            })
+            .gap(tokens::SPACE_3)
+            .px(tokens::SPACE_3)
+            .py(tokens::SPACE_1)
+            .border_l_2()
+            .border_color(if marked {
+                to_hsla(tokens.brand)
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .on_click(move |_, window, cx| {
+                let path: PathBuf = click_path.clone();
+                click_this.update(cx, |screen, cx| {
+                    screen.list_mark[which] = index;
+                    screen.toggle_selected(path);
+                    cx.notify();
+                });
+                click_focus.focus(window, cx);
+            });
+        if marked {
+            row = row.bg(to_hsla(tokens.surface_raised));
+        }
+        large_row(
+            row.child(selection_mark(chosen, tokens)),
+            item,
+            &size,
+            unit,
+            modified,
+            mono,
+            tokens,
+        )
     }
 }
 
@@ -1970,6 +2150,12 @@ impl Render for StorageScreen {
                 self.list_watch
                     .push(cx.on_blur(&handle, window, |_, _, cx| cx.notify()));
             }
+        }
+        // A new scan clears the selection of the Trash plan.
+        if let ScanState::Done(summary) = &scan
+            && self.selected.0 != summary.scan_id
+        {
+            self.selected = (summary.scan_id.clone(), BTreeSet::new());
         }
         let largest: AnyElement = self.largest_card(&scan, &mono, window, cx, tokens);
         let title: &'static str = "Storage";

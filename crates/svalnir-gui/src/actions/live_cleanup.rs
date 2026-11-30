@@ -12,14 +12,15 @@
 //! model calls these functions on a background thread only.
 
 use super::{
-    ActionState,
+    ActionState, Unavailable,
     cleanup::{
         CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget, OwnerFacts, PlanKind,
-        RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, UNIT_LIMIT, UnitRow,
-        exclusion_path,
+        RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, TRASH_STATEMENT, UNIT_LIMIT,
+        UnitRow, exclusion_path, repository_warning,
     },
 };
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -27,7 +28,7 @@ use std::{
 use svalnir_agent::{
     client::cleanup::{
         self, EvictDiscovery, ManualPlanError, ManualPlanInputs, MiseRequest, ProjectRoots,
-        RuleSelectionError,
+        RuleSelectionError, trash,
     },
     platform::process::DarwinProcessSource,
     protection::ProtectedLocations,
@@ -45,13 +46,14 @@ use svalnir_agent::{
         },
         projects::{PROJECT_RULE_ID, ProjectUnitOutcome, SearchRootOutcome, SearchRootReport},
     },
-    scan::{CancellationToken, WallScanClock},
+    scan::{CancellationToken, ScanResult, WallScanClock},
+    store::Store,
 };
 use svalnir_core::{
     action::{ClientRole, Plan},
     config::ValidatedConfig,
     file::LosslessPath,
-    id::PolicyRevisionId,
+    id::{PlanId, PolicyRevisionId, ScanId},
     plan::{
         CleanupEntry, PlanBuildError, PlanExplanation, PlanOutcome, TargetExplanation, explain,
     },
@@ -737,6 +739,8 @@ pub(super) fn check_request(
     let checked: Result<(), RuleSelectionError> = match request.kind {
         PlanKind::Evict => cleanup::evict_rule(registry, &request.rule, include_clear).map(drop),
         PlanKind::Owner => cleanup::owner_rule(registry, &request.rule, include_clear).map(drop),
+        // A Trash plan of scan entries has no rule.
+        PlanKind::Trash => Ok(()),
     };
     checked.map_err(|error| ActionState::refused(error.code()))
 }
@@ -804,8 +808,149 @@ pub(super) fn build(
     let mut proposal: CleanupProposal = match request.kind {
         PlanKind::Evict => build_evict(registry, request, &host, &plan_inputs, inputs.cancel)?,
         PlanKind::Owner => build_owner(registry, request, &host, &plan_inputs, inputs.cancel)?,
+        PlanKind::Trash => return build_trash(request, inputs, &plan_inputs),
     };
     proposal.clear = cleanup::needs_clear_consent(registry, &request.rule);
+    Ok(proposal)
+}
+
+/// The saved scan `scan_id` of the catalog store of `state_directory`, with
+/// the schema version of this build. The window never creates the store.
+fn saved_scan(state_directory: Option<&Path>, scan_id: &ScanId) -> Result<ScanResult, ActionState> {
+    let directory: &Path =
+        state_directory.ok_or(ActionState::Unavailable(Unavailable::NoStateDirectory))?;
+    let path: PathBuf = directory.join("catalog.sqlite");
+    // Only a missing file is "no saved scan"; another error is a store
+    // problem, as for `clean plan --scan`.
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(ActionState::refused("scan_not_found")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ActionState::refused("scan_not_found"));
+        }
+        Err(_) => return Err(ActionState::refused("state_store_unavailable")),
+    }
+    let (options, _) = svalnir_agent::client::storage::catalog_limits();
+    let store: Store = Store::open(&path, &options)
+        .map_err(|_| ActionState::refused("state_store_unavailable"))?;
+    match svalnir_agent::client::storage::saved_scan(&store, scan_id) {
+        Ok(Some(saved)) => Ok(saved.result),
+        Ok(None) => Err(ActionState::refused("scan_not_found")),
+        Err(svalnir_agent::client::storage::SavedScanError::Store(_)) => {
+            Err(ActionState::refused("state_store_unavailable"))
+        }
+        Err(svalnir_agent::client::storage::SavedScanError::Unreadable) => {
+            Err(ActionState::refused("scan_record_unreadable"))
+        }
+    }
+}
+
+/// Makes the Trash plan of the selected entries of a saved scan
+/// (`STOR-13`) with the functions that `clean plan --mode trash --scan
+/// SCAN_ID --entry PATH` uses: the plan has exactly the selected entries
+/// that are still the objects of the scan. Nothing is recorded.
+fn build_trash(
+    request: &CleanupRequest,
+    inputs: &PlanInputs<'_>,
+    plan: &ManualPlanInputs<'_>,
+) -> Result<CleanupProposal, ActionState> {
+    let selection = request
+        .selection
+        .as_ref()
+        .filter(|selection| !selection.entries.is_empty())
+        .ok_or_else(|| ActionState::refused("entry_not_in_scan"))?;
+    let scan_id: ScanId = ScanId::new(selection.scan_id.clone())
+        .map_err(|_| ActionState::refused("invalid_scan_id"))?;
+    let scan: ScanResult = saved_scan(inputs.state_directory, &scan_id)?;
+    // Each selected entry must be an entry of the scan record, exactly; the
+    // scan root is the cleanup root and never a target.
+    let recorded: BTreeSet<&LosslessPath> = trash::recorded_paths(&scan)
+        .filter(|path| **path != scan.root)
+        .collect();
+    let mut named: BTreeSet<LosslessPath> = BTreeSet::new();
+    for entry in &selection.entries {
+        let path: LosslessPath = LosslessPath::from_path(entry)
+            .map_err(|_| ActionState::refused("entry_not_in_scan"))?;
+        if !recorded.contains(&path) {
+            return Err(ActionState::refused("entry_not_in_scan"));
+        }
+        named.insert(path);
+    }
+    let root = trash::scan_root(&scan).map_err(|error| {
+        ActionState::refused(match error {
+            trash::ScanRootError::RootWithoutComponent => "plan_not_buildable",
+            trash::ScanRootError::Stale(_) => "scan_stale",
+            trash::ScanRootError::VolumeIdentity => "volume_identity_unavailable",
+            trash::ScanRootError::Identity => "identity_unavailable",
+        })
+    })?;
+    let home: Option<PathBuf> = inputs
+        .environment
+        .home
+        .as_ref()
+        .and_then(|home| std::fs::canonicalize(home).ok());
+    let state_directory: Option<PathBuf> = inputs
+        .state_directory
+        .and_then(|directory| std::fs::canonicalize(directory).ok());
+    let selected = trash::select_entries(
+        &scan,
+        &trash::SelectionInputs {
+            root: &root,
+            permanent: false,
+            plan_text: plan.plan_text,
+            home: home.as_deref(),
+            state_directory: state_directory.as_deref(),
+            named: Some(&named),
+        },
+    )
+    .map_err(|_| ActionState::refused("identity_unavailable"))?;
+    let plan_id: PlanId =
+        PlanId::new(plan.plan_text).map_err(|_| ActionState::refused("identity_unavailable"))?;
+    let outcome: PlanOutcome = trash::build_scan_plan(&trash::ScanPlanInputs {
+        plan_id: &plan_id,
+        principal: plan.principal,
+        policy_revision: plan.policy_revision,
+        config: plan.config,
+        clock: plan.clock,
+        created_wall: plan.created_wall,
+        home: plan.home_directory,
+        permanent: false,
+        entries: &selected.entries,
+        preset: None,
+    })
+    .map_err(|error| plan_refusal(&ManualPlanError::Build(error)))?;
+    if let Some(refusal) = trash::protection_refusal(&outcome) {
+        return Err(ActionState::refused(refusal.code()));
+    }
+    let explanation: PlanExplanation = explain(&outcome, plan.clock);
+    let mut proposal: CleanupProposal = proposal_of(request, &outcome, &explanation);
+    proposal.permanent = false;
+    // A move to the Trash is not reclaimed capacity.
+    proposal.estimate = None;
+    TRASH_STATEMENT.clone_into(&mut proposal.estimate_statement);
+    proposal.warnings = trash::repository_warnings(&explanation)
+        .iter()
+        .map(|warning| {
+            repository_warning(
+                &warning.entry.display_label(),
+                warning.code,
+                warning
+                    .path
+                    .as_ref()
+                    .map(LosslessPath::display_label)
+                    .as_deref(),
+            )
+        })
+        .collect();
+    // An entry that changed since the scan is left out with its reason.
+    for stale in &selected.stale {
+        proposal.omitted_count += 1;
+        if proposal.omitted.len() < TARGET_LIMIT {
+            proposal
+                .omitted
+                .push((stale.path.display_label(), stale.reason.to_owned()));
+        }
+    }
     Ok(proposal)
 }
 
@@ -1151,6 +1296,7 @@ mod tests {
             kind: PlanKind::Evict,
             options,
             cancel: CancellationToken::new(),
+            selection: None,
         }
     }
 

@@ -14,7 +14,9 @@ use svalnir_core::time::WallTime;
 
 use crate::rules::projects::storage_layouts;
 use crate::scan::{SCAN_RESULT_SCHEMA_VERSION, ScanResult};
-use crate::store::{QueryLimit, ScanQuery, Store, StoreError};
+use crate::store::{
+    QueryLimit, RetentionPolicy, ScanQuery, ScanRecord, Store, StoreError, StoreOptions,
+};
 
 /// The number of the newest saved scans that [`newest_saved_scan`] reads.
 pub const SAVED_SCAN_SEARCH_LIMIT: u32 = 20;
@@ -121,6 +123,48 @@ pub fn folder_choice_in_effect(state_directory: &Path) -> Result<FolderChoice, S
     }
 }
 
+/// The options and the retention of the catalog store for a saved scan:
+/// the `[history]` limits of the configuration template, because a scan
+/// has no effective revision of its own (`docs/INTERFACES.md` section 4,
+/// "Catalog store"). `svalnir scan --save` and the window use them.
+#[must_use]
+pub fn catalog_limits() -> (StoreOptions, Option<RetentionPolicy>) {
+    let template = svalnir_core::config::parse_and_validate("schema_version = 1\n");
+    match template.config() {
+        Some(config) => {
+            let history = config.history();
+            (
+                StoreOptions {
+                    max_database_size: Some(history.max_database_size),
+                    ..StoreOptions::default()
+                },
+                Some(RetentionPolicy::for_history(
+                    history.retention,
+                    history.max_database_size,
+                )),
+            )
+        }
+        None => (StoreOptions::default(), None),
+    }
+}
+
+/// The record of `result` for the catalog store: its identity, its root,
+/// its wall-clock times (`now` when the scan has none), and its JSON text.
+///
+/// # Errors
+///
+/// Returns the error of the encoding.
+pub fn scan_record(result: &ScanResult, now: WallTime) -> Result<ScanRecord, serde_json::Error> {
+    let finished_at: WallTime = result.finished.wall.unwrap_or(now);
+    Ok(ScanRecord {
+        scan_id: result.scan_id.clone(),
+        root: result.root.clone(),
+        started_at: result.started.wall.unwrap_or(finished_at),
+        finished_at,
+        result_json: serde_json::to_string(result)?,
+    })
+}
+
 /// A saved scan record with its decoded result.
 #[derive(Debug, Clone)]
 pub struct SavedScan {
@@ -134,6 +178,40 @@ pub struct SavedScan {
     pub finished_at: WallTime,
     /// The result of the scan.
     pub result: ScanResult,
+}
+
+/// Why a saved scan cannot be read.
+#[derive(Debug)]
+pub enum SavedScanError {
+    /// The store failed.
+    Store(StoreError),
+    /// The record has another schema version, or does not decode: there is
+    /// no migration of a saved scan.
+    Unreadable,
+}
+
+/// The saved scan `scan_id` of `store`, with the schema version of this
+/// build. `Ok(None)` when the store has no record with the identifier.
+///
+/// # Errors
+///
+/// Returns [`SavedScanError`] when the store fails or the record cannot be
+/// read by this build.
+pub fn saved_scan(store: &Store, scan_id: &ScanId) -> Result<Option<SavedScan>, SavedScanError> {
+    let Some(record) = store.scan(scan_id).map_err(SavedScanError::Store)? else {
+        return Ok(None);
+    };
+    let result: ScanResult = serde_json::from_str(&record.result_json)
+        .ok()
+        .filter(|result: &ScanResult| result.schema_version == SCAN_RESULT_SCHEMA_VERSION)
+        .ok_or(SavedScanError::Unreadable)?;
+    Ok(Some(SavedScan {
+        scan_id: record.scan_id,
+        root: record.root,
+        started_at: record.started_at,
+        finished_at: record.finished_at,
+        result,
+    }))
 }
 
 /// The newest saved scan of `store` with the schema version of this build,

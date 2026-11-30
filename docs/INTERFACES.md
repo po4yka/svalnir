@@ -724,6 +724,8 @@ A disabled button is explanatory UI, not an authorization boundary. Server-side 
 
 No screen may label an accepted request as reclaimed capacity or verified termination. Progress animation must not imply that an operation can be undone.
 
+The Trash plan of scan entries of the Storage screen (backlog task `STOR-13`; in code, not validated on a host) uses the functions of `svalnir_agent::client::cleanup::trash`, which `clean plan --mode trash|permanent --scan SCAN_ID --entry PATH` also uses: the cleanup root of the saved scan, the entries that the user selected (each must be an entry of the scan record, exactly), each measured again, the plan builder with the protections, the refusal of a protected entry (`target_protected`, `target_protection_unknown`), and the repository warnings of a selected directory. The window offers the `trash` mode only. It saves each scan of Storage that was not cancelled in the catalog store, with the `HOME` check, the private state directory, and the limits of `scan --save` (`client::storage::scan_record`, `catalog_limits`), so that a plan can name its scan. The agent must hold the coordinator lock before the plan is made (else Unavailable, `agent_not_running`); the apply records the sealed plan and writes its apply request to the queue of the journal, as the plan of a cleanup rule does, and with no agent it writes nothing. The plan has no reclaim estimate: a move to the Trash is not reclaimed capacity.
+
 ## 15. Privacy and diagnostics
 
 Keep ordinary output and logs free of credentials, process environments, raw argument lists, file contents, and transient authorization material. Target names and paths can still be sensitive metadata.

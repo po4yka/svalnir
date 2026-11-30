@@ -84,7 +84,7 @@ const LARGE_DIRECTORIES: [(&str, u64, u64); 6] = [
     ("Library/Caches", 96, 0),
     ("Developer/github/app/node_modules", 71, 5),
     ("Library/Containers/com.docker.docker", 64, 1),
-    ("Developer/github/app/target", 48, 0),
+    ("Developer/github/app-repo", 48, 0),
     ("Pictures/Photos Library.photoslibrary", 46, 30),
 ];
 
@@ -679,6 +679,11 @@ impl DataSource for FixtureSource {
             )),
             largest_files: fixture_large_files(root),
             largest_directories: fixture_large_directories(root),
+            scan_id: Some(format!(
+                "scan_fixture_{}",
+                self.scans.load(Ordering::Relaxed)
+            )),
+            save_problem: None,
         })
     }
 

@@ -22,7 +22,6 @@ use svalnir_agent::scan::{
     run_scan,
 };
 use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
-use svalnir_core::config;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{AdapterId, SampleId, ScanId};
 use svalnir_core::observation::{Coverage, Observation, Sample, Source};
@@ -864,23 +863,7 @@ fn store_error(error: &StoreError) -> ErrorBody {
 /// values of the configuration template. This build has no effective
 /// configuration revision, so a proposal file does not change them.
 pub(super) fn catalog_limits() -> (StoreOptions, Option<RetentionPolicy>) {
-    let template = config::parse_and_validate("schema_version = 1\n");
-    match template.config() {
-        Some(config) => {
-            let history = config.history();
-            (
-                StoreOptions {
-                    max_database_size: Some(history.max_database_size),
-                    ..StoreOptions::default()
-                },
-                Some(RetentionPolicy::for_history(
-                    history.retention,
-                    history.max_database_size,
-                )),
-            )
-        }
-        None => (StoreOptions::default(), None),
-    }
+    svalnir_agent::client::storage::catalog_limits()
 }
 
 /// Opens the catalog store for a write. Verifies the home directory, then
@@ -1068,13 +1051,8 @@ pub(crate) fn scan_root(
         } else {
             let now: WallTime =
                 WallTime::try_from(SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH);
-            let finished_at: WallTime = result.finished.wall.unwrap_or(now);
-            let record = ScanRecord {
-                scan_id: result.scan_id.clone(),
-                root: lossless,
-                started_at: result.started.wall.unwrap_or(finished_at),
-                finished_at,
-                result_json: serde_json::to_string(&result).map_err(|_| ErrorBody {
+            let record: ScanRecord = svalnir_agent::client::storage::scan_record(&result, now)
+                .map_err(|_| ErrorBody {
                     code: "scan_record_not_encoded".into(),
                     family: ErrorFamily::Recording,
                     stage: ErrorStage::Storage,
@@ -1083,8 +1061,7 @@ pub(crate) fn scan_root(
                     operation_id: None,
                     plan_id: None,
                     next_action: NextAction::None,
-                })?,
-            };
+                })?;
             store
                 .insert_scan(&record)
                 .map_err(|error| store_error(&error))?;

@@ -15,6 +15,7 @@ use crate::actions::{
     Action, ActionBook, ActionPort, ActionState, Proposal, Slot,
     cleanup::{
         CleanupBook, CleanupDraft, CleanupOptions, CleanupRequest, CleanupSnapshot, PlanKind,
+        TrashSelection,
     },
 };
 use crate::ui::data_state::capture_age;
@@ -306,6 +307,8 @@ pub struct AppModel {
     /// once after the default root is known. `Ready(None)`: no saved scan of
     /// the root has categories.
     pub saved_categories: Loadable<Option<CategoryView>>,
+    /// The entries of a saved scan for the next Trash plan of the window.
+    pub trash_selection: Option<TrashSelection>,
     /// The choice of the guarded folders of the configuration in effect,
     /// read at the start and after a write of the choice.
     pub folder_choice: Loadable<FolderChoice>,
@@ -399,6 +402,7 @@ impl AppModel {
             scan_notice: None,
             saved_categories: Loadable::Loading,
             folder_choice: Loadable::Loading,
+            trash_selection: None,
             default_root: None,
             pending_scan: None,
             scan_records: Vec::new(),
@@ -937,6 +941,13 @@ impl AppModel {
         true
     }
 
+    /// Sets the entries of a saved scan that the next Trash plan of the
+    /// window binds (`STOR-13`). The plan dialog of the key [`TRASH_PLAN`]
+    /// reads it when it makes the plan.
+    pub fn set_trash_selection(&mut self, selection: TrashSelection) {
+        self.trash_selection = Some(selection);
+    }
+
     /// Makes a new plan in the open plan dialog of `rule`.
     pub fn renew_cleanup(&mut self, rule: &str, kind: PlanKind, cx: &mut Context<Self>) {
         if let Some((request, cancel)) = self.cleanup_book.renew(rule) {
@@ -959,6 +970,9 @@ impl AppModel {
             kind,
             options: self.cleanup_book.options(rule),
             cancel,
+            selection: (kind == PlanKind::Trash)
+                .then(|| self.trash_selection.clone())
+                .flatten(),
         };
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = cx
@@ -1292,6 +1306,8 @@ mod tests {
             categories: CategoryState::Unavailable("not requested".to_owned()),
             largest_files: Vec::new(),
             largest_directories: Vec::new(),
+            scan_id: None,
+            save_problem: None,
         })
     }
 

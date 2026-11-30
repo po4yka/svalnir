@@ -201,6 +201,8 @@ mod tests {
             categories: crate::data::model::CategoryState::Unavailable("not requested".to_owned()),
             largest_files: Vec::new(),
             largest_directories: Vec::new(),
+            scan_id: None,
+            save_problem: None,
         }
     }
 

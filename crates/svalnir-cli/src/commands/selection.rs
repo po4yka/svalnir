@@ -14,7 +14,7 @@ use serde::Serialize;
 use svalnir_core::action::FileObjectType;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::ScanId;
-use svalnir_core::plan::{CleanupEntry, OmissionReason, PlanOutcome};
+use svalnir_core::plan::{CleanupEntry, PlanOutcome};
 use svalnir_core::policy::ProtectionFact;
 use svalnir_core::quantity::Bytes;
 
@@ -105,48 +105,32 @@ pub(crate) fn entry_not_accepted() -> ErrorBody {
 /// `target_protection_unknown` when the protection of a named entry is not
 /// known.
 pub(crate) fn refuse_protected(outcome: &PlanOutcome) -> Result<(), ErrorBody> {
-    let reasons = || {
-        outcome
-            .preview
-            .omitted
-            .iter()
-            .flat_map(|omission| omission.reasons.iter())
-    };
-    if reasons().any(|reason| *reason == OmissionReason::HardProtected) {
-        return Err(ErrorBody::new(
+    use svalnir_agent::client::cleanup::trash::{ProtectionRefusal, protection_refusal};
+    match protection_refusal(outcome) {
+        None => Ok(()),
+        Some(ProtectionRefusal::HardProtected) => Err(ErrorBody::new(
             "target_protected",
             ErrorFamily::Eligibility,
             ErrorStage::Admission,
             "a hard protection covers a named entry: storage of the operating system, swap storage, the state directory of Svalnir, or the home directory or a directory that contains it; no configuration changes it; the command made no plan",
         )
-        .with_fields(&["entry"]));
-    }
-    if reasons().any(|reason| *reason == OmissionReason::ExcludedPath) {
-        return Err(ErrorBody::new(
+        .with_fields(&["entry"])),
+        Some(ProtectionRefusal::ExcludedPath) => Err(ErrorBody::new(
             "target_protected",
             ErrorFamily::Eligibility,
             ErrorStage::Admission,
             "a path of `[protections].excluded_paths` is a named entry, contains it, or is inside it; by default the list has the personal folders of the home directory; to permit a manual cleanup there, give `excluded_paths` without that folder in the configuration and activate it with `svalnir config apply`; the command made no plan",
         )
-        .with_fields(&["entry"]));
-    }
-    let unknown = |reason: &OmissionReason| {
-        matches!(
-            reason,
-            OmissionReason::ProtectionUnknown | OmissionReason::HomeDirectoryUnknown
-        )
-    };
-    if reasons().any(unknown) {
-        return Err(ErrorBody::new(
+        .with_fields(&["entry"])),
+        Some(ProtectionRefusal::Unknown) => Err(ErrorBody::new(
             "target_protection_unknown",
             ErrorFamily::Evidence,
             ErrorStage::Admission,
             "the protection of a named entry is not known: the entry or its directory does not resolve, or the home directory is not usable; the command made no plan",
         )
         .with_fields(&["entry"])
-        .with_next_action(NextAction::RefreshObservation));
+        .with_next_action(NextAction::RefreshObservation)),
     }
-    Ok(())
 }
 
 /// One candidate of the scan record.

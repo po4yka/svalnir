@@ -970,6 +970,12 @@ pub(super) fn outcome_of(
         }
     }
     let mut outcome = CleanupOutcome {
+        to_trash: matches!(
+            svalnir_core::plan::mode_of(plan),
+            Some(svalnir_core::plan::PlanMode::Cleanup(
+                svalnir_core::plan::CleanupMode::Trash
+            ))
+        ),
         targets: plan.targets.len(),
         verified_targets: plan
             .targets
@@ -1831,6 +1837,7 @@ mod tests {
             rule: rule.to_owned(),
             kind,
             cancel: CancellationToken::new(),
+            selection: None,
             options: CleanupOptions {
                 include_clear,
                 ..CleanupOptions::default()
@@ -1980,5 +1987,174 @@ mod tests {
             std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
             before
         );
+    }
+    /// A tree of three entries and a nested Git repository, scanned and
+    /// saved in the catalog store of `state`; the scan identity.
+    fn saved_trash_scan(state: &Path, tree: &Path) -> String {
+        use svalnir_agent::scan::{
+            CancellationToken, NoObserver, ScanLimits, ScanRequest, WallScanClock, run_scan,
+        };
+        for (relative, length) in [
+            ("one.bin", 40_000_usize),
+            ("two.bin", 30_000),
+            ("three.bin", 20_000),
+            ("repo/.git/HEAD", 30),
+            ("repo/src.txt", 25_000),
+        ] {
+            let path: PathBuf = tree.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap_or(tree))
+                .unwrap_or_else(|error| panic!("{error}"));
+            std::fs::write(&path, vec![7_u8; length]).unwrap_or_else(|error| panic!("{error}"));
+        }
+        let request = ScanRequest {
+            scan_id: svalnir_core::id::ScanId::new("scan_trash_test")
+                .unwrap_or_else(|error| panic!("{error}")),
+            root: LosslessPath::from_path(tree).unwrap_or_else(|error| panic!("{error}")),
+            limits: ScanLimits::default(),
+            volume: None,
+            categories: None,
+            consent: None,
+        };
+        let result = run_scan(
+            &request,
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoObserver,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let (options, _) = client::storage::catalog_limits();
+        let mut store = svalnir_agent::store::Store::open(&state.join("catalog.sqlite"), &options)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let now: WallTime =
+            WallTime::try_from(SystemTime::now()).unwrap_or_else(|error| panic!("{error}"));
+        let record =
+            client::storage::scan_record(&result, now).unwrap_or_else(|error| panic!("{error}"));
+        store
+            .insert_scan(&record)
+            .unwrap_or_else(|error| panic!("{error}"));
+        result.scan_id.to_string()
+    }
+
+    fn trash_request(scan_id: &str, entries: Vec<PathBuf>) -> CleanupRequest {
+        CleanupRequest {
+            rule: crate::actions::cleanup::TRASH_PLAN.to_owned(),
+            kind: PlanKind::Trash,
+            options: CleanupOptions::default(),
+            cancel: CancellationToken::new(),
+            selection: Some(crate::actions::cleanup::TrashSelection {
+                scan_id: scan_id.to_owned(),
+                entries,
+            }),
+        }
+    }
+
+    /// `STOR-13`: with the agent, a selection gives a Trash plan of exactly
+    /// the selected entries of the saved scan, with no reclaim estimate, and
+    /// a selected directory with a repository has a warning. Nothing is
+    /// recorded until the apply.
+    #[test]
+    fn a_trash_plan_binds_exactly_the_selected_entries_and_warns_of_a_repository() {
+        let (directory, path) = state_directory();
+        let tree_directory = private_tempdir();
+        let tree: PathBuf =
+            std::fs::canonicalize(tree_directory.path()).unwrap_or_else(|error| panic!("{error}"));
+        let scan_id: String = saved_trash_scan(directory.path(), &tree);
+        let _lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        // A revision in effect, with the template values.
+        let revision = port.submit(&Action::GuardedFolders {
+            include: Vec::new(),
+        });
+        assert!(
+            matches!(revision, ActionState::Accepted { .. }),
+            "{revision:?}"
+        );
+        let before = std::fs::metadata(&path).map(|metadata| metadata.len()).ok();
+        let selected: Vec<PathBuf> = vec![tree.join("one.bin"), tree.join("repo")];
+        let proposal = port
+            .prepare_cleanup(&trash_request(&scan_id, selected.clone()))
+            .unwrap_or_else(|state| panic!("{state:?}"));
+        assert_eq!(proposal.kind, PlanKind::Trash);
+        assert!(!proposal.permanent);
+        assert_eq!(proposal.estimate, None);
+        assert_eq!(proposal.target_count, 2, "{proposal:?}");
+        let mut paths: Vec<String> = proposal
+            .targets
+            .iter()
+            .map(|target| target.path.clone())
+            .collect();
+        paths.sort();
+        let mut expected: Vec<String> = selected
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(paths, expected);
+        assert!(proposal.plan.is_some());
+        assert_eq!(proposal.warnings.len(), 1, "{:?}", proposal.warnings);
+        assert!(
+            proposal.warnings[0].contains("holds a Git repository"),
+            "{:?}",
+            proposal.warnings
+        );
+        // The outcome of the plan is a move to the Trash, not a removal.
+        let plan = proposal.plan.as_deref().unwrap_or_else(|| panic!("a plan"));
+        assert!(outcome_of(plan, &[], &[]).to_trash);
+        // The plan is not recorded before the apply.
+        assert_eq!(
+            std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
+            before
+        );
+        // An entry that is not in the scan record is refused.
+        let refused = port.prepare_cleanup(&trash_request(&scan_id, vec![tree.join("absent")]));
+        assert_eq!(
+            refused.err(),
+            Some(ActionState::refused("entry_not_in_scan"))
+        );
+    }
+
+    /// `STOR-13`: with no agent, the Trash plan is refused before anything
+    /// is read, and an apply of a plan writes nothing: the window is never a
+    /// transient coordinator.
+    #[test]
+    fn with_no_agent_a_trash_plan_and_its_apply_write_nothing() {
+        let (directory, path) = state_directory();
+        let tree_directory = private_tempdir();
+        let tree: PathBuf =
+            std::fs::canonicalize(tree_directory.path()).unwrap_or_else(|error| panic!("{error}"));
+        let scan_id: String = saved_trash_scan(directory.path(), &tree);
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        let before = std::fs::metadata(&path).map(|metadata| metadata.len()).ok();
+        let result = port.prepare_cleanup(&trash_request(&scan_id, vec![tree.join("one.bin")]));
+        assert_eq!(
+            result.err(),
+            Some(ActionState::Unavailable(Unavailable::NoAgent))
+        );
+        // A plan that an agent made earlier is not sent with no agent.
+        let made = {
+            let _lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
+                .unwrap_or_else(|error| panic!("{error}"));
+            let revision = port.submit(&Action::GuardedFolders {
+                include: Vec::new(),
+            });
+            assert!(
+                matches!(revision, ActionState::Accepted { .. }),
+                "{revision:?}"
+            );
+            port.prepare_cleanup(&trash_request(&scan_id, vec![tree.join("one.bin")]))
+                .unwrap_or_else(|state| panic!("{state:?}"))
+        };
+        let written = std::fs::metadata(&path).map(|metadata| metadata.len()).ok();
+        let state = port.submit(&Action::Clean {
+            proposal: Arc::new(made),
+        });
+        assert_eq!(state, ActionState::Unavailable(Unavailable::NoAgent));
+        assert_eq!(
+            std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
+            written
+        );
+        assert!(before.is_some());
+        assert!(tree.join("one.bin").exists());
     }
 }

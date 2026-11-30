@@ -15,28 +15,25 @@
 //! named entry that a protection covers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde::Serialize;
 use svalnir_agent::journal::OperationJournal;
-use svalnir_agent::platform::volume;
+#[cfg(test)]
 use svalnir_agent::protection::ProtectedLocations;
 use svalnir_agent::rules::root_id_of;
 use svalnir_agent::scan::ScanResult;
-use svalnir_core::action::{FileObjectType, Plan, TargetBinding, WorkCharge};
-use svalnir_core::authority::AuthorityBinding;
-use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
-use svalnir_core::id::{OperationId, PlanId, RootId, ScanId, StepId, TargetId};
+use svalnir_core::action::{Plan, TargetBinding};
+use svalnir_core::file::{FileObjectEvidence, LosslessPath};
+use svalnir_core::id::{OperationId, PlanId, RootId, ScanId, TargetId};
 use svalnir_core::plan::{
-    CleanupEntry, CleanupLimits, CleanupRequest, ModeSelection, PlanBuildError, PlanContext,
-    PlanExplanation, PlanMode, PlanOutcome, PlanPreview, SelectionPreset, SizeEstimate,
-    TargetExplanation, TargetPreview, build_cleanup_plan, explain, manual_plan_lifetime, mode_of,
+    CleanupEntry, PlanBuildError, PlanExplanation, PlanMode, PlanOutcome, PlanPreview,
+    SelectionPreset, SizeEstimate, TargetPreview, explain, mode_of,
 };
+#[cfg(test)]
 use svalnir_core::policy::ProtectionFact;
-use svalnir_core::process::Uid;
-use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::volume::VolumeIdentity;
 
 use super::apply::{self, ApplyFlow};
 use super::plan_store::{self, PlanDocument, RootRecord};
@@ -49,114 +46,24 @@ use crate::host::Host;
 use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind, NextAction};
 use crate::text::{escape, put_line};
 
-/// The work ceiling of one manual cleanup plan. A manual plan is bounded
-/// by its selection; these values only keep the arithmetic in range.
-const PLAN_WORK_BYTES: u64 = 1 << 50;
-const PLAN_WORK_ITEMS: u64 = 4_000_000;
-
-/// The work ceiling of one batch of a manual cleanup plan.
-const BATCH_WORK_ITEMS: u64 = 100_000;
-
-/// The time that the execution of a manual cleanup plan can use.
-pub(crate) const EXECUTION_DEADLINE: Nanoseconds =
-    svalnir_agent::client::cleanup::EXECUTION_DEADLINE;
-
-/// The time in which the executor verifies the effect of one step.
-pub(crate) const VERIFICATION_WINDOW: Nanoseconds =
-    svalnir_agent::client::cleanup::VERIFICATION_WINDOW;
-
 pub(crate) const PLAN_NOTE: &str = "This command changed no file. The plan gives no authority: apply it with `svalnir clean apply --plan PLAN_ID`, which asks for the approval of this plan and checks each target again.";
 
 pub(crate) const EMPTY_PLAN_NOTE: &str =
     "No entry is in the plan, so there is no plan to apply. This command changed no file.";
 
-/// An entry of the scan record that is not a candidate now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct StaleEntry {
-    pub(crate) path: LosslessPath,
-    /// `absent`, `changed_since_scan`, `outside_scan_root`,
-    /// `type_not_supported`, or `not_readable`.
-    pub(crate) reason: &'static str,
-}
-
-/// A selected entry of a manual plan that holds a Git repository, or that
-/// the check for one could not examine completely. The plan does not
-/// refuse it: the user selected the entry
-/// (`docs/CLEANUP_RULES.md` section 6, "Repositories in a unit").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct RepositoryWarning {
-    /// The selected entry.
-    pub(crate) entry: LosslessPath,
-    /// `nested_repository`, or the reason that the check is not complete.
-    pub(crate) code: &'static str,
-    /// The repository, or the directory that the check could not read,
-    /// relative to the entry, when the code has one.
-    pub(crate) path: Option<LosslessPath>,
-}
-
-/// The largest number of selected entries that `clean plan` examines for
-/// a repository.
-const MAX_REPOSITORY_CHECKS: usize = 256;
-
-/// The repository warnings of the directory targets of a manual plan. The
-/// check is a read-only walk of each selected directory.
-fn repository_warnings(explanation: &PlanExplanation) -> Vec<RepositoryWarning> {
-    let entries = explanation
-        .targets
-        .iter()
-        .filter_map(|target| match target {
-            TargetExplanation::File {
-                path: Some(path), ..
-            } => Some(path),
-            _ => None,
-        });
-    repository_refusals(entries.take(MAX_REPOSITORY_CHECKS))
-}
+pub(crate) use svalnir_agent::client::cleanup::trash::{RepositoryWarning, StaleEntry};
+use svalnir_agent::client::cleanup::trash::{
+    ScanPlanInputs, ScanRoot, ScanRootError, SelectionInputs, build_scan_plan, recorded_paths,
+    repository_warnings, scan_root, select_entries,
+};
 
 /// The entries of `entries` that are a directory with a Git repository, or
 /// a directory that the repository check could not examine in full, each
-/// with the reason. The check is a read-only walk of each directory.
+/// with the reason (`client::cleanup::trash::repository_refusals`).
 pub(crate) fn repository_refusals<'a>(
     entries: impl Iterator<Item = &'a LosslessPath>,
 ) -> Vec<RepositoryWarning> {
-    use svalnir_agent::rules::git::GitToolProblem;
-    use svalnir_agent::rules::nested_git::{self, DetectionLimits, Verdict};
-    let limits: DetectionLimits = DetectionLimits {
-        max_duration: std::time::Duration::from_secs(10),
-        ..DetectionLimits::default()
-    };
-    let mut warnings: Vec<RepositoryWarning> = Vec::new();
-    for entry in entries {
-        let path: PathBuf = entry.to_path_buf();
-        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-            continue;
-        }
-        // The walk opens a path with no symbolic link; the warning is
-        // advice, so the resolved path of the entry is walked.
-        let verdict: Verdict = match std::fs::canonicalize(&path) {
-            Ok(resolved) => nested_git::check_unit(
-                &resolved,
-                None,
-                Err(GitToolProblem::NotInstalled),
-                &limits,
-                None,
-            ),
-            Err(_) => Verdict::Refused(nested_git::RepositoryRefusal {
-                reason: nested_git::RefusalReason::UnitUnavailable,
-                path: None,
-            }),
-        };
-        if let Verdict::Refused(refusal) = verdict {
-            warnings.push(RepositoryWarning {
-                entry: entry.clone(),
-                code: refusal.reason.as_str(),
-                path: refusal
-                    .path
-                    .and_then(|path| LosslessPath::from_path(&path).ok()),
-            });
-        }
-    }
-    warnings
+    svalnir_agent::client::cleanup::trash::repository_refusals(entries)
 }
 
 /// The result of `clean plan` and `clean show`.
@@ -288,14 +195,6 @@ pub(crate) fn plan_error(error: &PlanBuildError) -> ErrorBody {
     )
 }
 
-/// The device and inode of a file, when the device number fits.
-fn object_of(metadata: &std::fs::Metadata) -> Option<FileObjectEvidence> {
-    Some(FileObjectEvidence {
-        device: DeviceNumber::new(i32::try_from(metadata.dev()).ok()?),
-        inode: InodeNumber::new(metadata.ino()),
-    })
-}
-
 fn scan_stale(detail: &str) -> ErrorBody {
     ErrorBody::new(
         "scan_stale",
@@ -307,57 +206,31 @@ fn scan_stale(detail: &str) -> ErrorBody {
     .with_next_action(NextAction::RefreshObservation)
 }
 
-/// Refuses the root path `/`. A root path with no component is not an
-/// approved root of the plan rule and of the executor, so a plan under it
-/// could not be applied.
-fn refuse_root_without_component(path: &Path) -> Result<(), ErrorBody> {
-    if path
-        .components()
-        .all(|part| matches!(part, std::path::Component::RootDir))
-    {
-        return Err(ErrorBody::new(
+/// The cleanup root of a scan (`client::cleanup::trash::scan_root`), with
+/// the error codes of the CLI.
+fn root_record(scan: &ScanResult) -> Result<RootRecord, ErrorBody> {
+    let root: ScanRoot = scan_root(scan).map_err(|error| match error {
+        ScanRootError::RootWithoutComponent => ErrorBody::new(
             "plan_not_buildable",
             ErrorFamily::Request,
             ErrorStage::Admission,
             "the path `/` cannot be a cleanup root; scan a directory below it and clean that scan; the command made no change",
         )
-        .with_fields(&["scan"]));
-    }
-    Ok(())
-}
-
-/// The cleanup root of a scan: the scan root, with its current identity
-/// and its volume. The root must be the directory that the scan read.
-fn root_record(scan: &ScanResult) -> Result<RootRecord, ErrorBody> {
-    let path: PathBuf = scan.root.to_path_buf();
-    refuse_root_without_component(&path)?;
-    let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|_| scan_stale("the scan root is not readable"))?;
-    let object: FileObjectEvidence = object_of(&metadata)
-        .filter(|_| metadata.is_dir())
-        .ok_or_else(|| scan_stale("the scan root is not a directory"))?;
-    if object != scan.volume.root_object {
-        return Err(scan_stale(
-            "the scan root is a different directory than at the scan",
-        ));
-    }
-    // The volume identity is read again, so a volume that was mounted
-    // again has its current mount generation.
-    let volume: VolumeIdentity = volume::volume_at(&path)
-        .map(|mounted| mounted.identity)
-        .map_err(|_| {
-            ErrorBody::new(
-                "volume_identity_unavailable",
-                ErrorFamily::Evidence,
-                ErrorStage::Collection,
-                "the volume of the scan root has no identity that a plan can bind; the command made no change",
-            )
-        })?;
+        .with_fields(&["scan"]),
+        ScanRootError::Stale(detail) => scan_stale(detail),
+        ScanRootError::VolumeIdentity => ErrorBody::new(
+            "volume_identity_unavailable",
+            ErrorFamily::Evidence,
+            ErrorStage::Collection,
+            "the volume of the scan root has no identity that a plan can bind; the command made no change",
+        ),
+        ScanRootError::Identity => session::identity_error(),
+    })?;
     Ok(RootRecord {
-        root_id: root_id_of(&scan.root, object, &volume).ok_or_else(session::identity_error)?,
-        path: scan.root.clone(),
-        object,
-        volume,
+        root_id: root.root_id,
+        path: root.path,
+        object: root.object,
+        volume: root.volume,
     })
 }
 
@@ -463,6 +336,7 @@ fn file_protection(
     locations_of(home, state_directory).of_text(path)
 }
 
+#[cfg(test)]
 fn locations_of(home: Option<&Path>, state_directory: Option<&Path>) -> ProtectedLocations {
     ProtectedLocations::from_resolved(
         home.map(Path::to_path_buf),
@@ -472,6 +346,7 @@ fn locations_of(home: Option<&Path>, state_directory: Option<&Path>) -> Protecte
 
 /// The hard protection of the entry at `path`, for its own location and
 /// for its resolved form ([`ProtectedLocations::of_entry`]).
+#[cfg(test)]
 fn entry_protection(
     path: &Path,
     home: Option<&Path>,
@@ -480,57 +355,15 @@ fn entry_protection(
     locations_of(home, state_directory).of_entry(path)
 }
 
-/// The type of a file object that a plan can bind.
-fn object_type_of(metadata: &std::fs::Metadata) -> Option<FileObjectType> {
-    let file_type = metadata.file_type();
-    if file_type.is_dir() {
-        Some(FileObjectType::Directory)
-    } else if file_type.is_file() {
-        Some(FileObjectType::RegularFile)
-    } else if file_type.is_symlink() {
-        Some(FileObjectType::SymbolicLink)
-    } else {
-        None
-    }
-}
-
-/// The entry relative to the scan root, whose path with a last `/` is
-/// `prefix`. `None` for a path that is not below the root.
-fn relative_entry(path: &LosslessPath, prefix: &[u8]) -> Option<LosslessPath> {
-    path.as_bytes()
-        .strip_prefix(prefix)
-        .filter(|relative| !relative.is_empty())
-        .and_then(|relative| LosslessPath::from_bytes(relative.to_vec()).ok())
-}
-
-/// One recorded entry of a scan.
-struct Recorded<'a> {
-    path: &'a LosslessPath,
-    object: FileObjectEvidence,
-    logical: Bytes,
-    allocated: Bytes,
-    /// The number of entries below a directory.
-    entries: Option<EntryCount>,
-}
-
+/// The candidates of a plan and the entries that are not candidates.
 struct Selection {
     entries: Vec<CleanupEntry>,
     stale: Vec<StaleEntry>,
 }
 
-/// The paths of the entries that the scan record names, in the sequence
-/// of [`select`].
-fn recorded_paths(scan: &ScanResult) -> impl Iterator<Item = &LosslessPath> {
-    scan.largest_directories
-        .iter()
-        .map(|directory| &directory.path)
-        .chain(scan.largest_files.iter().map(|file| &file.path))
-}
-
 /// Makes the candidates of a plan from the entries that the scan record
-/// names, or only from those of `named`. Each entry is measured again with
-/// `lstat`; an entry that is absent or is a different object than at the
-/// scan is not a candidate.
+/// names, or only from those of `named`
+/// (`client::cleanup::trash::select_entries`).
 fn select(
     scan: &ScanResult,
     root: &RootRecord,
@@ -547,105 +380,28 @@ fn select(
     // an entry that no other rule protects has an unknown protection.
     let state_directory: Option<PathBuf> =
         std::fs::canonicalize(environment.state_directory()?).ok();
-    let mut prefix: Vec<u8> = scan.root.as_bytes().to_vec();
-    if prefix.last() != Some(&b'/') {
-        prefix.push(b'/');
-    }
-    let recorded = scan
-        .largest_directories
-        .iter()
-        .map(|directory| Recorded {
-            path: &directory.path,
-            object: directory.object,
-            logical: directory.logical_bytes,
-            allocated: directory.allocated_bytes,
-            entries: Some(directory.entries),
-        })
-        .chain(scan.largest_files.iter().map(|file| Recorded {
-            path: &file.path,
-            object: file.object,
-            logical: file.logical_bytes,
-            allocated: file.allocated_bytes,
-            entries: None,
-        }));
-    let mut selection = Selection {
-        entries: Vec::new(),
-        stale: Vec::new(),
+    let root = ScanRoot {
+        root_id: root.root_id.clone(),
+        path: root.path.clone(),
+        object: root.object,
+        volume: root.volume.clone(),
     };
-    for (index, entry) in recorded.enumerate() {
-        if named.is_some_and(|named| !named.contains(entry.path)) {
-            continue;
-        }
-        let mut stale = |reason: &'static str| {
-            selection.stale.push(StaleEntry {
-                path: entry.path.clone(),
-                reason,
-            });
-        };
-        // The scan root itself is the cleanup root; it is never a target.
-        if entry.path == &scan.root {
-            continue;
-        }
-        let Some(relative) = relative_entry(entry.path, &prefix) else {
-            stale("outside_scan_root");
-            continue;
-        };
-        let path: PathBuf = entry.path.to_path_buf();
-        let metadata = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                stale("absent");
-                continue;
-            }
-            Err(_) => {
-                stale("not_readable");
-                continue;
-            }
-        };
-        if object_of(&metadata) != Some(entry.object) {
-            stale("changed_since_scan");
-            continue;
-        }
-        let Some(object_type) = object_type_of(&metadata) else {
-            stale("type_not_supported");
-            continue;
-        };
-        let work_bytes: Bytes = entry.logical.max(entry.allocated);
-        let below: Option<u64> = entry.entries.map(EntryCount::get);
-        let items: EntryCount = EntryCount::new(below.map_or(1, |count| count.saturating_add(1)));
-        let identity = |kind: char| format!("{plan_text}-{kind}{index:04}");
-        selection.entries.push(CleanupEntry {
-            target_id: TargetId::new(identity('t')).map_err(|_| session::identity_error())?,
-            step_id: StepId::new(identity('s')).map_err(|_| session::identity_error())?,
-            path: entry.path.clone(),
-            root_id: root.root_id.clone(),
-            root_path: root.path.clone(),
-            root_object: root.object,
-            relative_entry: relative,
-            volume_id: root.volume.volume_id.clone(),
-            mount_id: root.volume.mount_id.clone(),
-            object_type,
-            owner: Some(Uid::new(metadata.uid())),
-            object: Some(entry.object),
-            // The entry was measured again above, so this is the number
-            // of names of the object that the plan binds.
-            link_count: Some(EntryCount::new(metadata.nlink())),
-            charge: Some(WorkCharge::new(work_bytes, items)),
-            estimate: SizeEstimate {
-                logical_bytes: Some(entry.logical),
-                allocated_bytes: Some(entry.allocated),
-                // A move to Trash reclaims nothing. For a permanent
-                // removal the allocated size is the estimate; shared
-                // storage can make the reclaimed size smaller.
-                estimated_reclaimable_bytes: (mode != CleanMode::Trash).then_some(entry.allocated),
-            },
-            hard_protection: entry_protection(&path, home.as_deref(), state_directory.as_deref()),
-            resolved_paths: svalnir_agent::protection::resolved_forms(&path),
-            rule: None,
-            repositories: Vec::new(),
-        });
-    }
-    Ok(selection)
+    let selected = select_entries(
+        scan,
+        &SelectionInputs {
+            root: &root,
+            permanent: mode == CleanMode::Permanent,
+            plan_text,
+            home: home.as_deref(),
+            state_directory: state_directory.as_deref(),
+            named,
+        },
+    )
+    .map_err(|_| session::identity_error())?;
+    Ok(Selection {
+        entries: selected.entries,
+        stale: selected.stale,
+    })
 }
 
 fn plan_not_found(plan_id: &str) -> ErrorBody {
@@ -674,62 +430,33 @@ struct ScanSelection<'a> {
     preset: Option<&'a SelectionPreset>,
 }
 
-/// Builds the plan of a selection with the plan builder.
+/// Builds the plan of a selection with the plan builder
+/// (`client::cleanup::trash::build_scan_plan`).
 fn build(
     environment: &Environment,
     now: &Now,
     config: &svalnir_core::config::ValidatedConfig,
     selection: &ScanSelection<'_>,
 ) -> Result<PlanOutcome, ErrorBody> {
-    let ScanSelection {
-        plan_id,
-        policy_revision,
-        mode,
-        entries,
-        preset,
-    } = *selection;
     let home: Option<LosslessPath> = environment
         .home
         .as_ref()
         .and_then(|home| std::fs::canonicalize(home).ok())
         .and_then(|home| LosslessPath::from_path(&home).ok());
-    let lifetime: Nanoseconds =
-        manual_plan_lifetime(config).ok_or_else(|| plan_error(&PlanBuildError::Lifetime))?;
-    let context = PlanContext {
-        plan_id: plan_id.clone(),
-        principal: session::principal(),
-        authority: AuthorityBinding {
-            policy_revision: policy_revision.clone(),
-            action_grants: Vec::new(),
-            privilege_grant: None,
-        },
+    let principal = session::principal();
+    build_scan_plan(&ScanPlanInputs {
+        plan_id: selection.plan_id,
+        principal: &principal,
+        policy_revision: selection.policy_revision,
+        config,
         clock: &now.clock,
         created_wall: now.wall,
-        lifetime,
-        protections: config.protections(),
-        home_directory: home.as_ref(),
-    };
-    let request = CleanupRequest {
-        mode: match mode {
-            CleanMode::Permanent => ModeSelection::Permanent,
-            CleanMode::Trash | CleanMode::Evict | CleanMode::Owner => ModeSelection::Trash,
-        },
-        entries,
-        preset,
-        limits: CleanupLimits {
-            plan: WorkCharge::new(
-                Bytes::new(PLAN_WORK_BYTES),
-                EntryCount::new(PLAN_WORK_ITEMS),
-            ),
-            batch: WorkCharge::new(
-                Bytes::new(PLAN_WORK_BYTES),
-                EntryCount::new(BATCH_WORK_ITEMS),
-            ),
-            execution_deadline: EXECUTION_DEADLINE,
-            verification_window: VERIFICATION_WINDOW,
-        },
-    };
-    build_cleanup_plan(&context, &request).map_err(|error| plan_error(&error))
+        home: home.as_ref(),
+        permanent: selection.mode == CleanMode::Permanent,
+        entries: selection.entries,
+        preset: selection.preset,
+    })
+    .map_err(|error| plan_error(&error))
 }
 
 /// The candidates of a scan for review, with no selection: no plan, no
@@ -1261,9 +988,7 @@ mod tests {
     use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
     use svalnir_core::id::RootId;
 
-    use super::{
-        entry_protection, file_protection, refuse_root_without_component, root_id_of, roots_agree,
-    };
+    use super::{entry_protection, file_protection, root_id_of, roots_agree};
     use crate::commands::plan_store::RootRecord;
     use crate::test_support::{TempDirectory, volume_capacity};
 
@@ -1356,14 +1081,6 @@ mod tests {
             entry_protection(&base.join("absent/file"), Some(home.as_path()), Some(&home)),
             ProtectionFact::Unknown
         );
-    }
-
-    #[test]
-    fn the_path_of_the_file_system_root_is_refused_as_a_cleanup_root() {
-        let refused = refuse_root_without_component(Path::new("/")).unwrap_err();
-        assert_eq!(&*refused.code, "plan_not_buildable");
-        assert!(refused.message.contains("scan a directory below it"));
-        refuse_root_without_component(Path::new("/private/tmp")).unwrap();
     }
 
     #[test]

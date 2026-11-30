@@ -141,6 +141,34 @@ fn account_home() -> Option<PathBuf> {
 }
 
 impl LiveSource {
+    /// Saves `result` in the catalog store of the state directory, as
+    /// `svalnir scan --save` does: the `HOME` check first, then the private
+    /// state directory, the record, and the retention of the template.
+    fn save_scan(&self, result: &ScanResult) -> Result<(), String> {
+        let directory: &Path = self
+            .state_directory
+            .as_deref()
+            .ok_or_else(|| "the state directory is not known".to_owned())?;
+        svalnir_agent::platform::account::verify_process_home()
+            .map_err(|error| error.to_string())?;
+        svalnir_agent::client::create_state_directory(directory)
+            .map_err(|error| error.to_string())?;
+        let (options, retention) = svalnir_agent::client::storage::catalog_limits();
+        let mut store: Store = Store::open(&directory.join(CATALOG_FILE), &options)
+            .map_err(|error| format!("the catalog store cannot be opened: {error}"))?;
+        let now: WallTime = WallTime::try_from(SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH);
+        let record = svalnir_agent::client::storage::scan_record(result, now)
+            .map_err(|_| "the scan result cannot be encoded".to_owned())?;
+        store
+            .insert_scan(&record)
+            .map_err(|error| format!("the scan record is not saved: {error}"))?;
+        if let Some(retention) = retention {
+            // The record is committed; a failed retention does not undo it.
+            let _report = store.apply_retention(now, &retention);
+        }
+        Ok(())
+    }
+
     /// The configuration of the revision in effect, from the journal, which
     /// the window opens read-only. `None` with no journal, no revision, or a
     /// text that does not agree with the revision.
@@ -419,7 +447,16 @@ impl DataSource for LiveSource {
         }
         .map_err(|error| format!("the scan did not run: {error}"))?;
         let (children, unsized_children) = observer.into_children();
-        Ok(summarize(root, &result, children, unsized_children))
+        let mut summary: ScanSummary = summarize(root, &result, children, unsized_children);
+        // A scan that was not cancelled is saved as `scan --save` saves it,
+        // so that a Trash plan can name its entries (`STOR-13`).
+        if result.completion != ScanCompletion::Cancelled {
+            match self.save_scan(&result) {
+                Ok(()) => summary.scan_id = Some(result.scan_id.to_string()),
+                Err(problem) => summary.save_problem = Some(problem),
+            }
+        }
+        Ok(summary)
     }
 
     fn folder_choice(&self) -> Result<FolderChoice, String> {
@@ -730,6 +767,8 @@ fn summarize(
                 )
             })
             .collect(),
+        scan_id: None,
+        save_problem: None,
     }
 }
 

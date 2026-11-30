@@ -12,7 +12,8 @@ use crate::{
         Action, ActionState, Slot,
         cleanup::{
             CleanupDraft, CleanupOptions, CleanupOutcome, CleanupProposal, CleanupSnapshot,
-            MIN_SIZES, PlanKind, RuleInspection, UnitRow, bytes_label, chart_rules, plan_gate,
+            MIN_SIZES, PlanKind, RuleInspection, TRASH_PLAN, TrashSelection, UnitRow, bytes_label,
+            chart_rules, plan_gate,
         },
     },
     data::{
@@ -515,6 +516,7 @@ fn plan_controls(
                     match kind {
                         PlanKind::Evict => "Make eviction plan…",
                         PlanKind::Owner => "Make command plan…",
+                        PlanKind::Trash => "Review Trash plan…",
                     },
                 )
                 .variant(ButtonVariant::Secondary)
@@ -1124,10 +1126,15 @@ fn target_list(
             }
         });
     for (index, target) in proposal.targets.iter().enumerate() {
-        let estimate: String = target.estimate.map_or_else(
-            || "estimate not known".to_owned(),
-            |bytes| format!("about {}", bytes_label(bytes)),
-        );
+        // A move to the Trash reclaims nothing, so its row has no estimate.
+        let estimate: String = if proposal.kind == PlanKind::Trash {
+            "to the Trash, no reclaim".to_owned()
+        } else {
+            target.estimate.map_or_else(
+                || "estimate not known".to_owned(),
+                |bytes| format!("about {}", bytes_label(bytes)),
+            )
+        };
         list = list.child(
             h_flex()
                 .id(SharedString::from(format!("confirm-target-{index}")))
@@ -1185,6 +1192,9 @@ pub fn plan_object(proposal: &CleanupProposal) -> String {
             "The plan of {} binds one command of its producer on the scope below. The agent makes the command again from the rule and checks the executable and the scope before it starts it.",
             proposal.rule
         ),
+        PlanKind::Trash => format!(
+            "The Trash plan binds the {count} selected {entries} of the saved scan, each with the identity that the scan recorded and that the window read again. The agent checks each entry again before it moves it to the Trash, and leaves out an entry that changed."
+        ),
     }
 }
 
@@ -1197,6 +1207,8 @@ pub fn apply_label(proposal: &CleanupProposal) -> String {
         PlanKind::Evict if proposal.target_count == 1 => "Remove 1 entry".to_owned(),
         PlanKind::Evict => format!("Remove {} entries", proposal.target_count),
         PlanKind::Owner => format!("Run the command of {}", proposal.rule),
+        PlanKind::Trash if proposal.target_count == 1 => "Move 1 entry to the Trash".to_owned(),
+        PlanKind::Trash => format!("Move {} entries to the Trash", proposal.target_count),
     }
 }
 
@@ -1284,6 +1296,8 @@ fn plan_body(
     tokens: &Tokens,
 ) -> AnyElement {
     let estimate: String = match proposal.estimate {
+        // A move to the Trash is not reclaimed capacity.
+        _ if proposal.kind == PlanKind::Trash => proposal.estimate_statement.clone(),
         Some(bytes) => format!(
             "Estimated reclaimable bytes: about {}. {} After the operation, this rule shows the removal that the executor verified and the observed capacity change.",
             bytes_label(bytes),
@@ -1358,6 +1372,45 @@ fn cancel_button(model: Entity<AppModel>) -> AnyElement {
         .into_any_element()
 }
 
+/// The texts of the plan dialog that name where the plan comes from: the
+/// rule, or the selected entries of a Trash plan.
+#[derive(Debug, Clone, Copy)]
+struct DialogTexts {
+    preparing: &'static str,
+    empty: &'static str,
+    expired: &'static str,
+}
+
+impl DialogTexts {
+    const fn of(kind: PlanKind) -> Self {
+        match kind {
+            PlanKind::Trash => Self {
+                preparing: "Reading the selected entries again and making the plan. Nothing is recorded yet.",
+                empty: "No selected entry is a candidate now, so there is no plan to apply. Nothing was recorded.",
+                expired: "The plan expired, so it cannot be sent. Make a new plan from a new reading of the selected entries.",
+            },
+            PlanKind::Evict | PlanKind::Owner => Self {
+                preparing: "Reading the rule and making the plan. Nothing is recorded yet.",
+                empty: "No entry of this rule is a candidate now, so there is no plan to apply. Nothing was recorded.",
+                expired: "The plan expired, so it cannot be sent. Make a new plan from a new reading of the rule.",
+            },
+        }
+    }
+}
+
+/// Opens the Trash plan of the selected entries of a saved scan
+/// (`STOR-13`) in the plan dialog. The window offers no `permanent` plan of
+/// scan entries.
+pub fn open_trash(
+    model: &Entity<AppModel>,
+    selection: TrashSelection,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    model.update(cx, |model, _| model.set_trash_selection(selection));
+    open_cleanup(model, TRASH_PLAN, PlanKind::Trash, window, cx);
+}
+
 /// Opens the plan dialog of `rule` and makes its plan in the background.
 /// The dialog shows the sealed plan; it sends nothing until the apply
 /// button is pressed, and it removes that button when the plan expires.
@@ -1376,13 +1429,18 @@ pub fn open_cleanup(
     let model: Entity<AppModel> = model.clone();
     let scroll: ScrollHandle = ScrollHandle::new();
     let focus: FocusHandle = cx.focus_handle();
+    let texts: DialogTexts = DialogTexts::of(kind);
     window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let now: SystemTime = SystemTime::now();
         let close_model: Entity<AppModel> = model.clone();
         let dialog = dialog
-            .title(format!("Plan of {rule}"))
+            .title(if kind == PlanKind::Trash {
+                "Trash plan of the selected entries".to_owned()
+            } else {
+                format!("Plan of {rule}")
+            })
             .overlay_closable(false)
             .close_button(false)
             .on_close(move |_, _, cx| {
@@ -1399,7 +1457,7 @@ pub fn open_cleanup(
             None | Some(CleanupDraft::Preparing) => dialog
                 .child(body_line(
                     "confirm-preparing",
-                    "Reading the rule and making the plan. Nothing is recorded yet.",
+                    texts.preparing,
                     true,
                     tokens,
                 ))
@@ -1411,12 +1469,7 @@ pub fn open_cleanup(
                 .child(
                     v_flex()
                         .gap(tokens::SPACE_2)
-                        .child(body_line(
-                            "confirm-empty",
-                            "No entry of this rule is a candidate now, so there is no plan to apply. Nothing was recorded.",
-                            false,
-                            tokens,
-                        ))
+                        .child(body_line("confirm-empty", texts.empty, false, tokens))
                         .children(omitted_lines(&proposal, &mono, tokens)),
                 )
                 .footer(footer(vec![cancel_button(model.clone())])),
@@ -1424,12 +1477,7 @@ pub fn open_cleanup(
                 let again: Entity<AppModel> = model.clone();
                 let rule: String = rule.clone();
                 dialog
-                    .child(body_line(
-                        "confirm-expired",
-                        "The plan expired, so it cannot be sent. Make a new plan from a new reading of the rule.",
-                        false,
-                        tokens,
-                    ))
+                    .child(body_line("confirm-expired", texts.expired, false, tokens))
                     .footer(footer(vec![
                         cancel_button(model.clone()),
                         ActionButton::new("confirm-again", "Make a new plan")

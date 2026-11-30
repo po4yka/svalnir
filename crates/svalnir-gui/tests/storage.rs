@@ -1033,3 +1033,99 @@ fn a_settings_pane_that_does_not_open_gives_a_problem_line_in_storage(cx: &mut T
         "{problem}"
     );
 }
+
+fn open_tall(source: FixtureSource, cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(gpui_kit::init);
+    cx.update(nav::bind_keys);
+    let (handle, _view) = cx.update(|cx| {
+        open_main_window(
+            Bounds::new(Point::default(), size(px(1120.0), px(2400.0))),
+            Arc::new(source),
+            None,
+            cx,
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.press("cmd-2", cx))
+        .unwrap();
+    cx.run_until_parked();
+    handle
+}
+
+/// `STOR-13`: rows of "Largest items" are selected with a click, and
+/// "Review Trash plan…" opens the plan dialog with exactly those entries,
+/// the repository warning, no reclaim estimate, and the apply button of a
+/// move to the Trash.
+#[gpui_kit::test]
+fn a_selection_of_largest_items_opens_a_trash_plan_of_exactly_those_entries(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_tall(FixtureSource::new(FixtureScenario::Healthy), cx);
+    click(handle, "scan-start", cx);
+    let off = label_of(handle, "trash-off", cx).expect("off reason");
+    assert!(off.starts_with("Plan is off: Select one or more"), "{off}");
+    click(handle, "largest-files-row-1", cx);
+    // The fifth folder by allocated size is the clone `app-repo`.
+    let repo: &'static str = "largest-directories-row-4";
+    assert!(
+        label_of(handle, repo, cx).is_some_and(|label| label.starts_with("app-repo, ")),
+        "the fixture order"
+    );
+    click(handle, repo, cx);
+    let selected = label_of(handle, repo, cx).expect("row");
+    assert!(
+        selected.starts_with("Selected for a Trash plan: app-repo"),
+        "{selected}"
+    );
+    assert_eq!(
+        label_of(handle, "trash-selection", cx).as_deref(),
+        Some("2 items are selected for a Trash plan.")
+    );
+    assert!(label_of(handle, "trash-off", cx).is_none());
+    click(handle, "trash-review", cx);
+    let object = label_of(handle, "confirm-object", cx).expect("object");
+    assert!(
+        object.starts_with("The Trash plan binds the 2 selected entries"),
+        "{object}"
+    );
+    let estimate = label_of(handle, "confirm-estimate", cx).expect("estimate");
+    assert!(
+        estimate.starts_with("A move to the Trash reclaims no capacity"),
+        "{estimate}"
+    );
+    let warning = label_of(handle, "confirm-warning-0", cx).expect("warning");
+    assert!(
+        warning.contains("app-repo holds a Git repository"),
+        "{warning}"
+    );
+    let consequence = label_of(handle, "confirm-consequence", cx).expect("consequence");
+    assert!(
+        !consequence.starts_with("Permanent deletion."),
+        "{consequence}"
+    );
+    assert_eq!(
+        label_of(handle, "confirm-ok", cx).as_deref(),
+        Some("Move 2 entries to the Trash")
+    );
+    click(handle, "confirm-ok", cx);
+    let state = label_of(handle, "trash-plan-state", cx).expect("state line");
+    assert!(state.starts_with("Running: "), "{state}");
+}
+
+/// `STOR-13`: with no agent the Trash plan is Unavailable and the dialog
+/// has no apply button.
+#[gpui_kit::test]
+fn with_no_agent_the_trash_plan_is_unavailable(cx: &mut TestAppContext) {
+    let handle = open_tall(
+        FixtureSource::new(FixtureScenario::Healthy)
+            .with_actions(svalnir_gui::actions::fixture::ActionScript::Unavailable),
+        cx,
+    );
+    click(handle, "scan-start", cx);
+    click(handle, "largest-files-row-0", cx);
+    click(handle, "trash-review", cx);
+    let failed = label_of(handle, "confirm-failed", cx).expect("state");
+    assert!(failed.starts_with("Unavailable: "), "{failed}");
+    assert!(label_of(handle, "confirm-ok", cx).is_none());
+}

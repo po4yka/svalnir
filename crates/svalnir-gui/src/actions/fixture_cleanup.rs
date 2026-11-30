@@ -12,7 +12,8 @@ use super::{
     ActionState, Unavailable,
     cleanup::{
         CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget,
-        OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind, UnitRow,
+        OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind, TRASH_PLAN,
+        TRASH_STATEMENT, TrashSelection, UnitRow, repository_warning,
     },
 };
 use crate::data::model::{Measured, OperationPhase};
@@ -309,6 +310,63 @@ pub fn snapshot() -> CleanupSnapshot {
     }
 }
 
+/// The Trash plan of a fixture selection: one target for each selected
+/// entry, and a repository warning for an entry whose name has `repo`.
+fn trash_proposal(
+    request: &CleanupRequest,
+    available: bool,
+) -> Result<CleanupProposal, ActionState> {
+    let selection: &TrashSelection = request
+        .selection
+        .as_ref()
+        .filter(|selection| !selection.entries.is_empty())
+        .ok_or_else(|| ActionState::refused("entry_not_in_scan"))?;
+    if !available {
+        return Err(ActionState::Unavailable(Unavailable::NoAgent));
+    }
+    let targets: Vec<CleanupTarget> = selection
+        .entries
+        .iter()
+        .map(|path| CleanupTarget {
+            path: path.display().to_string(),
+            estimate: None,
+        })
+        .collect();
+    let warnings: Vec<String> = selection
+        .entries
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().contains("repo"))
+        })
+        .map(|path| {
+            repository_warning(
+                &path.display().to_string(),
+                "nested_repository",
+                Some(".git"),
+            )
+        })
+        .collect();
+    Ok(CleanupProposal {
+        rule: TRASH_PLAN.to_owned(),
+        kind: PlanKind::Trash,
+        plan_id: Some("plan-fixture-trash".to_owned()),
+        target_count: targets.len(),
+        estimate: None,
+        estimate_statement: TRASH_STATEMENT.to_owned(),
+        omitted_count: 0,
+        omitted: Vec::new(),
+        warnings,
+        owner: None,
+        consequence: "Each entry is moved to the Trash of its volume. The Trash keeps the bytes until it is emptied, so the available capacity does not grow.".to_owned(),
+        permanent: false,
+        clear: false,
+        expires_at: SystemTime::now() + PLAN_LIFETIME,
+        plan: None,
+        targets,
+    })
+}
+
 /// The plan of `request` for a fixture. `available` is false when the
 /// fixture has no agent.
 ///
@@ -316,6 +374,9 @@ pub fn snapshot() -> CleanupSnapshot {
 ///
 /// Returns the refusal of the rule, or the state of an unavailable agent.
 pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProposal, ActionState> {
+    if request.kind == PlanKind::Trash {
+        return trash_proposal(request, available);
+    }
     let rules: Vec<RuleInspection> = inspections();
     let rule: &RuleInspection = rules
         .iter()
@@ -359,6 +420,8 @@ pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProp
         PlanKind::Owner => {
             "The producer runs its own command on the scope. There is no undo. Svalnir measures the scope again after the command."
         }
+        // A rule has no Trash plan; `trash_proposal` makes it.
+        PlanKind::Trash => return Err(ActionState::refused("rule_mode_not_validated")),
     };
     let count: usize = targets.len();
     Ok(CleanupProposal {
@@ -406,6 +469,15 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
     let capacity =
         |before: u64, after: u64| Some((Measured::Value(before), Measured::Value(after)));
     match operation.strip_prefix("op-fixture-clean-")? {
+        // A move to the Trash: the capacity does not grow.
+        rule if rule == TRASH_PLAN => Some(CleanupOutcome {
+            targets: 2,
+            verified_targets: 2,
+            removed_bytes: Some(4 * GIB),
+            scope: None,
+            capacity: capacity(40 * GIB, 40 * GIB),
+            to_trash: true,
+        }),
         "go.build-cache" => Some(CleanupOutcome {
             targets: 1,
             verified_targets: 0,
@@ -415,6 +487,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
                 Measured::Unavailable("no measurement after the command".to_owned()),
             )),
             capacity: capacity(40 * GIB, 41 * GIB),
+            to_trash: false,
         }),
         "cargo.registry-cache" => Some(CleanupOutcome {
             targets: 3,
@@ -425,6 +498,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
                 Measured::Value(40 * GIB),
                 Measured::Unavailable("the volume did not answer".to_owned()),
             )),
+            to_trash: false,
         }),
         _ => Some(CleanupOutcome {
             targets: 2,
@@ -432,6 +506,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
             removed_bytes: Some(2 * GIB + GIB / 4),
             scope: None,
             capacity: capacity(40 * GIB, 42 * GIB),
+            to_trash: false,
         }),
     }
 }
@@ -511,6 +586,7 @@ mod tests {
             kind,
             options,
             cancel: svalnir_agent::scan::CancellationToken::new(),
+            selection: None,
         }
     }
 

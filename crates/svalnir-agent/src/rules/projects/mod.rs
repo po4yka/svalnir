@@ -67,6 +67,7 @@ mod inspect;
 mod layouts;
 mod mise;
 mod recency;
+mod storage;
 
 #[cfg(test)]
 mod discover_tests;
@@ -123,6 +124,7 @@ pub use recency::{
     ProjectRecency, RecencyHost, RecencyState, SourceReading, TranscriptActivity, assess,
     assess_with_head, encode_folder, quiet_period,
 };
+pub use storage::storage_layouts;
 
 use super::registry::RegistryError;
 

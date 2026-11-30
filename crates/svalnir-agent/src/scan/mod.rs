@@ -7,7 +7,10 @@
 //!
 //! Owning specification: `docs/RESOURCE_MODEL.md` section 8.
 //! `docs/CLEANUP_RULES.md` owns rule scopes. This module has no cleanup
-//! candidate, no cache classification, and no deletion.
+//! candidate and no deletion. With a classifier context in the request,
+//! the result has the totals of each storage category (section 8,
+//! "Storage categories"); a category is an attribution for a person and
+//! never permits a removal.
 //!
 //! # Use
 //!
@@ -49,6 +52,8 @@
 //!   each counted regular file with `getattrlistat`, and gives the private
 //!   allocated bytes of the root as a [`PrivateAllocation`].
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod categories;
 mod control;
 mod digest;
 mod model;
@@ -63,18 +68,22 @@ mod walk;
 
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod category_tests;
+#[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests;
 
 pub use control::{CancellationToken, NoObserver, ScanClock, ScanObserver, WallScanClock};
 pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{
-    DirectoryRecord, EntryKind, EntryRecord, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT,
-    MAX_HARD_LINK_OBJECTS_LIMIT, MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT,
-    METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES, METRIC_SCAN_EXCLUSIVE_BYTES,
-    METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation, PrivateBytes,
-    PrivateSizeUnavailable, RegionCause, RegionKind, SCAN_RESULT_SCHEMA_VERSION, ScanCompletion,
-    ScanError, ScanLimits, ScanObservations, ScanRegion, ScanRequest, ScanResult, ScanTimestamp,
-    ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
+    CategoryBreakdown, CategoryTotal, CategoryUnavailable, DirectoryRecord, EntryKind, EntryRecord,
+    LargeDirectory, LargeFile, MAX_DEPTH_LIMIT, MAX_HARD_LINK_OBJECTS_LIMIT,
+    MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT, METRIC_SCAN_ALLOCATED_BYTES,
+    METRIC_SCAN_ENTRIES, METRIC_SCAN_EXCLUSIVE_BYTES, METRIC_SCAN_LOGICAL_BYTES, MountBoundary,
+    PrivateAllocation, PrivateBytes, PrivateSizeUnavailable, RecognizedLocation, RegionCause,
+    RegionKind, SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits,
+    ScanObservations, ScanRegion, ScanRequest, ScanResult, ScanTimestamp, ScanTotals,
+    ScanVolumeEvidence, SharedStorageEvidence,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use walk::{file_private_allocation, run_scan};

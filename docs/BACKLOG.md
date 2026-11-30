@@ -216,7 +216,7 @@ P1 · M · M3 · merges 2
 - **Behavior**: A development-only harness generates a deterministic directory tree from a seed (file count, files for each folder, a share of hard links, symbolic links, an unreadable folder, and APFS clones when the volume supports them) in a temporary directory and deletes it. A benchmark program runs the scan and prints the time, the system-call counts, and a digest of the result. A parity tool compares the digests of two scan methods.
 - **Changes**: a sixth workspace crate for development only (not published, in no artifact), `svalnir-agent` (`scan`). Specification first: `docs/VALIDATION.md` section 10.
 - **Accept**: The same seed gives the same digest in two runs. The harness is in no release artifact.
-- **State**: Done in code on 2026-11-30, not run on a measurement host. The crate `crates/svalnir-bench` (development only, `publish = false`, excluded from the build of `scripts/package.sh`) has the fixture generator, the measurement (duration, scanner calls, system calls of `TASK_EVENTS_INFO`, digest), and the parity tool; `svalnir_agent::scan::result_digest` gives the digest (version 1). `docs/VALIDATION.md` section 10, "Scan benchmark and parity", has the procedure. The parity tool has one scan method (`fstatat`) until `SCAN-03` adds a second one. Tests show equal digests for one seed in two fixture directories and different digests for two seeds.
+- **State**: Done in code on 2026-11-30, not run on a measurement host. The crate `crates/svalnir-bench` (development only, `publish = false`, excluded from the build of `scripts/package.sh`) has the fixture generator, the measurement (duration, scanner calls, system calls of `TASK_EVENTS_INFO`, digest), and the parity tool; `svalnir_agent::scan::result_digest` gives the digest (version 1, and version 2 since `STOR-03`). `docs/VALIDATION.md` section 10, "Scan benchmark and parity", has the procedure. The parity tool has one scan method (`fstatat`) until `SCAN-03` adds a second one. Tests show equal digests for one seed in two fixture directories and different digests for two seeds.
 
 ### SCAN-02 — Benchmark suites and a budgets file
 
@@ -354,6 +354,7 @@ P1 · M · M3 · merges 3
 - **Changes**: `svalnir-agent` (`scan`, `store`). Specification first: `docs/RESOURCE_MODEL.md`.
 - **Accept**: The sum of the category totals equals the scan total on each fixture; the saved-scan schema version changes with no migration.
 - **Depends**: `SCAN-01`, `STOR-02`.
+- **State**: Done in code on 2026-11-30, not validated on a host. `ScanRequest::categories` takes the classifier context; `ScanResult::categories` has the twelve totals, the recognized locations (default bound 100), and `unavailable` with `not_requested` or `inconsistent`. The saved-scan schema version is 3, and `report --scan` refuses another version. `svalnir scan` asks for the categories and prints them; the window scan of Storage does not ask for them (`STOR-04`, `STOR-05`). The benchmark fixtures and the scanner tests check that each sum equals the scan total; the result digest binds the categories (digest version 2).
 
 ### STOR-04 — Category breakdown in the CLI, the report, and the charts
 

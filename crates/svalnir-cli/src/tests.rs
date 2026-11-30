@@ -742,7 +742,20 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
     );
     assert!(text.stdout.contains("one.bin"), "{}", text.stdout);
     assert!(text.stdout.contains("This is a saved record from "));
+    assert!(
+        text.stdout.contains("Storage categories (list version 1)"),
+        "{}",
+        text.stdout
+    );
     assert_eq!(text.stderr, "");
+
+    assert_category_sums(&envelope["result"]["scan"]);
+    assert_old_version_refused(
+        &environment,
+        directory.path(),
+        &root,
+        &envelope["result"]["scan"],
+    );
 
     let missing = run_with(
         &environment,
@@ -751,6 +764,67 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
     assert_eq!(missing.status, ExitStatus::Conflict);
     assert_eq!(missing.envelope()["error"]["code"], "scan_not_found");
     assert_eq!(missing.envelope()["error"]["family"], "evidence");
+}
+
+/// Each sum of the category totals of the JSON scan `scanned` is its total.
+fn assert_category_sums(scanned: &Value) {
+    // Each sum of the category totals is the scan total.
+    assert_eq!(scanned["categories"]["availability"], "available");
+    let rows = scanned["categories"]["totals"].as_array().unwrap();
+    assert_eq!(rows.len(), 12);
+    for measure in ["logical_bytes", "allocated_bytes", "entries"] {
+        let sum: u64 = rows
+            .iter()
+            .map(|row| row[measure].as_str().unwrap().parse::<u64>().unwrap())
+            .sum();
+        assert_eq!(
+            sum.to_string(),
+            scanned["totals"][measure].as_str().unwrap(),
+            "{measure}"
+        );
+    }
+}
+
+/// A saved record of another schema version is refused, with no migration.
+fn assert_old_version_refused(
+    environment: &Environment,
+    state: &std::path::Path,
+    root: &std::path::Path,
+    scanned: &Value,
+) {
+    // A saved record of another schema version is refused, with no
+    // migration.
+    let mut old = scanned.clone();
+    old["schema_version"] = serde_json::json!(2);
+    old["scan_id"] = serde_json::json!("scan_old_version");
+    {
+        let mut store = svalnir_agent::store::Store::open(
+            &state.join("state/catalog.sqlite"),
+            &svalnir_agent::store::StoreOptions::default(),
+        )
+        .unwrap();
+        let now = svalnir_core::time::WallTime::from_unix(1_767_225_600, 0).unwrap();
+        store
+            .insert_scan(&svalnir_agent::store::ScanRecord {
+                scan_id: svalnir_core::id::ScanId::new("scan_old_version").unwrap(),
+                root: svalnir_core::file::LosslessPath::from_path(root).unwrap(),
+                started_at: now,
+                finished_at: now,
+                result_json: old.to_string(),
+            })
+            .unwrap();
+    }
+    let refused = run_with(
+        environment,
+        &["report", "--scan", "scan_old_version", "--format", "json"],
+    );
+    assert_ne!(refused.status, ExitStatus::Success);
+    assert_eq!(
+        refused.envelope()["error"]["code"],
+        "scan_record_unreadable",
+        "{}",
+        refused.stdout
+    );
 }
 
 #[cfg(unix)]

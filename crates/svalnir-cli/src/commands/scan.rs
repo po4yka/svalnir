@@ -12,10 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
+use svalnir_agent::rules::projects::storage_layouts;
 use svalnir_agent::scan::{
-    CancellationToken, NoObserver, PrivateAllocation, PrivateBytes, ScanClock, ScanCompletion,
-    ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
-    run_scan,
+    CancellationToken, CategoryBreakdown, CategoryUnavailable, NoObserver, PrivateAllocation,
+    PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion, ScanError, ScanLimits,
+    ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock, run_scan,
 };
 use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
 use svalnir_core::config;
@@ -23,11 +24,13 @@ use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{AdapterId, SampleId, ScanId};
 use svalnir_core::observation::{Coverage, Observation, Sample, Source};
 use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::storage::ClassifierContext;
 use svalnir_core::time::WallTime;
 
 use super::capacity::{self, CapacityRequest, CapacityView};
+use super::session;
 use super::{CommandFailure, Invocation};
-use crate::cli::{ReportArgs, ScanArgs};
+use crate::cli::{ProposalOption, ReportArgs, ScanArgs};
 use crate::environment::Environment;
 use crate::host::Host;
 use crate::interrupt::Interrupt;
@@ -285,6 +288,77 @@ fn render_largest(result: &ScanResult, out: &mut String) {
     }
 }
 
+/// The totals of each storage category and the largest recognized
+/// locations.
+fn render_categories(result: &ScanResult, out: &mut String) {
+    match &result.categories {
+        CategoryBreakdown::Available {
+            list_version,
+            totals,
+            locations,
+            locations_omitted,
+        } => {
+            put_line!(
+                out,
+                "\nStorage categories (list version {list_version}); an attribution, not a reclaim figure"
+            );
+            let rows: Vec<Vec<String>> = totals
+                .iter()
+                .filter(|total| total.entries != EntryCount::ZERO || total.allocated_bytes != Bytes::ZERO)
+                .map(|total| {
+                    vec![
+                        total.category.display_name().to_owned(),
+                        human_bytes(total.allocated_bytes.get()),
+                        human_bytes(total.logical_bytes.get()),
+                        total.entries.to_string(),
+                    ]
+                })
+                .collect();
+            out.push_str(&table(
+                &["CATEGORY", "ALLOCATED", "LOGICAL", "ENTRIES"],
+                &[false, true, true, true],
+                &rows,
+            ));
+            if !locations.is_empty() {
+                put_line!(
+                    out,
+                    "\nRecognized locations: {} listed, {} more not listed",
+                    locations.len(),
+                    locations_omitted
+                );
+                let rows: Vec<Vec<String>> = locations
+                    .iter()
+                    .take(TEXT_LIST_LIMIT)
+                    .map(|location| {
+                        vec![
+                            human_bytes(location.allocated_bytes.get()),
+                            escape(&location.label),
+                            escape(location.coverage.as_str()),
+                            location.path.display_label(),
+                        ]
+                    })
+                    .collect();
+                out.push_str(&table(
+                    &["ALLOCATED", "LOCATION", "COVERAGE", "PATH"],
+                    &[true, false, false, false],
+                    &rows,
+                ));
+                if locations.len() > TEXT_LIST_LIMIT {
+                    out.push_str("  The JSON form has each listed location.\n");
+                }
+            }
+        }
+        CategoryBreakdown::Unavailable {
+            cause: CategoryUnavailable::Inconsistent,
+        } => out.push_str(
+            "\nStorage categories: unavailable, because a sum of the categories is not the total of the scan.\n",
+        ),
+        CategoryBreakdown::Unavailable {
+            cause: CategoryUnavailable::NotRequested,
+        } => {}
+    }
+}
+
 /// The mount boundaries and the regions that the totals do not cover.
 fn render_gaps(result: &ScanResult, out: &mut String) {
     if !result.boundaries.is_empty() || result.boundaries_omitted != EntryCount::ZERO {
@@ -333,6 +407,7 @@ pub(crate) fn render_result(result: &ScanResult) -> String {
     let mut out = String::new();
     render_summary(result, &mut out);
     render_largest(result, &mut out);
+    render_categories(result, &mut out);
     render_gaps(result, &mut out);
     out
 }
@@ -601,6 +676,56 @@ fn observations(result: &ScanResult, host: Option<&Host>) -> Option<Observations
         .map(ObservationsView::from)
 }
 
+/// The context of the storage classifier: the home directory of the
+/// account record (or `HOME` when the record cannot be read), the user, and
+/// the search roots and layouts of `[cleanup.projects]` of the configuration
+/// proposal (or the template). A configuration that is not valid gives no
+/// search root and no configured layout, with a warning.
+fn storage_context(environment: &Environment, warnings: &mut Vec<Warning>) -> ClassifierContext {
+    let account = environment.seams.account_source();
+    let home: Option<PathBuf> = match account.home_directory() {
+        Ok(Some(home)) => Some(home),
+        _ => environment.home.clone(),
+    };
+    let lossless = |path: &Path| LosslessPath::from_path(path).ok();
+    let (search_roots, layouts) = match super::config::load(
+        environment,
+        &ProposalOption { config: None },
+        true,
+    )
+    .and_then(|proposal| super::config::validated(&proposal))
+    {
+        Ok(config) => {
+            let projects = &config.cleanup().projects;
+            let roots: Vec<LosslessPath> = match &home {
+                Some(home) => projects
+                    .search_roots
+                    .iter()
+                    .filter_map(|relative| lossless(&home.join(relative)))
+                    .collect(),
+                None => Vec::new(),
+            };
+            (roots, storage_layouts(&projects.layouts))
+        }
+        Err(error) => {
+            warnings.push(Warning {
+                code: "categories_without_configuration".into(),
+                message: format!(
+                    "the configuration is not usable ({}); the storage categories use no search root and no configured layout",
+                    error.message
+                ),
+            });
+            (Vec::new(), storage_layouts(&[]))
+        }
+    };
+    ClassifierContext {
+        home: home.as_deref().and_then(lossless),
+        user: Some(session::current_uid()),
+        search_roots,
+        layouts,
+    }
+}
+
 /// Scans `root` and, with `save`, records the result.
 pub(crate) fn scan_root(
     root: &Path,
@@ -628,11 +753,13 @@ pub(crate) fn scan_root(
         Some(clock) => clock,
         None => &WallScanClock,
     };
+    let mut warnings: Vec<Warning> = Vec::new();
     let mut request = ScanRequest {
         scan_id,
         root: lossless.clone(),
         limits: ScanLimits::default(),
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
+        categories: Some(storage_context(environment, &mut warnings)),
     };
     let result: ScanResult = match run_with_interrupt(&request, clock, &environment.interrupt) {
         // The identity is evidence, not a requirement: scan without it.
@@ -646,7 +773,6 @@ pub(crate) fn scan_root(
 
     let mut save_state: SaveState = SaveState::NotRequested;
     let mut save_detail: Option<String> = None;
-    let mut warnings: Vec<Warning> = Vec::new();
     if save && store.is_none() {
         save_state = SaveState::NotSaved;
         save_detail = Some("the root is not a directory, so no store was opened".to_owned());
@@ -765,15 +891,36 @@ pub(crate) fn load_report(scan: &str, environment: &Environment) -> Result<Saved
         .scan(&scan_id)
         .map_err(|error| store_error(&error))?
         .ok_or_else(not_found)?;
-    let result: ScanResult = serde_json::from_str(&record.result_json).map_err(|_| ErrorBody {
+    let unreadable = |message: String| ErrorBody {
         code: "scan_record_unreadable".into(),
         family: ErrorFamily::Recording,
         stage: ErrorStage::Storage,
-        message: "the saved scan record is not readable by this build".to_owned(),
+        message,
         fields: &["scan"],
         operation_id: None,
         plan_id: None,
         next_action: NextAction::RefreshObservation,
+    };
+    // A record of another schema version is refused: there is no
+    // migration of a saved scan.
+    let version: Option<u64> = serde_json::from_str::<serde_json::Value>(&record.result_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("schema_version")
+                .and_then(serde_json::Value::as_u64)
+        });
+    if version != Some(u64::from(SCAN_RESULT_SCHEMA_VERSION)) {
+        return Err(unreadable(format!(
+            "the saved scan record has the schema version {}, and this build reads only version {SCAN_RESULT_SCHEMA_VERSION}; scan again with `svalnir scan --save`",
+            version.map_or_else(
+                || "of no known value".to_owned(),
+                |version| version.to_string()
+            )
+        )));
+    }
+    let result: ScanResult = serde_json::from_str(&record.result_json).map_err(|_| {
+        unreadable("the saved scan record is not readable by this build".to_owned())
     })?;
     Ok(SavedScan {
         scan: result,
@@ -841,6 +988,18 @@ mod tests {
     fn the_text_of_a_complete_scan_has_the_totals_and_the_lists() {
         let result = scan_result(false);
         let text = render_result(&result);
+        assert!(
+            text.contains(
+                "Storage categories (list version 1); an attribution, not a reclaim figure"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("Build output"), "{text}");
+        assert!(!text.contains("Container storage"), "{text}");
+        assert!(
+            text.contains("Recognized locations: 1 listed, 0 more not listed"),
+            "{text}"
+        );
         assert!(
             text.starts_with("Scan scan_test of /data/project\n"),
             "{text}"

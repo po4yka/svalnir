@@ -290,6 +290,8 @@ impl DataSource for LiveSource {
             root: lossless,
             limits: ScanLimits::default(),
             volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
+            // The Storage screen does not show the categories yet (`STOR-04`).
+            categories: None,
         };
         let mut observer = ChildObserver::new(root, progress);
         let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut observer) {

@@ -140,6 +140,7 @@ fn request(root: &Path, limits: ScanLimits) -> ScanRequest {
         root: LosslessPath::from_path(root).unwrap(),
         limits,
         volume: None,
+        categories: None,
     }
 }
 
@@ -1382,8 +1383,13 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(2));
+    assert_eq!(value["schema_version"], json!(3));
     assert_eq!(value["scan_id"], json!("scan_test"));
+    // A scan with no classifier context says so; it does not report zero.
+    assert_eq!(
+        value["categories"],
+        json!({"availability": "unavailable", "cause": "not_requested"})
+    );
     assert_eq!(value["completion"], json!("finished"));
     assert_eq!(value["coverage"], json!("partial"));
     // Exact integer quantities are base-10 strings.

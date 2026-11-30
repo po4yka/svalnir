@@ -17,7 +17,7 @@ use svalnir_agent::capacity::{
 };
 use svalnir_agent::observe::{self, DiskReading};
 use svalnir_agent::platform::memory::CollectionContext;
-use svalnir_agent::scan::ScanResult;
+use svalnir_agent::scan::{SCAN_RESULT_SCHEMA_VERSION, ScanResult};
 use svalnir_agent::store::{QueryLimit, ScanQuery, ScanSummary, Store};
 use svalnir_core::config;
 use svalnir_core::observation::{Observation, ObservationValue};
@@ -185,6 +185,8 @@ fn newest_scan_of(store: &Store, volume: &VolumeIdentity) -> Option<ScanResult> 
     summaries.iter().find_map(|summary| {
         let record = store.scan(&summary.scan_id).ok()??;
         let result: ScanResult = serde_json::from_str(&record.result_json).ok()?;
+        // A record of another schema version is not read.
+        (result.schema_version == SCAN_RESULT_SCHEMA_VERSION).then_some(())?;
         result
             .volume
             .identity

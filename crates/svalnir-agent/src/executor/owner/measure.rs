@@ -60,8 +60,10 @@ pub fn measure_scope(
             max_recorded_regions: 64,
             max_recorded_boundaries: 16,
             max_hard_link_objects: 100_000,
+            max_recognized_locations: 0,
         },
         volume: None,
+        categories: None,
     };
     let result: ScanResult = run_scan(&request, cancel, clock, &mut NoObserver).ok()?;
     let complete: bool = matches!(result.completion, ScanCompletion::Finished)

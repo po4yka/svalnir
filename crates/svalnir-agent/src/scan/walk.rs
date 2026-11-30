@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::Instant;
@@ -17,14 +17,16 @@ use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, Lossless
 use svalnir_core::observation::Coverage;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
+use svalnir_core::storage::{Classification, Classifier, LeafKind, Placement, RuleId};
 use svalnir_core::time::WallTime;
 
+use super::categories::{AboveRoot, Ancestry, AncestryProbe, CategoryTally};
 use super::control::{CancellationToken, ScanClock, ScanObserver};
 use super::model::{
-    DirectoryRecord, EntryKind, EntryRecord, LargeDirectory, LargeFile, MountBoundary,
-    PrivateAllocation, PrivateSizeUnavailable, RegionCause, SCAN_RESULT_SCHEMA_VERSION,
-    ScanCompletion, ScanError, ScanLimits, ScanRegion, ScanRequest, ScanResult, ScanTimestamp,
-    ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
+    CategoryBreakdown, DirectoryRecord, EntryKind, EntryRecord, LargeDirectory, LargeFile,
+    MountBoundary, PrivateAllocation, PrivateSizeUnavailable, RecognizedLocation, RegionCause,
+    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanRegion, ScanRequest,
+    ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
 };
 use super::native::{self, DirStream, PrivateAttributes, RawMetadata};
 use super::private::{
@@ -194,6 +196,43 @@ struct Frame {
     subtree: Subtree,
     /// Whether a region below this directory is missing.
     partial: bool,
+    /// The storage classification of the directory, when the scan has a
+    /// classifier.
+    placement: Option<Placement>,
+    /// The rule of a recognized location at this directory.
+    recognized: Option<RuleId>,
+}
+
+/// The directories of the stack for a marker question of the classifier.
+struct WalkAncestry<'a> {
+    /// The candidate directory (level 0), when it is open.
+    child: Option<BorrowedFd<'a>>,
+    /// The open directories above the candidate, the root first.
+    frames: &'a [Frame],
+    /// The root, from which the directories above the root are opened.
+    root: BorrowedFd<'a>,
+    above: &'a mut AboveRoot,
+}
+
+impl Ancestry for WalkAncestry<'_> {
+    fn with_level(&mut self, level: usize, check: &mut dyn FnMut(BorrowedFd<'_>) -> bool) -> bool {
+        if level == 0 {
+            return match self.child {
+                Some(descriptor) => check(descriptor),
+                None => false,
+            };
+        }
+        if level <= self.frames.len() {
+            return self
+                .frames
+                .get(self.frames.len() - level)
+                .is_some_and(|frame| check(frame.stream.descriptor()));
+        }
+        match self.above.level(self.root, level - self.frames.len()) {
+            Some(descriptor) => check(descriptor),
+            None => false,
+        }
+    }
 }
 
 /// The totals of the root, after the traversal left it.
@@ -234,9 +273,58 @@ struct Walker<'a> {
     regions: Vec<ScanRegion>,
     regions_omitted: EntryCount,
     root: Option<RootSummary>,
+    /// The storage classifier, when the request has a context.
+    classifier: Option<Classifier>,
+    /// The category sums.
+    tally: CategoryTally,
+    /// The largest recognized locations.
+    locations: TopList<RecognizedLocation>,
+    /// The number of recognized locations.
+    recognized: u64,
+    /// The directories above the root that a marker question opened.
+    above_root: AboveRoot,
 }
 
 impl Walker<'_> {
+    /// Opens the walk at the root: places the root, adds its object to the
+    /// totals, and makes it the current directory.
+    fn push_root(&mut self, stream: DirStream, metadata: &RawMetadata, object: FileObjectEvidence) {
+        self.observer.directory_opened(as_path(&self.path));
+        let own_allocated: Option<Bytes> = allocated_from_blocks(metadata.blocks);
+        let placement: Option<Placement> = self.classifier.as_ref().map(|classifier| {
+            place_root(
+                classifier,
+                &self.path,
+                stream.descriptor(),
+                &mut self.above_root,
+            )
+        });
+        if let (Some(placement), Some(own)) = (&placement, own_allocated) {
+            self.tally
+                .add(placement.category(), Bytes::ZERO, own, EntryCount::ZERO);
+        }
+        let recognized: Option<RuleId> = placement.as_ref().and_then(Placement::matched);
+        self.stack.push(Frame {
+            stream,
+            path_len: self.path.len(),
+            depth: 0,
+            object,
+            own_allocated: own_allocated.unwrap_or(Bytes::ZERO),
+            subtree: Subtree::default(),
+            partial: false,
+            placement,
+            recognized,
+        });
+        if let Some(own) = own_allocated {
+            self.private.add_allocated(own);
+        }
+        if own_allocated.is_none() {
+            // The allocation of the root object is not in the totals, and the
+            // region makes the coverage partial.
+            self.record(RegionCause::InconsistentMetadata, None);
+        }
+    }
+
     /// Records the path of the path buffer as a region and marks the
     /// current directory as partial.
     fn record(&mut self, cause: RegionCause, error: Option<&io::Error>) {
@@ -514,15 +602,106 @@ impl Walker<'_> {
         });
 
         match (metadata.kind, logical, allocated) {
-            (EntryKind::File, Some(logical), Some(allocated)) if counted_in_totals => {
-                self.counted_file(&metadata, object, logical, allocated);
-            }
             (EntryKind::Directory, _, Some(allocated)) => {
-                self.descend(&metadata, object, child_depth, allocated);
+                self.descend(&metadata, object, child_depth, allocated, addition);
             }
-            _ => {}
+            (kind, logical, allocated) => {
+                self.classify_leaf(kind, addition, counted_in_totals);
+                if let (EntryKind::File, Some(logical), Some(allocated)) =
+                    (kind, logical, allocated)
+                    && counted_in_totals
+                {
+                    self.counted_file(&metadata, object, logical, allocated);
+                }
+            }
         }
         None
+    }
+
+    /// Adds the current name, which is not a directory, to its category, and
+    /// offers it as a recognized location when a rule names it.
+    fn classify_leaf(&mut self, kind: EntryKind, addition: Subtree, counted: bool) {
+        let (Some(classifier), Some(parent)) = (
+            self.classifier.as_ref(),
+            self.stack.last().and_then(|frame| frame.placement.as_ref()),
+        ) else {
+            return;
+        };
+        let leaf: LeafKind = match kind {
+            EntryKind::File => LeafKind::File,
+            EntryKind::Symlink => LeafKind::Symlink,
+            EntryKind::Directory | EntryKind::Other => LeafKind::Other,
+        };
+        let name: &[u8] = self.name.strip_suffix(&[0]).unwrap_or(&self.name);
+        let class: Classification = classifier.place_leaf(parent, name, leaf);
+        let recognized: Option<RuleId> = class
+            .matched
+            .filter(|rule| counted && Some(*rule) != parent.location());
+        self.tally.add(
+            class.category,
+            addition.logical,
+            addition.allocated,
+            addition.entries,
+        );
+        if let Some(rule) = recognized {
+            self.offer_location(
+                rule,
+                addition.logical,
+                addition.allocated,
+                EntryCount::ZERO,
+                Coverage::Complete,
+            );
+        }
+    }
+
+    /// The placement of the current name, a directory below the current
+    /// directory. `child` is the open directory, when the scan opened it.
+    fn place_child(&mut self, child: Option<BorrowedFd<'_>>) -> Option<Placement> {
+        let classifier: &Classifier = self.classifier.as_ref()?;
+        let parent: &Placement = self.stack.last()?.placement.as_ref()?;
+        let root: BorrowedFd<'_> = self.stack.first()?.stream.descriptor();
+        let mut ancestry = WalkAncestry {
+            child,
+            frames: &self.stack,
+            root,
+            above: &mut self.above_root,
+        };
+        Some(classifier.place_directory(parent, &self.path, &mut AncestryProbe(&mut ancestry)))
+    }
+
+    /// Offers the object at the path of the path buffer as a recognized
+    /// location of `rule`.
+    fn offer_location(
+        &mut self,
+        rule: RuleId,
+        logical: Bytes,
+        allocated: Bytes,
+        entries: EntryCount,
+        coverage: Coverage,
+    ) {
+        self.recognized = self.recognized.saturating_add(1);
+        let Some(spec) = self
+            .classifier
+            .as_ref()
+            .and_then(|classifier| classifier.rule(rule))
+        else {
+            return;
+        };
+        if self.locations.admits((allocated, logical), &self.path)
+            && let Ok(path) = LosslessPath::from_bytes(self.path.as_slice())
+        {
+            self.locations.offer(RecognizedLocation {
+                path,
+                rule: spec.id.to_string(),
+                label: spec.label.to_string(),
+                category: spec.category,
+                confidence: spec.confidence,
+                logical_bytes: logical,
+                allocated_bytes: allocated,
+                entries,
+                coverage,
+            });
+        }
     }
 
     fn counted_file(
@@ -553,39 +732,70 @@ impl Walker<'_> {
 
     /// Opens the current name, which is a directory on the device of the
     /// root, and makes it the current directory. A directory that the scan
-    /// does not open becomes a region.
+    /// does not open becomes a region. In each case, `addition` (the sizes
+    /// and the name of the directory object) goes to the category of the
+    /// directory.
     fn descend(
         &mut self,
         measured: &RawMetadata,
         object: FileObjectEvidence,
         depth: u32,
         own_allocated: Bytes,
+        addition: Subtree,
     ) {
-        if measured.dataless {
-            self.record(RegionCause::NotHydrated, None);
-            return;
+        let opened: Result<DirStream, (RegionCause, Option<io::Error>)> = if measured.dataless {
+            Err((RegionCause::NotHydrated, None))
+        } else if depth > self.limits.max_depth {
+            Err((RegionCause::DepthLimit, None))
+        } else if self.stack.len() >= self.descriptor_budget {
+            Err((RegionCause::ResourceLimit, None))
+        } else {
+            // A bind mount can show a directory below itself on the same
+            // device. The inode of an open directory on the stack means a
+            // cycle.
+            self.open_current(measured).and_then(|stream| {
+                if self.stack.iter().any(|frame| frame.object == object) {
+                    Err((RegionCause::IdentityChanged, None))
+                } else {
+                    Ok(stream)
+                }
+            })
+        };
+        let placement: Option<Placement> =
+            self.place_child(opened.as_ref().ok().map(DirStream::descriptor));
+        let recognized: Option<RuleId> = placement.as_ref().and_then(|placement| {
+            let rule: RuleId = placement.matched()?;
+            let parent: Option<RuleId> = self
+                .stack
+                .last()
+                .and_then(|frame| frame.placement.as_ref())
+                .and_then(Placement::location);
+            (Some(rule) != parent).then_some(rule)
+        });
+        if let Some(placement) = &placement {
+            self.tally.add(
+                placement.category(),
+                addition.logical,
+                addition.allocated,
+                addition.entries,
+            );
         }
-        if depth > self.limits.max_depth {
-            self.record(RegionCause::DepthLimit, None);
-            return;
-        }
-        if self.stack.len() >= self.descriptor_budget {
-            self.record(RegionCause::ResourceLimit, None);
-            return;
-        }
-        let stream: DirStream = match self.open_current(measured) {
+        let stream: DirStream = match opened {
             Ok(stream) => stream,
             Err((cause, error)) => {
                 self.record(cause, error.as_ref());
+                if let Some(rule) = recognized {
+                    self.offer_location(
+                        rule,
+                        Bytes::ZERO,
+                        own_allocated,
+                        EntryCount::ZERO,
+                        Coverage::Partial,
+                    );
+                }
                 return;
             }
         };
-        // A bind mount can show a directory below itself on the same
-        // device. The inode of an open directory on the stack means a cycle.
-        if self.stack.iter().any(|frame| frame.object == object) {
-            self.record(RegionCause::IdentityChanged, None);
-            return;
-        }
         self.observer.directory_opened(as_path(&self.path));
         self.stack.push(Frame {
             stream,
@@ -595,6 +805,8 @@ impl Walker<'_> {
             own_allocated,
             subtree: Subtree::default(),
             partial: false,
+            placement,
+            recognized,
         });
     }
 
@@ -615,6 +827,15 @@ impl Walker<'_> {
                 self.record(RegionCause::Overflow, None);
                 frame.subtree.allocated
             });
+        if let Some(rule) = frame.recognized {
+            self.offer_location(
+                rule,
+                frame.subtree.logical,
+                allocated,
+                frame.subtree.entries,
+                coverage_of(partial),
+            );
+        }
         let has_parent: bool = match self.stack.last_mut() {
             Some(parent) => {
                 parent.partial |= partial;
@@ -833,6 +1054,41 @@ fn clone_family_limit(_injection: &Injection) -> usize {
     MAX_CLONE_FAMILIES
 }
 
+/// The placement of the open scan root at `path`. The directories above the
+/// root are opened on request for a marker question.
+fn place_root(
+    classifier: &Classifier,
+    path: &[u8],
+    root: BorrowedFd<'_>,
+    above: &mut AboveRoot,
+) -> Placement {
+    let mut ancestry = WalkAncestry {
+        child: Some(root),
+        frames: &[],
+        root,
+        above,
+    };
+    classifier.place_root(path, &mut AncestryProbe(&mut ancestry))
+}
+
+/// The category breakdown at the end of the scan.
+fn finish_categories(
+    tally: CategoryTally,
+    locations: TopList<RecognizedLocation>,
+    recognized: u64,
+    root: &RootSummary,
+) -> CategoryBreakdown {
+    let locations: Vec<RecognizedLocation> = locations.into_largest_first();
+    let kept: u64 = u64::try_from(locations.len()).unwrap_or(u64::MAX);
+    tally.finish(
+        root.logical,
+        root.allocated,
+        root.entries,
+        locations,
+        EntryCount::new(recognized.saturating_sub(kept)),
+    )
+}
+
 pub(super) fn scan_with(
     request: &ScanRequest,
     cancel: &CancellationToken,
@@ -875,26 +1131,13 @@ pub(super) fn scan_with(
         regions: Vec::new(),
         regions_omitted: EntryCount::ZERO,
         root: None,
+        classifier: request.categories.as_ref().map(Classifier::new),
+        tally: CategoryTally::default(),
+        locations: TopList::new(request.limits.max_recognized_locations),
+        recognized: 0,
+        above_root: AboveRoot::default(),
     };
-    walker.observer.directory_opened(as_path(&walker.path));
-    let own_allocated: Option<Bytes> = allocated_from_blocks(metadata.blocks);
-    walker.stack.push(Frame {
-        stream,
-        path_len: walker.path.len(),
-        depth: 0,
-        object: volume.root_object,
-        own_allocated: own_allocated.unwrap_or(Bytes::ZERO),
-        subtree: Subtree::default(),
-        partial: false,
-    });
-    if let Some(own) = own_allocated {
-        walker.private.add_allocated(own);
-    }
-    if own_allocated.is_none() {
-        // The allocation of the root object is not in the totals, and the
-        // region makes the coverage partial.
-        walker.record(RegionCause::InconsistentMetadata, None);
-    }
+    walker.push_root(stream, &metadata, volume.root_object);
     let completion: ScanCompletion = walker.walk();
 
     let finished: ScanTimestamp = clock.now();
@@ -911,6 +1154,11 @@ pub(super) fn scan_with(
         || completion != ScanCompletion::Finished
         || !walker.regions.is_empty()
         || walker.regions_omitted != EntryCount::ZERO;
+    let categories: CategoryBreakdown = if walker.classifier.is_some() {
+        finish_categories(walker.tally, walker.locations, walker.recognized, &root)
+    } else {
+        CategoryBreakdown::not_requested()
+    };
     Ok(ScanResult {
         schema_version: SCAN_RESULT_SCHEMA_VERSION,
         scan_id: request.scan_id.clone(),
@@ -937,6 +1185,7 @@ pub(super) fn scan_with(
         boundaries_omitted: walker.boundaries_omitted,
         regions: walker.regions,
         regions_omitted: walker.regions_omitted,
+        categories,
     })
 }
 

@@ -269,7 +269,7 @@ fn scan_of(identity: Option<VolumeIdentity>, allocated: u64, coverage: Coverage)
     };
     let path = |text: &[u8]| LosslessPath::from_bytes(text.to_vec()).unwrap();
     ScanResult {
-        schema_version: 1,
+        schema_version: crate::scan::SCAN_RESULT_SCHEMA_VERSION,
         scan_id: ScanId::new("scan_test").unwrap(),
         root: path(b"/System/Volumes/Data/project"),
         volume: ScanVolumeEvidence {
@@ -317,6 +317,7 @@ fn scan_of(identity: Option<VolumeIdentity>, allocated: u64, coverage: Coverage)
         boundaries_omitted: EntryCount::new(0),
         regions: Vec::new(),
         regions_omitted: EntryCount::new(0),
+        categories: crate::scan::CategoryBreakdown::not_requested(),
     }
 }
 

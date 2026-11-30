@@ -818,6 +818,7 @@ fn measure_unit(
         } else {
             1_024
         },
+        max_recognized_locations: 0,
     };
     let request: ScanRequest = ScanRequest {
         scan_id: ScanId::new(UNIT_SCAN_ID)
@@ -826,6 +827,7 @@ fn measure_unit(
             .map_err(|_| DiscoveryError::Internal("the unit path"))?,
         limits,
         volume: None,
+        categories: None,
     };
     let scan_cancel: CancellationToken = CancellationToken::new();
     let mut observer: UnitObserver<'_> = UnitObserver {

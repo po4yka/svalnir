@@ -16,12 +16,13 @@ use svalnir_core::observation::{
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
+use svalnir_core::storage::{ClassifierContext, Confidence, StorageCategory};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
 use thiserror::Error;
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 2;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 3;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -72,6 +73,10 @@ pub struct ScanLimits {
     /// deduplication. A hard-linked name above this number is not counted
     /// and is recorded as an incomplete region.
     pub max_hard_link_objects: usize,
+    /// The largest length of the list of recognized locations of the
+    /// category breakdown. The scan counts each location above this number
+    /// in `locations_omitted`.
+    pub max_recognized_locations: usize,
 }
 
 impl Default for ScanLimits {
@@ -84,6 +89,7 @@ impl Default for ScanLimits {
             max_recorded_regions: 1_000,
             max_recorded_boundaries: 256,
             max_hard_link_objects: 1_000_000,
+            max_recognized_locations: 100,
         }
     }
 }
@@ -115,6 +121,9 @@ impl ScanLimits {
         if self.max_hard_link_objects > MAX_HARD_LINK_OBJECTS_LIMIT {
             return too_large("max_hard_link_objects");
         }
+        if self.max_recognized_locations > MAX_LARGEST_ITEMS_LIMIT {
+            return too_large("max_recognized_locations");
+        }
         Ok(())
     }
 }
@@ -133,6 +142,10 @@ pub struct ScanRequest {
     /// The identity of the volume that holds the root, when the caller has
     /// it. The scan fails when its device number is not that of the root.
     pub volume: Option<VolumeIdentity>,
+    /// The context of the storage classifier (`docs/RESOURCE_MODEL.md`
+    /// section 8, "Storage categories"). With `None`, the result has no
+    /// category totals.
+    pub categories: Option<ClassifierContext>,
 }
 
 /// The reason a scan did not start.
@@ -702,6 +715,110 @@ pub struct ScanResult {
     pub regions: Vec<ScanRegion>,
     /// The number of regions that are not in `regions`.
     pub regions_omitted: EntryCount,
+    /// The totals of each storage category and the recognized locations,
+    /// or why the scan has none. A category is an attribution for a person:
+    /// it is not a policy input and never permits a removal.
+    pub categories: CategoryBreakdown,
+}
+
+/// The totals of one storage category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CategoryTotal {
+    /// The category.
+    pub category: StorageCategory,
+    /// The logical size of the counted objects of the category.
+    pub logical_bytes: Bytes,
+    /// The allocated size of the counted objects of the category.
+    pub allocated_bytes: Bytes,
+    /// The counted names of the category.
+    pub entries: EntryCount,
+}
+
+/// One location that a rule of the classifier recognized: the object at a
+/// path that a rule names, when the location that contains it has another
+/// rule.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RecognizedLocation {
+    /// The path of the object.
+    pub path: LosslessPath,
+    /// The identifier of the rule, for example `caches.user_library`.
+    pub rule: String,
+    /// The label of the rule.
+    pub label: String,
+    /// The category of the rule.
+    pub category: StorageCategory,
+    /// The confidence of the rule.
+    pub confidence: Confidence,
+    /// The logical size of the counted objects at and below the path.
+    pub logical_bytes: Bytes,
+    /// The allocated size of the counted objects at and below the path.
+    pub allocated_bytes: Bytes,
+    /// The counted names below the path. Zero for an object that is not a
+    /// directory.
+    pub entries: EntryCount,
+    /// `partial` when a region at or below the path is missing.
+    pub coverage: Coverage,
+}
+
+/// Why a scan has no category totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CategoryUnavailable {
+    /// The request of the scan had no classifier context.
+    NotRequested,
+    /// A sum of the categories is not the total of the scan, for example
+    /// after an overflow. The totals are not reported.
+    Inconsistent,
+}
+
+/// The category totals of a scan, or why the scan has none. An unavailable
+/// breakdown is not zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "availability", rename_all = "snake_case")]
+pub enum CategoryBreakdown {
+    /// The totals of each category, and the recognized locations.
+    Available {
+        /// The version of the category list.
+        list_version: u32,
+        /// The totals of each category of the list, in the order of the
+        /// list. For each measure, their sum is the total of the scan.
+        totals: Vec<CategoryTotal>,
+        /// The largest recognized locations by allocated size, largest
+        /// first.
+        locations: Vec<RecognizedLocation>,
+        /// The number of recognized locations that are not in `locations`.
+        locations_omitted: EntryCount,
+    },
+    /// The scan has no category totals.
+    Unavailable {
+        /// The cause.
+        cause: CategoryUnavailable,
+    },
+}
+
+impl CategoryBreakdown {
+    /// A breakdown of a scan whose request had no classifier context.
+    pub const fn not_requested() -> Self {
+        Self::Unavailable {
+            cause: CategoryUnavailable::NotRequested,
+        }
+    }
+
+    /// The totals of each category, when they are available.
+    pub fn totals(&self) -> Option<&[CategoryTotal]> {
+        match self {
+            Self::Available { totals, .. } => Some(totals),
+            Self::Unavailable { .. } => None,
+        }
+    }
+
+    /// The recognized locations, when the totals are available.
+    pub fn locations(&self) -> &[RecognizedLocation] {
+        match self {
+            Self::Available { locations, .. } => locations,
+            Self::Unavailable { .. } => &[],
+        }
+    }
 }
 
 /// The totals of a scan as observations of the `scan` scope.

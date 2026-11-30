@@ -19,13 +19,14 @@ use svalnir_core::observation::Coverage;
 use svalnir_core::quantity::{Bytes, EntryCount};
 
 use super::model::{
-    PrivateAllocation, RegionCause, ScanCompletion, ScanLimits, ScanResult, ScanTotals,
-    SharedStorageEvidence,
+    CategoryBreakdown, CategoryTotal, CategoryUnavailable, PrivateAllocation, RegionCause,
+    ScanCompletion, ScanLimits, ScanResult, ScanTotals, SharedStorageEvidence,
 };
+use svalnir_core::storage::{Confidence, StorageCategory};
 
 /// The version of the digest encoding. A change of [`DigestView`] makes a
 /// new version, and digests of two versions are not comparable.
-pub const SCAN_DIGEST_VERSION: u32 = 1;
+pub const SCAN_DIGEST_VERSION: u32 = 2;
 
 /// A path relative to the root of the scan: the UTF-8 text, or `hex:` and
 /// the bytes in lowercase hexadecimal digits when the bytes are not UTF-8.
@@ -68,6 +69,32 @@ struct RegionView {
     native_errno: Option<i32>,
 }
 
+#[derive(Serialize)]
+struct LocationView {
+    path: String,
+    rule: String,
+    category: StorageCategory,
+    confidence: Confidence,
+    logical_bytes: Bytes,
+    allocated_bytes: Bytes,
+    entries: EntryCount,
+    coverage: Coverage,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "availability", rename_all = "snake_case")]
+enum CategoriesView {
+    Available {
+        list_version: u32,
+        totals: Vec<CategoryTotal>,
+        locations: Vec<LocationView>,
+        locations_omitted: EntryCount,
+    },
+    Unavailable {
+        cause: CategoryUnavailable,
+    },
+}
+
 /// The content of a result that the digest binds, in a fixed sequence.
 #[derive(Serialize)]
 struct DigestView {
@@ -86,6 +113,7 @@ struct DigestView {
     boundaries_omitted: EntryCount,
     regions: Vec<RegionView>,
     regions_omitted: EntryCount,
+    categories: CategoriesView,
 }
 
 /// The result digest of `result`: the SHA-256 of the JSON encoding of its
@@ -144,6 +172,34 @@ pub fn result_digest(result: &ScanResult) -> Result<ContentDigest, serde_json::E
             })
             .collect(),
         regions_omitted: result.regions_omitted,
+        categories: match &result.categories {
+            CategoryBreakdown::Available {
+                list_version,
+                totals,
+                locations,
+                locations_omitted,
+            } => CategoriesView::Available {
+                list_version: *list_version,
+                totals: totals.clone(),
+                locations: locations
+                    .iter()
+                    .map(|location| LocationView {
+                        path: relative(root, location.path.as_bytes()),
+                        rule: location.rule.clone(),
+                        category: location.category,
+                        confidence: location.confidence,
+                        logical_bytes: location.logical_bytes,
+                        allocated_bytes: location.allocated_bytes,
+                        entries: location.entries,
+                        coverage: location.coverage.clone(),
+                    })
+                    .collect(),
+                locations_omitted: *locations_omitted,
+            },
+            CategoryBreakdown::Unavailable { cause } => {
+                CategoriesView::Unavailable { cause: *cause }
+            }
+        },
     };
     ContentDigest::of_json(&view)
 }

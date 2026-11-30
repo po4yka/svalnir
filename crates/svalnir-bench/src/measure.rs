@@ -12,6 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use serde::Serialize;
+use svalnir_agent::rules::projects::storage_layouts;
 use svalnir_agent::scan::{
     CancellationToken, EntryRecord, ScanClock, ScanError, ScanLimits, ScanObserver, ScanRequest,
     ScanResult, ScanTimestamp, result_digest, run_scan,
@@ -20,6 +21,7 @@ use svalnir_core::file::LosslessPath;
 use svalnir_core::id::ScanId;
 use svalnir_core::observation::Coverage;
 use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::storage::ClassifierContext;
 
 /// A scan method that the benchmark and the parity tool can run.
 ///
@@ -197,6 +199,10 @@ pub struct Measurement {
     pub allocated_bytes: Bytes,
     /// The number of regions that the totals do not cover.
     pub regions: usize,
+    /// Whether the scan has category totals and, for each measure, their
+    /// sum is the scan total. The scan checks this itself and makes the
+    /// totals unavailable when a sum differs.
+    pub category_sums_equal: bool,
 }
 
 /// Why a measurement failed.
@@ -240,6 +246,14 @@ pub fn measure(method: ScanMethod, root: &Path) -> Result<Measurement, MeasureEr
         root: LosslessPath::from_path(root).map_err(|_| MeasureError::Path)?,
         limits: ScanLimits::default(),
         volume: None,
+        // The root of the fixture is its home directory, so each object
+        // has a category and the layouts of the rule apply.
+        categories: Some(ClassifierContext {
+            home: LosslessPath::from_path(root).ok(),
+            user: None,
+            search_roots: Vec::new(),
+            layouts: storage_layouts(&[]),
+        }),
     };
     let mut calls = ScannerCalls::default();
     let before: Option<TaskEvents> = task_events();
@@ -272,7 +286,22 @@ pub fn measure(method: ScanMethod, root: &Path) -> Result<Measurement, MeasureEr
         logical_bytes: result.totals.logical_bytes,
         allocated_bytes: result.totals.allocated_bytes,
         regions: result.regions.len(),
+        category_sums_equal: category_sums_equal(&result),
     })
+}
+
+/// Whether the result has category totals whose sums are the scan totals.
+fn category_sums_equal(result: &ScanResult) -> bool {
+    let Some(totals) = result.categories.totals() else {
+        return false;
+    };
+    let sum = |measure: &dyn Fn(&svalnir_agent::scan::CategoryTotal) -> u64| -> u128 {
+        totals.iter().map(|total| u128::from(measure(total))).sum()
+    };
+    sum(&|total| total.logical_bytes.get()) == u128::from(result.totals.logical_bytes.get())
+        && sum(&|total| total.allocated_bytes.get())
+            == u128::from(result.totals.allocated_bytes.get())
+        && sum(&|total| total.entries.get()) == u128::from(result.totals.entries.get())
 }
 
 /// The comparison of two scan methods on one tree.
@@ -342,6 +371,7 @@ mod tests {
         let b = measure(ScanMethod::Fstatat, second.root()).unwrap();
         assert_eq!(a.digest, b.digest);
         assert_eq!(a.entries, b.entries);
+        assert!(a.category_sums_equal && b.category_sums_equal);
         assert!(a.scanner_calls.names_listed >= a.entries.get());
     }
 
@@ -353,6 +383,7 @@ mod tests {
         let a = measure(ScanMethod::Fstatat, first.root()).unwrap();
         let b = measure(ScanMethod::Fstatat, second.root()).unwrap();
         assert_ne!(a.digest, b.digest);
+        assert!(a.category_sums_equal && b.category_sums_equal);
     }
 
     #[test]

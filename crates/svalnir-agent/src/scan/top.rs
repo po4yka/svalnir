@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 
 use svalnir_core::quantity::Bytes;
 
-use super::model::{LargeDirectory, LargeFile};
+use super::model::{LargeDirectory, LargeFile, RecognizedLocation};
 
 /// The order of an item: allocated size, then logical size.
 pub(super) type Rank = (Bytes, Bytes);
@@ -20,6 +20,16 @@ pub(super) trait Ranked {
 }
 
 impl Ranked for LargeFile {
+    fn rank(&self) -> Rank {
+        (self.allocated_bytes, self.logical_bytes)
+    }
+
+    fn path_bytes(&self) -> &[u8] {
+        self.path.as_bytes()
+    }
+}
+
+impl Ranked for RecognizedLocation {
     fn rank(&self) -> Rank {
         (self.allocated_bytes, self.logical_bytes)
     }

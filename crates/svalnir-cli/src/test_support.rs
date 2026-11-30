@@ -19,8 +19,9 @@ use svalnir_agent::platform::process::{
 };
 use svalnir_agent::platform::volume::{FoundationCapacity, VolumeCapacity};
 use svalnir_agent::scan::{
-    LargeDirectory, LargeFile, RegionCause, ScanCompletion, ScanLimits, ScanRegion, ScanResult,
-    ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
+    CategoryBreakdown, CategoryTotal, LargeDirectory, LargeFile, RecognizedLocation, RegionCause,
+    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanLimits, ScanRegion, ScanResult, ScanTimestamp,
+    ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
 };
 use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
 use svalnir_core::id::{
@@ -37,6 +38,7 @@ use svalnir_core::process::{
 };
 use svalnir_core::quantity::{Bytes, CounterValue, EntryCount, Nanoseconds, PageCount};
 use svalnir_core::state::{CapabilityState, PressureState};
+use svalnir_core::storage::{CATEGORY_LIST_VERSION, Confidence, StorageCategory};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::{CapacityDomainMembership, VolumeIdentity};
 
@@ -531,6 +533,41 @@ fn path(text: &[u8]) -> LosslessPath {
     LosslessPath::from_bytes(text.to_vec()).unwrap()
 }
 
+/// The category totals of [`scan_result`]: the build directory and the
+/// other names of the project.
+fn categories_fixture() -> CategoryBreakdown {
+    let total =
+        |category: StorageCategory, logical: u64, allocated: u64, entries: u64| CategoryTotal {
+            category,
+            logical_bytes: Bytes::new(logical),
+            allocated_bytes: Bytes::new(allocated),
+            entries: EntryCount::new(entries),
+        };
+    CategoryBreakdown::Available {
+        list_version: CATEGORY_LIST_VERSION,
+        totals: StorageCategory::ALL
+            .iter()
+            .map(|category| match category {
+                StorageCategory::BuildOutput => total(*category, 2 * MIB, 3 * MIB, 2),
+                StorageCategory::Other => total(*category, MIB, MIB, 2),
+                _ => total(*category, 0, 0, 0),
+            })
+            .collect(),
+        locations: vec![RecognizedLocation {
+            path: path(b"/data/project/build"),
+            rule: "build_output.cmake-build".to_owned(),
+            label: "Build output (build)".to_owned(),
+            category: StorageCategory::BuildOutput,
+            confidence: Confidence::Medium,
+            logical_bytes: Bytes::new(2 * MIB),
+            allocated_bytes: Bytes::new(3 * MIB),
+            entries: EntryCount::new(1),
+            coverage: Coverage::Complete,
+        }],
+        locations_omitted: EntryCount::new(0),
+    }
+}
+
 /// A scan of `/data/project`. With `partial`, one directory was not
 /// readable and one file name has a terminal escape sequence.
 pub(crate) fn scan_result(partial: bool) -> ScanResult {
@@ -560,8 +597,9 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
             native_errno: Some(13),
         });
     }
+    let categories: CategoryBreakdown = categories_fixture();
     ScanResult {
-        schema_version: 1,
+        schema_version: SCAN_RESULT_SCHEMA_VERSION,
         scan_id: ScanId::new("scan_test").unwrap(),
         root: path(b"/data/project"),
         volume: ScanVolumeEvidence {
@@ -620,6 +658,7 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
         boundaries_omitted: EntryCount::new(0),
         regions,
         regions_omitted: EntryCount::new(0),
+        categories,
     }
 }
 

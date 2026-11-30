@@ -175,9 +175,14 @@ fn each_declaration_is_complete_and_has_fixed_arguments() {
         let revision: &str = if producer.extends() {
             EXTENDED_RULE_REVISION
         } else {
-            OWN_RULE_REVISION
+            super::own_revision(spec)
         };
         assert_eq!(producer.rule().reference.revision.as_str(), revision);
+        if spec.id == "mise.installs" {
+            assert_eq!(revision, "r2");
+        } else if !producer.extends() {
+            assert_eq!(revision, OWN_RULE_REVISION);
+        }
         // Only `prune` can have the bound of an automatic plan, and only
         // `uv.cache` has it in this build.
         if spec.bound == OwnerOperationBound::WithinScope {

@@ -89,8 +89,24 @@ use crate::scan::{CancellationToken, ScanClock};
 /// with an owner operation.
 pub const EXTENDED_RULE_REVISION: &str = "r2";
 
-/// The revision of a rule of this module with its own declaration.
+/// The revision of a rule of this module with its own declaration, except
+/// `mise.installs`.
 pub const OWN_RULE_REVISION: &str = "r1";
+
+/// The revision of `mise.installs`. Revision `r2` refuses the guard when the
+/// target of a tracked link of mise is not on a local filesystem, or when
+/// its locality or the mount table is not known.
+pub const MISE_INSTALLS_REVISION: &str = "r2";
+
+/// The revision of the rule of `spec` with its own declaration.
+#[must_use]
+pub fn own_revision(spec: &ProducerSpec) -> &'static str {
+    if spec.id == MISE_INSTALLS.id {
+        MISE_INSTALLS_REVISION
+    } else {
+        OWN_RULE_REVISION
+    }
+}
 
 /// The largest executable that a plan builder reads for its digest: the
 /// default limit of the owner executor, so that the executor can examine
@@ -314,7 +330,7 @@ fn own_declaration(
         reference: RuleRef {
             id: RuleId::new(spec.id)
                 .map_err(|_| RegistryError::Declaration("the rule identity"))?,
-            revision: RuleRevisionId::new(OWN_RULE_REVISION)
+            revision: RuleRevisionId::new(own_revision(spec))
                 .map_err(|_| RegistryError::Declaration("the rule revision"))?,
         },
         owner: RuleOwner {

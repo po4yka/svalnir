@@ -105,8 +105,10 @@ pub const XCODE_DERIVED_DATA_RULE_ID: &str = "xcode.inactive-derived-data";
 
 /// The implementation revision of the rule in this build. Revision `r2`
 /// added the layout [`XCODE_ORPHAN_LAYOUT`]. Revision `r3` admits the clean
-/// clones of Swift Package Manager in the unit of that layout.
-pub const XCODE_DERIVED_DATA_REVISION: &str = "r3";
+/// clones of Swift Package Manager in the unit of that layout. Revision
+/// `r4` keeps the state of a `WorkspacePath` unknown below an empty
+/// directory or a directory on a device other than the data volume or `/`.
+pub const XCODE_DERIVED_DATA_REVISION: &str = "r4";
 
 /// The layout of the generated subset of a project directory whose project
 /// is present.

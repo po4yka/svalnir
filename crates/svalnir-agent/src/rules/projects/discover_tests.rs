@@ -867,7 +867,7 @@ fn the_environment_checks_a_unit_of_the_rule_only() {
     let modules: PathBuf = home.path.join("Code/app/node_modules");
     let project_rule = svalnir_core::rule::RuleRef {
         id: RuleId::new(PROJECT_RULE_ID).unwrap(),
-        revision: svalnir_core::id::RuleRevisionId::new("r6").unwrap(),
+        revision: svalnir_core::id::RuleRevisionId::new("r7").unwrap(),
     };
     let root: PathBuf = home.path.join("Code");
     assert_eq!(

@@ -134,8 +134,13 @@ pub const PROJECT_RULE_ID: &str = "project.dependency-directory";
 /// names and of `.cache`, the unmarked layout names, the user layouts with
 /// a first name of the table, the evidence of an own ignore file, and the
 /// overlap of the units of nested project directories. Revision `r6` asks
-/// Paseo again immediately before each step of an eviction.
-pub const PROJECT_RULE_REVISION: &str = "r6";
+/// Paseo again immediately before each step of an eviction. Revision `r7`
+/// asks Git about the project directory and the directories above it,
+/// refuses a unit that a rule of a parent directory ignores
+/// (`ignored_by_a_rule_of_a_parent_directory`), and refuses a unit with a
+/// `.git` entry between the project and the unit
+/// (`repository_between_project_and_unit`).
+pub const PROJECT_RULE_REVISION: &str = "r7";
 
 const MINUTE: u64 = 60_000_000_000;
 const DAY: u64 = 86_400_000_000_000;

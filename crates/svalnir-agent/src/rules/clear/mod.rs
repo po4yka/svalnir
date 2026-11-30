@@ -68,8 +68,14 @@ pub(in crate::rules) use discover::{ClearDiscoveryInput, ProducerEvidence};
 use super::caches::LocationForm;
 use super::registry::RegistryError;
 
-/// The revision of each rule of this module, except `swiftpm.cache`.
+/// The revision of each rule of this module, except `swiftpm.cache` and
+/// `maven.repository`.
 pub const CLEAR_RULE_REVISION: &str = "r1";
+
+/// The revision of `maven.repository`. Revision `r2` counts each entry of a
+/// version directory against the probe bound, so an artifact whose version
+/// directory has more entries than the bound is not a unit.
+pub const MAVEN_REPOSITORY_REVISION: &str = "r2";
 
 /// The revision of `swiftpm.cache`. Revision `r2` admits the bare mirrors
 /// of the child `repositories` through the pin-less check of
@@ -81,6 +87,8 @@ pub const SWIFTPM_CACHE_REVISION: &str = "r2";
 pub fn revision_of_spec(spec: &ClearSpec) -> &'static str {
     if spec.id == SWIFTPM_CACHE_RULE_ID {
         SWIFTPM_CACHE_REVISION
+    } else if spec.id == MAVEN_REPOSITORY_RULE_ID {
+        MAVEN_REPOSITORY_REVISION
     } else {
         CLEAR_RULE_REVISION
     }

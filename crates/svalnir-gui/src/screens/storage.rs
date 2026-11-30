@@ -1,6 +1,7 @@
 //! The read-only Storage screen: the volume and the folder sizes of a scan.
 
 use crate::{
+    actions::{Action, ActionState, Slot},
     data::{
         model::{
             CategoryState, HostSnapshot, LargeItem, Loadable, Measured, ScanEnd, ScanProgress,
@@ -16,6 +17,7 @@ use crate::{
     ui::chart_tip::TipContent,
     ui::{
         action_button::{ActionButton, ButtonVariant},
+        action_status::action_status,
         data_state::{UNAVAILABLE_TEXT, date_text, format_age, format_bytes, used_capacity},
         entry::card_entry,
         legend::{Legend, LegendRow},
@@ -50,6 +52,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         h_flex,
         skeleton::Skeleton,
         v_flex,
@@ -64,6 +67,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
+use svalnir_agent::client::storage::FolderChoice;
+use svalnir_core::config::GuardedFolder;
 
 /// The time source of the animations; a test replaces it.
 #[derive(Clone)]
@@ -175,6 +180,10 @@ pub struct StorageScreen {
     /// The focus and blur listeners of the two lists, which render the
     /// screen again, because the mark shows only while a list has focus.
     list_watch: Vec<gpui_kit::Subscription>,
+    /// The guarded folders that the step of the choice includes now.
+    folder_picks: Vec<GuardedFolder>,
+    /// Whether the user opened the step again to change a choice.
+    folders_open: bool,
     focused: Option<usize>,
     path_stack: Vec<PathBuf>,
     /// The size of the folder in the scan, as the parent level measured it.
@@ -209,6 +218,8 @@ impl StorageScreen {
             ],
             list_mark: [0, 0],
             list_watch: Vec::new(),
+            folder_picks: Vec::new(),
+            folders_open: false,
             focused: None,
             path_stack: Vec::new(),
             scale: None,
@@ -342,6 +353,29 @@ impl StorageScreen {
         self.path_stack.truncate(level);
         self.scale = None;
         self.start(cx);
+    }
+}
+
+/// One sentence of the choice of the guarded folders.
+#[must_use]
+pub fn folder_choice_text(choice: &FolderChoice) -> String {
+    let names = |folders: &[GuardedFolder]| -> String {
+        folders
+            .iter()
+            .map(|folder| folder.folder_name())
+            .collect::<Vec<&str>>()
+            .join(", ")
+    };
+    let included: &[GuardedFolder] = choice.included();
+    let left_out: Vec<GuardedFolder> = choice.left_out();
+    match (included.is_empty(), left_out.is_empty()) {
+        (true, _) => format!("Guarded folders: the scan leaves out {}.", names(&left_out)),
+        (false, true) => format!("Guarded folders: the scan opens {}.", names(included)),
+        (false, false) => format!(
+            "Guarded folders: the scan opens {} and leaves out {}.",
+            names(included),
+            names(&left_out)
+        ),
     }
 }
 
@@ -881,19 +915,121 @@ impl StorageScreen {
         Some(row.into_any_element())
     }
 
-    fn idle_body(root: &Path, cx: &mut Context<Self>, id: &'static str) -> AnyElement {
+    fn idle_body(&self, root: &Path, cx: &mut Context<Self>, id: &'static str) -> AnyElement {
         let name: String = last_component(root);
-        v_flex()
+        let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
+        let model: &AppModel = self.model.read(cx);
+        let at_home: bool = model.default_scan_root().as_deref() == Some(root);
+        let choice: Option<FolderChoice> = match &model.folder_choice {
+            Loadable::Ready(choice) | Loadable::Stale(choice) => Some(choice.as_ref().clone()),
+            Loadable::Loading | Loadable::Unavailable(_) => None,
+        };
+        let state: Option<ActionState> = model.actions.state(&Slot::GuardedFolders).cloned();
+        // Before the first scan of the home folder with no choice, or when
+        // the user opens it again, the scan waits for the choice.
+        if at_home && (matches!(choice, Some(FolderChoice::NotChosen)) || self.folders_open) {
+            return self.folder_step(&name, state.as_ref(), cx, tokens);
+        }
+        let mut body = v_flex()
             .gap(tokens::SPACE_3)
             .child(div().id(id).child(format!(
                 "Measure the folders of {}. The scan reads sizes only and changes nothing.",
                 root.display()
-            )))
+            )));
+        if at_home && let Some(choice) = &choice {
+            body = body.child(
+                h_flex()
+                    .gap(tokens::SPACE_2)
+                    .items_center()
+                    .flex_wrap()
+                    .child(caption("folder-choice", folder_choice_text(choice), tokens))
+                    .child(
+                        ActionButton::new("folder-choice-change", "Change…")
+                            .variant(ButtonVariant::Quiet)
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                let included: Vec<GuardedFolder> =
+                                    match &screen.model.read(cx).folder_choice {
+                                        Loadable::Ready(choice) | Loadable::Stale(choice) => {
+                                            choice.included().to_vec()
+                                        }
+                                        Loadable::Loading | Loadable::Unavailable(_) => Vec::new(),
+                                    };
+                                screen.folder_picks = included;
+                                screen.folders_open = true;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        body.child(
+            h_flex().child(
+                ActionButton::new("scan-start", format!("Scan {name}"))
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+            ),
+        )
+        .into_any_element()
+    }
+
+    /// The step of the choice of the guarded folders (`ACC-04`): a checkbox
+    /// for each folder, and one button that writes the choice and scans.
+    fn folder_step(
+        &self,
+        name: &str,
+        state: Option<&ActionState>,
+        cx: &mut Context<Self>,
+        tokens: &Tokens,
+    ) -> AnyElement {
+        let mut boxes = v_flex().gap(tokens::SPACE_2);
+        for folder in GuardedFolder::ALL {
+            let checked: bool = self.folder_picks.contains(&folder);
+            let entity: Entity<Self> = cx.entity();
+            boxes = boxes.child(
+                Checkbox::new(SharedString::from(format!("folder-{}", folder.as_str())))
+                    .label(folder.folder_name())
+                    .checked(checked)
+                    .on_click(move |value, _, cx| {
+                        let value: bool = *value;
+                        entity.update(cx, |screen, cx| {
+                            screen.folder_picks.retain(|known| *known != folder);
+                            if value {
+                                screen.folder_picks.push(folder);
+                            }
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        let busy: bool = matches!(state, Some(ActionState::Pending));
+        v_flex()
+            .gap(tokens::SPACE_3)
             .child(
-                h_flex().child(
-                    ActionButton::new("scan-start", format!("Scan {name}"))
+                div()
+                    .id("folder-step")
+                    .test_support()
+                    .aria_label("Choose the guarded folders that the scan opens")
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Choose the guarded folders that the scan opens"),
+            )
+            .child(caption(
+                "folder-step-note",
+                "macOS asks for access to each folder that you include, one at a time. A folder that you leave out is not opened: the scan names it as left out and does not count it. The choice is saved in the configuration, and the command svalnir scan uses it too.",
+                tokens,
+            ))
+            .child(boxes)
+            .child(
+                h_flex().gap(tokens::SPACE_2).child(
+                    ActionButton::new("folder-step-save", format!("Save the choice and scan {name}"))
                         .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+                        .loading(busy)
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            let mut include: Vec<GuardedFolder> = screen.folder_picks.clone();
+                            include.sort();
+                            screen.folders_open = false;
+                            screen.model.update(cx, |model, cx| {
+                                model.run_action(Action::GuardedFolders { include }, cx);
+                            });
+                        })),
                 ),
             )
             .into_any_element()
@@ -1702,6 +1838,14 @@ impl Render for StorageScreen {
                 model.scan_notice.clone(),
             )
         };
+        // The state line of the last write of the choice of the guarded
+        // folders shows in each scan state.
+        let folder_state: Option<ActionState> = self
+            .model
+            .read(cx)
+            .actions
+            .state(&Slot::GuardedFolders)
+            .cloned();
         let root: Option<PathBuf> = self.root(cx);
         let shown_root: String = match &scan {
             ScanState::Running { root, .. } | ScanState::Failed { root, .. } => {
@@ -1726,7 +1870,7 @@ impl Render for StorageScreen {
         }
         let body: AnyElement = match &scan {
             ScanState::Idle => match &root {
-                Some(root) => Self::idle_body(root, cx, "scan-idle"),
+                Some(root) => self.idle_body(root, cx, "scan-idle"),
                 None => caption("scan-no-root", "No folder is available to scan.", tokens),
             },
             ScanState::Running {
@@ -1815,6 +1959,9 @@ impl Render for StorageScreen {
                             v_flex()
                                 .gap(tokens::SPACE_3)
                                 .children(notice.map(|text| caption("scan-notice", text, tokens)))
+                                .children(folder_state.map(|state| {
+                                    action_status("folder-choice-state", &state, tokens)
+                                }))
                                 .children(metric_caption)
                                 .children(crumb)
                                 .child(body),

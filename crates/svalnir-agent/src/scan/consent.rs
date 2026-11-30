@@ -10,6 +10,7 @@
 //! partial; it is not zero bytes.
 
 use serde::{Deserialize, Serialize};
+use svalnir_core::config::GuardedFolder;
 use svalnir_core::file::LosslessPath;
 
 /// Whether the scanning process has Full Disk Access.
@@ -53,6 +54,12 @@ pub enum GuardedArea {
     DeviceBackups,
     /// `.Trash`.
     Trash,
+    /// `Desktop`, a guarded folder of `[scan].guarded_folders`.
+    Desktop,
+    /// `Documents`, a guarded folder of `[scan].guarded_folders`.
+    Documents,
+    /// `Downloads`, a guarded folder of `[scan].guarded_folders`.
+    Downloads,
 }
 
 impl GuardedArea {
@@ -81,6 +88,9 @@ impl GuardedArea {
             Self::Contacts => "Contacts",
             Self::DeviceBackups => "Device backups",
             Self::Trash => "Trash",
+            Self::Desktop => "Desktop",
+            Self::Documents => "Documents",
+            Self::Downloads => "Downloads",
         }
     }
 
@@ -97,6 +107,18 @@ impl GuardedArea {
             Self::Contacts => &["Library", "Application Support", "AddressBook"],
             Self::DeviceBackups => &["Library", "Application Support", "MobileSync"],
             Self::Trash => &[".Trash"],
+            Self::Desktop => &["Desktop"],
+            Self::Documents => &["Documents"],
+            Self::Downloads => &["Downloads"],
+        }
+    }
+
+    /// The area of a guarded folder.
+    pub const fn of_folder(folder: GuardedFolder) -> Self {
+        match folder {
+            GuardedFolder::Desktop => Self::Desktop,
+            GuardedFolder::Documents => Self::Documents,
+            GuardedFolder::Downloads => Self::Downloads,
         }
     }
 }
@@ -109,6 +131,10 @@ pub struct ConsentGate {
     pub home: LosslessPath,
     /// Whether the scanning process has Full Disk Access.
     pub full_disk_access: FullDiskAccess,
+    /// The guarded folders that the choice of `[scan].guarded_folders`
+    /// leaves out (`docs/POLICY_SPEC.md` section 3). The scan does not open
+    /// them, with or without Full Disk Access.
+    pub left_out: Vec<GuardedFolder>,
 }
 
 /// The names of a path, with no empty name and no `.`; `..` removes the
@@ -165,6 +191,28 @@ impl ConsentGate {
         })
     }
 
+    /// The left-out guarded folder whose path is `path`. Names are compared
+    /// with the case of ASCII letters ignored. A path below the folder is
+    /// not one: a scan root in a left-out folder opens it, because the user
+    /// asked for that folder.
+    pub fn left_out_area(&self, path: &[u8]) -> Option<GuardedArea> {
+        let home: Vec<&[u8]> = names(self.home.as_bytes());
+        let all: Vec<&[u8]> = names(path);
+        if all.len() != home.len() + 1
+            || !all
+                .iter()
+                .zip(&home)
+                .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        {
+            return None;
+        }
+        let name: &[u8] = all.last()?;
+        self.left_out
+            .iter()
+            .find(|folder| folder.folder_name().as_bytes().eq_ignore_ascii_case(name))
+            .map(|folder| GuardedArea::of_folder(*folder))
+    }
+
     /// The gated area that contains `path` or is `path`, when the gate is
     /// closed. The scan does not start at a root in a closed area.
     pub fn closed_area_containing(&self, path: &[u8]) -> Option<GuardedArea> {
@@ -190,6 +238,7 @@ mod tests {
         ConsentGate {
             home: LosslessPath::from_bytes(b"/Users/ada".to_vec()).unwrap(),
             full_disk_access: access,
+            left_out: Vec::new(),
         }
     }
 
@@ -245,6 +294,26 @@ mod tests {
             gate(FullDiskAccess::Unknown).closed_area(b"/Users/ada/Library/Mail"),
             Some(GuardedArea::Mail)
         );
+    }
+
+    #[test]
+    fn a_left_out_folder_is_its_area_and_a_path_below_it_is_not() {
+        use svalnir_core::config::GuardedFolder;
+        let mut gate = gate(FullDiskAccess::Granted);
+        gate.left_out = vec![GuardedFolder::Documents, GuardedFolder::Downloads];
+        assert_eq!(
+            gate.left_out_area(b"/Users/ada/Documents"),
+            Some(GuardedArea::Documents)
+        );
+        assert_eq!(
+            gate.left_out_area(b"/users/ADA/downloads"),
+            Some(GuardedArea::Downloads)
+        );
+        assert_eq!(gate.left_out_area(b"/Users/ada/Desktop"), None);
+        assert_eq!(gate.left_out_area(b"/Users/ada/Documents/a"), None);
+        assert_eq!(gate.left_out_area(b"/Users/bob/Documents"), None);
+        // A left-out folder is not a consent-gated area of Full Disk Access.
+        assert_eq!(gate.closed_area(b"/Users/ada/Documents"), None);
     }
 
     #[test]

@@ -71,6 +71,8 @@ Options:
   --send-stop          With --fixture only: send the quit of the first group
                        that the catalog does not protect at launch, so that
                        its row on Applications shows the state of the stop
+  --no-folder-choice   With --fixture only: the configuration has no choice of
+                       the guarded folders, so Storage asks for it first
   --section NAME       Scroll to a section of its screen at launch
                        (cleanup, largest-items)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
@@ -163,6 +165,9 @@ pub struct LaunchOptions {
     pub no_status_item: bool,
     /// Whether `--help` was given.
     pub help: bool,
+    /// With a fixture: the configuration has no choice of the guarded
+    /// folders, so Storage shows the step of the choice.
+    pub no_folder_choice: bool,
 }
 
 /// Parses the launch arguments, without the program name.
@@ -362,6 +367,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                 });
             }
             "--no-status-item" => options.no_status_item = true,
+            "--no-folder-choice" => options.no_folder_choice = true,
             "--help" | "-h" => options.help = true,
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -399,6 +405,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.send_plan.is_some() && options.fixture.is_none() {
         return Err("`--send-plan` is valid only with `--fixture`".to_owned());
+    }
+    if options.no_folder_choice && options.fixture.is_none() {
+        return Err("`--no-folder-choice` needs `--fixture`".to_owned());
     }
     if options.first_run.is_some() && options.fixture.is_none() {
         return Err("`--first-run` is valid only with `--fixture`".to_owned());
@@ -734,6 +743,35 @@ fn show_main_window(
     cx.activate(true);
 }
 
+/// The source of the launch: a fixture with the launch options, or the
+/// live source of the environment.
+fn launch_source(options: &LaunchOptions) -> Arc<dyn DataSource> {
+    match options.fixture {
+        Some(scenario) => Arc::new(
+            FixtureSource::new(scenario)
+                .with_pacing(std::time::Duration::from_millis(120))
+                .with_seeded_readings(options.readings.unwrap_or(0))
+                .with_local_time()
+                .with_actions(
+                    options
+                        .actions
+                        .unwrap_or_else(|| ActionScript::of(scenario)),
+                )
+                .with_first_run(
+                    options
+                        .first_run
+                        .unwrap_or(crate::data::first_run::FixtureFirstRun::Complete),
+                )
+                .with_folder_choice(if options.no_folder_choice {
+                    svalnir_agent::client::storage::FolderChoice::NotChosen
+                } else {
+                    svalnir_agent::client::storage::FolderChoice::Chosen(Vec::new())
+                }),
+        ),
+        None => Arc::new(LiveSource::from_environment()),
+    }
+}
+
 /// Runs the client until the last window closes, or with the menu bar
 /// item, until Quit Svalnir. A bad argument prints the
 /// reason and exits with code 2.
@@ -749,25 +787,7 @@ pub fn run() -> ExitCode {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let source: Arc<dyn DataSource> = match options.fixture {
-        Some(scenario) => Arc::new(
-            FixtureSource::new(scenario)
-                .with_pacing(std::time::Duration::from_millis(120))
-                .with_seeded_readings(options.readings.unwrap_or(0))
-                .with_local_time()
-                .with_actions(
-                    options
-                        .actions
-                        .unwrap_or_else(|| ActionScript::of(scenario)),
-                )
-                .with_first_run(
-                    options
-                        .first_run
-                        .unwrap_or(crate::data::first_run::FixtureFirstRun::Complete),
-                ),
-        ),
-        None => Arc::new(LiveSource::from_environment()),
-    };
+    let source: Arc<dyn DataSource> = launch_source(&options);
     let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     // A launch of the application while it runs with no window open, for
     // example from the Dock, opens the window that the menu bar item opens.
@@ -936,6 +956,7 @@ mod tests {
                 size: Some((1200, 900)),
                 layout: Some(StorageLayout::Ring),
                 grouping: None,
+                no_folder_choice: false,
                 readings: Some(40),
                 sidebar_narrow: Some(true),
                 focus: Some(FocusTarget::Dial),

@@ -205,6 +205,7 @@ mod tests {
         let gate = ConsentGate {
             home: LosslessPath::from_path(&home).unwrap(),
             full_disk_access: crate::scan::FullDiskAccess::NotGranted,
+            left_out: Vec::new(),
         };
         let gated: Vec<ExclusionRow> = exclusion_rows(
             &config,

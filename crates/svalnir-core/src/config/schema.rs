@@ -560,6 +560,58 @@ pub struct CodingAgents {
     pub allow_changes: bool,
 }
 
+/// A folder of the home directory that macOS guards with a consent prompt
+/// of its own (Files and Folders), and that a scan opens only when the
+/// choice of `[scan].guarded_folders` includes it (`docs/POLICY_SPEC.md`
+/// section 3, "Guarded folders of a scan").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GuardedFolder {
+    /// `~/Desktop`.
+    Desktop,
+    /// `~/Documents`.
+    Documents,
+    /// `~/Downloads`.
+    Downloads,
+}
+
+impl GuardedFolder {
+    /// Each guarded folder, in a fixed sequence.
+    pub const ALL: [Self; 3] = [Self::Desktop, Self::Documents, Self::Downloads];
+
+    /// The value of the configuration.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Documents => "documents",
+            Self::Downloads => "downloads",
+        }
+    }
+
+    /// The name of the folder in the home directory.
+    pub const fn folder_name(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop",
+            Self::Documents => "Documents",
+            Self::Downloads => "Downloads",
+        }
+    }
+
+    /// The folder of a configuration value.
+    pub fn from_text(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|folder| folder.as_str() == text)
+    }
+}
+
+/// The `[scan]` table (`docs/POLICY_SPEC.md` section 3, "Guarded folders
+/// of a scan").
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScanSettings {
+    /// The guarded folders that a scan opens. Each other guarded folder is
+    /// left out.
+    pub guarded_folders: Vec<GuardedFolder>,
+}
+
 /// The `[privacy]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -586,6 +638,7 @@ pub struct ValidatedConfig {
     pub(super) memory_guard: MemoryGuard,
     pub(super) cleanup: Cleanup,
     pub(super) coding_agents: CodingAgents,
+    pub(super) scan: ScanSettings,
     pub(super) history: History,
     pub(super) privacy: Privacy,
     pub(super) explicit: BTreeSet<String>,
@@ -630,6 +683,18 @@ impl ValidatedConfig {
     /// The `[coding_agents]` table.
     pub const fn coding_agents(&self) -> &CodingAgents {
         &self.coding_agents
+    }
+
+    /// The `[scan]` table.
+    pub const fn scan(&self) -> &ScanSettings {
+        &self.scan
+    }
+
+    /// Whether the document gives `[scan].guarded_folders`. With no key,
+    /// the user made no choice yet, and the template value (each guarded
+    /// folder left out) applies.
+    pub fn guarded_folders_chosen(&self) -> bool {
+        self.explicit.contains("scan.guarded_folders")
     }
 
     /// The `[history]` table.

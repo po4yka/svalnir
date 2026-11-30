@@ -159,6 +159,16 @@ rule = "uv.cache"
 path = "/Volumes/Work/uv-cache"
 ```
 
+### Guarded folders of a scan
+
+The `[scan]` table (owner decision of 2026-11-30, backlog task `ACC-04`) holds the choice of the folders of the home directory that macOS guards with a consent prompt of their own (Files and Folders): `Desktop`, `Documents`, and `Downloads`. A scan of the home directory, or of a directory above one of these folders, opens a guarded folder only when the choice includes it. A folder that the choice leaves out is not opened: the scan records it as a region with the cause `left_out` and the name of the folder ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8, "Consent-gated areas"), so macOS shows at most the prompts that the user asked for, one at a time.
+
+| Key | Type | Template value | Meaning |
+| --- | --- | --- | --- |
+| `guarded_folders` | List of strings | `[]` | The guarded folders that a scan opens: each of `desktop`, `documents`, and `downloads` at most one time. A value that is not one of them gives `unknown_value`, and a second entry of one value gives `duplicate_identifier` |
+
+The key reads like the other keys of the document, from the configuration revision in effect, and it applies to `svalnir scan` and to the scan of the Storage screen, so the CLI and the window agree. With no revision in effect, or with a revision that has no key, the template value `[]` applies: each guarded folder is left out. A key that is absent from the revision in effect is also "no choice yet": the Storage screen then shows one step that lists the three folders, with a checkbox for each, before the first scan of the home directory. Each write of the choice is a new configuration document that goes through validation and the activation of `config apply`, as the exclusion editor of section 12 does; the window writes no other record. A scan whose root is a guarded folder or a directory in one opens it: the user asked for that folder. The key gives no authority and changes no protection: it decides only what a scan opens, and the consent-gated areas of Full Disk Access stay closed without that access. `config show` gives the table as `scan`, with `guarded_folders` as a list of strings. This build has the key in code; no host run examined it.
+
 ### Coding agents
 
 The `[coding_agents]` table (owner decision of 2026-11-30, task `AGT-01` of [BACKLOG.md](BACKLOG.md)) decides if a request of a coding agent can change state. A request of a coding agent is `clean apply --coding-agent`, which the `apply` tool of `svalnir mcp` gives ([INTERFACES.md](INTERFACES.md) section 17).
@@ -251,6 +261,9 @@ restart = "never"
 [cleanup.projects]
 quiet_period = "24h"
 paseo_agents = false
+
+[scan]
+guarded_folders = ["documents"]
 
 [coding_agents]
 allow_changes = true

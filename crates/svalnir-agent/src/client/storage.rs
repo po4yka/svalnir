@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use svalnir_core::config::ValidatedConfig;
+use svalnir_core::config::{GuardedFolder, ValidatedConfig};
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::ScanId;
 use svalnir_core::process::Uid;
@@ -50,6 +50,74 @@ pub fn classifier_context(
         user: Some(user),
         search_roots,
         layouts,
+    }
+}
+
+/// The choice of `[scan].guarded_folders` (`docs/POLICY_SPEC.md` section
+/// 3, "Guarded folders of a scan").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderChoice {
+    /// The configuration in effect gives the key: the folders that a scan
+    /// opens.
+    Chosen(Vec<GuardedFolder>),
+    /// No revision is in effect, or it has no key: each folder is left out.
+    NotChosen,
+}
+
+impl FolderChoice {
+    /// The choice of `config`; no configuration is no choice.
+    #[must_use]
+    pub fn of(config: Option<&ValidatedConfig>) -> Self {
+        match config {
+            Some(config) if config.guarded_folders_chosen() => {
+                Self::Chosen(config.scan().guarded_folders.clone())
+            }
+            _ => Self::NotChosen,
+        }
+    }
+
+    /// The folders that a scan opens.
+    #[must_use]
+    pub fn included(&self) -> &[GuardedFolder] {
+        match self {
+            Self::Chosen(folders) => folders,
+            Self::NotChosen => &[],
+        }
+    }
+
+    /// The folders that a scan leaves out.
+    #[must_use]
+    pub fn left_out(&self) -> Vec<GuardedFolder> {
+        GuardedFolder::ALL
+            .into_iter()
+            .filter(|folder| !self.included().contains(folder))
+            .collect()
+    }
+}
+
+/// The choice of the guarded folders of the revision in effect, from the
+/// journal of `state_directory`, which this function opens read-only and
+/// never creates. No journal or no revision is no choice.
+///
+/// # Errors
+///
+/// Returns the reason when the journal or the text of the revision in
+/// effect cannot be read. A caller then leaves out each folder.
+pub fn folder_choice_in_effect(state_directory: &Path) -> Result<FolderChoice, String> {
+    let path = crate::runtime::journal_path(state_directory);
+    let journal = match crate::observe::open_existing_journal_read_only(&path) {
+        Ok(Some(journal)) => journal,
+        Ok(None) => return Ok(FolderChoice::NotChosen),
+        Err(error) => return Err(format!("the journal cannot be read: {error}")),
+    };
+    let stored = crate::observe::read_authority(&journal, crate::observe::current_uid())
+        .map_err(|error| format!("the authority record cannot be read: {error}"))?;
+    match super::active_config(&journal, &stored.state) {
+        Ok(active) => Ok(FolderChoice::of(Some(&active.config))),
+        Err(super::ActiveConfigError::NoActiveRevision) => Ok(FolderChoice::NotChosen),
+        Err(error) => Err(format!(
+            "the configuration in effect cannot be read: {error}"
+        )),
     }
 }
 
@@ -207,6 +275,32 @@ mod tests {
         assert_eq!(newest.finished_at.unix_seconds(), 1_001);
         let any = super::newest_saved_scan(&store, None).unwrap().unwrap();
         assert_eq!(any.scan_id.as_str(), "scan_other_root");
+    }
+
+    #[test]
+    fn the_choice_leaves_out_each_folder_that_it_does_not_include() {
+        use super::FolderChoice;
+        use svalnir_core::config::GuardedFolder;
+        assert_eq!(FolderChoice::of(None), FolderChoice::NotChosen);
+        assert_eq!(
+            FolderChoice::NotChosen.left_out(),
+            GuardedFolder::ALL.to_vec()
+        );
+        let template = config("schema_version = 1\n");
+        assert_eq!(FolderChoice::of(Some(&template)), FolderChoice::NotChosen);
+        let chosen = config("schema_version = 1\n[scan]\nguarded_folders = [\"documents\"]\n");
+        let choice: FolderChoice = FolderChoice::of(Some(&chosen));
+        assert_eq!(choice.included(), [GuardedFolder::Documents]);
+        assert_eq!(
+            choice.left_out(),
+            [GuardedFolder::Desktop, GuardedFolder::Downloads]
+        );
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::folder_choice_in_effect(directory.path()),
+            Ok(FolderChoice::NotChosen)
+        );
+        assert!(!crate::runtime::journal_path(directory.path()).exists());
     }
 
     #[test]

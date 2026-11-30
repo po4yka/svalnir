@@ -13,7 +13,7 @@ use thiserror::Error;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 use super::template::PERSONAL_FOLDERS;
-use super::{ConfigPath, ValidatedConfig, parse_and_validate};
+use super::{ConfigPath, GuardedFolder, ValidatedConfig, parse_and_validate};
 
 /// The list of a path exclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -181,6 +181,32 @@ fn validated(text: String) -> Result<String, ExclusionEditError> {
                 .map_or_else(String::new, |finding| finding.message.clone()),
         )),
     }
+}
+
+/// The new document of `document` with `[scan].guarded_folders` set to
+/// `folders`, in the sequence of [`GuardedFolder::ALL`]
+/// (`docs/POLICY_SPEC.md` section 3, "Guarded folders of a scan"). The edit
+/// keeps the comments and the layout of the rest of the document.
+///
+/// # Errors
+///
+/// Returns the reason when the document cannot be edited or the new
+/// document is not valid.
+pub fn set_guarded_folders(
+    document: &str,
+    folders: &[GuardedFolder],
+) -> Result<String, ExclusionEditError> {
+    let mut edited: DocumentMut = document
+        .parse::<DocumentMut>()
+        .map_err(|error| ExclusionEditError::Document(error.to_string()))?;
+    let table: &mut Table = table_mut(&mut edited, &["scan"])?;
+    let array: Array = GuardedFolder::ALL
+        .into_iter()
+        .filter(|folder| folders.contains(folder))
+        .map(GuardedFolder::as_str)
+        .collect();
+    table.insert("guarded_folders", Item::Value(Value::Array(array)));
+    validated(edited.to_string())
 }
 
 /// The new document of `document` with `path` added to the list of

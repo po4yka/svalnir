@@ -17,7 +17,8 @@ use std::time::Duration;
 use super::path::ConfigPath;
 use super::schema::{
     AgentConfig, AutomaticMode, CacheCleanup, Cleanup, CodingAgents, DiskExclusions, DiskGuard,
-    GlobalTrigger, History, MemoryGuard, Privacy, Profile, ProjectCleanup, VolumeSelector,
+    GlobalTrigger, History, MemoryGuard, Privacy, Profile, ProjectCleanup, ScanSettings,
+    VolumeSelector,
 };
 use crate::quantity::{Bytes, EntryCount};
 
@@ -59,6 +60,7 @@ pub(super) struct Template {
     pub(super) memory_guard: MemoryGuard,
     pub(super) cleanup: Cleanup,
     pub(super) coding_agents: CodingAgents,
+    pub(super) scan: ScanSettings,
     pub(super) history: History,
     pub(super) privacy: Privacy,
 }
@@ -141,6 +143,9 @@ impl Template {
             },
             coding_agents: CodingAgents {
                 allow_changes: true,
+            },
+            scan: ScanSettings {
+                guarded_folders: Vec::new(),
             },
             history: History {
                 retention: Duration::from_hours(30 * 24),

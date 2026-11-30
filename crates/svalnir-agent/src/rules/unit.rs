@@ -758,7 +758,9 @@ pub(super) enum Measured {
 
 fn region_reason(cause: RegionCause) -> SkipReason {
     match cause {
-        RegionCause::PermissionDenied | RegionCause::ConsentRequired => SkipReason::AccessDenied,
+        RegionCause::PermissionDenied | RegionCause::ConsentRequired | RegionCause::LeftOut => {
+            SkipReason::AccessDenied
+        }
         RegionCause::Disappeared | RegionCause::IdentityChanged => SkipReason::IdentityChanged,
         RegionCause::ReadFailed
         | RegionCause::ResourceLimit

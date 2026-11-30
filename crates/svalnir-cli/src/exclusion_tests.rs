@@ -114,3 +114,64 @@ fn an_add_and_a_remove_give_a_revision_and_a_default_protection_stays() {
             .any(|(path, default, _)| path == "~/Documents" && *default)
     );
 }
+
+/// `ACC-04`: with no choice of `[scan].guarded_folders` in effect, `scan`
+/// of the home directory leaves out Desktop, Documents, and Downloads as
+/// regions with the cause `left_out`; after `config apply` of a choice with
+/// `documents`, the next scan measures Documents.
+#[test]
+fn scan_leaves_out_the_guarded_folders_that_the_choice_in_effect_does_not_include() {
+    let (environment, directory) = environment();
+    let home: std::path::PathBuf = environment.home.clone().unwrap();
+    for relative in [
+        "Desktop/a.txt",
+        "Documents/b.txt",
+        "Downloads/c.txt",
+        "Other/d.txt",
+    ] {
+        let path = home.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"text").unwrap();
+    }
+    let left_out = |envelope: &Value| -> Vec<String> {
+        let mut areas: Vec<String> = envelope["result"]["scan"]["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|region| region["cause"] == "left_out")
+            .map(|region| region["area"].as_str().unwrap().to_owned())
+            .collect();
+        areas.sort();
+        areas
+    };
+    let (status, envelope) = run(&environment, &["scan", home.to_str().unwrap()]);
+    assert_eq!(status, ExitStatus::Partial, "{envelope}");
+    assert_eq!(left_out(&envelope), ["desktop", "documents", "downloads"]);
+
+    let config = directory.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "schema_version = 1\n[scan]\nguarded_folders = [\"documents\"]\n",
+    )
+    .unwrap();
+    let (status, envelope) = run(
+        &environment,
+        &[
+            "config",
+            "apply",
+            "--config",
+            config.to_str().unwrap(),
+            "--expected-revision",
+            "none",
+        ],
+    );
+    assert_eq!(status, ExitStatus::Success, "{envelope}");
+    let (_, envelope) = run(&environment, &["scan", home.to_str().unwrap()]);
+    assert_eq!(left_out(&envelope), ["desktop", "downloads"]);
+    let (_, shown) = run(&environment, &["config", "show", "--effective"]);
+    assert_eq!(
+        shown["result"]["scan"]["guarded_folders"],
+        serde_json::json!(["documents"]),
+        "{shown}"
+    );
+}

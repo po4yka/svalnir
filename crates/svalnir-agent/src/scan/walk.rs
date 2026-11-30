@@ -767,12 +767,20 @@ impl Walker<'_> {
     ) {
         // A closed gate is checked first: the scan does not open a gated
         // area, so macOS shows no prompt.
-        let gated: Option<GuardedArea> = self
+        let closed: Option<GuardedArea> = self
             .consent
             .as_ref()
             .and_then(|gate| gate.closed_area(&self.path));
-        let opened: Result<DirStream, (RegionCause, Option<io::Error>)> = if gated.is_some() {
+        // A guarded folder that the choice leaves out is not opened either.
+        let left_out: Option<GuardedArea> = self
+            .consent
+            .as_ref()
+            .and_then(|gate| gate.left_out_area(&self.path));
+        let gated: Option<GuardedArea> = closed.or(left_out);
+        let opened: Result<DirStream, (RegionCause, Option<io::Error>)> = if closed.is_some() {
             Err((RegionCause::ConsentRequired, None))
+        } else if left_out.is_some() {
+            Err((RegionCause::LeftOut, None))
         } else if measured.dataless {
             Err((RegionCause::NotHydrated, None))
         } else if depth > self.limits.max_depth {

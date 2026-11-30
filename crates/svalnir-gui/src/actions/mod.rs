@@ -59,6 +59,8 @@ pub enum Slot {
     /// The exclude and remove controls of one path exclusion, by its path
     /// text.
     Exclusion(String),
+    /// The choice of the guarded folders of a scan (`[scan].guarded_folders`).
+    GuardedFolders,
 }
 
 /// What the user asks for. Each value has the identities that the user
@@ -130,6 +132,13 @@ pub enum Action {
         /// `true` adds the path; `false` removes it.
         add: bool,
     },
+    /// Write the choice of the guarded folders that a scan opens: a new
+    /// configuration revision through validation and the activation of
+    /// `config apply`.
+    GuardedFolders {
+        /// The folders that a scan opens; each other one is left out.
+        include: Vec<svalnir_core::config::GuardedFolder>,
+    },
 }
 
 impl Action {
@@ -146,6 +155,7 @@ impl Action {
             Self::Stop { proposal, .. } => Slot::Stop(proposal.instance.clone()),
             Self::Clean { proposal } => Slot::Cleanup(proposal.rule.clone()),
             Self::Exclude { path, .. } => Slot::Exclusion(path.clone()),
+            Self::GuardedFolders { .. } => Slot::GuardedFolders,
         }
     }
 
@@ -168,6 +178,7 @@ impl Action {
             },
             Self::Exclude { add: true, .. } => "Exclude",
             Self::Exclude { add: false, .. } => "Remove exclusion",
+            Self::GuardedFolders { .. } => "Save the choice of folders",
         }
     }
 }

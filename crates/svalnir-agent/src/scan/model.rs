@@ -325,6 +325,10 @@ pub enum RegionCause {
     /// The metadata has a negative size, a negative block count, or a value
     /// that no type of the model can hold.
     InconsistentMetadata,
+    /// The directory is a guarded folder that the choice of
+    /// `[scan].guarded_folders` leaves out. The scan did not open it, so
+    /// macOS showed no prompt for it.
+    LeftOut,
     /// The directory is below [`ScanLimits::max_depth`].
     DepthLimit,
     /// The scan stopped in this directory at [`ScanLimits::max_entries`].
@@ -351,7 +355,8 @@ impl RegionCause {
             Self::Disappeared | Self::IdentityChanged | Self::InconsistentMetadata => {
                 RegionKind::Changed
             }
-            Self::DepthLimit
+            Self::LeftOut
+            | Self::DepthLimit
             | Self::EntryLimit
             | Self::Cancelled
             | Self::HardLinkLimit
@@ -370,6 +375,7 @@ impl RegionCause {
             Self::InconsistentMetadata => UnavailableReason::InconsistentData,
             Self::Overflow => UnavailableReason::Overflow,
             Self::NotHydrated
+            | Self::LeftOut
             | Self::DepthLimit
             | Self::EntryLimit
             | Self::Cancelled
@@ -389,7 +395,8 @@ pub struct ScanRegion {
     pub cause: RegionCause,
     /// The `errno` value of the failed native call, when there is one.
     pub native_errno: Option<i32>,
-    /// The consent-gated area, for the cause `consent_required`.
+    /// The consent-gated area, for the cause `consent_required`, and the
+    /// guarded folder, for the cause `left_out`.
     pub area: Option<GuardedArea>,
 }
 

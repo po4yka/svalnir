@@ -367,6 +367,12 @@ struct CodingAgentsView {
     allow_changes: bool,
 }
 
+/// The `[scan]` table.
+#[derive(Debug, Clone, Serialize)]
+struct ScanView {
+    guarded_folders: Vec<&'static str>,
+}
+
 /// The `[privacy]` table.
 #[derive(Debug, Clone, Serialize)]
 struct PrivacyView {
@@ -391,6 +397,7 @@ pub(crate) struct ShowView {
     policies: Vec<PolicyDescription>,
     cleanup: CleanupView,
     coding_agents: CodingAgentsView,
+    scan: ScanView,
     history: HistoryView,
     privacy: PrivacyView,
     /// The keys that the document gives. Each other value comes from the
@@ -458,6 +465,14 @@ impl ShowView {
             },
             coding_agents: CodingAgentsView {
                 allow_changes: config.coding_agents().allow_changes,
+            },
+            scan: ScanView {
+                guarded_folders: config
+                    .scan()
+                    .guarded_folders
+                    .iter()
+                    .map(|folder| folder.as_str())
+                    .collect(),
             },
             history: HistoryView {
                 // A validated duration fits; a value that does not fit shows

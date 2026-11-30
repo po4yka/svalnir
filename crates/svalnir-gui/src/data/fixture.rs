@@ -22,12 +22,12 @@ use crate::actions::{
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime},
 };
-use svalnir_agent::scan::CancellationToken;
+use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
 use svalnir_core::{grant::GuardStanding, policy::PolicyId, storage::StorageCategory};
 
 const GB: u64 = 1_000_000_000;
@@ -219,6 +219,9 @@ pub struct FixtureSource {
     actions: ActionScript,
     /// The first-run state, which keeps the writes of the view in memory.
     first_run: Arc<super::first_run::FixtureFirstRunPort>,
+    /// The choice of the guarded folders, which an accepted choice of the
+    /// window changes in memory.
+    folders: Arc<Mutex<FolderChoice>>,
 }
 
 /// The time between two readings of the `drift` sequence.
@@ -292,7 +295,16 @@ impl FixtureSource {
                 super::first_run::FixtureFirstRun::Complete,
                 fixture_records::diagnostics(scenario).capabilities,
             )),
+            folders: Arc::new(Mutex::new(FolderChoice::Chosen(Vec::new()))),
         }
+    }
+
+    /// Sets the choice of the guarded folders. Without it, the fixture has
+    /// a choice that opens no guarded folder.
+    #[must_use]
+    pub fn with_folder_choice(self, choice: FolderChoice) -> Self {
+        *self.folders.lock().unwrap_or_else(PoisonError::into_inner) = choice;
+        self
     }
 
     /// Sets the first-run state. Without it, the first run is complete, so
@@ -679,7 +691,20 @@ impl DataSource for FixtureSource {
     }
 
     fn actions(&self) -> Arc<dyn ActionPort> {
-        Arc::new(FixturePort::new(self.scenario, self.actions))
+        Arc::new(
+            FixturePort::new(self.scenario, self.actions).with_folders(Arc::clone(&self.folders)),
+        )
+    }
+
+    fn folder_choice(&self) -> Result<FolderChoice, String> {
+        if self.scenario == FixtureScenario::Unavailable {
+            return Err("the configuration is not readable in this fixture".to_owned());
+        }
+        Ok(self
+            .folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
     }
 
     fn first_run(&self) -> Arc<dyn super::first_run::FirstRunPort> {

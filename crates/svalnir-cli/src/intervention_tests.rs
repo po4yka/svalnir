@@ -220,7 +220,17 @@ fn state_files(world: &World) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
             if path.is_dir() {
                 directories.push(path);
             } else {
-                files.insert(path.clone(), std::fs::read(&path).unwrap());
+                let bytes: Vec<u8> = std::fs::read(&path).unwrap();
+                // A read-only reader of the journal (`scan` reads the choice
+                // of `[scan].guarded_folders` of the revision in effect)
+                // leaves the shared-memory index and an empty write-ahead
+                // log, and the next connection removes them. Neither holds
+                // data, so neither is a change of the state.
+                let name: String = path.to_string_lossy().into_owned();
+                if name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()) {
+                    continue;
+                }
+                files.insert(path.clone(), bytes);
             }
         }
     }

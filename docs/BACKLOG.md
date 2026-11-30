@@ -141,6 +141,7 @@ P1 · M · M3 · merges 1
 - **Changes**: `svalnir-gui` (Storage, `data/live.rs`), `svalnir-agent` (`scan` request). Specification first: `DESIGN.md` (Storage), `docs/INTERFACES.md` (configuration, if the choice is stored there).
 - **Accept**: With all folders left out, a fixture scan opens none of the three. The stored choice applies to the next scan. C-GUI screenshots.
 - **Depends**: `ACC-01`.
+- **State**: In code on 2026-11-30, not validated on a host. `[scan].guarded_folders` in `svalnir_core::config` (`GuardedFolder`, `set_guarded_folders`; `docs/POLICY_SPEC.md` section 3, "Guarded folders of a scan"); `ConsentGate::left_out` and the region cause `left_out` in the scanner; `client::storage::folder_choice_in_effect` reads the choice of the revision in effect for `svalnir scan` and the window; `config show` has `scan`. Storage shows the step before the first scan of the home folder while no choice is in effect, and writes the choice through validation and the activation of `config apply` (`DESIGN.md` section 12, "Guarded folders"). Tests: a fixture scan opens none of the three folders that the choice leaves out; `config apply` of a choice changes the next `svalnir scan`; a window write gives a revision in effect with the choice; the fixture window saves the choice and scans.
 
 ### ACC-05 — Drag helper for Full Disk Access
 

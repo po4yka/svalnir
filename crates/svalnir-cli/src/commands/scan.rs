@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use svalnir_agent::client::storage::{classifier_context, newest_saved_scan};
+use svalnir_agent::client::storage::{
+    FolderChoice, classifier_context, folder_choice_in_effect, newest_saved_scan,
+};
 use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
 use svalnir_agent::scan::{
@@ -991,9 +993,19 @@ pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
         Ok(Some(home)) => home,
         _ => environment.home.clone()?,
     };
+    // The choice of `[scan].guarded_folders` of the revision in effect;
+    // with no choice, or a choice that cannot be read, each guarded folder
+    // is left out (`docs/POLICY_SPEC.md` section 3).
+    let left_out = environment
+        .state_directory()
+        .ok()
+        .and_then(|directory| folder_choice_in_effect(&directory).ok())
+        .unwrap_or(FolderChoice::NotChosen)
+        .left_out();
     Some(ConsentGate {
         home: LosslessPath::from_path(&home).ok()?,
         full_disk_access: environment.seams.full_disk_access(),
+        left_out,
     })
 }
 

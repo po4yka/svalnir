@@ -25,7 +25,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
-use svalnir_agent::scan::CancellationToken;
+use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
 
 /// How often the model copies the scan progress.
 const PROGRESS_TICK: Duration = Duration::from_millis(100);
@@ -225,6 +225,14 @@ fn record_scan(records: &mut Vec<ScanRecord>, summary: &Arc<ScanSummary>) {
     }
 }
 
+/// A read that can fail as the views read it.
+fn loadable<T>(read: Result<T, String>) -> Loadable<T> {
+    match read {
+        Ok(value) => Loadable::Ready(Arc::new(value)),
+        Err(reason) => Loadable::Unavailable(reason),
+    }
+}
+
 /// The categories of a finished scan of this window, when it has them.
 fn category_view(summary: &ScanSummary) -> Option<CategoryView> {
     match &summary.categories {
@@ -298,6 +306,9 @@ pub struct AppModel {
     /// once after the default root is known. `Ready(None)`: no saved scan of
     /// the root has categories.
     pub saved_categories: Loadable<Option<CategoryView>>,
+    /// The choice of the guarded folders of the configuration in effect,
+    /// read at the start and after a write of the choice.
+    pub folder_choice: Loadable<FolderChoice>,
     /// The root that the Storage screen offers first. A background probe
     /// fills it once, so that `render` never touches the file system.
     default_root: Option<PathBuf>,
@@ -387,6 +398,7 @@ impl AppModel {
             scan: ScanState::Idle,
             scan_notice: None,
             saved_categories: Loadable::Loading,
+            folder_choice: Loadable::Loading,
             default_root: None,
             pending_scan: None,
             scan_records: Vec::new(),
@@ -414,14 +426,14 @@ impl AppModel {
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             // The default root, then the categories of its newest saved scan;
             // both reads are on a background thread.
-            let (root, saved) = cx
+            let (root, saved, choice) = cx
                 .background_executor()
                 .spawn(async move {
                     let root: Option<PathBuf> = probe.default_scan_root();
                     let saved: Result<Option<CategoryView>, String> = root
                         .as_deref()
                         .map_or(Ok(None), |root| probe.newest_saved_categories(root));
-                    (root, saved)
+                    (root, saved, probe.folder_choice())
                 })
                 .await;
             // The model can be gone before the probe ends; nothing to do then.
@@ -432,6 +444,7 @@ impl AppModel {
                         Ok(view) => Loadable::Ready(Arc::new(view)),
                         Err(reason) => Loadable::Unavailable(reason),
                     };
+                    model.folder_choice = loadable(choice);
                     cx.notify();
                 })
                 .is_ok();
@@ -463,6 +476,28 @@ impl AppModel {
             Loadable::Ready(view) | Loadable::Stale(view) => view.as_ref().clone(),
             Loadable::Loading | Loadable::Unavailable(_) => None,
         })
+    }
+
+    /// Reads the choice of the guarded folders again on a background thread.
+    /// With `then_scan`, a scan of the default root starts after the read.
+    pub fn read_folder_choice(&mut self, then_scan: bool, cx: &mut Context<Self>) {
+        let source: Arc<dyn DataSource> = Arc::clone(&self.source);
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let choice = cx
+                .background_executor()
+                .spawn(async move { source.folder_choice() })
+                .await;
+            let _alive: bool = this
+                .update(cx, |model, cx| {
+                    model.folder_choice = loadable(choice);
+                    if then_scan && let Some(root) = model.default_root.clone() {
+                        model.start_scan(&root, cx);
+                    }
+                    cx.notify();
+                })
+                .is_ok();
+        })
+        .detach();
     }
 
     /// The result that `summary` is compared with: the scan of the same root
@@ -685,7 +720,14 @@ impl AppModel {
             if this
                 .update(cx, |model, cx| {
                     let excluded: bool = matches!(slot, Slot::Exclusion(_));
+                    let folders: bool = slot == Slot::GuardedFolders;
+                    let accepted: bool = matches!(state, ActionState::Accepted { .. });
                     model.actions.set(slot, state);
+                    // A new choice of the guarded folders is read again, and
+                    // the scan that waited for it starts with it.
+                    if folders {
+                        model.read_folder_choice(accepted, cx);
+                    }
                     model.refresh_kinds(false, false, cx);
                     // A change of an exclusion makes a new revision: the
                     // list is read again.

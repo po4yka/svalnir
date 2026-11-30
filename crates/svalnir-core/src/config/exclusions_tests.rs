@@ -160,3 +160,56 @@ fn a_personal_folder_in_another_spelling_is_not_removed() {
     );
     assert!(remove_exclusion(document, ExclusionScope::ManualAndAutomatic, "~/Work", None).is_ok());
 }
+
+/// `[scan].guarded_folders` (`docs/POLICY_SPEC.md` section 3, "Guarded
+/// folders of a scan"): absent is no choice and leaves out each folder; the
+/// editor writes a valid choice and keeps the rest of the document.
+#[test]
+fn the_choice_of_the_guarded_folders_is_validated_and_written() {
+    use crate::config::{FindingCode, GuardedFolder, parse_and_validate, set_guarded_folders};
+    let template = parse_and_validate("schema_version = 1\n")
+        .result
+        .expect("template");
+    assert_eq!(template.scan().guarded_folders.len(), 0);
+    assert!(!template.guarded_folders_chosen());
+
+    let document: &str = "schema_version = 1\n# keep this comment\n";
+    let written: String = set_guarded_folders(
+        document,
+        &[GuardedFolder::Downloads, GuardedFolder::Desktop],
+    )
+    .expect("written");
+    assert!(written.contains("# keep this comment"), "{written}");
+    let config = parse_and_validate(&written).result.expect("valid");
+    assert!(config.guarded_folders_chosen());
+    assert_eq!(
+        config.scan().guarded_folders,
+        [GuardedFolder::Desktop, GuardedFolder::Downloads]
+    );
+    // An empty choice is a choice: each folder is left out.
+    let none: String = set_guarded_folders(&written, &[]).expect("written");
+    let config = parse_and_validate(&none).result.expect("valid");
+    assert!(config.guarded_folders_chosen());
+    assert_eq!(config.scan().guarded_folders.len(), 0);
+
+    for (text, code) in [
+        (
+            "schema_version = 1\n[scan]\nguarded_folders = [\"music\"]\n",
+            FindingCode::UnknownValue,
+        ),
+        (
+            "schema_version = 1\n[scan]\nguarded_folders = [\"desktop\", \"desktop\"]\n",
+            FindingCode::DuplicateIdentifier,
+        ),
+        (
+            "schema_version = 1\n[scan]\nfolders = []\n",
+            FindingCode::UnknownKey,
+        ),
+    ] {
+        let findings = parse_and_validate(text).result.expect_err("refused");
+        assert!(
+            findings.iter().any(|finding| finding.code == code),
+            "{text}: {findings:?}"
+        );
+    }
+}

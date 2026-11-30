@@ -66,6 +66,7 @@ impl Fixture {
             consent: Some(ConsentGate {
                 home: LosslessPath::from_path(&self.home).unwrap(),
                 full_disk_access: access,
+                left_out: Vec::new(),
             }),
         }
     }
@@ -178,4 +179,66 @@ fn a_scan_with_no_gate_opens_each_area() {
     )
     .unwrap();
     assert_eq!(result.coverage, Coverage::Complete);
+}
+
+/// `ACC-04`: with each guarded folder left out, the scan opens none of the
+/// three, also with Full Disk Access, and names each as a region with the
+/// cause `left_out`; a folder that the choice includes is measured.
+#[test]
+fn a_left_out_guarded_folder_is_a_region_and_is_not_opened() {
+    use svalnir_core::config::GuardedFolder;
+    let fixture = Fixture::new();
+    for relative in ["Desktop/a.txt", "Downloads/b.zip"] {
+        let path: PathBuf = fixture.home.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![0x61_u8; 50]).unwrap();
+    }
+    let run = |left_out: Vec<GuardedFolder>| {
+        let mut request = fixture.request(&fixture.home, FullDiskAccess::Granted);
+        if let Some(gate) = request.consent.as_mut() {
+            gate.left_out = left_out;
+        }
+        let mut opened = Opened::default();
+        let result = run_scan(
+            &request,
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut opened,
+        )
+        .unwrap();
+        (result, opened)
+    };
+    let (result, opened) = run(GuardedFolder::ALL.to_vec());
+    assert_eq!(result.coverage, Coverage::Partial);
+    let mut areas: Vec<GuardedArea> = result
+        .regions
+        .iter()
+        .filter(|region| region.cause == RegionCause::LeftOut)
+        .map(|region| region.area.unwrap())
+        .collect();
+    areas.sort_by_key(|area| format!("{area:?}"));
+    assert_eq!(
+        areas,
+        vec![
+            GuardedArea::Desktop,
+            GuardedArea::Documents,
+            GuardedArea::Downloads
+        ]
+    );
+    for folder in ["Desktop", "Documents", "Downloads"] {
+        let path: PathBuf = fixture.home.join(folder);
+        assert!(
+            !opened.0.iter().any(|open| open.starts_with(&path)),
+            "{folder} was opened"
+        );
+    }
+    // The choice includes Documents: it is opened and measured.
+    let (result, opened) = run(vec![GuardedFolder::Desktop, GuardedFolder::Downloads]);
+    assert!(opened.0.contains(&fixture.home.join("Documents")));
+    assert!(
+        !result
+            .regions
+            .iter()
+            .any(|region| region.area == Some(GuardedArea::Documents))
+    );
 }

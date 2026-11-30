@@ -916,3 +916,56 @@ fn the_largest_items_list_files_and_folders_and_the_keys_reach_each_row(cx: &mut
     let home = label_of(handle, "largest-files", cx).unwrap();
     assert!(home.contains("Marked: Ventura.vmdk."), "{home}");
 }
+
+fn open_source(source: FixtureSource, cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(gpui_kit::init);
+    cx.update(nav::bind_keys);
+    let (handle, _view) = cx.update(|cx| {
+        open_main_window(
+            Bounds::new(Point::default(), size(px(1120.0), px(1400.0))),
+            Arc::new(source),
+            None,
+            cx,
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.press("cmd-2", cx))
+        .unwrap();
+    cx.run_until_parked();
+    handle
+}
+
+/// `ACC-04`: with no choice in effect, the first scan of the home folder
+/// waits for the step; the saved choice applies to the scan that follows
+/// and to the next one.
+#[gpui_kit::test]
+fn the_first_scan_of_the_home_folder_asks_for_the_guarded_folders(cx: &mut TestAppContext) {
+    use svalnir_agent::client::storage::FolderChoice;
+    use svalnir_core::config::GuardedFolder;
+    let source =
+        FixtureSource::new(FixtureScenario::Healthy).with_folder_choice(FolderChoice::NotChosen);
+    let handle = open_source(source, cx);
+    assert!(label_of(handle, "folder-step", cx).is_some());
+    assert!(label_of(handle, "scan-start", cx).is_none());
+    click(handle, "folder-documents", cx);
+    click(handle, "folder-step-save", cx);
+    let state = label_of(handle, "folder-choice-state", cx).expect("state line");
+    assert!(state.starts_with("Accepted: "), "{state}");
+    assert!(
+        state.contains("Save the choice of folders is accepted."),
+        "{state}"
+    );
+    // The scan started with the choice and ended.
+    assert!(label_of(handle, "scan-total", cx).is_some());
+    // The next view of the idle state names the stored choice.
+    let source = FixtureSource::new(FixtureScenario::Healthy)
+        .with_folder_choice(FolderChoice::Chosen(vec![GuardedFolder::Documents]));
+    let handle = open_source(source, cx);
+    assert!(label_of(handle, "folder-step", cx).is_none());
+    assert_eq!(
+        label_of(handle, "folder-choice", cx).as_deref(),
+        Some("Guarded folders: the scan opens Documents and leaves out Desktop, Downloads.")
+    );
+    assert!(label_of(handle, "scan-start", cx).is_some());
+}

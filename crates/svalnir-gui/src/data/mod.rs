@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use svalnir_agent::scan::CancellationToken;
+use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
 
 /// A source of snapshots. The methods can block; the model calls them only
 /// from a background thread.
@@ -90,6 +90,17 @@ pub trait DataSource: Send + Sync + Debug {
 
     /// The root that the Storage screen offers first.
     fn default_scan_root(&self) -> Option<PathBuf>;
+
+    /// The choice of the guarded folders of the configuration in effect
+    /// (`[scan].guarded_folders`). The default is a choice that opens no
+    /// guarded folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the configuration in effect cannot be read.
+    fn folder_choice(&self) -> Result<FolderChoice, String> {
+        Ok(FolderChoice::Chosen(Vec::new()))
+    }
 
     /// The storage categories of the newest saved scan of `root` in the
     /// catalog store, with the time at which the scan finished. `None`

@@ -12,9 +12,9 @@ use super::path::ConfigPath;
 use super::reader::{Context, Read, TableReader, join_path};
 use super::schema::{
     AgentConfig, AppBudget, AppBudgetId, AutomaticMode, BundleId, CacheCleanup, Cleanup,
-    CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, History,
+    CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, GuardedFolder, History,
     MAX_QUIET_PERIOD, MIN_QUIET_PERIOD, MemoryGuard, Privacy, Profile, ProjectCleanup, Protections,
-    RestartPolicy, SCHEMA_VERSION, ValidatedConfig, VolumeSelector,
+    RestartPolicy, SCHEMA_VERSION, ScanSettings, ValidatedConfig, VolumeSelector,
 };
 use super::template::{TEMPLATE_REVISION, Template};
 use crate::id::RuleId;
@@ -158,6 +158,8 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
     let coding_agents_table: TableReader<'_> = root.table(context, "coding_agents");
     let coding_agents: CodingAgents =
         read_coding_agents(context, coding_agents_table, &template.coding_agents);
+    let scan_table: TableReader<'_> = root.table(context, "scan");
+    let scan: ScanSettings = read_scan(context, scan_table, &template.scan);
     let history_table: TableReader<'_> = root.table(context, "history");
     let history: History = read_history(context, history_table, &template.history);
     let privacy_table: TableReader<'_> = root.table(context, "privacy");
@@ -181,6 +183,7 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
         memory_guard,
         cleanup,
         coding_agents,
+        scan,
         history,
         privacy,
         explicit: BTreeSet::new(),
@@ -1012,6 +1015,37 @@ fn read_coding_agents(
     };
     table.finish(context);
     coding_agents
+}
+
+fn read_scan(
+    context: &mut Context,
+    mut table: TableReader<'_>,
+    defaults: &ScanSettings,
+) -> ScanSettings {
+    let folder_texts = table.text_list(context, "guarded_folders");
+    let absent: bool = matches!(folder_texts, Read::Absent);
+    let values: String = GuardedFolder::ALL
+        .iter()
+        .map(|folder| format!("`{}`", folder.as_str()))
+        .collect::<Vec<String>>()
+        .join(", ");
+    let folders: Option<Vec<GuardedFolder>> = read_list(
+        context,
+        folder_texts,
+        FindingCode::UnknownValue,
+        |text: &str| {
+            GuardedFolder::from_text(text)
+                .ok_or_else(|| format!("the value is not a guarded folder; use {values}"))
+        },
+    );
+    table.finish(context);
+    ScanSettings {
+        guarded_folders: if absent {
+            defaults.guarded_folders.clone()
+        } else {
+            folders.unwrap_or_else(|| defaults.guarded_folders.clone())
+        },
+    }
 }
 
 fn read_privacy(context: &mut Context, mut table: TableReader<'_>, defaults: &Privacy) -> Privacy {

@@ -11,8 +11,11 @@ use crate::data::{
     fixture::{FixtureScenario, FixtureSource},
     model::OperationPhase,
 };
-use std::time::{Duration, Instant, SystemTime};
-use svalnir_agent::scan::CancellationToken;
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
+};
+use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
 
 /// The answer of the fixture path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,13 +74,27 @@ const PLAN_LIFETIME: Duration = Duration::from_secs(300);
 pub struct FixturePort {
     scenario: FixtureScenario,
     script: ActionScript,
+    /// The choice of the guarded folders of the fixture source, which an
+    /// accepted choice changes in memory.
+    folders: Option<Arc<Mutex<FolderChoice>>>,
 }
 
 impl FixturePort {
     /// Creates the path of `scenario` with `script`.
     #[must_use]
     pub const fn new(scenario: FixtureScenario, script: ActionScript) -> Self {
-        Self { scenario, script }
+        Self {
+            scenario,
+            script,
+            folders: None,
+        }
+    }
+
+    /// Keeps an accepted choice of the guarded folders in `folders`.
+    #[must_use]
+    pub fn with_folders(mut self, folders: Arc<Mutex<FolderChoice>>) -> Self {
+        self.folders = Some(folders);
+        self
     }
 }
 
@@ -115,6 +132,7 @@ const fn is_authority(action: &Action) -> bool {
             | Action::Enable { .. }
             | Action::Disable { .. }
             | Action::Exclude { .. }
+            | Action::GuardedFolders { .. }
     )
 }
 
@@ -175,6 +193,14 @@ impl ActionPort for FixturePort {
                 _ => accepted(action),
             },
         };
+        // An accepted choice of the guarded folders applies to the next
+        // scan of the fixture, in memory.
+        if let (Action::GuardedFolders { include }, ActionState::Accepted { .. }, Some(folders)) =
+            (action, &state, &self.folders)
+        {
+            *folders.lock().unwrap_or_else(PoisonError::into_inner) =
+                FolderChoice::Chosen(include.clone());
+        }
         match state {
             ActionState::Accepted { detail } => ActionState::Accepted {
                 detail: format!("{detail} {FIXTURE_NOTE}"),

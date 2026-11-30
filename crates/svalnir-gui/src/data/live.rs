@@ -24,7 +24,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use svalnir_agent::{
-    client::storage::{SavedScan, classifier_context, newest_saved_scan},
+    client::storage::{
+        FolderChoice, SavedScan, classifier_context, folder_choice_in_effect, newest_saved_scan,
+    },
     journal::AgentRecord,
     observe::{self, ClientClock, DiskReading, Host},
     platform::{process::ProcessSnapshot, volume},
@@ -105,15 +107,22 @@ impl LiveSource {
 /// record (or `HOME` when the record cannot be read) and the Full Disk
 /// Access state of this process (`docs/RESOURCE_MODEL.md` section 8,
 /// "Consent-gated areas"). With no known home directory, there is no gate.
-pub(crate) fn consent_gate() -> Option<ConsentGate> {
+pub(crate) fn consent_gate(state_directory: Option<&Path>) -> Option<ConsentGate> {
     let account = svalnir_agent::platform::account::process_account_source();
     let home: PathBuf = match account.home_directory() {
         Ok(Some(home)) => home,
         _ => PathBuf::from(std::env::var_os("HOME")?),
     };
+    // The guarded folders that the choice in effect leaves out; with no
+    // choice, or one that cannot be read, each one (`ACC-04`).
+    let left_out = state_directory
+        .and_then(|directory| folder_choice_in_effect(directory).ok())
+        .unwrap_or(FolderChoice::NotChosen)
+        .left_out();
     Some(ConsentGate {
         home: LosslessPath::from_path(&home).ok()?,
         full_disk_access: svalnir_agent::capability::full_disk_access(),
+        left_out,
     })
 }
 
@@ -396,7 +405,7 @@ impl DataSource for LiveSource {
             )),
             // The window opens no consent-gated area without Full Disk
             // Access, so macOS shows no prompt for it.
-            consent: consent_gate(),
+            consent: consent_gate(self.state_directory.as_deref()),
         };
         let mut observer = ChildObserver::new(root, progress);
         let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut observer) {
@@ -411,6 +420,13 @@ impl DataSource for LiveSource {
         .map_err(|error| format!("the scan did not run: {error}"))?;
         let (children, unsized_children) = observer.into_children();
         Ok(summarize(root, &result, children, unsized_children))
+    }
+
+    fn folder_choice(&self) -> Result<FolderChoice, String> {
+        match &self.state_directory {
+            None => Ok(FolderChoice::NotChosen),
+            Some(directory) => folder_choice_in_effect(directory),
+        }
     }
 
     fn newest_saved_categories(&self, root: &Path) -> Result<Option<CategoryView>, String> {
@@ -619,6 +635,7 @@ const fn cause_text(cause: RegionCause) -> &'static str {
     match cause {
         RegionCause::PermissionDenied => "permission denied",
         RegionCause::ConsentRequired => "needs Full Disk Access",
+        RegionCause::LeftOut => "left out by your choice of guarded folders",
         RegionCause::ReadFailed => "read failed",
         RegionCause::ResourceLimit => "resource limit",
         RegionCause::NotHydrated => "not downloaded",

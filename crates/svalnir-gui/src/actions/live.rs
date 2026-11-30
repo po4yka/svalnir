@@ -48,7 +48,10 @@ use svalnir_agent::{
 use svalnir_core::{
     action::{ClientRole, Plan, PlanApproval, ResourceEffect, TargetBinding},
     authority::Generation,
-    config::{ExclusionScope, ValidatedConfig, add_exclusion, remove_exclusion},
+    config::{
+        ExclusionScope, GuardedFolder, ValidatedConfig, add_exclusion, remove_exclusion,
+        set_guarded_folders,
+    },
     file::LosslessPath,
     grant::{
         Acknowledged, ActivationRefusal, Change, ControlClock, ControlRefusal, DisableRequest,
@@ -448,6 +451,15 @@ impl ActionPort for LivePort {
                 Self::authority_action(&path, action)
                     .map(|(state, written)| route.annotate(state, written))
             }),
+            Action::GuardedFolders { include } => {
+                self.authority_gate().and_then(|(journal_file, route)| {
+                    let mut journal: OperationJournal = open_or_create(&journal_file)?;
+                    let stored: StoredAuthority = read_authority(&journal)?;
+                    let (_, wall) = clocks()?;
+                    choose_folders(&mut journal, &stored, include, observe::current_uid(), wall)
+                        .map(|(state, written)| route.annotate(state, written))
+                })
+            }
             Action::Exclude { path, scope, add } => {
                 self.authority_gate().and_then(|(journal_file, route)| {
                     let mut journal: OperationJournal = open_or_create(&journal_file)?;
@@ -605,7 +617,7 @@ impl ActionPort for LivePort {
         Ok(exclusion_rows(
             &config,
             self.environment.home.as_deref(),
-            crate::data::live::consent_gate().as_ref(),
+            crate::data::live::consent_gate(None).as_ref(),
             true,
             &svalnir_agent::scan::WallScanClock,
             cancel,
@@ -1052,7 +1064,66 @@ fn exclude(
         code: error.code().to_owned(),
         reason: capitalized(&error.to_string()),
     })?;
-    let config: ValidatedConfig = svalnir_core::config::parse_and_validate(&text)
+    let sentence: String = format!(
+        "{} {}",
+        if change.add {
+            "Excluded"
+        } else {
+            "The exclusion is removed for"
+        },
+        change.path
+    );
+    activate_document(
+        journal,
+        stored,
+        (&text, expected),
+        (change.principal, change.wall),
+        |revision| {
+            format!("{sentence}: revision {revision} is in effect with the new exclusion list.")
+        },
+    )
+}
+
+/// Writes the choice of `[scan].guarded_folders` (`ACC-04`): a new document
+/// of the revision in effect, validated and activated as an exclusion is.
+fn choose_folders(
+    journal: &mut OperationJournal,
+    stored: &StoredAuthority,
+    include: &[GuardedFolder],
+    principal: svalnir_core::process::Uid,
+    wall: WallTime,
+) -> Result<(ActionState, bool), ActionState> {
+    let (base, expected) = exclusion_base(journal, stored)?;
+    let text: String =
+        set_guarded_folders(&base, include).map_err(|error| ActionState::Refused {
+            code: error.code().to_owned(),
+            reason: capitalized(&error.to_string()),
+        })?;
+    let names: Vec<&str> = include.iter().map(|folder| folder.folder_name()).collect();
+    let opened: String = if names.is_empty() {
+        "A scan opens no guarded folder".to_owned()
+    } else {
+        format!("A scan opens {}", names.join(", "))
+    };
+    activate_document(
+        journal,
+        stored,
+        (&text, expected),
+        (principal, wall),
+        |revision| format!("{opened}: revision {revision} is in effect with the new choice."),
+    )
+}
+
+/// Validates `text` and activates it as a new revision with the shared
+/// activation of the agent library. Each refusal has the code of the CLI.
+fn activate_document(
+    journal: &mut OperationJournal,
+    stored: &StoredAuthority,
+    (text, expected): (&str, Option<PolicyRevisionId>),
+    (principal, now): (svalnir_core::process::Uid, WallTime),
+    sentence: impl FnOnce(&PolicyRevisionId) -> String,
+) -> Result<(ActionState, bool), ActionState> {
+    let config: ValidatedConfig = svalnir_core::config::parse_and_validate(text)
         .result
         .map_err(|_| ActionState::refused("invalid_configuration"))?;
     let registry: ReviewedRules =
@@ -1060,26 +1131,15 @@ fn exclude(
     let revision_id: PolicyRevisionId = PolicyRevisionId::new(client::new_id("rev"))
         .map_err(|_| ActionState::refused("identity_unavailable"))?;
     let proposal = RevisionProposal {
-        text: &text,
+        text,
         config: &config,
         expected,
         revision_id: revision_id.clone(),
-        principal: change.principal,
-        now: change.wall,
+        principal,
+        now,
     };
     match activate_revision(journal, stored, &proposal, &registry) {
-        Ok((_, written)) => Ok((
-            accepted(format!(
-                "{} {}: revision {revision_id} is in effect with the new exclusion list.",
-                if change.add {
-                    "Excluded"
-                } else {
-                    "The exclusion is removed for"
-                },
-                change.path
-            )),
-            written,
-        )),
+        Ok((_, written)) => Ok((accepted(sentence(&revision_id)), written)),
         Err(ActivationError::Refused(refusal)) => Err(ActionState::refused(match refusal {
             ActivationRefusal::RevisionConflict { .. } => "revision_conflict",
             ActivationRefusal::WrongPrincipal => "wrong_principal",
@@ -1154,6 +1214,44 @@ mod tests {
             ActionState::Accepted { detail } => detail,
             other => panic!("not accepted: {other:?}"),
         }
+    }
+
+    /// `ACC-04`: the window writes the choice of the guarded folders as a
+    /// new revision through the activation of `config apply`, and a scan
+    /// reads it from the revision in effect.
+    #[test]
+    fn a_choice_of_the_guarded_folders_is_a_new_revision_in_effect() {
+        use svalnir_agent::client::storage::{FolderChoice, folder_choice_in_effect};
+        let (directory, path) = state_directory();
+        assert_eq!(
+            folder_choice_in_effect(directory.path()),
+            Ok(FolderChoice::NotChosen)
+        );
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        let state = port.submit(&Action::GuardedFolders {
+            include: vec![GuardedFolder::Documents],
+        });
+        assert!(
+            accepted_detail(&state).starts_with("A scan opens Documents: revision "),
+            "{state:?}"
+        );
+        assert!(stored_authority(&path).state.active.is_some());
+        assert_eq!(
+            folder_choice_in_effect(directory.path()),
+            Ok(FolderChoice::Chosen(vec![GuardedFolder::Documents]))
+        );
+        // A second choice replaces the first, from the revision in effect.
+        let state = port.submit(&Action::GuardedFolders {
+            include: Vec::new(),
+        });
+        assert!(
+            accepted_detail(&state).starts_with("A scan opens no guarded folder"),
+            "{state:?}"
+        );
+        assert_eq!(
+            folder_choice_in_effect(directory.path()),
+            Ok(FolderChoice::Chosen(Vec::new()))
+        );
     }
 
     #[test]

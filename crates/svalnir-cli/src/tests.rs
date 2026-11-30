@@ -695,6 +695,15 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
         root.to_str().unwrap()
     );
     assert!(!state_directory_exists(&directory));
+    // With no catalog store, `report` has no storage categories and says
+    // why; it creates nothing.
+    let empty = run_with(&environment, &["report", "--format", "json"]);
+    assert_eq!(empty.envelope()["result"]["storage"], Value::Null);
+    assert_eq!(
+        empty.envelope()["result"]["storage_unavailable"],
+        "no_catalog_store"
+    );
+    assert!(!state_directory_exists(&directory));
 
     // `--save` creates the state directory and records the result.
     let saved = run_with(
@@ -733,6 +742,8 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
     assert_eq!(reported["kind"], "report");
     assert_eq!(reported["result"]["scan"], envelope["result"]["scan"]);
 
+    assert_newest_storage(&environment, &scan_id, &envelope["result"]["scan"]);
+
     let text = run_with(&environment, &["report", "--scan", &scan_id]);
     assert_eq!(text.status, ExitStatus::Success);
     assert!(
@@ -764,6 +775,33 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
     assert_eq!(missing.status, ExitStatus::Conflict);
     assert_eq!(missing.envelope()["error"]["code"], "scan_not_found");
     assert_eq!(missing.envelope()["error"]["family"], "evidence");
+}
+
+/// `report` with no `--scan` gives the storage categories of the newest
+/// saved scan, `scan_id`, with its age, in JSON and in text.
+fn assert_newest_storage(environment: &Environment, scan_id: &str, scanned: &Value) {
+    let report = run_with(environment, &["report", "--format", "json"]);
+    assert_eq!(report.status, ExitStatus::Success, "{}", report.stdout);
+    let result = &report.envelope()["result"];
+    assert_eq!(result["scan"], Value::Null);
+    assert_eq!(result["storage_unavailable"], Value::Null);
+    let storage = &result["storage"];
+    assert_eq!(storage["scan_id"], scan_id);
+    assert_eq!(storage["root"], scanned["root"]);
+    assert_eq!(storage["categories"], scanned["categories"]);
+    // The age is a canonical decimal string of nanoseconds.
+    let age: &str = storage["age_ns"].as_str().unwrap();
+    assert!(age.parse::<u64>().is_ok(), "{age}");
+    assert!(storage["finished_at"].as_str().is_some());
+    let text = run_with(environment, &["report"]);
+    assert!(
+        text.stdout.contains(&format!(
+            "Storage categories of the saved scan {scan_id} of "
+        )),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("The files can be different now."));
 }
 
 /// Each sum of the category totals of the JSON scan `scanned` is its total.

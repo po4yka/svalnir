@@ -852,3 +852,21 @@ fn the_card_of_a_changed_folder_shows_the_signed_difference(cx: &mut TestAppCont
     }
     assert!(changes.contains(&"+2.1 GB".to_owned()), "{changes:?}");
 }
+
+#[gpui_kit::test]
+fn the_category_grouping_shows_the_categories_in_list_order(cx: &mut TestAppContext) {
+    let handle = open_storage_scanned(cx);
+    click(handle, "grouping-categories", cx);
+    let chart = label_of(handle, "storage-band", cx).expect("category chart");
+    assert!(chart.contains("Applications: "), "{chart}");
+    // The legend follows the order of the category list, not the size.
+    let first = label_of(handle, "storage-legend-row-0", cx).expect("row 0");
+    assert!(first.starts_with("Applications: "), "{first}");
+    let second = label_of(handle, "storage-legend-row-1", cx).expect("row 1");
+    assert!(second.starts_with("Developer data: "), "{second}");
+    // A category is not a folder: no density text and no folder to open.
+    assert!(label_of(handle, "storage-legend-row-1-density", cx).is_none());
+    click(handle, "grouping-folders", cx);
+    let folders = label_of(handle, "storage-legend-row-0", cx).expect("folder row");
+    assert!(folders.starts_with("Pictures: "), "{folders}");
+}

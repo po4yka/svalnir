@@ -4,8 +4,8 @@
 use crate::{
     data::{
         model::{
-            AgentSnapshot, AgentState, GuardState, HostSample, HostSnapshot, Loadable, Measured,
-            OperationPhase, OperationRow, PressureLevel, ServiceSnapshot,
+            AgentSnapshot, AgentState, CategoryView, GuardState, HostSample, HostSnapshot,
+            Loadable, Measured, OperationPhase, OperationRow, PressureLevel, ServiceSnapshot,
         },
         store::AppModel,
     },
@@ -18,6 +18,7 @@ use crate::{
     ui::{
         data_state::{format_age, format_bytes, used_capacity},
         entry::card_entry,
+        legend::{Legend, LegendRow},
         pill::{MonoTag, StatusPill, Tone},
         provenance::ProvenanceLine,
         rolling::RollingNumber,
@@ -25,10 +26,11 @@ use crate::{
         surface::{Panel, Shell, ShellHeader},
         value::DisplayValue,
     },
-    viz::hover::{FocusTarget, volume_tips},
+    viz::hover::{FocusTarget, segment_tip, volume_tips},
     viz::{
         alloc::count_f32,
         capacity_grid::{capacity_label, known_capacity},
+        categories::{provenance_text, volume_items},
         dial::{
             DialColors, DialDetail, DialKey, DialLegend, DialModel, HeadMove, HeadroomDial,
             dial_model, dial_model_with, level_sector, lit_of, names_hidden, share_percent_text,
@@ -37,11 +39,14 @@ use crate::{
         led::{LedChart, LedField, LedSegment},
         runway::{self, Estimate},
         session::{LEFT_GUTTER, RIGHT_GUTTER, SessionChart, live_progress, session_model},
+        storage_layouts::{
+            ChartItem, StorageLayout, bytes_per_cell, chart_label, layout_field, scale_caption,
+        },
         treemap::CellRect,
     },
 };
 use gpui_kit::{
-    AnyElement, BoxShadow, Context, Entity, FocusHandle, FontWeight, Hsla, IntoElement,
+    AnyElement, App, BoxShadow, Context, Entity, FocusHandle, FontWeight, Hsla, IntoElement,
     ParentElement, Pixels, Render, Role, SharedString, Styled, TestSupportExt as _, Window,
     component::{ActiveTheme as _, IconName, h_flex, skeleton::Skeleton, v_flex},
     div, point,
@@ -49,6 +54,7 @@ use gpui_kit::{
     px,
 };
 use std::{
+    rc::Rc,
     sync::Arc,
     time::{Instant, SystemTime},
 };
@@ -154,6 +160,9 @@ pub struct OverviewScreen {
     twinkle: Option<gpui_kit::Task<()>>,
     nav: NavLayout,
     live_timer: Option<gpui_kit::Task<()>>,
+    /// The category segment of the cell band that hover or a legend row
+    /// picks.
+    band_focus: Option<usize>,
 }
 
 impl OverviewScreen {
@@ -174,6 +183,7 @@ impl OverviewScreen {
             twinkle: None,
             nav: NavLayout::default(),
             live_timer: None,
+            band_focus: None,
         }
     }
 
@@ -350,6 +360,106 @@ fn hero_field(
     field
 }
 
+/// The cell band of the used space split by the storage categories of a
+/// scan, with the free region, a legend, the scale, and the provenance of
+/// the categories (`DESIGN.md` section 5, "Cell band").
+fn category_band(
+    categories: &CategoryView,
+    (used, total): (u64, u64),
+    columns: u16,
+    phase: Option<f32>,
+    band: &Band<'_>,
+    tokens: &Tokens,
+) -> AnyElement {
+    let (items, scaled): (Vec<ChartItem>, bool) = volume_items(categories, used, band.dark);
+    let free: u64 = total.saturating_sub(used);
+    let (mut field, labels) = layout_field(
+        &items,
+        used,
+        Some(free),
+        StorageLayout::Band,
+        columns,
+        HERO_ROWS,
+    );
+    field.phase = phase;
+    let per_cell: u64 = bytes_per_cell(&items, &field);
+    let tips: Vec<TipContent> = items
+        .iter()
+        .map(|item| {
+            let note: Option<String> = item.inert.then(|| {
+                "Used space of the volume that the scan did not count: folders outside the scan, other volumes, snapshots, and purgeable data".to_owned()
+            });
+            segment_tip(&item.label, item.bytes, used, ("Allocated", item.bytes), None, note)
+        })
+        .collect();
+    let (_, free_tip) = volume_tips(used, total);
+    let rows: Vec<LegendRow> = items
+        .iter()
+        .map(|item| {
+            let (text, unit) = format_bytes(item.bytes);
+            LegendRow {
+                name: item.label.clone().into(),
+                size: format!("{text} {unit}").into(),
+                color: item.color,
+                activatable: false,
+                density: None,
+                delta: None,
+            }
+        })
+        .collect();
+    let label: String = format!(
+        "{}. {}",
+        capacity_label(&Measured::Value(used), &Measured::Value(total)),
+        chart_label(StorageLayout::Band, "the startup volume", &items)
+    );
+    let hover: FocusFn = Rc::clone(&band.on_focus);
+    let legend_hover: FocusFn = Rc::clone(&band.on_focus);
+    let provenance: String = provenance_text(categories, SystemTime::now());
+    v_flex()
+        .gap(tokens::SPACE_2)
+        .child(
+            LedChart::new(field, labels, "disk-grid", label)
+                .focus(band.focus)
+                .tips(tips)
+                .free_tip(Some(free_tip))
+                .on_hover(move |index, window, app| hover(index, window, app)),
+        )
+        .child(caption(
+            "disk-grid-scale",
+            scale_caption(per_cell, used),
+            tokens,
+        ))
+        .child(
+            Legend::new(rows, f32::from(columns) * 6.0, "disk-legend")
+                .highlight(band.focus)
+                .on_hover(move |index, window, app| legend_hover(index, window, app)),
+        )
+        .child(caption("disk-categories", provenance, tokens))
+        .children(scaled.then(|| {
+            caption(
+                "disk-categories-scaled",
+                "The scan counted more than the volume uses now, so each category is scaled to fit the used space.",
+                tokens,
+            )
+        }))
+        .into_any_element()
+}
+
+/// The rows of the cell band of Overview.
+const HERO_ROWS: u16 = 10;
+
+/// The categories of the cell band and its linked focus.
+struct Band<'a> {
+    categories: Option<&'a CategoryView>,
+    focus: Option<usize>,
+    on_focus: FocusFn,
+    dark: bool,
+}
+
+/// Sets the focused segment of the cell band.
+type FocusFn = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+
+#[expect(clippy::too_many_lines, reason = "one build of the card")]
 fn hero_card(
     phase: Option<f32>,
     view: &View,
@@ -357,6 +467,7 @@ fn hero_card(
     tokens: &Tokens,
     width: f32,
     mono: &SharedString,
+    band: &Band<'_>,
 ) -> AnyElement {
     let mut header: ShellHeader = ShellHeader::new(IconName::HardDrive, "Startup volume");
     let body: AnyElement = match view {
@@ -406,6 +517,36 @@ fn hero_card(
                 let cells: u16 = (inner / 6.0).floor().clamp(20.0, 200.0) as u16;
                 cells
             };
+            // With the categories of a scan of the home folder and a
+            // measured capacity, the band splits the used space by category.
+            if let (Some(categories), Some((used_bytes, total_bytes))) =
+                (band.categories, known_capacity(&used, &host.disk_total))
+            {
+                let chart: AnyElement = category_band(
+                    categories,
+                    (used_bytes, total_bytes),
+                    columns,
+                    phase,
+                    band,
+                    tokens,
+                );
+                return card(
+                    header,
+                    v_flex()
+                        .gap(tokens::SPACE_3)
+                        .child(value)
+                        .child(chart)
+                        .children(stale.then(|| caption("disk-stale", stale_caption(host), tokens)))
+                        .child(
+                            ProvenanceLine::new(
+                                host.source,
+                                host.captured_at,
+                                "startup data volume",
+                            )
+                            .id("disk-provenance"),
+                        ),
+                );
+            }
             let mut field: LedField = hero_field(&used, &host.disk_total, columns, tokens);
             field.phase = phase;
             let scale: Option<String> = match &host.disk_total {
@@ -434,6 +575,11 @@ fn hero_card(
                     .free_tip(free_tip),
                 )
                 .children(scale.map(|text| caption("disk-grid-scale", text, tokens)))
+                .child(caption(
+                    "disk-categories-note",
+                    "Scan the home folder in Storage to split the used space by category.",
+                    tokens,
+                ))
                 .children(stale.then(|| caption("disk-stale", stale_caption(host), tokens)))
                 .child(
                     ProvenanceLine::new(host.source, host.captured_at, "startup data volume")
@@ -525,7 +671,7 @@ fn headroom_stats(host: &HostSnapshot, dark: bool) -> StatRow {
 }
 
 /// The shared handler of a pick of a ring.
-type PickFn = std::rc::Rc<dyn Fn(Option<usize>, &mut Window, &mut gpui_kit::App)>;
+type PickFn = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
 
 /// The Headroom card: the dial, its legend, the detail panel, and the
 /// provenance line.
@@ -536,7 +682,7 @@ fn headroom_card(
     sweep: Option<f32>,
     lit_counts: Option<[Option<usize>; 3]>,
     focus: [FocusHandle; 3],
-    on_pick: impl Fn(Option<usize>, &mut Window, &mut gpui_kit::App) + 'static,
+    on_pick: impl Fn(Option<usize>, &mut Window, &mut App) + 'static,
     estimate: Option<&Estimate>,
     tokens: &Tokens,
     dark: bool,
@@ -553,8 +699,8 @@ fn headroom_card(
             if let Some((text, tone)) = headroom_aside(host) {
                 header = header.aside(StatusPill::new(text, tone).id("headroom-aside"));
             }
-            let on_pick: PickFn = std::rc::Rc::new(on_pick);
-            let dial_pick = std::rc::Rc::clone(&on_pick);
+            let on_pick: PickFn = Rc::new(on_pick);
+            let dial_pick = Rc::clone(&on_pick);
             let effective: usize = pick.unwrap_or(model.picked).min(2);
             let detail: DialDetail = DialDetail::new(model.rings[effective].clone()).muted(*stale);
             let body: AnyElement = v_flex()
@@ -992,6 +1138,16 @@ impl Render for OverviewScreen {
             .value()
             .and_then(|snapshot| snapshot.latest_operation.clone());
         let this: Entity<Self> = cx.entity();
+        let categories: Option<CategoryView> = self.model.read(cx).storage_categories();
+        let band_this: Entity<Self> = cx.entity();
+        let band_focus: FocusFn = Rc::new(move |index, _, app| {
+            band_this.update(app, |screen, cx| {
+                if screen.band_focus != index {
+                    screen.band_focus = index;
+                    cx.notify();
+                }
+            });
+        });
 
         let viewport: f32 = window.viewport_size().width.into();
         let sidebar: f32 = self.nav.sidebar_width();
@@ -1044,6 +1200,12 @@ impl Render for OverviewScreen {
                 tokens,
                 content.max(MIN_CARD_WIDTH),
                 &mono,
+                &Band {
+                    categories: categories.as_ref(),
+                    focus: self.band_focus,
+                    on_focus: band_focus,
+                    dark: cx.theme().is_dark(),
+                },
             ),
             agent_card(&agent, glow_on, tokens),
             policies_card(&service, &mono, glow_on, tokens),

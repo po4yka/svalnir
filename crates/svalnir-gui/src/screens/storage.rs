@@ -3,8 +3,8 @@
 use crate::{
     data::{
         model::{
-            HostSnapshot, Loadable, Measured, ScanEnd, ScanProgress, ScanState, ScanSummary,
-            SizeMetric,
+            CategoryState, HostSnapshot, Loadable, Measured, ScanEnd, ScanProgress, ScanState,
+            ScanSummary, SizeMetric,
         },
         store::AppModel,
     },
@@ -16,7 +16,7 @@ use crate::{
     ui::chart_tip::TipContent,
     ui::{
         action_button::{ActionButton, ButtonVariant},
-        data_state::{format_age, format_bytes, used_capacity},
+        data_state::{UNAVAILABLE_TEXT, format_age, format_bytes, used_capacity},
         entry::card_entry,
         legend::{Legend, LegendRow},
         pill::{StatusPill, Tone},
@@ -31,6 +31,7 @@ use crate::{
     viz::{
         breakdown::{DEFAULT_SEGMENTS, Segment, breakdown},
         capacity_grid::CapacityGrid,
+        categories::category_items,
         cell_ring::{CellRing, STEPS},
         dial::sweep_total,
         ghost::{ScanDelta, change_text, gone_text, scan_delta},
@@ -100,6 +101,16 @@ struct FillKey {
     metric: SizeMetric,
 }
 
+/// How the folder chart groups the bytes of a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grouping {
+    /// One segment for each direct child of the root.
+    Folders,
+    /// One segment for each storage category of `docs/RESOURCE_MODEL.md`
+    /// section 8, in the order of the list.
+    Categories,
+}
+
 /// The cells of the head of the scan front.
 const HEAD_COLUMNS: u16 = 3;
 
@@ -155,6 +166,7 @@ pub struct StorageScreen {
     model: Entity<AppModel>,
     metric: SizeMetric,
     layout: StorageLayout,
+    grouping: Grouping,
     focused: Option<usize>,
     path_stack: Vec<PathBuf>,
     /// The size of the folder in the scan, as the parent level measured it.
@@ -182,6 +194,7 @@ impl StorageScreen {
             model,
             metric: SizeMetric::Allocated,
             layout: StorageLayout::Tiles,
+            grouping: Grouping::Folders,
             focused: None,
             path_stack: Vec::new(),
             scale: None,
@@ -695,6 +708,43 @@ impl StorageScreen {
         .into_any_element()
     }
 
+    /// Selects the grouping of the folder chart.
+    pub fn set_grouping(&mut self, grouping: Grouping, cx: &mut Context<Self>) {
+        if self.grouping != grouping {
+            self.grouping = grouping;
+            self.focused = None;
+            cx.notify();
+        }
+    }
+
+    fn grouping_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
+        let groupings: [(&'static str, &'static str, Grouping); 2] = [
+            ("grouping-folders", "Folders", Grouping::Folders),
+            ("grouping-categories", "Categories", Grouping::Categories),
+        ];
+        let active: usize = groupings
+            .iter()
+            .position(|g| g.2 == self.grouping)
+            .unwrap_or(0);
+        let entity = cx.entity();
+        SegmentedControl::new(
+            "grouping-control",
+            groupings
+                .iter()
+                .map(|g| (SharedString::from(g.0), SharedString::from(g.1)))
+                .collect(),
+            active,
+        )
+        .track(to_hsla(tokens.surface_inset))
+        .on_change(move |index, _, cx| {
+            if let Some(g) = groupings.get(index) {
+                entity.update(cx, |screen, cx| screen.set_grouping(g.2, cx));
+            }
+        })
+        .into_any_element()
+    }
+
     fn breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.path_stack.is_empty() {
             return None;
@@ -892,16 +942,35 @@ impl StorageScreen {
         tokens: &Tokens,
         metric_caption: AnyElement,
     ) -> AnyElement {
-        let segments: Vec<Segment> = breakdown(&summary.children, self.metric, DEFAULT_SEGMENTS);
+        // By category, the chart has one segment for each category of the
+        // scan and no folder to open, no density, and no ghost.
+        let by_category: bool = self.grouping == Grouping::Categories;
+        let category_problem: Option<String> = match (&summary.categories, by_category) {
+            (CategoryState::Unavailable(reason), true) => Some(reason.clone()),
+            _ => None,
+        };
+        let segments: Vec<Segment> = if by_category {
+            Vec::new()
+        } else {
+            breakdown(&summary.children, self.metric, DEFAULT_SEGMENTS)
+        };
         let mut color_index: usize = 0;
         // The ghost compares with the scan before this one, only when both
         // are comparable.
-        let earlier: Option<Arc<ScanSummary>> = self.model.read(cx).earlier_scan(summary);
+        let earlier: Option<Arc<ScanSummary>> = if by_category {
+            None
+        } else {
+            self.model.read(cx).earlier_scan(summary)
+        };
         let delta: Option<ScanDelta> = earlier
             .as_ref()
             .map(|e| scan_delta(e, summary, self.metric))
             .filter(|d| d.comparable);
         let used_sources: Vec<usize> = segments.iter().filter_map(|s| s.source_index).collect();
+        let category_rows: Vec<ChartItem> = match (&summary.categories, by_category) {
+            (CategoryState::Available(rows), true) => category_items(rows, self.metric, dark),
+            _ => Vec::new(),
+        };
         let mut items: Vec<ChartItem> = segments
             .iter()
             .map(|segment| {
@@ -948,6 +1017,7 @@ impl StorageScreen {
                 }
             })
             .collect();
+        items.extend(category_rows);
         // Free space and "Not scanned" only for the default root, with a
         // measured volume. "Not scanned" is the used space of the volume
         // less the scan total, and the used space is allocated space, so the
@@ -958,7 +1028,7 @@ impl StorageScreen {
         let mut free_bytes: Option<u64> = None;
         let at_default_root: bool =
             self.model.read(cx).default_scan_root().as_deref() == Some(summary.root.as_path());
-        if at_default_root && self.path_stack.is_empty() {
+        if at_default_root && self.path_stack.is_empty() && category_problem.is_none() {
             let host: Loadable<HostSnapshot> = self.model.read(cx).host.clone();
             if let Loadable::Ready(snapshot) | Loadable::Stale(snapshot) = host
                 && let (Measured::Value(total), Measured::Value(available)) =
@@ -1215,6 +1285,8 @@ impl StorageScreen {
                 &self.roll_total,
             ));
         let mut notes = v_flex().gap(tokens::SPACE_1);
+        // The grouping control ends the value row, so it adds no height.
+        let grouping: AnyElement = self.grouping_control(cx);
         if summary.ended == ScanEnd::Cancelled {
             value_row =
                 value_row.child(StatusPill::new("Cancelled", Tone::Neutral).id("scan-pill"));
@@ -1249,14 +1321,35 @@ impl StorageScreen {
             .gap(tokens::SPACE_2)
             .mb(tokens::SPACE_1)
             .child(
-                v_flex()
-                    .gap(tokens::SPACE_1)
-                    .child(metric_caption)
-                    .child(value_row),
+                v_flex().gap(tokens::SPACE_1).child(metric_caption).child(
+                    h_flex()
+                        .items_center()
+                        .gap(tokens::SPACE_3)
+                        .child(value_row)
+                        .child(div().flex_1())
+                        .child(grouping),
+                ),
             )
             .child(notes);
         let mut col = v_flex().gap(tokens::SPACE_3).child(head);
         col = col.children(self.breadcrumb(cx));
+        if let Some(reason) = category_problem {
+            // An unavailable breakdown is not zero: no chart, the reason.
+            return col
+                .child(caption(
+                    "storage-categories-unavailable",
+                    format!("Categories: {UNAVAILABLE_TEXT}. {reason}."),
+                    tokens,
+                ))
+                .child(caption("scan-footer", done_footer(summary), tokens))
+                .child(
+                    h_flex().child(
+                        ActionButton::new("scan-rescan", "Rescan")
+                            .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+                    ),
+                )
+                .into_any_element();
+        }
         if side_by_side && total_items > 0 {
             col = col.child(
                 h_flex()

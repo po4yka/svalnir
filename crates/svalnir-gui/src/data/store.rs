@@ -3,8 +3,8 @@
 use super::{
     DataSource,
     model::{
-        AgentSnapshot, HostSnapshot, Loadable, Measured, PressureLevel, ScanEnd, ScanProgress,
-        ScanState, ScanSummary, ServiceSnapshot,
+        AgentSnapshot, CategoryOrigin, CategoryState, CategoryView, HostSnapshot, Loadable,
+        Measured, PressureLevel, ScanEnd, ScanProgress, ScanState, ScanSummary, ServiceSnapshot,
     },
     records::{
         AutomationSnapshot, Captured, ControllerSnapshot, DiagnosticsSnapshot, HistorySnapshot,
@@ -225,6 +225,20 @@ fn record_scan(records: &mut Vec<ScanRecord>, summary: &Arc<ScanSummary>) {
     }
 }
 
+/// The categories of a finished scan of this window, when it has them.
+fn category_view(summary: &ScanSummary) -> Option<CategoryView> {
+    match &summary.categories {
+        CategoryState::Available(rows) => Some(CategoryView {
+            rows: rows.clone(),
+            root: summary.root.clone(),
+            finished_at: summary.finished_at,
+            origin: CategoryOrigin::ThisWindow,
+            complete: summary.complete,
+        }),
+        CategoryState::Unavailable(_) => None,
+    }
+}
+
 /// The latest host and agent snapshots of one source.
 #[derive(Debug)]
 pub struct AppModel {
@@ -280,6 +294,10 @@ pub struct AppModel {
     pub scan: ScanState,
     /// A refusal that does not replace a finished result.
     pub scan_notice: Option<String>,
+    /// The categories of the newest saved scan of the default root, read
+    /// once after the default root is known. `Ready(None)`: no saved scan of
+    /// the root has categories.
+    pub saved_categories: Loadable<Option<CategoryView>>,
     /// The root that the Storage screen offers first. A background probe
     /// fills it once, so that `render` never touches the file system.
     default_root: Option<PathBuf>,
@@ -368,6 +386,7 @@ impl AppModel {
             inspection_run: 0,
             scan: ScanState::Idle,
             scan_notice: None,
+            saved_categories: Loadable::Loading,
             default_root: None,
             pending_scan: None,
             scan_records: Vec::new(),
@@ -393,14 +412,26 @@ impl AppModel {
         }
         let probe: Arc<dyn DataSource> = Arc::clone(&model.source);
         cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let root: Option<PathBuf> = cx
+            // The default root, then the categories of its newest saved scan;
+            // both reads are on a background thread.
+            let (root, saved) = cx
                 .background_executor()
-                .spawn(async move { probe.default_scan_root() })
+                .spawn(async move {
+                    let root: Option<PathBuf> = probe.default_scan_root();
+                    let saved: Result<Option<CategoryView>, String> = root
+                        .as_deref()
+                        .map_or(Ok(None), |root| probe.newest_saved_categories(root));
+                    (root, saved)
+                })
                 .await;
             // The model can be gone before the probe ends; nothing to do then.
             let _alive: bool = this
                 .update(cx, |model, cx| {
                     model.default_root = root;
+                    model.saved_categories = match saved {
+                        Ok(view) => Loadable::Ready(Arc::new(view)),
+                        Err(reason) => Loadable::Unavailable(reason),
+                    };
                     cx.notify();
                 })
                 .is_ok();
@@ -413,6 +444,25 @@ impl AppModel {
     #[must_use]
     pub fn default_scan_root(&self) -> Option<PathBuf> {
         self.default_root.clone()
+    }
+
+    /// The categories that the cell band of Overview and the volume strip of
+    /// Storage show: those of the latest scan of the default root in this
+    /// window when it has them, else those of the newest saved scan of the
+    /// default root. `None` when neither has categories.
+    #[must_use]
+    pub fn storage_categories(&self) -> Option<CategoryView> {
+        let root: &Path = self.default_root.as_deref()?;
+        let window: Option<CategoryView> = self
+            .scan_records
+            .iter()
+            .rev()
+            .find(|record| record.latest.root == root)
+            .and_then(|record| category_view(&record.latest));
+        window.or_else(|| match &self.saved_categories {
+            Loadable::Ready(view) | Loadable::Stale(view) => view.as_ref().clone(),
+            Loadable::Loading | Loadable::Unavailable(_) => None,
+        })
     }
 
     /// The result that `summary` is compared with: the scan of the same root
@@ -1197,6 +1247,7 @@ mod tests {
             gaps: Vec::new(),
             elapsed: None,
             finished_at: SystemTime::UNIX_EPOCH,
+            categories: CategoryState::Unavailable("not requested".to_owned()),
         })
     }
 

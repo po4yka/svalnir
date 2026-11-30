@@ -13,7 +13,9 @@ use crate::actions::{
     ActionPort,
     fixture::{ActionScript, FixturePort},
 };
-use model::{AgentSnapshot, HostSnapshot, ScanProgress, ScanSummary, ServiceSnapshot};
+use model::{
+    AgentSnapshot, CategoryView, HostSnapshot, ScanProgress, ScanSummary, ServiceSnapshot,
+};
 use records::{
     AutomationSnapshot, ControllerSnapshot, DiagnosticsSnapshot, HistorySnapshot, MemorySnapshot,
     ProcessesSnapshot,
@@ -88,6 +90,18 @@ pub trait DataSource: Send + Sync + Debug {
 
     /// The root that the Storage screen offers first.
     fn default_scan_root(&self) -> Option<PathBuf>;
+
+    /// The storage categories of the newest saved scan of `root` in the
+    /// catalog store, with the time at which the scan finished. `None`
+    /// when no saved scan of the root has categories. The source never
+    /// creates the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the store exists and cannot be read.
+    fn newest_saved_categories(&self, _root: &Path) -> Result<Option<CategoryView>, String> {
+        Ok(None)
+    }
 
     /// The label of the source for the status line.
     fn label(&self) -> &'static str;

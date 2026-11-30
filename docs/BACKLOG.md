@@ -369,6 +369,7 @@ P1 · M · M3 · merges 3
 - **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md` sections 2 and 10.
 - **Accept**: JSON schema test; fixture screenshots (C-GUI); an old scan shows its age and no fresh claim.
 - **Depends**: `STOR-03`.
+- **State**: In code on 2026-11-30, not validated on a host. `report` has `storage`: the categories of the saved scan of `--scan`, or of the newest saved scan of this schema version, with `scan_id`, `root`, `finished_at`, and `age_ns`, or `storage_unavailable` (`docs/INTERFACES.md` section 4); the MCP `report` tool returns it, and `scan` prints the categories of its own scan, as before. `svalnir_agent::client::storage` has the shared classifier context and the read of the newest saved scan. The theme has color 9. The scan of the Storage screen asks for the categories; the folder chart has the grouping "Folders" or "Categories" (launch option `--grouping`); the cell band of Overview splits the used space by the categories of the latest window scan of the default root, else of its newest saved scan, with a legend and a caption with the age, and a saved scan says that the files can be different now (`DESIGN.md` section 12, "Storage breakdown"). Not done: the categories in the volume strip of Storage and in the capacity grid (the legend did not fit the Storage card above the folder chart); the load of a saved scan of `SCAN-09` other than its categories.
 
 ### STOR-05 — Largest items in the Storage screen
 

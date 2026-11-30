@@ -12,6 +12,7 @@ use crate::{
         live::LiveSource,
         store::AppModel,
     },
+    screens::storage::Grouping,
     shell::{
         nav::{self, Screen, Section},
         window::MainWindow,
@@ -46,6 +47,8 @@ Options:
   --size WxH           Set the window size in points, for example 1120x720
   --layout NAME        Open the folder chart of Storage in a layout
                        (tiles, band, columns, ring)
+  --grouping NAME      Group the folder chart of Storage by folders or
+                       categories
   --scan PATH          Start a size scan of the directory PATH at launch.
                        The scan reads sizes only
   --rescan             With --scan only: when the first scan ends, scan the
@@ -124,6 +127,8 @@ pub struct LaunchOptions {
     pub rescan: bool,
     /// The layout of the folder chart; `None` is the default layout.
     pub layout: Option<StorageLayout>,
+    /// The grouping of the folder chart; `None` is the default grouping.
+    pub grouping: Option<Grouping>,
     /// The window size in points; `None` is the default size.
     pub size: Option<(u16, u16)>,
     /// The number of readings that a fixture takes at launch, 1 to 180.
@@ -245,6 +250,20 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                         .find(|layout| layout.name().eq_ignore_ascii_case(&name))
                         .ok_or_else(|| format!("unknown layout `{name}`"))?,
                 );
+            }
+            "--grouping" => {
+                let name: String = args
+                    .next()
+                    .ok_or_else(|| "`--grouping` needs `folders` or `categories`".to_owned())?;
+                options.grouping = Some(match name.as_str() {
+                    "folders" => Grouping::Folders,
+                    "categories" => Grouping::Categories,
+                    other => {
+                        return Err(format!(
+                            "unknown grouping `{other}`; use folders or categories"
+                        ));
+                    }
+                });
             }
             "--scan" => {
                 let path: PathBuf = args
@@ -802,6 +821,9 @@ pub fn run() -> ExitCode {
         if let Some(layout) = options.layout {
             view.update(cx, |view, cx| view.set_storage_layout(layout, cx));
         }
+        if let Some(grouping) = options.grouping {
+            view.update(cx, |view, cx| view.set_storage_grouping(grouping, cx));
+        }
         if let Some(target) = options.focus {
             request_launch_focus(target, cx);
         }
@@ -908,6 +930,7 @@ mod tests {
                 rescan: true,
                 size: Some((1200, 900)),
                 layout: Some(StorageLayout::Ring),
+                grouping: None,
                 readings: Some(40),
                 sidebar_narrow: Some(true),
                 focus: Some(FocusTarget::Dial),
@@ -959,6 +982,11 @@ mod tests {
         assert!(parse(&["--size", "100x100"]).is_err());
         assert!(parse(&["--size", "wide"]).is_err());
         assert!(parse(&["--layout", "spiral"]).is_err());
+        assert!(parse(&["--grouping", "size"]).is_err());
+        assert_eq!(
+            parse(&["--grouping", "categories"]).map(|o| o.grouping),
+            Ok(Some(Grouping::Categories))
+        );
         assert!(parse(&["--focus", "tree"]).is_err());
         assert!(parse(&["--focus"]).is_err());
         assert_eq!(

@@ -3,9 +3,9 @@
 use super::{
     DataSource,
     model::{
-        AgentSnapshot, AgentState, ChildSize, GapRow, GuardRow, HostSnapshot, Measured,
-        OperationPhase, OperationRow, PressureLevel, ScanEnd, ScanProgress, ScanSummary,
-        ServiceSnapshot,
+        AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
+        ChildSize, GapRow, GuardRow, HostSnapshot, Measured, OperationPhase, OperationRow,
+        PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
     },
 };
 use super::{
@@ -23,18 +23,21 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use svalnir_agent::{
+    client::storage::{SavedScan, classifier_context, newest_saved_scan},
     journal::AgentRecord,
     observe::{self, ClientClock, DiskReading, Host},
     platform::{process::ProcessSnapshot, volume},
     runtime::{AgentStatus, RunState, journal_path},
     scan::{
-        CancellationToken, ConsentGate, DirectoryRecord, EntryKind, EntryRecord, RegionCause,
-        ScanCompletion, ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult,
-        WallScanClock, run_scan,
+        CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, DirectoryRecord,
+        EntryKind, EntryRecord, RegionCause, ScanCompletion, ScanError, ScanLimits, ScanObserver,
+        ScanRequest, ScanResult, WallScanClock, run_scan,
     },
+    store::{Store, StoreOptions},
 };
 use svalnir_core::{
-    file::LosslessPath, grant::AuthorityState, id::ScanId, observation::Coverage, time::WallTime,
+    config::ValidatedConfig, file::LosslessPath, grant::AuthorityState, id::ScanId,
+    observation::Coverage, time::WallTime,
 };
 use svalnir_core::{observation::Observation, quantity::Bytes, state::PressureState};
 
@@ -111,6 +114,58 @@ pub(crate) fn consent_gate() -> Option<ConsentGate> {
         home: LosslessPath::from_path(&home).ok()?,
         full_disk_access: svalnir_agent::capability::full_disk_access(),
     })
+}
+
+/// The name of the catalog store in the state directory; the same as the
+/// CLI uses.
+const CATALOG_FILE: &str = "catalog.sqlite";
+
+/// The home directory of the account record, or `HOME` when the record
+/// cannot be read.
+fn account_home() -> Option<PathBuf> {
+    let account = svalnir_agent::platform::account::process_account_source();
+    match account.home_directory() {
+        Ok(Some(home)) => Some(home),
+        _ => std::env::var_os("HOME").map(PathBuf::from),
+    }
+}
+
+impl LiveSource {
+    /// The configuration of the revision in effect, from the journal, which
+    /// the window opens read-only. `None` with no journal, no revision, or a
+    /// text that does not agree with the revision.
+    fn active_config(&self) -> Option<ValidatedConfig> {
+        let directory: &Path = self.state_directory.as_deref()?;
+        let journal = observe::open_existing_journal_read_only(&journal_path(directory)).ok()??;
+        let stored = observe::read_authority(&journal, observe::current_uid()).ok()?;
+        svalnir_agent::client::active_config(&journal, &stored.state)
+            .ok()
+            .map(|active| active.config)
+    }
+}
+
+/// The category totals of a scan result as the views read them.
+fn category_state(breakdown: &CategoryBreakdown) -> CategoryState {
+    match breakdown {
+        CategoryBreakdown::Available { totals, .. } => CategoryState::Available(
+            totals
+                .iter()
+                .map(|total| CategoryRow {
+                    category: total.category,
+                    logical: total.logical_bytes.get(),
+                    allocated: total.allocated_bytes.get(),
+                })
+                .collect(),
+        ),
+        CategoryBreakdown::Unavailable {
+            cause: CategoryUnavailable::NotRequested,
+        } => CategoryState::Unavailable("the scan did not ask for the categories".to_owned()),
+        CategoryBreakdown::Unavailable {
+            cause: CategoryUnavailable::Inconsistent,
+        } => CategoryState::Unavailable(
+            "a sum of the categories is not the total of the scan".to_owned(),
+        ),
+    }
 }
 
 /// The state directory by the rule of the CLI: an absolute override, else
@@ -307,8 +362,13 @@ impl DataSource for LiveSource {
             root: lossless,
             limits: ScanLimits::default(),
             volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
-            // The Storage screen does not show the categories yet (`STOR-04`).
-            categories: None,
+            // The same classifier context as `svalnir scan`, with the
+            // configuration of the revision in effect.
+            categories: Some(classifier_context(
+                account_home().as_deref(),
+                observe::current_uid(),
+                self.active_config().as_ref(),
+            )),
             // The window opens no consent-gated area without Full Disk
             // Access, so macOS shows no prompt for it.
             consent: consent_gate(),
@@ -326,6 +386,41 @@ impl DataSource for LiveSource {
         .map_err(|error| format!("the scan did not run: {error}"))?;
         let (children, unsized_children) = observer.into_children();
         Ok(summarize(root, &result, children, unsized_children))
+    }
+
+    fn newest_saved_categories(&self, root: &Path) -> Result<Option<CategoryView>, String> {
+        let Some(directory) = &self.state_directory else {
+            return Ok(None);
+        };
+        let path: PathBuf = directory.join(CATALOG_FILE);
+        // The window never creates the catalog store.
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("the catalog store cannot be inspected: {error}")),
+        }
+        let store: Store = Store::open(&path, &StoreOptions::default())
+            .map_err(|error| format!("the catalog store cannot be opened: {error}"))?;
+        let root: LosslessPath = LosslessPath::from_path(root)
+            .map_err(|error| format!("the root is not valid: {error}"))?;
+        let newest: Option<SavedScan> = newest_saved_scan(&store, Some(&root))
+            .map_err(|error| format!("the saved scans cannot be read: {error}"))?;
+        Ok(newest.and_then(|saved| {
+            let CategoryState::Available(rows) = category_state(&saved.result.categories) else {
+                return None;
+            };
+            Some(CategoryView {
+                rows,
+                root: PathBuf::from(saved.root.display_label()),
+                finished_at: system_time(saved.finished_at),
+                origin: CategoryOrigin::SavedScan {
+                    scan_id: saved.scan_id.to_string(),
+                },
+                complete: saved.result.coverage == Coverage::Complete
+                    && saved.result.completion == ScanCompletion::Finished,
+            })
+        }))
     }
 
     fn default_scan_root(&self) -> Option<PathBuf> {
@@ -562,6 +657,7 @@ fn summarize(
         gaps,
         elapsed: result.elapsed.map(Duration::from),
         finished_at: SystemTime::now(),
+        categories: category_state(&result.categories),
     }
 }
 

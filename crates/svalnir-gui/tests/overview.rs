@@ -131,8 +131,11 @@ fn unavailable_service_shows_a_problem_line(cx: &mut TestAppContext) {
 fn hero_chart_label_has_the_used_percentage(cx: &mut TestAppContext) {
     let handle = open(FixtureScenario::Healthy, cx);
     let chart = label(handle, "disk-grid", cx).expect("hero chart");
+    // The first sentence has the used share; with categories, the
+    // breakdown follows it.
+    let first: &str = chart.split(". ").next().unwrap_or_default();
     assert!(
-        chart.ends_with('%') && chart.contains(" used of "),
+        first.ends_with('%') && first.contains(" used of "),
         "{chart}"
     );
 }
@@ -582,4 +585,36 @@ fn the_first_frame_after_a_launch_focus_shows_the_card_at_its_real_place(cx: &mu
     let card = bounds_of(handle, "session-tip", cx).expect("card");
     // The card is not placed as for a chart at the window corner.
     assert!(card.origin.x > chart.origin.x, "{card:?} {chart:?}");
+}
+
+#[gpui_kit::test]
+fn the_cell_band_splits_the_used_space_by_category_with_a_legend(cx: &mut TestAppContext) {
+    let handle = open(FixtureScenario::Healthy, cx);
+    let provenance = label(handle, "disk-categories", cx).expect("provenance");
+    assert!(
+        provenance.starts_with("Categories of the saved scan scan_fixture_saved of "),
+        "{provenance}"
+    );
+    assert!(provenance.contains("2 d ago"), "{provenance}");
+    assert!(
+        provenance.contains("The files can be different now."),
+        "{provenance}"
+    );
+    let first = label(handle, "disk-legend-row-0", cx).expect("legend row");
+    assert!(first.starts_with("Applications: "), "{first}");
+    let chart = label(handle, "disk-grid", cx).expect("band label");
+    assert!(chart.starts_with("Disk: "), "{chart}");
+    assert!(chart.contains("Cloud folders: "), "{chart}");
+    assert!(label(handle, "disk-categories-note", cx).is_none());
+}
+
+#[gpui_kit::test]
+fn with_no_saved_scan_the_band_says_how_to_get_the_categories(cx: &mut TestAppContext) {
+    let handle = open(FixtureScenario::AgentAbsent, cx);
+    let note = label(handle, "disk-categories-note", cx).expect("note");
+    assert_eq!(
+        note,
+        "Scan the home folder in Storage to split the used space by category."
+    );
+    assert!(label(handle, "disk-legend-row-0", cx).is_none());
 }

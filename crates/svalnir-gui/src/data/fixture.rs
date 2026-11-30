@@ -3,9 +3,9 @@
 use super::{
     DataSource,
     model::{
-        AgentSnapshot, AgentState, ChildSize, GapRow, GuardRow, HostSnapshot, Measured,
-        OperationPhase, OperationRow, PressureLevel, ScanEnd, ScanProgress, ScanSummary,
-        ServiceSnapshot,
+        AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
+        ChildSize, GapRow, GuardRow, HostSnapshot, Measured, OperationPhase, OperationRow,
+        PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
     },
 };
 use super::{
@@ -28,9 +28,40 @@ use std::{
     time::{Duration, SystemTime},
 };
 use svalnir_agent::scan::CancellationToken;
-use svalnir_core::{grant::GuardStanding, policy::PolicyId};
+use svalnir_core::{grant::GuardStanding, policy::PolicyId, storage::StorageCategory};
 
 const GB: u64 = 1_000_000_000;
+
+/// The share of each storage category of a fixture scan, in thousandths, in
+/// the order of the list (`docs/RESOURCE_MODEL.md` section 8). The sum is
+/// 1000, so the rows of a fixture split its total exactly.
+const CATEGORY_SHARES: [u64; 12] = [92, 168, 104, 86, 61, 97, 188, 121, 31, 44, 0, 8];
+
+/// The category rows that split `allocated` and `logical` by
+/// [`CATEGORY_SHARES`]; the last row takes the remainder, so each sum is
+/// the total.
+#[must_use]
+pub fn fixture_categories(allocated: u64, logical: u64) -> Vec<CategoryRow> {
+    let mut rows: Vec<CategoryRow> = StorageCategory::ALL
+        .iter()
+        .zip(CATEGORY_SHARES)
+        .map(|(category, share)| CategoryRow {
+            category: *category,
+            allocated: allocated / 1000 * share,
+            logical: logical / 1000 * share,
+        })
+        .collect();
+    let allocated_sum: u64 = rows.iter().map(|row| row.allocated).sum();
+    let logical_sum: u64 = rows.iter().map(|row| row.logical).sum();
+    if let Some(last) = rows.last_mut() {
+        last.allocated += allocated - allocated_sum;
+        last.logical += logical - logical_sum;
+    }
+    rows
+}
+
+/// The age of the saved scan of a fixture.
+const SAVED_SCAN_AGE: Duration = Duration::from_hours(51);
 
 /// The folders of the scan fixture: the name, the size in tenths of a GB, and
 /// the density (allocated over logical) in percent.
@@ -534,7 +565,31 @@ impl DataSource for FixtureSource {
             }],
             elapsed: Some(Duration::from_secs(41)),
             finished_at: SystemTime::now(),
+            categories: CategoryState::Available(fixture_categories(
+                total_allocated,
+                total_logical,
+            )),
         })
+    }
+
+    fn newest_saved_categories(&self, root: &Path) -> Result<Option<CategoryView>, String> {
+        match self.scenario {
+            FixtureScenario::Unavailable => {
+                Err("the catalog store is not readable in this fixture".to_owned())
+            }
+            FixtureScenario::AgentAbsent => Ok(None),
+            _ => Ok(Some(CategoryView {
+                rows: fixture_categories(248 * GB, 263 * GB),
+                root: root.to_path_buf(),
+                finished_at: SystemTime::now()
+                    .checked_sub(SAVED_SCAN_AGE)
+                    .unwrap_or(SystemTime::UNIX_EPOCH),
+                origin: CategoryOrigin::SavedScan {
+                    scan_id: "scan_fixture_saved".to_owned(),
+                },
+                complete: true,
+            })),
+        }
     }
 
     fn default_scan_root(&self) -> Option<PathBuf> {

@@ -21,6 +21,7 @@ pub mod cleanup;
 #[cfg(unix)]
 pub mod link;
 pub mod setup;
+pub mod storage;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};

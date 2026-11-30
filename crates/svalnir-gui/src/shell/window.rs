@@ -343,6 +343,16 @@ impl MainWindow {
             .update(cx, |storage, cx| storage.set_layout(layout, cx));
     }
 
+    /// Selects the grouping of the folder chart of the Storage screen.
+    pub fn set_storage_grouping(
+        &mut self,
+        grouping: crate::screens::storage::Grouping,
+        cx: &mut Context<Self>,
+    ) {
+        self.storage
+            .update(cx, |storage, cx| storage.set_grouping(grouping, cx));
+    }
+
     /// Opens the detail of the operation `operation` on History.
     pub fn show_history_detail(&mut self, operation: &str, cx: &mut Context<Self>) {
         self.history

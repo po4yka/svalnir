@@ -3,6 +3,7 @@
 pub mod alloc;
 pub mod breakdown;
 pub mod capacity_grid;
+pub mod categories;
 pub mod cell_ring;
 pub mod cells;
 pub mod dial;

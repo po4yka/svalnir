@@ -197,6 +197,7 @@ mod tests {
                 .collect(),
             elapsed: None,
             finished_at: SystemTime::UNIX_EPOCH,
+            categories: crate::data::model::CategoryState::Unavailable("not requested".to_owned()),
         }
     }
 

@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use svalnir_agent::client::storage::{classifier_context, newest_saved_scan};
 use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
-use svalnir_agent::rules::projects::storage_layouts;
 use svalnir_agent::scan::{
     CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, LargeFile, NoObserver,
     PrivateAllocation, PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion,
@@ -24,7 +24,7 @@ use svalnir_core::config;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{AdapterId, SampleId, ScanId};
 use svalnir_core::observation::{Coverage, Observation, Sample, Source};
-use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::storage::{ClassifierContext, FileKind};
 use svalnir_core::time::WallTime;
 
@@ -231,7 +231,140 @@ pub(crate) struct ReportView {
     /// The large files of the saved scan that match the filters of the
     /// review, when a filter is given.
     file_review: Option<FileReview>,
+    /// The storage categories of the saved scan that `--scan` names, or of
+    /// the newest saved scan, with its age. `null` with
+    /// `storage_unavailable`.
+    storage: Option<StorageView>,
+    /// Why `storage` is `null`.
+    storage_unavailable: Option<StorageUnavailable>,
     note: &'static str,
+}
+
+/// The storage categories of one saved scan and its age
+/// (`docs/INTERFACES.md` section 4, `report`). The categories describe the
+/// files at the end of the scan, not now.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct StorageView {
+    scan_id: ScanId,
+    root: LosslessPath,
+    finished_at: WallTime,
+    /// The time from `finished_at` to the time of the command. `null` when
+    /// the clock of the command is earlier than `finished_at`.
+    age_ns: Option<Nanoseconds>,
+    categories: CategoryBreakdown,
+}
+
+/// Why a report has no storage categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StorageUnavailable {
+    /// The state directory has no catalog store.
+    NoCatalogStore,
+    /// The catalog store has no saved scan with the schema version of this
+    /// build among its newest records.
+    NoSavedScan,
+    /// The catalog store cannot be read.
+    CatalogStoreError,
+}
+
+impl StorageView {
+    fn of(
+        scan_id: ScanId,
+        root: LosslessPath,
+        finished_at: WallTime,
+        categories: CategoryBreakdown,
+        now: WallTime,
+    ) -> Self {
+        let age_ns: Option<Nanoseconds> =
+            nanoseconds_between(finished_at, now).map(Nanoseconds::new);
+        Self {
+            scan_id,
+            root,
+            finished_at,
+            age_ns,
+            categories,
+        }
+    }
+
+    fn render(&self, out: &mut String) {
+        let age: String = self.age_ns.map_or_else(
+            || "of no known age: the clock is earlier than the scan".to_owned(),
+            |age| format!("{} ago", human_duration(age)),
+        );
+        put_line!(
+            out,
+            "\nStorage categories of the saved scan {} of {}, which finished at {} ({age}). The files can be different now.",
+            self.scan_id,
+            self.root.display_label(),
+            self.finished_at
+        );
+        match &self.categories {
+            CategoryBreakdown::Unavailable {
+                cause: CategoryUnavailable::NotRequested,
+            } => out.push_str("The saved scan has no storage categories.\n"),
+            categories => render_breakdown(categories, out),
+        }
+    }
+}
+
+/// The nanoseconds from `earlier` to `later`, or `None` when `later` is
+/// before `earlier`.
+fn nanoseconds_between(earlier: WallTime, later: WallTime) -> Option<u64> {
+    let nanos = |time: WallTime| -> i128 {
+        i128::from(time.unix_seconds()) * 1_000_000_000 + i128::from(time.subsecond_nanoseconds())
+    };
+    u64::try_from(nanos(later) - nanos(earlier)).ok()
+}
+
+/// The storage part of a report: the saved scan of `--scan`, or the newest
+/// saved scan of the catalog store at `catalog`. A report never creates the
+/// store.
+fn storage_part(
+    saved: Option<&SavedScan>,
+    catalog: Result<PathBuf, ErrorBody>,
+    now: WallTime,
+) -> (Option<StorageView>, Option<StorageUnavailable>) {
+    if let Some(saved) = saved {
+        return (
+            Some(StorageView::of(
+                saved.scan.scan_id.clone(),
+                saved.scan.root.clone(),
+                saved.recorded_finished_at,
+                saved.scan.categories.clone(),
+                now,
+            )),
+            None,
+        );
+    }
+    let Ok(path) = catalog else {
+        return (None, Some(StorageUnavailable::CatalogStoreError));
+    };
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return (None, Some(StorageUnavailable::NoCatalogStore)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (None, Some(StorageUnavailable::NoCatalogStore));
+        }
+        Err(_) => return (None, Some(StorageUnavailable::CatalogStoreError)),
+    }
+    let (options, _) = catalog_limits();
+    let Ok(store) = Store::open(&path, &options) else {
+        return (None, Some(StorageUnavailable::CatalogStoreError));
+    };
+    match newest_saved_scan(&store, None) {
+        Ok(Some(newest)) => (
+            Some(StorageView::of(
+                newest.scan_id,
+                newest.root,
+                newest.finished_at,
+                newest.result.categories,
+                now,
+            )),
+            None,
+        ),
+        Ok(None) => (None, Some(StorageUnavailable::NoSavedScan)),
+        Err(_) => (None, Some(StorageUnavailable::CatalogStoreError)),
+    }
 }
 
 /// The serialized name of a plain enumeration value.
@@ -394,7 +527,13 @@ fn render_largest(result: &ScanResult, out: &mut String) {
 /// The totals of each storage category and the largest recognized
 /// locations.
 fn render_categories(result: &ScanResult, out: &mut String) {
-    match &result.categories {
+    render_breakdown(&result.categories, out);
+}
+
+/// The totals of each category of `categories` and the largest recognized
+/// locations.
+fn render_breakdown(categories: &CategoryBreakdown, out: &mut String) {
+    match categories {
         CategoryBreakdown::Available {
             list_version,
             totals,
@@ -601,6 +740,20 @@ impl ReportView {
             );
             put_line!(out, "{AUTHORITY_NOTE}");
             out.push('\n');
+        }
+        match (&self.storage, self.storage_unavailable) {
+            (Some(storage), _) => {
+                storage.render(&mut out);
+                out.push('\n');
+            }
+            (None, Some(reason)) => {
+                put_line!(
+                    out,
+                    "Storage categories: no saved scan to read ({}).\n",
+                    wire_name(&reason)
+                );
+            }
+            (None, None) => {}
         }
         self.capacity.render(&mut out);
         out
@@ -812,26 +965,10 @@ fn storage_context(environment: &Environment, warnings: &mut Vec<Warning>) -> Cl
         Ok(Some(home)) => Some(home),
         _ => environment.home.clone(),
     };
-    let lossless = |path: &Path| LosslessPath::from_path(path).ok();
-    let (search_roots, layouts) = match super::config::load(
-        environment,
-        &ProposalOption { config: None },
-        true,
-    )
-    .and_then(|proposal| super::config::validated(&proposal))
+    let config = match super::config::load(environment, &ProposalOption { config: None }, true)
+        .and_then(|proposal| super::config::validated(&proposal))
     {
-        Ok(config) => {
-            let projects = &config.cleanup().projects;
-            let roots: Vec<LosslessPath> = match &home {
-                Some(home) => projects
-                    .search_roots
-                    .iter()
-                    .filter_map(|relative| lossless(&home.join(relative)))
-                    .collect(),
-                None => Vec::new(),
-            };
-            (roots, storage_layouts(&projects.layouts))
-        }
+        Ok(config) => Some(config),
         Err(error) => {
             warnings.push(Warning {
                 code: "categories_without_configuration".into(),
@@ -840,15 +977,10 @@ fn storage_context(environment: &Environment, warnings: &mut Vec<Warning>) -> Cl
                     error.message
                 ),
             });
-            (Vec::new(), storage_layouts(&[]))
+            None
         }
     };
-    ClassifierContext {
-        home: home.as_deref().and_then(lossless),
-        user: Some(session::current_uid()),
-        search_roots,
-        layouts,
-    }
+    classifier_context(home.as_deref(), session::current_uid(), config.as_ref())
 }
 
 /// The consent gate of a scan: the home directory of the account record (or
@@ -1108,7 +1240,14 @@ pub(crate) fn report(
             .catalog_path()
             .map_err(|error| error.message),
     );
+    let (storage, storage_unavailable) = storage_part(
+        saved.as_ref(),
+        invocation.environment.catalog_path(),
+        wall_now(),
+    );
     let view = ReportView {
+        storage,
+        storage_unavailable,
         recorded_started_at: saved.as_ref().map(|saved| saved.recorded_started_at),
         recorded_finished_at: saved.as_ref().map(|saved| saved.recorded_finished_at),
         file_review: saved
@@ -1292,6 +1431,8 @@ mod tests {
             recorded_finished_at: Some(finished),
             capacity: crate::commands::capacity::tests::view(),
             file_review: None,
+            storage: None,
+            storage_unavailable: None,
             note: super::AUTHORITY_NOTE,
         };
         let text = view.render();

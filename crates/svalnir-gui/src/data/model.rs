@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
+use svalnir_core::storage::StorageCategory;
 
 use svalnir_core::{action::OperationState, grant::GuardStanding};
 
@@ -471,6 +472,69 @@ pub struct ScanSummary {
     pub elapsed: Option<Duration>,
     /// When the scan finished.
     pub finished_at: SystemTime,
+    /// The totals of the storage categories, or why there are none.
+    pub categories: CategoryState,
+}
+
+/// The totals of one storage category of a scan
+/// (`docs/RESOURCE_MODEL.md` section 8, "Storage categories").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryRow {
+    /// The category.
+    pub category: StorageCategory,
+    /// The logical size in bytes.
+    pub logical: u64,
+    /// The allocated size in bytes.
+    pub allocated: u64,
+}
+
+impl CategoryRow {
+    /// The size in `metric`.
+    #[must_use]
+    pub const fn size(&self, metric: SizeMetric) -> u64 {
+        match metric {
+            SizeMetric::Allocated => self.allocated,
+            SizeMetric::Logical => self.logical,
+        }
+    }
+}
+
+/// The category totals of a scan, or why it has none. An unavailable
+/// breakdown is not zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CategoryState {
+    /// One row for each category of the list, in the order of the list.
+    Available(Vec<CategoryRow>),
+    /// The reason, as text.
+    Unavailable(String),
+}
+
+/// Where the categories of the cell band come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CategoryOrigin {
+    /// A scan of the Storage screen of this window.
+    ThisWindow,
+    /// A scan record of the catalog store.
+    SavedScan {
+        /// The identifier of the scan.
+        scan_id: String,
+    },
+}
+
+/// The categories of one scan of the default root, for the cell band of
+/// Overview and the volume strip of Storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryView {
+    /// One row for each category, in the order of the list.
+    pub rows: Vec<CategoryRow>,
+    /// The root of the scan.
+    pub root: PathBuf,
+    /// When the scan finished.
+    pub finished_at: SystemTime,
+    /// Where the scan comes from.
+    pub origin: CategoryOrigin,
+    /// Whether the coverage of the scan is complete.
+    pub complete: bool,
 }
 
 impl ScanSummary {

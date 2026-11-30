@@ -485,6 +485,11 @@ mod round_trip {
     ];
 
     fn world() -> (Environment, TempDirectory, PathBuf) {
+        world_with("schema_version = 1\n")
+    }
+
+    /// The fixture with the configuration `text` in effect.
+    fn world_with(text: &str) -> (Environment, TempDirectory, PathBuf) {
         let (mut environment, directory) = environment();
         let evidence = FixtureEnvironment::days_later(30);
         environment.seams.test.rule_lifecycle = Some(manual_action_validated());
@@ -496,7 +501,7 @@ mod round_trip {
         let project: PathBuf =
             write_project(&root, "App-abcdefghijklmnopqrstuvwxyzab", &workspace).unwrap();
         let config: PathBuf = directory.path().join("config.toml");
-        std::fs::write(&config, "schema_version = 1\n").unwrap();
+        std::fs::write(&config, text).unwrap();
         let activated = run(
             &environment,
             &[
@@ -577,6 +582,139 @@ mod round_trip {
         );
         assert_eq!(remaining(project), 3);
         drop(lock);
+    }
+
+    #[test]
+    fn the_switch_is_read_from_the_revision_in_effect_and_not_from_a_proposal() {
+        // The revision in effect permits changes; a proposal that is not
+        // activated says `false` and has no effect.
+        let (environment, directory, project) = world();
+        std::fs::write(
+            directory.path().join("state/config.toml"),
+            "schema_version = 1\n\n[coding_agents]\nallow_changes = false\n",
+        )
+        .unwrap();
+        let session = serve(
+            &environment,
+            &[
+                initialize(),
+                call(1, "plan", &json!({"mode": "evict", "rule": RULE})),
+            ],
+        );
+        let approval = &response(&session, 1)["result"]["structuredContent"]["approval"];
+        let plan_id: &str = approval["plan_id"].as_str().unwrap();
+        let digest: &str = approval["digest"].as_str().unwrap();
+        let applied = serve(
+            &environment,
+            &[
+                initialize(),
+                call(1, "apply", &json!({"plan_id": plan_id, "digest": digest})),
+            ],
+        );
+        // The switch let the request through; with no agent, the next
+        // check refuses it.
+        let error = &response(&applied, 1)["result"]["structuredContent"]["response"]["error"];
+        assert_eq!(error["code"], "agent_not_running", "{error}");
+        assert_eq!(remaining(&project), 3);
+    }
+
+    #[test]
+    fn the_switch_off_refuses_each_apply_of_a_coding_agent_before_a_request() {
+        use svalnir_agent::journal::{JournalOptions, OperationJournal};
+
+        let (environment, directory, project) =
+            world_with("schema_version = 1\n\n[coding_agents]\nallow_changes = false\n");
+        // The read-only tools and `plan` continue to work.
+        let planned = serve(
+            &environment,
+            &[
+                initialize(),
+                call(1, "inspect", &json!({"rule": "go.build-cache"})),
+                call(2, "plan", &json!({"mode": "evict", "rule": RULE})),
+            ],
+        );
+        let inspected = &response(&planned, 1)["result"];
+        assert_eq!(inspected["isError"], false, "{inspected}");
+        let plan = &response(&planned, 2)["result"];
+        assert_eq!(plan["isError"], false, "{plan}");
+        let plan_id: &str = plan["structuredContent"]["approval"]["plan_id"]
+            .as_str()
+            .unwrap();
+        let digest: &str = plan["structuredContent"]["approval"]["digest"]
+            .as_str()
+            .unwrap();
+
+        // An agent holds the lock and serves the queue: a request that
+        // reached the queue would be claimed.
+        let path: PathBuf = directory.path().join("state/operations.sqlite");
+        let lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent).unwrap();
+        let mut journal = OperationJournal::open(&path, &JournalOptions::default()).unwrap();
+        let epoch = svalnir_core::id::ExecutorEpochId::new("epoch_test_agent").unwrap();
+        journal
+            .begin_coordination(
+                &lock,
+                &epoch,
+                svalnir_core::time::WallTime::from_unix(1_000_000_000, 0).unwrap(),
+            )
+            .unwrap();
+        let applied = serve(
+            &environment,
+            &[
+                initialize(),
+                call(
+                    1,
+                    "apply",
+                    &json!({"plan_id": plan_id, "digest": digest, "timeout": "1s"}),
+                ),
+            ],
+        );
+        let refused = &response(&applied, 1)["result"];
+        assert_eq!(refused["isError"], true, "{refused}");
+        let error = &refused["structuredContent"]["response"]["error"];
+        assert_eq!(error["code"], "coding_agent_changes_disabled", "{error}");
+        assert_eq!(refused["structuredContent"]["exit_status"], 3);
+        assert!(journal.claim_next_request(&epoch).unwrap().is_none());
+        assert_eq!(remaining(&project), 3);
+        drop(journal);
+        drop(lock);
+
+        // The command line refuses in the same way with no agent, and the
+        // configuration in effect shows the key.
+        let direct = run(
+            &environment,
+            &[
+                "clean",
+                "apply",
+                "--plan",
+                plan_id,
+                "--digest",
+                digest,
+                "--yes",
+                "--coding-agent",
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(direct.status, ExitStatus::Unavailable, "{}", direct.stdout);
+        let envelope: Value = serde_json::from_str(&direct.stdout).unwrap();
+        assert_eq!(envelope["error"]["code"], "coding_agent_changes_disabled");
+        assert_eq!(remaining(&project), 3);
+        let shown = run(
+            &environment,
+            &["config", "show", "--effective", "--format", "json"],
+        );
+        let shown: Value = serde_json::from_str(&shown.stdout).unwrap();
+        assert_eq!(shown["result"]["coding_agents"]["allow_changes"], false);
+
+        // The user in a terminal applies the plan.
+        let done = run(
+            &environment,
+            &[
+                "clean", "apply", "--plan", plan_id, "--yes", "--format", "json",
+            ],
+        );
+        assert_eq!(done.status, ExitStatus::Success, "{}", done.stdout);
+        assert_eq!(remaining(&project), 0);
     }
 
     #[test]

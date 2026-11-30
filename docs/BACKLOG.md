@@ -1274,6 +1274,7 @@ P1 · S · M3 · merges 1
 - **Changes**: `svalnir-core` (`config`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md` section 17, `docs/POLICY_SPEC.md`.
 - **Safety**: The MCP server cannot change the key.
 - **Accept**: With the key off, an apply with a valid digest is refused and the journal has no request.
+- **State**: In code, not validated on a host. The key is `[coding_agents].allow_changes` (template value `true`, template revision 5; `docs/POLICY_SPEC.md` section 3, "Coding agents"). `clean apply --coding-agent` reads it from the revision in effect at each call, through `svalnir_agent::client::coding_agent_changes`, after it finds the stored plan and before each other check, and refuses with `coding_agent_changes_disabled`; `config show` gives the table. The Automation screen of the GPUI client shows the state of the key as a fact of the Automation card ("Permitted", "Permitted (template value)", "Refused", or "Not read"), with a note only when the key refuses. A test of `svalnir-cli` shows that, with the key off, `plan` works, an MCP `apply` with a valid digest is refused while an agent serves the queue, the queue has no request, and a terminal apply works. No screenshot of the Automation screen was taken, so no record shows that the fact agrees with `DESIGN.md`.
 
 ### AGT-02 — Coding-agent origin in the journal
 

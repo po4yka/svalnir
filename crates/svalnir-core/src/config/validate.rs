@@ -12,9 +12,9 @@ use super::path::ConfigPath;
 use super::reader::{Context, Read, TableReader, join_path};
 use super::schema::{
     AgentConfig, AppBudget, AppBudgetId, AutomaticMode, BundleId, CacheCleanup, Cleanup,
-    DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, History, MAX_QUIET_PERIOD,
-    MIN_QUIET_PERIOD, MemoryGuard, Privacy, Profile, ProjectCleanup, Protections, RestartPolicy,
-    SCHEMA_VERSION, ValidatedConfig, VolumeSelector,
+    CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, History,
+    MAX_QUIET_PERIOD, MIN_QUIET_PERIOD, MemoryGuard, Privacy, Profile, ProjectCleanup, Protections,
+    RestartPolicy, SCHEMA_VERSION, ValidatedConfig, VolumeSelector,
 };
 use super::template::{TEMPLATE_REVISION, Template};
 use crate::id::RuleId;
@@ -155,6 +155,9 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
         read_memory_guard(context, memory_table, &template.memory_guard);
     let cleanup_table: TableReader<'_> = root.table(context, "cleanup");
     let cleanup: Cleanup = read_cleanup(context, cleanup_table, &template.cleanup);
+    let coding_agents_table: TableReader<'_> = root.table(context, "coding_agents");
+    let coding_agents: CodingAgents =
+        read_coding_agents(context, coding_agents_table, &template.coding_agents);
     let history_table: TableReader<'_> = root.table(context, "history");
     let history: History = read_history(context, history_table, &template.history);
     let privacy_table: TableReader<'_> = root.table(context, "privacy");
@@ -177,6 +180,7 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
         disk_guard,
         memory_guard,
         cleanup,
+        coding_agents,
         history,
         privacy,
         explicit: BTreeSet::new(),
@@ -993,6 +997,21 @@ fn read_history(context: &mut Context, mut table: TableReader<'_>, defaults: &Hi
     };
     table.finish(context);
     history
+}
+
+fn read_coding_agents(
+    context: &mut Context,
+    mut table: TableReader<'_>,
+    defaults: &CodingAgents,
+) -> CodingAgents {
+    let coding_agents: CodingAgents = CodingAgents {
+        allow_changes: value_or(
+            table.boolean(context, "allow_changes"),
+            defaults.allow_changes,
+        ),
+    };
+    table.finish(context);
+    coding_agents
 }
 
 fn read_privacy(context: &mut Context, mut table: TableReader<'_>, defaults: &Privacy) -> Privacy {

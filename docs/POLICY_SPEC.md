@@ -159,6 +159,18 @@ rule = "uv.cache"
 path = "/Volumes/Work/uv-cache"
 ```
 
+### Coding agents
+
+The `[coding_agents]` table (owner decision of 2026-11-30, task `AGT-01` of [BACKLOG.md](BACKLOG.md)) decides if a request of a coding agent can change state. A request of a coding agent is `clean apply --coding-agent`, which the `apply` tool of `svalnir mcp` gives ([INTERFACES.md](INTERFACES.md) section 17).
+
+| Key | Type | Template value | Meaning |
+| --- | --- | --- | --- |
+| `allow_changes` | Boolean | `true` | `false` refuses each request of a coding agent that changes state, with the error `coding_agent_changes_disabled`, before a request is written to the journal. The read-only tools and the `plan` tool of `svalnir mcp` continue to work |
+
+The command reads the key from the configuration revision in effect at each call, not from the file of a proposal. With no revision in effect, the template value `true` applies. A revision whose configuration text the journal does not have, or whose text does not agree with the revision, refuses the request with `policy_revision_source_not_usable`. The key can only remove a path: `true` gives no authority, and each other check of the request applies. `svalnir mcp` has no tool that changes the key; the user changes it with `config apply`. `config show` gives the table as `coding_agents`, and the Automation screen of the GPUI client shows the state of the key of the revision in effect. An unknown key of the table gives `unknown_key`, and a value that is not a Boolean gives `wrong_type`.
+
+The key binds a request that a client marks as a request of a coding agent: the MCP server marks each of its `apply` requests, and a coding agent in a shell that follows the skill of the product gives `--coding-agent`. A process of the same user that runs `clean apply` with no `--coding-agent` is not bound by the key, as [THREAT_MODEL.md](THREAT_MODEL.md) section 3 states for each same-user client. The command reads the key before it writes the request, and the agent does not read the key at admission. So a request that reached the queue before a revision with `false` took effect is executed, and a `config apply` between the read and the write of one request does not stop that request. This build has the key in code; no host run examined it.
+
 ## 4. Illustrative complete policy values
 
 The following expands the README example with proposed explicit bounds and timing fields. Numbers demonstrate relationships, not suitable settings for every Mac. Application identity, rule readiness, grants, and actual release defaults still need implementation and validation.
@@ -239,6 +251,9 @@ restart = "never"
 [cleanup.projects]
 quiet_period = "24h"
 paseo_agents = false
+
+[coding_agents]
+allow_changes = true
 
 [history]
 retention = "30d"

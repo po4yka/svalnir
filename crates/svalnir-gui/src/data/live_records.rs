@@ -6,13 +6,13 @@ use super::{
     model::{GuardRow, Measured, OperationPhase},
     records::{
         AgentStatusRow, ApplicationRow, AutomationSnapshot, BudgetRow, CapabilityLevel,
-        CapabilityRow, ControllerRows, ControllerSnapshot, CooldownRow, CooldownState,
-        CooldownSubject, DiagnosticsSnapshot, EffectRow, Foreground, FreshMeasurement,
-        GenerationRow, GrantRow, GroupKind, Growth, GuardDetail, HISTORY_ROWS_MAX, HistorySnapshot,
-        IncidentRow, IncidentUsage, JournalRow, JournalUsageRow, MemorySnapshot, Need,
-        OperationDetail, PauseKind, PauseRow, ProcessRow, ProcessesSnapshot, Protection,
-        ProtectionReason, RevisionRow, StartFailureRow, StatusAge, StepDetail, TargetDetail,
-        ThresholdQuantity, ThresholdRow, TriggerRow, UnknownCause, UsageRow, Verdict,
+        CapabilityRow, CodingAgentsRow, ControllerRows, ControllerSnapshot, CooldownRow,
+        CooldownState, CooldownSubject, DiagnosticsSnapshot, EffectRow, Foreground,
+        FreshMeasurement, GenerationRow, GrantRow, GroupKind, Growth, GuardDetail,
+        HISTORY_ROWS_MAX, HistorySnapshot, IncidentRow, IncidentUsage, JournalRow, JournalUsageRow,
+        MemorySnapshot, Need, OperationDetail, PauseKind, PauseRow, ProcessRow, ProcessesSnapshot,
+        Protection, ProtectionReason, RevisionRow, StartFailureRow, StatusAge, StepDetail,
+        TargetDetail, ThresholdQuantity, ThresholdRow, TriggerRow, UnknownCause, UsageRow, Verdict,
         rank_applications, rank_processes, refine_phase,
     },
 };
@@ -24,6 +24,7 @@ use std::{
 };
 use svalnir_agent::{
     capability::{self, Requirement, WorkerRole},
+    client::{self, CodingAgentChanges},
     journal::{AgentRecord, OperationJournal},
     observe::{
         self, AgentRecordsReading, ClientClock, ControllerReading, CooldownReading, Freshness,
@@ -544,6 +545,7 @@ pub(super) fn automation(
         captured_at,
         journal_present: false,
         revision: None,
+        coding_agents: CodingAgentsRow::NotKnown,
         guards: Vec::new(),
         pause: None,
         measurement: FreshMeasurement::NotNeeded,
@@ -574,6 +576,7 @@ pub(super) fn automation(
     let journal = match open_journal(state_directory) {
         Ok(Some(journal)) => journal,
         Ok(None) => {
+            snapshot.coding_agents = CodingAgentsRow::PermittedWithNoRevision;
             snapshot.guards = guard_details(&AuthorityState::new(uid), now, &[]);
             if clock.is_some() {
                 snapshot.pause = Some(PauseRow::NotPaused);
@@ -595,6 +598,19 @@ pub(super) fn automation(
                 activated_at: system_time(active.revision.activated_at),
                 profile: active.scope.profile.clone(),
             });
+            snapshot.coding_agents = match client::coding_agent_changes(&journal, state) {
+                Ok(CodingAgentChanges::Permitted) => CodingAgentsRow::Permitted,
+                Ok(CodingAgentChanges::PermittedWithNoRevision) => {
+                    CodingAgentsRow::PermittedWithNoRevision
+                }
+                Ok(CodingAgentChanges::Refused) => CodingAgentsRow::Refused,
+                Err(error) => {
+                    snapshot.problems.push(format!(
+                        "The key `[coding_agents].allow_changes` of the revision in effect cannot be read: {error}."
+                    ));
+                    CodingAgentsRow::NotKnown
+                }
+            };
             snapshot.guards = guard_details(state, now, &open_incidents(&journal));
             if let Some(clock) = &clock {
                 let status: RecordReading<StatusReading> = observe::read_status(&journal, now);
@@ -1444,7 +1460,16 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         // incident, the typed thresholds, and the pause on the monotonic
         // clock: 300 s remain at 100 s, although the wall clock is later.
         let paused: AutomationSnapshot = automation(Some(directory), Ok(clock(100, 95)));
-        assert_eq!(paused.problems, Vec::<String>::new());
+        // The journal of this world has the revision and no configuration
+        // text of it: the key of the coding agents is not known, which
+        // refuses their requests, and the view says why.
+        assert_eq!(paused.coding_agents, CodingAgentsRow::NotKnown);
+        assert_eq!(
+            paused.problems,
+            [
+                "The key `[coding_agents].allow_changes` of the revision in effect cannot be read: the journal has no usable configuration text for the revision in effect."
+            ]
+        );
         assert!(paused.journal_present);
         assert_eq!(
             paused
@@ -1710,6 +1735,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         let unread: AutomationSnapshot = automation(None, Ok(clock(1, 1)));
         // The pause was not read: it is not "not paused".
         assert_eq!(unread.pause, None);
+        assert_eq!(unread.coding_agents, CodingAgentsRow::NotKnown);
         assert_eq!(unread.guards, Vec::new());
         assert!(!unread.journal_present);
         assert_eq!(unread.problems.len(), 1);
@@ -1725,6 +1751,12 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         let directory = std::env::temp_dir().join("svalnir-gui-test-no-such-state-directory");
         let empty: AutomationSnapshot = automation(Some(&directory), Ok(clock(1, 1)));
         assert_eq!(empty.pause, Some(PauseRow::NotPaused));
+        // With no journal, no revision is in effect: the template value
+        // permits the requests of a coding agent.
+        assert_eq!(
+            empty.coding_agents,
+            CodingAgentsRow::PermittedWithNoRevision
+        );
         assert!(!empty.journal_present);
         assert_eq!(empty.problems, Vec::<String>::new());
         assert_eq!(empty.guards.len(), PolicyId::ALL.len());

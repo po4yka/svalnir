@@ -7,13 +7,14 @@ use super::{
     model::{GuardRow, Measured, OperationPhase},
     records::{
         AgentStatusRow, ApplicationRow, AutomationSnapshot, BudgetRow, CapabilityLevel,
-        CapabilityRow, ControllerRows, ControllerSnapshot, CooldownRow, CooldownState,
-        CooldownSubject, DiagnosticsSnapshot, EffectRow, Foreground, FreshMeasurement,
-        GenerationRow, GrantRow, GroupKind, Growth, GuardDetail, HistorySnapshot, IncidentRow,
-        IncidentUsage, JournalRow, JournalUsageRow, MemorySnapshot, Need, OperationDetail,
-        PauseKind, PauseRow, ProcessRow, ProcessesSnapshot, Protection, ProtectionReason,
-        RevisionRow, StartFailureRow, StatusAge, StepDetail, TargetDetail, ThresholdRow,
-        TriggerRow, UnknownCause, UsageRow, Verdict, rank_applications, rank_processes,
+        CapabilityRow, CodingAgentsRow, ControllerRows, ControllerSnapshot, CooldownRow,
+        CooldownState, CooldownSubject, DiagnosticsSnapshot, EffectRow, Foreground,
+        FreshMeasurement, GenerationRow, GrantRow, GroupKind, Growth, GuardDetail, HistorySnapshot,
+        IncidentRow, IncidentUsage, JournalRow, JournalUsageRow, MemorySnapshot, Need,
+        OperationDetail, PauseKind, PauseRow, ProcessRow, ProcessesSnapshot, Protection,
+        ProtectionReason, RevisionRow, StartFailureRow, StatusAge, StepDetail, TargetDetail,
+        ThresholdRow, TriggerRow, UnknownCause, UsageRow, Verdict, rank_applications,
+        rank_processes,
     },
 };
 use std::{
@@ -369,6 +370,14 @@ pub(super) fn automation(scenario: FixtureScenario) -> AutomationSnapshot {
             activated_at: back(captured_at, 3 * 86_400),
             profile: "balanced".to_owned(),
         }),
+        coding_agents: match scenario {
+            FixtureScenario::AgentAbsent => CodingAgentsRow::PermittedWithNoRevision,
+            FixtureScenario::Pressure => CodingAgentsRow::Refused,
+            FixtureScenario::Unavailable => CodingAgentsRow::NotKnown,
+            FixtureScenario::Healthy | FixtureScenario::Stale | FixtureScenario::Drift => {
+                CodingAgentsRow::Permitted
+            }
+        },
         guards: PolicyId::ALL
             .iter()
             .map(|policy| {

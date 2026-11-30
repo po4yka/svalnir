@@ -430,6 +430,23 @@ pub enum FreshMeasurement {
     NotKnown,
 }
 
+/// The state of `[coding_agents].allow_changes` of the revision in effect
+/// (`docs/POLICY_SPEC.md` section 3, "Coding agents").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodingAgentsRow {
+    /// This window did not read the key: its clocks, the journal, the
+    /// authority record, or the configuration text of the revision could
+    /// not be read. The command refuses a request of a coding agent when
+    /// it cannot read the key either.
+    NotKnown,
+    /// The revision in effect permits changes from a coding agent.
+    Permitted,
+    /// No revision is in effect, so the template value `true` applies.
+    PermittedWithNoRevision,
+    /// The revision in effect has `allow_changes = false`.
+    Refused,
+}
+
 /// What the journal says about automation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutomationSnapshot {
@@ -439,6 +456,8 @@ pub struct AutomationSnapshot {
     pub journal_present: bool,
     /// The revision in effect.
     pub revision: Option<RevisionRow>,
+    /// Whether the revision in effect permits changes from a coding agent.
+    pub coding_agents: CodingAgentsRow,
     /// The guards, in the sequence of the specification.
     pub guards: Vec<GuardDetail>,
     /// The recorded pause. `None` when the authority record was not read.

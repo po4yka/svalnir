@@ -1017,7 +1017,7 @@ fn without_a_file_the_proposal_is_the_built_in_template() {
             "{policy}"
         );
     }
-    assert_eq!(envelope["result"]["template_revision"], 4);
+    assert_eq!(envelope["result"]["template_revision"], 5);
 
     let text = svalnir(&["policy", "show", "memory-guard"]);
     assert_eq!(text.status, ExitStatus::Success);

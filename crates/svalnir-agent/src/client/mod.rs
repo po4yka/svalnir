@@ -445,6 +445,51 @@ pub fn active_config(
     })
 }
 
+/// What the configuration in effect says about a request of a coding
+/// agent that changes state (`[coding_agents].allow_changes`,
+/// `docs/POLICY_SPEC.md` section 3, "Coding agents").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodingAgentChanges {
+    /// The revision in effect permits the request.
+    Permitted,
+    /// No revision is in effect, so the template value `true` applies.
+    PermittedWithNoRevision,
+    /// The revision in effect has `allow_changes = false`.
+    Refused,
+}
+
+impl CodingAgentChanges {
+    /// True when a request of a coding agent can change state.
+    #[must_use]
+    pub const fn permits(self) -> bool {
+        matches!(self, Self::Permitted | Self::PermittedWithNoRevision)
+    }
+}
+
+/// Reads `[coding_agents].allow_changes` of the revision in effect of
+/// `state`. A caller reads it again at each request: a later revision can
+/// change it.
+///
+/// # Errors
+///
+/// Returns [`ActiveConfigError::Journal`] for a read that failed, and
+/// [`ActiveConfigError::SourceNotUsable`] when the text of the revision is
+/// absent or does not agree with the revision. A caller refuses the
+/// request on an error: a key that cannot be read permits nothing.
+pub fn coding_agent_changes(
+    journal: &OperationJournal,
+    state: &AuthorityState,
+) -> Result<CodingAgentChanges, ActiveConfigError> {
+    match active_config(journal, state) {
+        Ok(active) if active.config.coding_agents().allow_changes => {
+            Ok(CodingAgentChanges::Permitted)
+        }
+        Ok(_) => Ok(CodingAgentChanges::Refused),
+        Err(ActiveConfigError::NoActiveRevision) => Ok(CodingAgentChanges::PermittedWithNoRevision),
+        Err(error) => Err(error),
+    }
+}
+
 /// The application or managed-job instance of `candidate`: the instance
 /// of the verified membership of its members. `None` for a candidate with
 /// no member that has a verified membership.
@@ -593,6 +638,19 @@ mod tests {
             },
             enqueued_at: WallTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn with_no_revision_in_effect_the_template_value_permits_a_coding_agent() {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let (journal, _path) = journal_in(&directory);
+        let state = AuthorityState::new(observe::current_uid());
+        assert!(state.active.is_none());
+        let changes =
+            coding_agent_changes(&journal, &state).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(changes, CodingAgentChanges::PermittedWithNoRevision);
+        assert!(changes.permits());
+        assert!(!CodingAgentChanges::Refused.permits());
     }
 
     #[cfg(unix)]

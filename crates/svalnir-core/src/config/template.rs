@@ -16,13 +16,13 @@ use std::time::Duration;
 
 use super::path::ConfigPath;
 use super::schema::{
-    AgentConfig, AutomaticMode, CacheCleanup, Cleanup, DiskExclusions, DiskGuard, GlobalTrigger,
-    History, MemoryGuard, Privacy, Profile, ProjectCleanup, VolumeSelector,
+    AgentConfig, AutomaticMode, CacheCleanup, Cleanup, CodingAgents, DiskExclusions, DiskGuard,
+    GlobalTrigger, History, MemoryGuard, Privacy, Profile, ProjectCleanup, VolumeSelector,
 };
 use crate::quantity::{Bytes, EntryCount};
 
 /// The revision of the template. Increase it when a value changes.
-pub const TEMPLATE_REVISION: u32 = 4;
+pub const TEMPLATE_REVISION: u32 = 5;
 
 /// The personal folders of the home directory: the default of
 /// `[protections].excluded_paths` (`docs/POLICY_SPEC.md` section 12). Each
@@ -58,6 +58,7 @@ pub(super) struct Template {
     pub(super) disk_guard: DiskGuard,
     pub(super) memory_guard: MemoryGuard,
     pub(super) cleanup: Cleanup,
+    pub(super) coding_agents: CodingAgents,
     pub(super) history: History,
     pub(super) privacy: Privacy,
 }
@@ -137,6 +138,9 @@ impl Template {
                     layouts: Vec::new(),
                 },
                 caches: CacheCleanup::default(),
+            },
+            coding_agents: CodingAgents {
+                allow_changes: true,
             },
             history: History {
                 retention: Duration::from_hours(30 * 24),

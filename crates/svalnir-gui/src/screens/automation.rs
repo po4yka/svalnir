@@ -14,8 +14,9 @@ use crate::{
     data::{
         model::{GuardState, Measured},
         records::{
-            AutomationSnapshot, ControllerSnapshot, CooldownSubject, FreshMeasurement, GrantRow,
-            GuardDetail, IncidentRow, IncidentUsage, PauseKind, PauseRow, RevisionRow, StatusAge,
+            AutomationSnapshot, CodingAgentsRow, ControllerSnapshot, CooldownSubject,
+            FreshMeasurement, GrantRow, GuardDetail, IncidentRow, IncidentUsage, PauseKind,
+            PauseRow, RevisionRow, StatusAge,
         },
         store::AppModel,
     },
@@ -137,6 +138,18 @@ pub fn expiry_text(grant: &GrantRow, now: SystemTime) -> String {
     match grant.expires_at {
         None => "No expiry".to_owned(),
         Some(time) => until(time, now).unwrap_or_else(|| format!("Expired {}", ago(time, now))),
+    }
+}
+
+/// The value of the fact of `[coding_agents].allow_changes` and whether
+/// the value is muted (not read).
+#[must_use]
+pub const fn coding_agents_text(row: CodingAgentsRow) -> (&'static str, bool) {
+    match row {
+        CodingAgentsRow::Permitted => ("Permitted", false),
+        CodingAgentsRow::PermittedWithNoRevision => ("Permitted (template value)", false),
+        CodingAgentsRow::Refused => ("Refused", false),
+        CodingAgentsRow::NotKnown => ("Not read", true),
     }
 }
 
@@ -289,6 +302,26 @@ fn state_card(
                     "No journal exists in the state directory, so no policy revision is in effect. No guard can act."
                 };
                 body = body.child(body_line("automation-no-revision", text, true, tokens));
+            }
+            let (switch, muted) = coding_agents_text(value.coding_agents);
+            body = body.child(fact(
+                "automation-coding-agents",
+                "Changes from coding agents",
+                switch,
+                mono,
+                stale || muted,
+                tokens,
+            ));
+            // The note is for a state that refuses: the usual state needs
+            // no line of its own.
+            if value.coding_agents != CodingAgentsRow::Permitted
+                && value.coding_agents != CodingAgentsRow::PermittedWithNoRevision
+            {
+                body = body.child(caption(
+                    "automation-coding-agents-note",
+                    "The configuration key [coding_agents].allow_changes is false, or this window could not read it. With false, or with a key that the command cannot read, svalnir mcp cannot apply a plan. Only the user changes it, with svalnir config apply. The read-only tools and plan preparation still work.",
+                    tokens,
+                ));
             }
             body = body.children(problem_lines("automation", &value.problems, tokens));
             if let Some(age) = stale_age {
@@ -882,6 +915,26 @@ mod tests {
         assert_eq!(measurement_sentence(FreshMeasurement::NotNeeded), None);
         assert!(measurement_sentence(FreshMeasurement::NotKnown).is_some());
         assert!(measurement_sentence(FreshMeasurement::Awaiting).is_some());
+    }
+
+    #[test]
+    fn the_coding_agent_switch_names_each_state_and_mutes_an_unknown_one() {
+        assert_eq!(
+            coding_agents_text(CodingAgentsRow::Permitted),
+            ("Permitted", false)
+        );
+        assert_eq!(
+            coding_agents_text(CodingAgentsRow::PermittedWithNoRevision),
+            ("Permitted (template value)", false)
+        );
+        assert_eq!(
+            coding_agents_text(CodingAgentsRow::Refused),
+            ("Refused", false)
+        );
+        assert_eq!(
+            coding_agents_text(CodingAgentsRow::NotKnown),
+            ("Not read", true)
+        );
     }
 
     #[test]

@@ -361,6 +361,12 @@ struct CleanupView {
     cache_locations: Vec<CacheLocationView>,
 }
 
+/// The `[coding_agents]` table.
+#[derive(Debug, Clone, Serialize)]
+struct CodingAgentsView {
+    allow_changes: bool,
+}
+
 /// The `[privacy]` table.
 #[derive(Debug, Clone, Serialize)]
 struct PrivacyView {
@@ -384,6 +390,7 @@ pub(crate) struct ShowView {
     /// table, as `policy show` gives them.
     policies: Vec<PolicyDescription>,
     cleanup: CleanupView,
+    coding_agents: CodingAgentsView,
     history: HistoryView,
     privacy: PrivacyView,
     /// The keys that the document gives. Each other value comes from the
@@ -448,6 +455,9 @@ impl ShowView {
                         path: location.path.to_string(),
                     })
                     .collect(),
+            },
+            coding_agents: CodingAgentsView {
+                allow_changes: config.coding_agents().allow_changes,
             },
             history: HistoryView {
                 // A validated duration fits; a value that does not fit shows

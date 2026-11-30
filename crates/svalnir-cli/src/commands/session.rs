@@ -261,8 +261,14 @@ pub(crate) fn active_config(
     journal: &OperationJournal,
     state: &AuthorityState,
 ) -> Result<ActiveConfig, ErrorBody> {
+    svalnir_agent::client::active_config(journal, state).map_err(active_config_error)
+}
+
+/// The error of a configuration of the revision in effect that cannot be
+/// read.
+pub(crate) fn active_config_error(error: svalnir_agent::client::ActiveConfigError) -> ErrorBody {
     use svalnir_agent::client::ActiveConfigError;
-    svalnir_agent::client::active_config(journal, state).map_err(|error| match error {
+    match error {
         ActiveConfigError::NoActiveRevision => no_active_revision(),
         ActiveConfigError::Journal(error) => journal_error(&error),
         ActiveConfigError::SourceNotUsable => ErrorBody::new(
@@ -271,7 +277,7 @@ pub(crate) fn active_config(
             ErrorStage::Storage,
             "the journal does not have a usable configuration text for the revision in effect; activate the configuration again",
         ),
-    })
+    }
 }
 
 /// A sentence for an error code of the coordinator or of the

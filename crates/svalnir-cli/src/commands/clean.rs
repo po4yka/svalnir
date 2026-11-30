@@ -1122,6 +1122,12 @@ pub(crate) fn apply(
     let environment: &Environment = invocation.environment;
     let journal: Option<OperationJournal> = session::open_existing_journal(environment)?;
     let stored: StoredPlan = load_plan(journal.as_ref(), environment, &plan_id)?;
+    // The switch of the configuration in effect comes before each other
+    // check, so a request of a coding agent with the switch off changes
+    // nothing: no request, no plan document.
+    if arguments.coding_agent {
+        super::coding_agent::check_switch(journal.as_ref(), &plan_id)?;
+    }
     // The digest that was shown for the approval must be that of the
     // stored plan. The approval then binds the same digest.
     if let Some(expected) = &arguments.digest

@@ -1280,6 +1280,33 @@ fn the_worktree_folders_of_coding_tools_are_on_by_default_and_a_key_turns_them_o
 }
 
 #[test]
+fn the_coding_agent_switch_is_on_by_default_and_is_a_boolean() {
+    // The README example omits the table; the template value is `true`.
+    let readme: ValidatedConfig = valid(example(README));
+    assert!(readme.coding_agents().allow_changes);
+    assert!(!readme.is_explicit("coding_agents.allow_changes"));
+    let spec: ValidatedConfig = valid(example(POLICY_SPEC));
+    assert!(spec.coding_agents().allow_changes);
+    assert!(spec.is_explicit("coding_agents.allow_changes"));
+
+    let off: ValidatedConfig = valid(&spec_with("allow_changes = true", "allow_changes = false"));
+    assert!(!off.coding_agents().allow_changes);
+    assert_one(
+        &spec_with("allow_changes = true", "allow_changes = \"no\""),
+        FindingCode::WrongType,
+        "coding_agents.allow_changes",
+    );
+    assert_one(
+        &spec_with(
+            "allow_changes = true",
+            "allow_changes = true\nallow_apply = false",
+        ),
+        FindingCode::UnknownKey,
+        "coding_agents.allow_apply",
+    );
+}
+
+#[test]
 fn the_paseo_executable_is_an_anchored_path_with_no_relative_component() {
     let base: &str = "paseo_agents = false";
     let with = |line: &str| spec_with(base, &format!("{base}\n{line}"));

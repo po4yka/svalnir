@@ -55,7 +55,7 @@ pub use path::{ConfigPath, ConfigPathError, ExpandPathError, MAX_PATH_BYTES, Pat
 pub use reader::{MAX_FINDINGS, MAX_LIST_ENTRIES};
 pub use schema::{
     AgentConfig, AppBudget, AppBudgetId, AutomaticMode, BundleId, CacheCleanup, CacheLocation,
-    Cleanup, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, History,
+    Cleanup, CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, History,
     KEPT_OUT_LAYOUT_NAMES, MAX_CLAUDE_CONFIG_DIRS, MAX_LAYOUT_DIRECTORY_NAMES, MAX_LAYOUT_ENTRIES,
     MAX_MARKER_COMPONENTS, MAX_QUIET_PERIOD, MAX_SEARCH_ROOTS, MAX_USER_LAYOUTS, MIN_QUIET_PERIOD,
     MemoryGuard, PROTECTED_HOME_NAMES, Privacy, Profile, ProjectCleanup, Protections,

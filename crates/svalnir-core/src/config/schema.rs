@@ -549,6 +549,17 @@ pub struct History {
     pub redact_exported_paths: bool,
 }
 
+/// The `[coding_agents]` table (`docs/POLICY_SPEC.md` section 3, "Coding
+/// agents").
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CodingAgents {
+    /// True when a request of a coding agent can change state. `false`
+    /// refuses each such request before it is written. `true` gives no
+    /// authority.
+    pub allow_changes: bool,
+}
+
 /// The `[privacy]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -574,6 +585,7 @@ pub struct ValidatedConfig {
     pub(super) disk_guard: DiskGuard,
     pub(super) memory_guard: MemoryGuard,
     pub(super) cleanup: Cleanup,
+    pub(super) coding_agents: CodingAgents,
     pub(super) history: History,
     pub(super) privacy: Privacy,
     pub(super) explicit: BTreeSet<String>,
@@ -613,6 +625,11 @@ impl ValidatedConfig {
     /// The `[cleanup]` table.
     pub const fn cleanup(&self) -> &Cleanup {
         &self.cleanup
+    }
+
+    /// The `[coding_agents]` table.
+    pub const fn coding_agents(&self) -> &CodingAgents {
+        &self.coding_agents
     }
 
     /// The `[history]` table.

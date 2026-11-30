@@ -213,6 +213,43 @@ fn examine(target: &LosslessPath, locations: &[Location]) -> Result<Finding, Inc
     Ok(Finding::Clear)
 }
 
+/// Refuses each request of a coding agent when the revision in effect has
+/// `[coding_agents].allow_changes = false` (`docs/POLICY_SPEC.md` section
+/// 3, "Coding agents"). The key is read at each call. With no revision in
+/// effect, and with no journal, the template value `true` applies.
+///
+/// # Errors
+///
+/// Returns `coding_agent_changes_disabled` for the key `false`,
+/// `policy_revision_source_not_usable` when the text of the revision is
+/// not usable, and a journal error for a read that failed.
+pub(crate) fn check_switch(
+    journal: Option<&svalnir_agent::journal::OperationJournal>,
+    plan_id: &svalnir_core::id::PlanId,
+) -> Result<(), ErrorBody> {
+    use svalnir_agent::client::{CodingAgentChanges, coding_agent_changes};
+
+    let Some(journal) = journal else {
+        return Ok(());
+    };
+    let authority = super::session::read_authority(journal)?.state;
+    match coding_agent_changes(journal, &authority) {
+        Ok(CodingAgentChanges::Refused) => Err(ErrorBody::new(
+            "coding_agent_changes_disabled",
+            ErrorFamily::Authority,
+            ErrorStage::Admission,
+            format!(
+                "the configuration in effect does not permit changes from a coding agent (`[coding_agents].allow_changes = false`); only the user can change the key, with `svalnir config apply`; {USER_CAN_APPLY}"
+            ),
+        )
+        .with_fields(&["coding_agent"])
+        .with_plan(plan_id.as_str())),
+        Ok(CodingAgentChanges::Permitted | CodingAgentChanges::PermittedWithNoRevision) => Ok(()),
+        // A key that cannot be read permits nothing.
+        Err(error) => Err(super::session::active_config_error(error).with_plan(plan_id.as_str())),
+    }
+}
+
 /// Refuses the stored `plan` of named entries for a request of a coding
 /// agent, as the module documentation specifies. `home` is the home
 /// directory of the user.

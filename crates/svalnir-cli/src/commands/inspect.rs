@@ -866,3 +866,22 @@ pub(crate) fn inspect(
     invocation.emit(Kind::Report, &view, InspectView::render)?;
     Ok(ExitStatus::Success)
 }
+
+/// `clean explain PATH`: the inspection of each rule with the configuration
+/// proposal, then the explanation of the path.
+pub(crate) fn explain(
+    arguments: &crate::cli::CleanExplainArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    let environment: &Environment = invocation.environment;
+    let registry: ReviewedRules = environment.seams.rule_registry().map_err(|_| {
+        ErrorBody::new(
+            "rule_registry_unavailable",
+            ErrorFamily::Native,
+            ErrorStage::Dispatch,
+            "the rule registry of this build is not usable; the command made no change",
+        )
+    })?;
+    let config: ValidatedConfig = proposal_config(environment)?;
+    super::explain::explain_path(arguments, registry, config, invocation)
+}

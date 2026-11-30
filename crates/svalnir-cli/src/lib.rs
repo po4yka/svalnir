@@ -50,6 +50,9 @@ mod clear_evict_tests;
 mod evict_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod explain_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod intervention_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

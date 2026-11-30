@@ -56,6 +56,7 @@ use crate::rules::{
 };
 use crate::scan::CancellationToken;
 
+pub mod explain;
 pub mod summary;
 
 /// The time that the execution of a manual cleanup plan can use.

@@ -23,7 +23,9 @@ fn changes_state(command: &Command) -> bool {
     match command {
         Command::Clean { command } => match command {
             CleanCommand::Plan { .. } | CleanCommand::Apply { .. } => true,
-            CleanCommand::Show { .. } | CleanCommand::Inspect { .. } => false,
+            CleanCommand::Show { .. }
+            | CleanCommand::Inspect { .. }
+            | CleanCommand::Explain { .. } => false,
         },
         Command::Processes { command } => match command {
             ProcessesCommand::Stop { .. } => true,

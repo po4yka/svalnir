@@ -722,6 +722,7 @@ P1 · M · M4 · merges 1
 - **Changes**: `svalnir-agent` (`rules`, `protection`), `svalnir-cli`. Specification first: `docs/INTERFACES.md`, `docs/CLEANUP_RULES.md`.
 - **Safety**: C-READ. The output has no raw process arguments.
 - **Accept**: Fixtures for a unit, a path in a unit, a protected path, a unit that a process uses, and an unclaimed path.
+- **State**: In code, not validated on a host: `svalnir_agent::client::cleanup::explain` and `svalnir clean explain PATH` (`docs/CLEANUP_RULES.md` section 13, "Explanation of a path"). A unit of a clear rule has the evidence of the discovery for each predicate; a unit of an inspection has the evidence that the inspection gives, and each other predicate is `unknown` with the reason `not_evaluated_by_inspection`. The MCP server has no tool for it.
 
 ### CLN-03 — A common order of regret for cleanup candidates
 

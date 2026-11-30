@@ -53,6 +53,8 @@ pub(crate) mod doctor;
 pub(crate) mod evict;
 #[cfg(target_os = "macos")]
 pub(crate) mod execution;
+#[cfg(unix)]
+pub(crate) mod explain;
 pub(crate) mod history;
 mod home;
 #[cfg(unix)]
@@ -317,6 +319,10 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         Command::Clean {
             command: CleanCommand::Inspect(arguments),
         } => inspect::inspect(arguments, invocation),
+        #[cfg(unix)]
+        Command::Clean {
+            command: CleanCommand::Explain(arguments),
+        } => inspect::explain(arguments, invocation),
         #[cfg(unix)]
         Command::Clean {
             command: CleanCommand::Plan(arguments),

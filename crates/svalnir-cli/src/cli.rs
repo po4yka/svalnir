@@ -159,6 +159,7 @@ impl Command {
                 CleanCommand::Plan(_) => "clean plan",
                 CleanCommand::Show(_) => "clean show",
                 CleanCommand::Apply(_) => "clean apply",
+                CleanCommand::Explain(_) => "clean explain",
             },
             Self::Monitor(_) => "monitor",
             Self::Memory {
@@ -361,6 +362,17 @@ pub enum CleanCommand {
     Show(PlanRef),
     /// Revalidate and execute an authorized plan.
     Apply(CleanApplyArgs),
+    /// Explain which rule claims a path and why. This command changes no
+    /// file.
+    Explain(CleanExplainArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CleanExplainArgs {
+    /// The path to explain. A relative path is relative to the invocation
+    /// directory.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Args)]

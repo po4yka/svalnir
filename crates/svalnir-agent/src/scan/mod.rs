@@ -50,6 +50,7 @@
 //!   allocated bytes of the root as a [`PrivateAllocation`].
 
 mod control;
+mod digest;
 mod model;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native;
@@ -65,6 +66,7 @@ mod walk;
 mod tests;
 
 pub use control::{CancellationToken, NoObserver, ScanClock, ScanObserver, WallScanClock};
+pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{
     DirectoryRecord, EntryKind, EntryRecord, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT,
     MAX_HARD_LINK_OBJECTS_LIMIT, MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT,

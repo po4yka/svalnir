@@ -310,6 +310,26 @@ Record cold/warm conditions and background workload. Use distributions and worst
 
 A measurement without a predetermined limit is characterization, not a passed performance gate. Regressions require investigation against repeatability/noise; retries cannot discard unfavorable runs without a recorded reason.
 
+### Scan benchmark and parity
+
+Owner decision of 2026-11-30: the scan benchmark is in a sixth workspace crate for development only, `crates/svalnir-bench`. The crate is not published, `scripts/package.sh` does not build it, and no release artifact has it. The procedure below is a characterization method. It has no limit, and no record of it is evidence that a measure passes.
+
+The crate has three parts:
+
+- **Fixture generator.** From a seed and a spec (file count, files for each folder, folder fan-out, share of hard links, symbolic links, APFS clones, an unreadable folder, and the largest file size), the generator makes a new directory below a parent directory, writes the tree into it, and deletes the directory when the run ends. It writes and deletes only below the directory that it made. The same seed and spec give the same names, sizes, links, and file times. When the volume refuses the first clone, the fixture has no clone, and its summary says so.
+- **Result digest.** `svalnir_agent::scan::result_digest` is the SHA-256 of a JSON encoding of the measured content of a scan result: the completion, the coverage, the limits, the totals, the shared-storage evidence, the private allocation, the bounded lists, the boundaries, and the regions, with each path relative to the scan root. It does not bind the scan identity, the times, the duration, the device and inode numbers, or the path of the root. The digest has its own version, `SCAN_DIGEST_VERSION`; digests of two versions are not comparable.
+- **Benchmark and parity program.** `svalnir-bench scan` makes a fixture and scans it one or more times. For each run it prints, as JSON, the duration on the monotonic clock, the calls of the scanner that the scan observer counts (directories opened, names listed, entries measured), the system calls of the process from the kernel (`task_info` with `TASK_EVENTS_INFO` on macOS; `null` on another system), and the digest. `svalnir-bench parity --first METHOD --second METHOD` scans one fixture with two scan methods and compares their digests. This build has one method, `fstatat`; a second method, for example the bulk listing of `SCAN-03` in [BACKLOG.md](BACKLOG.md), adds its name to the program.
+
+Procedure:
+
+1. Build the program on the host of the measurement: `cargo build --release --locked -p svalnir-bench`.
+2. Record the build revision, the hardware, the macOS version, the filesystem of the parent directory, and the background workload.
+3. Run `svalnir-bench scan --seed N --runs R` with the spec options of the workload. Record the full JSON output. The exit status is 1 when two runs of one fixture give different digests.
+4. Run `svalnir-bench parity --seed N --first A --second B` for each pair of methods to compare. The exit status is 1 when the two digests are not equal; a difference is a defect of a method until a review shows otherwise.
+5. Run the same seed on a second fixture directory. Equal digests show that the fixture and the digest are deterministic on that host.
+
+The first run of a fixture has cold metadata caches, and later runs have warm caches. Record which runs are cold. The system-call counts include each thread of the process; the program runs no other work during a scan. The unreadable folder of a fixture gives a `permission_denied` region only for a user without privilege.
+
 ## 11. Developer commands and change selection
 
 The command menu is in [CONTRIBUTING.md](../CONTRIBUTING.md#command-menu). Inspect test targets for host mutations before running them; a broad `cargo test` is not permission to install helpers or exercise real cleanup. Cargo's test command can execute unit, integration, and documentation tests. [Cargo reference][cargo-test]

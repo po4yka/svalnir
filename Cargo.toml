@@ -6,6 +6,9 @@ members = [
     "crates/svalnir-privileged",
     "crates/svalnir-cli",
     "crates/svalnir-gui",
+    # Development only: the scan benchmark, the fixture generator, and the
+    # parity tool. Not published and in no release artifact.
+    "crates/svalnir-bench",
 ]
 
 [workspace.package]

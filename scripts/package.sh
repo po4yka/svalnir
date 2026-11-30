@@ -215,7 +215,7 @@ else
     done
     MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
         CARGO_ENCODED_RUSTFLAGS="$flags" \
-        cargo build --release --locked --workspace --bins --target "$TARGET"
+        cargo build --release --locked --workspace --exclude svalnir-bench --bins --target "$TARGET"
     BIN_SRC="$target_dir/$TARGET/release"
 fi
 readonly BIN_SRC

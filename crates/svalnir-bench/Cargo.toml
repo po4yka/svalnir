@@ -1,0 +1,31 @@
+[package]
+name = "svalnir-bench"
+description = "Development-only scan benchmark, fixture generator, and parity tool for Svalnir. Not published and in no release artifact."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Development only: never published, and `scripts/package.sh` does not build it.
+publish = false
+
+[lib]
+name = "svalnir_bench"
+path = "src/lib.rs"
+
+[[bin]]
+name = "svalnir-bench"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+svalnir-agent.workspace = true
+svalnir-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

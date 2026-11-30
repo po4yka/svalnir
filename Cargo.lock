@@ -6896,6 +6896,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "svalnir-bench"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "svalnir-agent",
+ "svalnir-core",
+ "tempfile",
+]
+
+[[package]]
 name = "svalnir-cli"
 version = "0.0.0"
 dependencies = [

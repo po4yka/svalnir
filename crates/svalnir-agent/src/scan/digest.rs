@@ -22,11 +22,12 @@ use super::model::{
     CategoryBreakdown, CategoryTotal, CategoryUnavailable, PrivateAllocation, RegionCause,
     ScanCompletion, ScanLimits, ScanResult, ScanTotals, SharedStorageEvidence,
 };
-use svalnir_core::storage::{Confidence, StorageCategory};
+use svalnir_core::storage::{Confidence, FileKind, StorageCategory};
+use svalnir_core::time::WallTime;
 
 /// The version of the digest encoding. A change of the encoded content makes a
 /// new version, and digests of two versions are not comparable.
-pub const SCAN_DIGEST_VERSION: u32 = 2;
+pub const SCAN_DIGEST_VERSION: u32 = 3;
 
 /// A path relative to the root of the scan: the UTF-8 text, or `hex:` and
 /// the bytes in lowercase hexadecimal digits when the bytes are not UTF-8.
@@ -51,6 +52,9 @@ struct FileView {
     logical_bytes: Bytes,
     allocated_bytes: Bytes,
     link_count: EntryCount,
+    kind: FileKind,
+    modified: Option<WallTime>,
+    accessed: Option<WallTime>,
 }
 
 #[derive(Serialize)]
@@ -143,6 +147,9 @@ pub fn result_digest(result: &ScanResult) -> Result<ContentDigest, serde_json::E
                 logical_bytes: file.logical_bytes,
                 allocated_bytes: file.allocated_bytes,
                 link_count: file.link_count,
+                kind: file.kind,
+                modified: file.modified,
+                accessed: file.accessed,
             })
             .collect(),
         largest_directories: result

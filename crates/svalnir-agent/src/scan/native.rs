@@ -58,6 +58,9 @@ pub(super) struct RawMetadata {
     pub(super) modified: (i64, i64),
     /// `st_ctime` and `st_ctime_nsec`. The caller validates the values.
     pub(super) changed: (i64, i64),
+    /// `st_atime` and `st_atime_nsec`: the last access. The caller
+    /// validates the values. A separate reading: it is not a policy input.
+    pub(super) accessed: (i64, i64),
 }
 
 /// `SF_DATALESS` of `<sys/stat.h>` in the macOS SDK. The `libc` crate does
@@ -113,6 +116,7 @@ fn metadata_from(stat: &libc::stat) -> RawMetadata {
         owner: stat.st_uid,
         modified: (stat.st_mtime, stat.st_mtime_nsec),
         changed: (stat.st_ctime, stat.st_ctime_nsec),
+        accessed: (stat.st_atime, stat.st_atime_nsec),
     }
 }
 

@@ -16,7 +16,7 @@ use svalnir_core::observation::{
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::storage::{ClassifierContext, Confidence, StorageCategory};
+use svalnir_core::storage::{ClassifierContext, Confidence, FileKind, StorageCategory};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
 use thiserror::Error;
@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 4;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 5;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -424,6 +424,16 @@ pub struct LargeFile {
     pub link_count: EntryCount,
     /// `st_dev` and `st_ino`.
     pub object: FileObjectEvidence,
+    /// The kind of the file, from its name extension, for a review by a
+    /// person (`docs/RESOURCE_MODEL.md` section 8, "Large-file review").
+    pub kind: FileKind,
+    /// `st_mtime`: the last modification. `None` when the time is outside
+    /// the range of [`WallTime`].
+    pub modified: Option<WallTime>,
+    /// `st_atime`: the last access, as the volume records it. A separate
+    /// reading for a review only: it is not a policy input and permits
+    /// nothing. `None` when the time is outside the range of [`WallTime`].
+    pub accessed: Option<WallTime>,
 }
 
 /// One of the largest directories of a scan. The list does not have the

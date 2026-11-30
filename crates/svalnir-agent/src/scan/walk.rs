@@ -17,7 +17,7 @@ use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, Lossless
 use svalnir_core::observation::Coverage;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::storage::{Classification, Classifier, LeafKind, Placement, RuleId};
+use svalnir_core::storage::{Classification, Classifier, FileKind, LeafKind, Placement, RuleId};
 use svalnir_core::time::WallTime;
 
 use super::categories::{AboveRoot, Ancestry, AncestryProbe, CategoryTally};
@@ -735,12 +735,16 @@ impl Walker<'_> {
         if self.largest_files.admits((allocated, logical), &self.path)
             && let Ok(path) = LosslessPath::from_bytes(self.path.as_slice())
         {
+            let name: &[u8] = self.name.strip_suffix(&[0]).unwrap_or(&self.name);
             self.largest_files.offer(LargeFile {
                 path,
                 logical_bytes: logical,
                 allocated_bytes: allocated,
                 link_count: EntryCount::new(metadata.link_count),
                 object,
+                kind: FileKind::from_name(name),
+                modified: wall_time_of(metadata.modified),
+                accessed: wall_time_of(metadata.accessed),
             });
         }
     }

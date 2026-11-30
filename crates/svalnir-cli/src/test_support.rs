@@ -38,7 +38,7 @@ use svalnir_core::process::{
 };
 use svalnir_core::quantity::{Bytes, CounterValue, EntryCount, Nanoseconds, PageCount};
 use svalnir_core::state::{CapabilityState, PressureState};
-use svalnir_core::storage::{CATEGORY_LIST_VERSION, Confidence, StorageCategory};
+use svalnir_core::storage::{CATEGORY_LIST_VERSION, Confidence, FileKind, StorageCategory};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::{CapacityDomainMembership, VolumeIdentity};
 
@@ -582,6 +582,9 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
         allocated_bytes: Bytes::new(3 * MIB),
         link_count: EntryCount::new(1),
         object: object(11),
+        kind: FileKind::Other,
+        modified: Some(wall_time()),
+        accessed: Some(wall_time()),
     }];
     let mut regions: Vec<ScanRegion> = Vec::new();
     if partial {
@@ -591,6 +594,9 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
             allocated_bytes: Bytes::new(MIB),
             link_count: EntryCount::new(1),
             object: object(12),
+            kind: FileKind::Other,
+            modified: None,
+            accessed: None,
         });
         regions.push(ScanRegion {
             path: path(b"/data/project/secret"),

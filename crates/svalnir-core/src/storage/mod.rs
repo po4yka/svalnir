@@ -13,6 +13,7 @@
 //! is not a root of a cleanup rule, and it never permits a removal.
 
 mod classify;
+mod kinds;
 mod rules;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 pub use classify::{Classification, Classifier, ClassifierContext, LeafKind, Placement, RuleId};
+pub use kinds::FileKind;
 pub use rules::{
     BUILTIN_RULE_COUNT, BUILTIN_RULES, DirectoryLayout, Marker, MarkerKind, MarkerProbe, MatchKind,
     Matcher, NoMarkers, StorageRule,

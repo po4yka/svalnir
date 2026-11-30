@@ -14,7 +14,7 @@ use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
 use svalnir_agent::rules::projects::storage_layouts;
 use svalnir_agent::scan::{
-    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, NoObserver,
+    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, LargeFile, NoObserver,
     PrivateAllocation, PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion,
     ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
     run_scan,
@@ -25,13 +25,13 @@ use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{AdapterId, SampleId, ScanId};
 use svalnir_core::observation::{Coverage, Observation, Sample, Source};
 use svalnir_core::quantity::{Bytes, EntryCount};
-use svalnir_core::storage::ClassifierContext;
+use svalnir_core::storage::{ClassifierContext, FileKind};
 use svalnir_core::time::WallTime;
 
 use super::capacity::{self, CapacityRequest, CapacityView};
 use super::session;
 use super::{CommandFailure, Invocation};
-use crate::cli::{ProposalOption, ReportArgs, ScanArgs};
+use crate::cli::{FileReviewArgs, ProposalOption, ReportArgs, ScanArgs};
 use crate::environment::Environment;
 use crate::host::Host;
 use crate::interrupt::Interrupt;
@@ -106,7 +106,106 @@ pub(crate) struct ScanView {
     /// The error of the retention pass after the save, when it failed. The
     /// record stays saved.
     retention_error: Option<String>,
+    /// The large files that match the filters of the review, when a filter
+    /// is given.
+    file_review: Option<FileReview>,
     note: &'static str,
+}
+
+/// The large files of a scan that match the filters of the review
+/// (`docs/RESOURCE_MODEL.md` section 8, "Large-file review"). The access
+/// time is shown for a person; it is not compared and permits nothing.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct FileReview {
+    /// The kinds of the filter. Empty: each kind.
+    kinds: Vec<FileKind>,
+    /// The smallest allocated size of the filter.
+    min_size: Option<Bytes>,
+    /// The latest modification time of the filter: `--older-than` before
+    /// the time of the command. A file with no modification time does not
+    /// match.
+    modified_before: Option<WallTime>,
+    /// The matching files of `largest_files`, largest first. The list of a
+    /// scan is bounded, so a matching file that is not in it is not here.
+    files: Vec<LargeFile>,
+}
+
+impl FileReview {
+    fn of(scan: &ScanResult, filter: &FileReviewArgs, now: WallTime) -> Option<Self> {
+        if !filter.is_requested() {
+            return None;
+        }
+        let modified_before: Option<WallTime> = filter.older_than.map(|age| {
+            let age_s: i64 = i64::try_from(age.as_secs()).unwrap_or(i64::MAX);
+            WallTime::from_unix(now.unix_seconds().saturating_sub(age_s), 0)
+                .unwrap_or(WallTime::UNIX_EPOCH)
+        });
+        let files: Vec<LargeFile> = scan
+            .largest_files
+            .iter()
+            .filter(|file| filter.kinds.is_empty() || filter.kinds.contains(&file.kind))
+            .filter(|file| {
+                filter
+                    .min_size
+                    .is_none_or(|size| file.allocated_bytes >= size)
+            })
+            .filter(|file| {
+                modified_before
+                    .is_none_or(|limit| file.modified.is_some_and(|modified| modified < limit))
+            })
+            .cloned()
+            .collect();
+        Some(Self {
+            kinds: filter.kinds.clone(),
+            min_size: filter.min_size,
+            modified_before,
+            files,
+        })
+    }
+
+    fn render(&self, out: &mut String) {
+        let kinds: String = if self.kinds.is_empty() {
+            "each kind".to_owned()
+        } else {
+            self.kinds
+                .iter()
+                .map(|kind| kind.id())
+                .collect::<Vec<&str>>()
+                .join(", ")
+        };
+        put_line!(
+            out,
+            "\nLarge files of the review ({kinds}{}{}): {} match",
+            self.min_size.map_or_else(String::new, |size| format!(
+                ", at least {}",
+                human_bytes(size.get())
+            )),
+            self.modified_before
+                .map_or_else(String::new, |time| format!(", modified before {time}")),
+            self.files.len()
+        );
+        let time =
+            |value: Option<WallTime>| value.map_or_else(|| "-".to_owned(), |time| time.to_string());
+        let rows: Vec<Vec<String>> = self
+            .files
+            .iter()
+            .map(|file| {
+                vec![
+                    human_bytes(file.allocated_bytes.get()),
+                    file.kind.id().to_owned(),
+                    time(file.modified),
+                    time(file.accessed),
+                    file.path.display_label(),
+                ]
+            })
+            .collect();
+        out.push_str(&table(
+            &["ALLOCATED", "KIND", "MODIFIED", "ACCESSED", "PATH"],
+            &[true, false, false, false, false],
+            &rows,
+        ));
+        out.push_str("  The access time is a reading for a review only; it permits nothing.\n");
+    }
 }
 
 /// A saved scan record.
@@ -129,6 +228,9 @@ pub(crate) struct ReportView {
     /// The capacity of the startup data volume, its history, and the
     /// estimate of the time to a threshold.
     capacity: CapacityView,
+    /// The large files of the saved scan that match the filters of the
+    /// review, when a filter is given.
+    file_review: Option<FileReview>,
     note: &'static str,
 }
 
@@ -421,6 +523,9 @@ pub(crate) fn render_result(result: &ScanResult) -> String {
 impl ScanView {
     pub(crate) fn render(&self) -> String {
         let mut out: String = render_result(&self.scan);
+        if let Some(review) = &self.file_review {
+            review.render(&mut out);
+        }
         out.push('\n');
         match self.save {
             SaveState::NotRequested => {
@@ -487,6 +592,9 @@ impl ReportView {
         let mut out: String = String::new();
         if let (Some(scan), Some(finished)) = (&self.scan, self.recorded_finished_at) {
             out = render_result(scan);
+            if let Some(review) = &self.file_review {
+                review.render(&mut out);
+            }
             put_line!(
                 out,
                 "\nThis is a saved record from {finished}. The files can be different now."
@@ -497,6 +605,11 @@ impl ReportView {
         self.capacity.render(&mut out);
         out
     }
+}
+
+/// The wall-clock time of the command, for the age filter of the review.
+fn wall_now() -> WallTime {
+    WallTime::try_from(SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH)
 }
 
 /// A scan clock that reads the clock of the collection context, so the
@@ -863,6 +976,7 @@ pub(crate) fn scan_root(
         save_detail,
         warnings,
         retention_error,
+        file_review: None,
         note: AUTHORITY_NOTE,
     })
 }
@@ -967,6 +1081,7 @@ pub(crate) fn scan(
 ) -> Result<ExitStatus, CommandFailure> {
     let root: PathBuf = invocation.environment.resolve(&arguments.path, &["path"])?;
     let mut view: ScanView = scan_root(&root, arguments.save, invocation.environment)?;
+    view.file_review = FileReview::of(&view.scan, &arguments.review, wall_now());
     invocation.warnings.append(&mut view.warnings);
     invocation.emit(Kind::Snapshot, &view, ScanView::render)?;
     Ok(view.status())
@@ -996,6 +1111,9 @@ pub(crate) fn report(
     let view = ReportView {
         recorded_started_at: saved.as_ref().map(|saved| saved.recorded_started_at),
         recorded_finished_at: saved.as_ref().map(|saved| saved.recorded_finished_at),
+        file_review: saved
+            .as_ref()
+            .and_then(|saved| FileReview::of(&saved.scan, &arguments.review, wall_now())),
         scan: saved.map(|saved| saved.scan),
         capacity,
         note: AUTHORITY_NOTE,
@@ -1062,6 +1180,7 @@ mod tests {
             save_detail: None,
             warnings: Vec::new(),
             retention_error: None,
+            file_review: None,
             note: super::AUTHORITY_NOTE,
         };
         assert_eq!(view.status(), ExitStatus::Success);
@@ -1079,6 +1198,7 @@ mod tests {
             save_detail: None,
             warnings: Vec::new(),
             retention_error: None,
+            file_review: None,
             note: super::AUTHORITY_NOTE,
         };
         let text = view.render();
@@ -1114,6 +1234,7 @@ mod tests {
             save_detail: Some("the root is not a directory".to_owned()),
             warnings: Vec::new(),
             retention_error: None,
+            file_review: None,
             note: super::AUTHORITY_NOTE,
         };
         assert!(
@@ -1134,6 +1255,7 @@ mod tests {
             save_detail: Some("io".to_owned()),
             warnings: Vec::new(),
             retention_error: None,
+            file_review: None,
             note: super::AUTHORITY_NOTE,
         };
         assert!(view.render().contains("read-back of the record failed"));
@@ -1169,6 +1291,7 @@ mod tests {
             recorded_started_at: Some(finished),
             recorded_finished_at: Some(finished),
             capacity: crate::commands::capacity::tests::view(),
+            file_review: None,
             note: super::AUTHORITY_NOTE,
         };
         let text = view.render();

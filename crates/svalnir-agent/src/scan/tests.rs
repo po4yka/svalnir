@@ -1384,7 +1384,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(4));
+    assert_eq!(value["schema_version"], json!(5));
     assert_eq!(value["scan_id"], json!("scan_test"));
     // A scan with no classifier context says so; it does not report zero.
     assert_eq!(
@@ -1545,6 +1545,9 @@ fn large_file(path: &str, allocated: u64, logical: u64) -> LargeFile {
             device: DeviceNumber::new(1),
             inode: svalnir_core::file::InodeNumber::new(1),
         },
+        kind: svalnir_core::storage::FileKind::Other,
+        modified: None,
+        accessed: None,
     }
 }
 
@@ -2423,4 +2426,43 @@ fn one_file_with_another_inode_or_kind_is_an_identity_change() {
         )),
         Some(PrivateSizeUnavailable::IdentityChanged)
     );
+}
+
+#[test]
+fn a_large_file_has_its_kind_and_its_two_times_as_separate_readings() {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let tree = TempTree::new("review");
+    let video: PathBuf = tree.file("clip.MOV", 4_096);
+    let modified: SystemTime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let accessed: SystemTime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&video)
+        .unwrap()
+        .set_times(
+            FileTimes::new()
+                .set_modified(modified)
+                .set_accessed(accessed),
+        )
+        .unwrap();
+    tree.file("notes", 10);
+    let result: ScanResult = scan(&tree.root);
+    let clip = result
+        .largest_files
+        .iter()
+        .find(|file| file.path == lossless(&video))
+        .unwrap();
+    assert_eq!(clip.kind, svalnir_core::storage::FileKind::Video);
+    assert_eq!(clip.modified.unwrap().unix_seconds(), 1_600_000_000);
+    // The scan reads metadata only, so the access time is the one that the
+    // test set, not the time of the scan.
+    assert_eq!(clip.accessed.unwrap().unix_seconds(), 1_700_000_000);
+    let notes = result
+        .largest_files
+        .iter()
+        .find(|file| file.path == lossless(&tree.path("notes")))
+        .unwrap();
+    assert_eq!(notes.kind, svalnir_core::storage::FileKind::Other);
 }

@@ -386,6 +386,7 @@ P1 · M · M3 · merges 1
 - **Changes**: `svalnir-agent` (`scan`, `store`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md`.
 - **Safety**: The access time is evidence for a review only. It is not a policy input and permits nothing.
 - **Accept**: Fixture files of each kind and age give the expected filter results.
+- **State**: Done in the scanner and the CLI on 2026-11-30, not validated on a host. Each `LargeFile` has `kind` (`svalnir_core::storage::FileKind`, nine kinds from the extension), `modified`, and `accessed`; the saved-scan schema version is 5 and the result digest version is 3. `scan` and `report --scan` take `--kind`, `--min-size`, and `--older-than` and give `file_review`. Not done: the filters of the list in the Storage screen (the views of the GPUI client belong to `STOR-05`), and the filters of the MCP tools.
 
 ### STOR-07 — Labels and reports of special large items
 

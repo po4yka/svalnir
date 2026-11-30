@@ -296,7 +296,17 @@ A scan request can carry the context of the classifier: the home directory of th
 - `availability` `available`, with `list_version`, `totals` (one row for each category of the list, in the order of the table, with `logical_bytes`, `allocated_bytes`, and `entries`), `locations`, and `locations_omitted`.
 - `availability` `unavailable`, with `cause` `not_requested` (the request had no context, for example the measurement of a rule unit) or `inconsistent`: the scan compares the sum of each measure with its total at the end, and a sum that differs, or a sum that overflows, gives no totals.
 
-A recognized location is an object at a path that a rule names, when the location that contains it has another rule: a `node_modules` directory below another `node_modules` directory of the same layout is not listed again. Each location has its path, its rule identifier, the label, the category, the confidence, the logical and the allocated bytes of the object and of each counted object below it, the counted names below it, and its coverage. A directory that the scan did not open has only its own allocation and the coverage `partial`. The list has the largest locations by allocated bytes, at most `limits.max_recognized_locations` (default 100, at most 10,000); `locations_omitted` counts the others. The version of the saved scan result is 4 (version 4 adds the consent-gated regions below); a saved scan of another version is not read, and there is no migration.
+A recognized location is an object at a path that a rule names, when the location that contains it has another rule: a `node_modules` directory below another `node_modules` directory of the same layout is not listed again. Each location has its path, its rule identifier, the label, the category, the confidence, the logical and the allocated bytes of the object and of each counted object below it, the counted names below it, and its coverage. A directory that the scan did not open has only its own allocation and the coverage `partial`. The list has the largest locations by allocated bytes, at most `limits.max_recognized_locations` (default 100, at most 10,000); `locations_omitted` counts the others. The version of the saved scan result is 5 (version 4 adds the consent-gated regions, and version 5 the large-file readings below); a saved scan of another version is not read, and there is no migration.
+
+#### Large-file review
+
+Each entry of the bounded list of the largest files of a scan has three readings for a review by a person:
+
+- **Kind.** `video`, `audio`, `image`, `pdf`, `archive`, `document`, `model`, `virtual_machine`, or `other`, from the name extension only (the bytes after the last `.`, with the case of ASCII letters ignored; a name that starts with its only `.` has no extension). The tables are data of the code (`svalnir_core::storage::FileKind`). The kind reads no content.
+- **Modification time.** `st_mtime`.
+- **Access time.** `st_atime`, a separate reading. The volume can update it late or not at all (for example with a mount option that keeps it), so it is evidence for a person only. It is not a policy input, it is not a filter of a command, and it permits nothing.
+
+A filter of the review selects entries of that bounded list: one or more kinds, a smallest allocated size, and an age of the modification time. A file with no modification time does not match an age filter. A large file that is not in the bounded list is not in a review; the list length is `limits.max_largest_files`. This build has the readings in the scanner and the filters in `svalnir scan` and `svalnir report --scan`; the Storage screen does not show them yet.
 
 #### Consent-gated areas
 

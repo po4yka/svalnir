@@ -906,6 +906,114 @@ fn a_scan_without_full_disk_access_does_not_open_a_gated_area() {
 }
 
 #[test]
+fn the_large_file_review_filters_by_kind_size_and_age() {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (environment, directory) = environment();
+    let root = directory.path().join("media");
+    std::fs::create_dir_all(&root).unwrap();
+    let old: SystemTime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    for (name, length, time) in [
+        ("old.mp4", 64 * 1024, Some(old)),
+        ("new.mp4", 64 * 1024, None),
+        ("old.pdf", 8 * 1024, Some(old)),
+        ("small.mp4", 100, Some(old)),
+    ] {
+        let path = root.join(name);
+        std::fs::write(&path, vec![1_u8; length]).unwrap();
+        if let Some(time) = time {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(time).set_accessed(time))
+                .unwrap();
+        }
+    }
+    let names = |arguments: &[&str]| -> Vec<String> {
+        let mut words: Vec<&str> = vec!["scan", root.to_str().unwrap(), "--format", "json"];
+        words.extend_from_slice(arguments);
+        let outcome = run_with(&environment, &words);
+        assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+        let mut found: Vec<String> = outcome.envelope()["result"]["file_review"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                let path = file["path"]["value"].as_str().unwrap();
+                path.rsplit('/').next().unwrap().to_owned()
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        names(&["--kind", "video"]),
+        ["new.mp4", "old.mp4", "small.mp4"]
+    );
+    assert_eq!(
+        names(&["--kind", "video", "--older-than", "30d"]),
+        ["old.mp4", "small.mp4"]
+    );
+    assert_eq!(
+        names(&[
+            "--kind",
+            "video",
+            "--older-than",
+            "30d",
+            "--min-size",
+            "16KiB"
+        ]),
+        ["old.mp4"]
+    );
+    assert_eq!(
+        names(&["--kind", "pdf", "--kind", "video", "--min-size", "8KiB"]).len(),
+        3
+    );
+
+    // With no filter, the result has no review.
+    let plain = run_with(
+        &environment,
+        &["scan", root.to_str().unwrap(), "--format", "json"],
+    );
+    assert_eq!(plain.envelope()["result"]["file_review"], Value::Null);
+    let file = &plain.envelope()["result"]["scan"]["largest_files"][0];
+    assert!(
+        file["kind"].is_string() && file["accessed"].is_string(),
+        "{file}"
+    );
+
+    let text = run_with(
+        &environment,
+        &[
+            "scan",
+            root.to_str().unwrap(),
+            "--kind",
+            "video",
+            "--older-than",
+            "30d",
+        ],
+    );
+    assert!(
+        text.stdout
+            .contains("Large files of the review (video, modified before "),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("it permits nothing"),
+        "{}",
+        text.stdout
+    );
+    let refused = run_with(
+        &environment,
+        &["scan", root.to_str().unwrap(), "--kind", "movie"],
+    );
+    assert_eq!(refused.status, ExitStatus::Usage);
+}
+
+#[test]
 fn a_scan_of_a_missing_root_or_of_a_file_is_a_request_error() {
     let (environment, directory) = environment();
     std::fs::write(directory.path().join("file"), b"data").unwrap();

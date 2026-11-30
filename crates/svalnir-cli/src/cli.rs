@@ -11,6 +11,7 @@ use clap_complete::Shell;
 use svalnir_core::byte_size::parse_byte_size;
 use svalnir_core::duration::parse_duration;
 use svalnir_core::quantity::Bytes;
+use svalnir_core::storage::FileKind;
 
 /// Parses a duration that is longer than zero.
 ///
@@ -237,6 +238,41 @@ pub struct ScanArgs {
     /// Retain the scan catalog for later reports and plans.
     #[arg(long)]
     pub save: bool,
+    #[command(flatten)]
+    pub review: FileReviewArgs,
+}
+
+/// The filters of the large-file review of `scan` and `report`. With a
+/// filter, the result has the largest files that match each filter.
+#[derive(Debug, Clone, Default, Args)]
+pub struct FileReviewArgs {
+    /// Show only large files of this kind: video, audio, image, pdf,
+    /// archive, document, model, `virtual_machine`, or other. Repeat it for
+    /// more kinds.
+    #[arg(long = "kind", value_name = "KIND", value_parser = file_kind)]
+    pub kinds: Vec<FileKind>,
+    /// Show only large files with at least this allocated size, for example
+    /// `1GiB`.
+    #[arg(long = "min-size", value_name = "SIZE", value_parser = byte_size)]
+    pub min_size: Option<Bytes>,
+    /// Show only large files whose last modification is older than this
+    /// duration, for example `90d`. The access time is shown, not compared.
+    #[arg(long = "older-than", value_name = "DURATION", value_parser = positive_duration)]
+    pub older_than: Option<Duration>,
+}
+
+impl FileReviewArgs {
+    /// Whether a filter is given.
+    pub fn is_requested(&self) -> bool {
+        !self.kinds.is_empty() || self.min_size.is_some() || self.older_than.is_some()
+    }
+}
+
+/// Parses a file kind of the large-file review.
+fn file_kind(text: &str) -> Result<FileKind, String> {
+    FileKind::from_id(text).ok_or_else(|| {
+        format!("`{text}` is not a file kind: use video, audio, image, pdf, archive, document, model, virtual_machine, or other")
+    })
 }
 
 /// The shortest interval between two samples of `monitor`. The kernel gives
@@ -300,6 +336,8 @@ pub struct ReportArgs {
     /// of the configuration template.
     #[arg(long, value_name = "SIZE", value_parser = byte_size)]
     pub threshold: Option<Bytes>,
+    #[command(flatten)]
+    pub review: FileReviewArgs,
 }
 
 #[derive(Debug, Args)]

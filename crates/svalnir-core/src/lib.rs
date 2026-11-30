@@ -10,6 +10,7 @@
 //! | [`id`] | Opaque identities | `docs/RESOURCE_MODEL.md` section 2 |
 //! | [`observation`] | The `Observation<T>` envelope and the metric names | `docs/RESOURCE_MODEL.md` section 4 |
 //! | [`state`] | Pressure and capability states | `docs/RESOURCE_MODEL.md` sections 10 and 13 |
+//! | [`storage`] | Storage categories and the path classifier | `docs/RESOURCE_MODEL.md` section 8 |
 //! | [`mod@file`] | Lossless paths and file-object evidence | `docs/INTERFACES.md` section 3 |
 //! | [`process`] | Process observation identity | `docs/RESOURCE_MODEL.md` section 11 |
 //! | [`volume`] | Volume identity and capacity-domain membership | `docs/RESOURCE_MODEL.md` section 7 |
@@ -43,5 +44,6 @@ pub mod process;
 pub mod quantity;
 pub mod rule;
 pub mod state;
+pub mod storage;
 pub mod time;
 pub mod volume;

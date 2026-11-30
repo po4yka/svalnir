@@ -343,6 +343,7 @@ P1 · L · M3 · merges 1
 - **Safety**: The classifier is not a policy input. A category never permits a removal.
 - **Accept**: Table tests for each rule; a property test shows one category for each path; the rule identifiers are unique.
 - **Depends**: `STOR-01`.
+- **State**: Done in code on 2026-11-30, not validated on a host. `svalnir_core::storage` has the list (version 1), 67 built-in rules (home paths with a one-name wildcard, absolute paths, the Trash of a volume, the configured search roots, and file extensions), one rule for each layout of `project.dependency-directory` from the context, and the classifier with the precedence rule. `docs/RESOURCE_MODEL.md` section 8, "Classifier rules", describes it. Correction of that section: a marker is checked with a metadata read of its name, or for a pattern a read of the names of one directory, relative to a directory that the scan has open; the scan does not read all names of a directory before it enters a child. The scanner does not use the classifier yet (`STOR-03`).
 
 ### STOR-03 — Category totals in the scan result
 

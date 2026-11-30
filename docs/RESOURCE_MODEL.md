@@ -240,7 +240,7 @@ Moving entries to Trash records transferred entries and the chosen byte conventi
 
 ### Storage categories
 
-Owner decision of 2026-11-30: the first release attributes each counted object of a scan to one storage category of a closed list. This section defines the list and its accounting. It is planned behavior: this build has no classifier, the scanner reports no category, and a storage breakdown is by directory.
+Owner decision of 2026-11-30: the first release attributes each counted object of a scan to one storage category of a closed list. This section defines the list, its accounting, and the classifier. This build has the classifier in the `storage` module of `svalnir-core`, which is not validated on a host. The scanner reports no category yet, and a storage breakdown is by directory.
 
 The list has a version, which is `1` for the table below. Each category has a stable identifier, which is the serialized spelling, a display name, and a definition. A change of an identifier or of a definition, an added category, and a removed category each make a new version. A saved scan records the version of its list, and the totals of two versions are not comparable.
 
@@ -262,7 +262,7 @@ The list has a version, which is `1` for the table below. Each category has a st
 These rules apply:
 
 - **One category.** Each counted byte and each counted name has exactly one category. For each of the three measures of a scan (logical bytes, allocated bytes, and entries), the sum of the category totals is equal to the total of the scan.
-- **Path only.** A classifier assigns the category from the path of the object relative to the scan root, the home directory, and the configured search roots, and from the names of marker entries that the scan reads already. It opens no file and reads no content. A dataless object is counted as each other measure counts it and is not hydrated.
+- **Path only.** A classifier assigns the category from the path of the object relative to the scan root, the home directory, and the configured search roots, and from the presence of marker entries. It opens no file and reads no content. For a marker, it reads the metadata of a name, or for a marker pattern the names of one directory, relative to a directory that the scan has open, and follows no symbolic link. A dataless object is counted as each other measure counts it and is not hydrated.
 - **Precedence.** A location is a path that a definition of the table names. The deepest location that contains an object gives its category: a `node_modules` directory in `Documents` is `build_output`, a `Library/Caches` directory in a container is `caches`, and a project search root in `Documents` is `developer_data`. When two categories name the same path, the category that is earlier in the table wins. An object that no location contains has the fallback category: `other` in the home directory, and `system` outside it.
 - **Hard links.** For the two byte measures, an object with more than one name is counted one time, as the inventory counts it, in the category of the first name that the scan reads. The entry measure counts each name, in the category of that name.
 - **Coverage.** A region that the scan did not measure has no category. It is reported with the regions of the scan, and it is not `other` and not `system`. The capacity that a scan does not explain is the separate figure of section 7.
@@ -271,6 +271,23 @@ These rules apply:
 - **Unavailable.** A category total of a scan with partial coverage has the coverage of the scan. A total that cannot be made is unavailable, not zero.
 
 [DESIGN.md](../DESIGN.md) section 2 gives each category its color, in the order of this table.
+
+#### Classifier rules
+
+The classifier is a pure function of the path, the context, and the answers about marker entries. Each rule has a stable identifier (the category identifier, a dot, and a name, for example `caches.user_library`), a matcher, a kind (the object at the path, a directory, or a regular file), a category, a label, a one-sentence explanation, and a confidence (`high`, `medium`, or `low`). The matchers are:
+
+- **Home path.** A path relative to the home directory. A name `*` matches each one name, for example `Library/Containers/*/Data/Library/Caches`.
+- **Absolute path.** For example `/Applications`.
+- **Trash of a volume.** `/Volumes/*/.Trashes/UID`, with the user ID of the scanning process.
+- **Search root.** Each configured project search root ([CLEANUP_RULES.md](CLEANUP_RULES.md) section 4), as one rule, `developer_data.search_root`.
+- **Layout.** The directory names and the project markers of a layout of `project.dependency-directory`, with its inner marker when it has one, for each built-in layout and each layout of `[[cleanup.projects.layouts]]`. The identifier is `build_output.` and the layout name; a configured layout adds its position, for example `build_output.user-configured.1`. The first name can be a pattern, which never matches a name that the walk of the rule skips. The project marker is in the directory that holds the first name, and the inner marker is in the directory. A layout with no project marker matches nothing.
+- **Extension.** A regular file with a name extension, for example `vmdk` for `container_storage`. A name that starts with its only `.` has no extension.
+
+Path names and extensions are compared with the case of ASCII letters ignored, as on a volume that ignores case. Layout names and markers are compared with the case kept, as the rule compares them. A path is read lexically: an empty name and `.` are ignored, and `..` removes the name before it; the classifier does not resolve a symbolic link or a firmlink, so a root given through another path to the home directory is not recognized as the home directory. With no known home directory, the fallback category is `other`.
+
+For the scan root, the path rules apply to each name of its path, and a layout applies to the root itself, with the directories above it as the project directory. A layout does not apply to a directory above the root. Below the root, each directory and each other object is placed from its parent: a child that no rule matches has the category of its parent, except that the fallback becomes `other` at the home directory.
+
+The built-in table has 67 rules. The table is data of the code (`svalnir_core::storage::BUILTIN_RULES`); a change of a rule identifier or of the category of a rule is a change of the classifier, and a change of the definition of a category is a new list version.
 
 ## 9. Host memory accounting
 

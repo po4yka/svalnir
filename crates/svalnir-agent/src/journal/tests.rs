@@ -35,7 +35,7 @@ use svalnir_core::process::{
     AttributionMethod, Pid, ProcessAssociation, ProcessIdentity, ProcessStartTime, Uid,
 };
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::rule::RuleRef;
+use svalnir_core::rule::{HardLinkPolicy, RuleRef};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use tempfile::TempDir;
 
@@ -145,6 +145,7 @@ fn file_target(id: &str) -> PlanTarget {
             layout: Some("layout-v1".to_owned()),
             charge: charge(10, 1),
             repositories: Vec::new(),
+            hard_links: HardLinkPolicy::Refuse,
         }),
     }
 }

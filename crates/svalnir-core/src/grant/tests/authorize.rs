@@ -315,6 +315,79 @@ fn a_manual_rule_action_needs_a_rule_that_is_validated_for_manual_use() {
     }
 }
 
+#[test]
+fn the_bound_hard_link_policy_of_an_eviction_is_the_policy_of_the_declaration() {
+    use crate::action::TargetBinding;
+    let manual = LifecycleState::ManualActionValidated {
+        evidence: super::evidence(),
+    };
+    let ask = |declared: HardLinkPolicy, bound: HardLinkPolicy, class: &ActionClass| {
+        let state = active_state(&base_config());
+        let mut content = file_content(&state, class, Some(rule_ref(TEMPORARY, "r1")));
+        if let TargetBinding::File(file) = &mut content.targets[0].binding {
+            file.hard_links = bound;
+        }
+        let plan = seal(content);
+        let mut confined = declaration(TEMPORARY, "r1", manual.clone());
+        confined.layouts[0].hard_links = declared;
+        Ask {
+            approval: Some(approval_of(&plan)),
+            evidence: None,
+            registry: Registry(vec![Checked::new(confined).unwrap()]),
+            ..Ask::new(state, plan, "s1")
+        }
+    };
+    let (refuse, confined) = (HardLinkPolicy::Refuse, HardLinkPolicy::Confined);
+    let evict = ActionClass::EvictRegenerableData;
+    ask(confined.clone(), confined.clone(), &evict)
+        .answer()
+        .unwrap();
+    ask(refuse.clone(), refuse.clone(), &evict)
+        .answer()
+        .unwrap();
+    // A manual plan that binds the other policy, in each direction.
+    assert_eq!(
+        ask(refuse.clone(), confined.clone(), &evict).reason(),
+        RefusalReason::HardLinkPolicyMismatch
+    );
+    assert_eq!(
+        ask(confined.clone(), refuse.clone(), &evict).reason(),
+        RefusalReason::HardLinkPolicyMismatch
+    );
+    // A move to Trash removes no name of an object, so the policy of the
+    // layout does not apply to it.
+    ask(confined.clone(), refuse, &ActionClass::MoveToTrash)
+        .answer()
+        .unwrap();
+    // An automatic plan of the disk guard, whose declaration of the layout
+    // has the refuse policy.
+    let state = enabled_state();
+    let plan = confined_eviction_plan(&state);
+    assert_eq!(
+        Ask::new(state, plan, "s1").reason(),
+        RefusalReason::HardLinkPolicyMismatch
+    );
+}
+
+/// The automatic eviction plan of the disk guard that binds the confined
+/// hard-link policy. The declaration of its layout has the refuse policy.
+fn confined_eviction_plan(state: &AuthorityState) -> Plan {
+    let mut content = file_content(
+        state,
+        &ActionClass::EvictRegenerableData,
+        Some(rule_ref(TEMPORARY, "r1")),
+    );
+    if let crate::action::TargetBinding::File(file) = &mut content.targets[0].binding {
+        file.hard_links = HardLinkPolicy::Confined;
+    }
+    seal(as_automatic(
+        state,
+        content,
+        TriggerClass::DiskPressure,
+        PolicyId::DiskGuard,
+    ))
+}
+
 // Refusals.
 
 /// Each refusal, with the reason that the test expects.
@@ -596,6 +669,9 @@ fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
     let state = enabled_state();
     let plan = eviction_plan_of_layout(&state, "layout-v9");
     case(R::LayoutNotSupported, Ask::new(state, plan, "s1"));
+    let state = enabled_state();
+    let plan = confined_eviction_plan(&state);
+    case(R::HardLinkPolicyMismatch, Ask::new(state, plan, "s1"));
     // A rule that is only proposed cannot act automatically.
     case(
         R::RuleModeNotValidated,

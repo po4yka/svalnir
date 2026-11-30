@@ -30,7 +30,7 @@ use crate::policy::ProtectionFact;
 use crate::process::Uid;
 use crate::quantity::{EntryCount, Nanoseconds};
 use crate::rule::{
-    CandidateEligibility, Fact, Rule, RuleCandidate, RuleMode, RuleRef, RuleRefusal,
+    CandidateEligibility, Fact, HardLinkPolicy, Rule, RuleCandidate, RuleMode, RuleRef, RuleRefusal,
 };
 
 /// The largest number of entries in one selection: the largest number of
@@ -552,12 +552,8 @@ pub fn build_cleanup_plan(
     let plan: Option<Plan> = if included.is_empty() {
         None
     } else {
-        let rule: Option<RuleRef> = checks
-            .rule
-            .as_ref()
-            .map(|checks| checks.rule.reference.clone());
-        let plan: Plan =
-            context.seal(plan_parts(&included, mode, rule.as_ref(), &request.limits)?)?;
+        let rule: Option<&Rule> = checks.rule.as_ref().map(|checks| checks.rule);
+        let plan: Plan = context.seal(plan_parts(&included, mode, rule, &request.limits)?)?;
         preview.batches =
             split_batches(&plan, &request.limits.batch).map_err(|_| PlanBuildError::Limits)?;
         Some(plan)
@@ -607,7 +603,7 @@ fn examine<'a>(
 fn plan_parts(
     included: &[Eligible<'_>],
     mode: CleanupMode,
-    rule: Option<&RuleRef>,
+    rule: Option<&Rule>,
     limits: &CleanupLimits,
 ) -> Result<PlanParts, PlanBuildError> {
     let mut total: WorkCharge = WorkCharge::ZERO;
@@ -623,6 +619,9 @@ fn plan_parts(
         // `fill` admits an entry only when the sum fits the plan ceiling,
         // so this sum does not overflow.
         total = total.checked_add(*charge).ok_or(PlanBuildError::Limits)?;
+        let layout: Option<&str> = rule
+            .and(entry.rule.as_ref())
+            .map(|evidence| evidence.layout.as_str());
         targets.push(PlanTarget {
             target_id: entry.target_id.clone(),
             binding: TargetBinding::File(FileBinding {
@@ -635,13 +634,11 @@ fn plan_parts(
                 object_type: entry.object_type.clone(),
                 owner: *owner,
                 object: entry.object,
-                rule: rule.cloned(),
+                rule: rule.map(|rule| rule.reference.clone()),
                 // The layout of the rule evidence of the entry. The plan
                 // binds a rule only for the `evict` mode, and each entry of
                 // that mode has the evidence of that rule.
-                layout: rule
-                    .and(entry.rule.as_ref())
-                    .map(|evidence| evidence.layout.clone()),
+                layout: layout.map(str::to_owned),
                 charge: *charge,
                 // Only a rule target admits repositories.
                 repositories: if rule.is_some() {
@@ -649,6 +646,13 @@ fn plan_parts(
                 } else {
                     Vec::new()
                 },
+                // The policy of the layout in the declaration of the rule.
+                // The authorization compares it with the declaration again.
+                hard_links: rule
+                    .zip(layout)
+                    .map_or(HardLinkPolicy::Refuse, |(rule, layout)| {
+                        rule.hard_link_policy(layout)
+                    }),
             }),
         });
         steps.push(PlannedStep {

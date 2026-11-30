@@ -31,7 +31,7 @@ use svalnir_core::id::{
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::rule::RuleRef;
+use svalnir_core::rule::{HardLinkPolicy, RuleRef};
 use svalnir_core::time::MonotonicNanos;
 use tempfile::TempDir;
 
@@ -48,6 +48,8 @@ use super::{
 use crate::platform::volume::raw::MOUNT_FLAG_LOCAL;
 use crate::platform::volume::{MountTable, MountTableSource, RawMount};
 use svalnir_core::observation::UnavailableReason;
+
+mod hard_links;
 
 const ROOT_ID: &str = "root_1";
 
@@ -237,6 +239,7 @@ fn binding_with(
         // check sets a smaller one.
         charge: WorkCharge::new(Bytes::new(1 << 30), EntryCount::new(100_000)),
         repositories: Vec::new(),
+        hard_links: HardLinkPolicy::Refuse,
     }
 }
 

@@ -130,6 +130,13 @@ fn a_cargo_target_whose_links_are_all_in_the_unit_is_a_candidate_counted_one_tim
     // The estimate is never above the allocated bytes, which count the
     // object one time.
     assert!(measurement.estimate.bytes <= measurement.allocated_bytes);
+    // The plan binding of the unit carries the policy of its layout.
+    let candidate = candidate_at(&discovery, &target);
+    assert_eq!(candidate.hard_links, HardLinkPolicy::Confined);
+    assert_eq!(
+        candidate.file_binding().hard_links,
+        HardLinkPolicy::Confined
+    );
 }
 
 #[test]

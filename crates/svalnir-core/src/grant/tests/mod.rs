@@ -417,6 +417,7 @@ fn file_binding(rule: Option<RuleRef>) -> FileBinding {
         rule,
         charge: charge(60, 1),
         repositories: Vec::new(),
+        hard_links: HardLinkPolicy::Refuse,
     }
 }
 

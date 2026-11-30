@@ -559,9 +559,10 @@ pub(super) type Classifier<'a> = &'a mut dyn FnMut(&Path, EntryKind) -> Option<S
 /// hard-linked file, so its measurement tracks few objects.
 const CONFINED_HARD_LINK_OBJECTS: usize = 262_144;
 
-/// The hard-linked regular files of a unit with the confined hard-link
-/// policy, and the names of each one that the measurement found in the
-/// unit (`docs/CLEANUP_RULES.md` section 6, "Hard links in a unit").
+/// The hard-linked objects (each object with more than one name that is
+/// not a directory) of a unit with the confined hard-link policy, and the
+/// names of each one that the measurement found in the unit
+/// (`docs/CLEANUP_RULES.md` section 6, "Hard links in a unit").
 #[derive(Debug, Default)]
 struct LinkNames {
     /// For each object: its link count at the first name, and the number
@@ -573,7 +574,7 @@ struct LinkNames {
 }
 
 impl LinkNames {
-    /// Records one name of a hard-linked regular file.
+    /// Records one name of a hard-linked object.
     fn note(&mut self, object: FileObjectEvidence, link_count: u64) {
         let (links, found) = self.objects.entry(object).or_insert((link_count, 0));
         *found = found.saturating_add(1);
@@ -615,7 +616,7 @@ struct UnitObserver<'a> {
     /// caller then checks the repositories with the exception of section 6
     /// and rejects the unit itself.
     defer_repositories: bool,
-    /// The names of the hard-linked regular files, for a layout with the
+    /// The names of the hard-linked objects, for a layout with the
     /// confined hard-link policy. `None` for the refuse policy: a
     /// hard-linked regular file rejects the unit.
     link_names: Option<LinkNames>,
@@ -909,8 +910,8 @@ struct FinishedScan<'a> {
     work_bytes: Option<u64>,
     /// The entry limit of the scan.
     scan_limit: u64,
-    /// The names of the hard-linked regular files, for the confined
-    /// hard-link policy.
+    /// The names of the hard-linked objects, for the confined hard-link
+    /// policy.
     link_names: Option<LinkNames>,
 }
 
@@ -1223,6 +1224,7 @@ pub(super) fn conclude(
         measurement,
         blockers: reasons.into_iter().collect(),
         repositories,
+        hard_links: support.hard_links.clone(),
     })))
 }
 

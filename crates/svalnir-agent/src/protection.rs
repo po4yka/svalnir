@@ -294,6 +294,7 @@ mod tests {
             layout: None,
             charge: WorkCharge::ZERO,
             repositories: Vec::new(),
+            hard_links: svalnir_core::rule::HardLinkPolicy::Refuse,
         }
     }
 

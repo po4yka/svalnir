@@ -11,6 +11,7 @@ use svalnir_core::action::{
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::rule::HardLinkPolicy;
 use svalnir_core::time::WallTime;
 
 use super::errors::{CallVerdict, Cause, code, mutation_verdict};
@@ -21,11 +22,23 @@ use super::model::{
 };
 use super::native::{self, Kind};
 use super::remove::{
-    Attempt, BLOCK_BYTES, EntryOutcome, Observed, TreeBounds, TreeRemoval, count_removed,
-    observe_entry, remove_file, remove_tree,
+    Attempt, BLOCK_BYTES, EntryOutcome, Observed, TreeBounds, TreeHardLinks, TreeRemoval,
+    count_removed, observe_entry, remove_file, remove_tree,
 };
 use super::resolve::{Checkpoint, HomeGuard, Injection, Located, Refusal, Resolution, locate};
 use super::trash::{SystemTrash, TrashBackend, TrashFailure, TrashReply, TrashRequest};
+
+/// How a directory target of `class` with the bound hard-link policy
+/// `policy` treats a hard-linked regular file. Only an eviction with the
+/// confined policy accepts one; a policy that the build does not recognize
+/// refuses it.
+fn tree_hard_links(class: &ActionClass, policy: &HardLinkPolicy) -> TreeHardLinks {
+    match (class, policy) {
+        (ActionClass::EvictRegenerableData, HardLinkPolicy::Confined) => TreeHardLinks::Confined,
+        (ActionClass::EvictRegenerableData, _) => TreeHardLinks::Refuse,
+        _ => TreeHardLinks::Permit,
+    }
+}
 
 /// The checks of a permanent removal before its first call, after the
 /// revalidation of the target:
@@ -33,7 +46,8 @@ use super::trash::{SystemTrash, TrashBackend, TrashFailure, TrashReply, TrashReq
 /// - The parent directory has no locking flag. Its entries cannot be
 ///   removed, and a directory target would be removed in part.
 /// - A regular file of an eviction has one name. The removal of one name
-///   of several frees no space.
+///   of several frees no space. The confined hard-link policy applies to a
+///   directory target only, in [`remove_tree`].
 /// - A regular file or a symbolic link is not larger than the work charge of
 ///   the binding. A directory target is compared in [`remove_tree`].
 fn check_removal(
@@ -485,7 +499,7 @@ impl FsExecutor {
             Kind::Directory => {
                 let tree = TreeBounds {
                     charge: step.file().charge,
-                    refuse_hard_links: *class == ActionClass::EvictRegenerableData,
+                    hard_links: tree_hard_links(class, &step.file().hard_links),
                     refuse_repositories: *class == ActionClass::EvictRegenerableData,
                     admitted: &step.file().repositories,
                 };

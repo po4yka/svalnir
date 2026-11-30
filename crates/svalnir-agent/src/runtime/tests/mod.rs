@@ -42,7 +42,7 @@ use svalnir_core::process::{
     AttributionMethod, ExecutableIdentity, Pid, ProcessAssociation, ProcessIdentity,
 };
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::rule::RuleRegistry;
+use svalnir_core::rule::{HardLinkPolicy, RuleRegistry};
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use tempfile::TempDir;
@@ -1550,6 +1550,7 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
                 layout: None,
                 charge: WorkCharge::new(Bytes::new(10), EntryCount::new(1)),
                 repositories: Vec::new(),
+                hard_links: HardLinkPolicy::Refuse,
             }),
         }],
         steps: vec![PlannedStep {

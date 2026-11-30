@@ -29,7 +29,9 @@ use crate::digest::ContentDigest;
 use crate::id::{BootId, ClockDomainId, PlanId, PolicyRevisionId, StepId};
 use crate::policy::PolicyId;
 use crate::process::Uid;
-use crate::rule::{DeletionMethod, Rule, RuleMode, RuleRef, RuleRefusal, RuleRegistry};
+use crate::rule::{
+    DeletionMethod, HardLinkPolicy, Rule, RuleMode, RuleRef, RuleRefusal, RuleRegistry,
+};
 use crate::time::MonotonicNanos;
 
 /// The records that the authorization reads.
@@ -172,6 +174,9 @@ pub enum RefusalReason {
     /// The lifecycle state of the rule revision does not permit the mode
     /// for the layout. A rule that is only proposed is in this condition.
     RuleModeNotValidated,
+    /// The hard-link policy of a file target is not the policy of its
+    /// layout in the declaration of the rule revision.
+    HardLinkPolicyMismatch,
     /// The plan is expired.
     PlanExpired,
     /// The critical-memory exception of the journal does not apply to the
@@ -189,7 +194,7 @@ pub enum RefusalReason {
 
 impl RefusalReason {
     /// Each reason.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::StepNotInPlan,
         Self::UnsupportedValue,
         Self::LayoutMissing,
@@ -220,6 +225,7 @@ impl RefusalReason {
         Self::RuleNotRegistered,
         Self::LayoutNotSupported,
         Self::RuleModeNotValidated,
+        Self::HardLinkPolicyMismatch,
         Self::PlanExpired,
         Self::VolatileExceptionNotApplicable,
         Self::VolatileExceptionNotConfigured,
@@ -260,6 +266,7 @@ impl RefusalReason {
             Self::RuleNotRegistered => "rule_not_registered",
             Self::LayoutNotSupported => "layout_not_supported",
             Self::RuleModeNotValidated => "rule_mode_not_validated",
+            Self::HardLinkPolicyMismatch => "hard_link_policy_mismatch",
             Self::PlanExpired => "plan_expired",
             Self::VolatileExceptionNotApplicable => "volatile_exception_not_applicable",
             Self::VolatileExceptionNotConfigured => "volatile_exception_not_configured",
@@ -299,9 +306,10 @@ impl RefusalReason {
             Self::TriggerEvidenceMissing
             | Self::TriggerEvidenceStale
             | Self::MeasurementBeforeResume => ErrorFamily::Evidence,
-            Self::RuleNotRegistered | Self::LayoutNotSupported | Self::RuleModeNotValidated => {
-                ErrorFamily::Eligibility
-            }
+            Self::RuleNotRegistered
+            | Self::LayoutNotSupported
+            | Self::RuleModeNotValidated
+            | Self::HardLinkPolicyMismatch => ErrorFamily::Eligibility,
             Self::PlanExpired => ErrorFamily::Limits,
             Self::VolatileExceptionNotApplicable
             | Self::VolatileExceptionNotConfigured
@@ -434,12 +442,13 @@ impl StepCheck<'_> {
     /// method is `producer_operation`; a rule with a different method has
     /// no owner operation, so no lifecycle state permits one.
     fn check_rule_mode(&self, rule: &RuleRef, mode: &RuleMode) -> Result<(), RefusalReason> {
-        let (layout, is_owner): (&str, bool) = match self.binding {
+        let (layout, hard_links): (&str, Option<&HardLinkPolicy>) = match self.binding {
             TargetBinding::File(FileBinding {
                 layout: Some(layout),
+                hard_links,
                 ..
-            }) => (layout.as_str(), false),
-            TargetBinding::OwnerOperation(owner) => (owner.layout.as_str(), true),
+            }) => (layout.as_str(), Some(hard_links)),
+            TargetBinding::OwnerOperation(owner) => (owner.layout.as_str(), None),
             _ => return Err(RefusalReason::LayoutMissing),
         };
         let resolved: &Rule = self
@@ -447,8 +456,23 @@ impl StepCheck<'_> {
             .registry
             .resolve(rule, layout, mode)
             .map_err(rule_refusal)?;
-        if is_owner && resolved.deletion_method != DeletionMethod::ProducerOperation {
-            return Err(RefusalReason::RuleModeNotValidated);
+        match hard_links {
+            // An owner operation is the removal method of a rule whose
+            // deletion method is `producer_operation`.
+            None if resolved.deletion_method != DeletionMethod::ProducerOperation => {
+                return Err(RefusalReason::RuleModeNotValidated);
+            }
+            // The sealed plan binds the hard-link policy that the plan
+            // builder read; the executor acts on it for an eviction. It
+            // must be the policy of the declaration of this revision for
+            // the layout.
+            Some(bound)
+                if matches!(mode, RuleMode::ManualEviction | RuleMode::AutomaticEviction)
+                    && *bound != resolved.hard_link_policy(layout) =>
+            {
+                return Err(RefusalReason::HardLinkPolicyMismatch);
+            }
+            None | Some(_) => {}
         }
         Ok(())
     }

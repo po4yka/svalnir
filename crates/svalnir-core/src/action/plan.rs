@@ -37,7 +37,7 @@ use crate::policy::{
 };
 use crate::process::{ProcessAssociation, ProcessIdentity, Uid, VerifiedMembership};
 use crate::quantity::{EntryCount, Nanoseconds};
-use crate::rule::RuleRef;
+use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::time::{MonotonicNanos, WallTime};
 
 /// The schema version of a plan and of a request envelope.
@@ -50,7 +50,9 @@ use crate::time::{MonotonicNanos, WallTime};
 /// Version 3 added the budget generation to [`Trigger`] and the target of
 /// one process. Version 4 added the target of an owner operation. Version 5
 /// added the admitted repositories of a file target ([`AdmittedRepository`]).
-pub const PLAN_SCHEMA_VERSION: u32 = 5;
+/// Version 6 added the hard-link policy of a file target
+/// ([`FileBinding::hard_links`]).
+pub const PLAN_SCHEMA_VERSION: u32 = 6;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -267,6 +269,15 @@ pub struct FileBinding {
     /// sequence of their paths. Empty for an entry with no repository.
     /// Only a manual plan of `EvictRegenerableData` has an entry here.
     pub repositories: Vec<AdmittedRepository>,
+    /// The hard-link policy of the layout of the rule for the entry
+    /// (`docs/CLEANUP_RULES.md` section 6, "Hard links in a unit").
+    /// [`HardLinkPolicy::Confined`] is valid only for a target of
+    /// `EvictRegenerableData` with a rule; the authorization compares it
+    /// with the declaration of the rule, and the filesystem executor
+    /// accepts a directory target with hard-linked files only when each
+    /// name of each such file is in the target. Each other target has
+    /// [`HardLinkPolicy::Refuse`].
+    pub hard_links: HardLinkPolicy,
 }
 
 /// True when `path` is absolute, has at least one component, and has no
@@ -667,6 +678,15 @@ pub(super) fn check_file_binding(
     // no part of an item limit, and it fits in an exhausted allowance.
     let charge_agrees: bool = file.charge.items != EntryCount::ZERO;
     let repositories_agree: bool = check_admitted_repositories(class, &file.repositories);
+    // The confined policy is a property of the layout of a rule, and only
+    // an eviction removes a unit of a layout.
+    let hard_links_agree: bool = match file.hard_links {
+        HardLinkPolicy::Refuse => true,
+        HardLinkPolicy::Confined => {
+            matches!(class, ActionClass::EvictRegenerableData) && file.rule.is_some()
+        }
+        HardLinkPolicy::Unrecognized(_) => return Err(PlanError::Unrecognized),
+    };
     // An owner operation has its own binding: a file target is not the
     // scope of a command.
     let class_agrees: bool = class.takes_file_target();
@@ -677,6 +697,7 @@ pub(super) fn check_file_binding(
         && owner_agrees
         && charge_agrees
         && repositories_agree
+        && hard_links_agree
     {
         Ok(())
     } else {

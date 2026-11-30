@@ -14,7 +14,7 @@ use crate::plan::{
 };
 use crate::policy::ProtectionFact;
 use crate::quantity::{Bytes, EntryCount};
-use crate::rule::Rule;
+use crate::rule::{HardLinkPolicy, Rule};
 
 fn reasons(outcome: &PlanOutcome, name: &str) -> Vec<OmissionReason> {
     let target_id: String = format!("target_{name}");
@@ -212,6 +212,19 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
     assert_eq!(file.root_object, entries[0].root_object);
     assert_eq!(file.rule, Some(evidence.rule));
     assert_eq!(file.layout, Some(evidence.layout));
+    // The hard-link policy of the layout in the declaration of the rule.
+    assert_eq!(file.hard_links, HardLinkPolicy::Refuse);
+    let mut confined = declaration(manual_validated());
+    for support in &mut confined.layouts {
+        support.hard_links = HardLinkPolicy::Confined;
+    }
+    let confined: Rule = Checked::new(confined).unwrap();
+    let selection = ModeSelection::Evict {
+        rule: Ok(&confined),
+    };
+    let outcome: PlanOutcome =
+        build_cleanup_plan(&fixture.context(), &request(selection, &entries)).unwrap();
+    assert_eq!(first_binding(&outcome).hard_links, HardLinkPolicy::Confined);
 
     // A mode with no rule binds the root, no rule, and no layout.
     let file: FileBinding = first_binding(&trash(&entries));
@@ -219,6 +232,7 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
     assert_eq!(file.root_object, entries[0].root_object);
     assert_eq!(file.rule, None);
     assert_eq!(file.layout, None);
+    assert_eq!(file.hard_links, HardLinkPolicy::Refuse);
 
     // One root identity has one root object.
     let mut other: CleanupEntry = entry("b", 100);

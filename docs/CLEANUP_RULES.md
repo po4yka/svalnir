@@ -359,7 +359,7 @@ Rules for the `confined` policy:
 - The measurement of the unit counts the names of each object by its device and inode. A link count that is larger than the names found (a name outside the unit), a link count that changes between two names of one object during the measurement, and an object above the tracking bound of the measurement (262,144 objects; the region makes the measurement incomplete) refuse the unit.
 - The measurement counts a confined object one time: in the allocated and logical totals, in `work_bytes` (section 7), and in the private allocated bytes ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8). The item part of the charge counts each name, because each name is one removal call.
 - A unit with a hard-linked object whose name is outside the unit stays refused for each mode. The owner decision of 2026-11-30 to accept such a unit in a manual plan is a separate task.
-- The check runs at discovery, and a new discovery runs it again. A known candidate whose measurement the discovery carries (section 7) is not counted again: a name that is added outside the unit changes no time of the unit directory. The filesystem executor refuses an eviction step that has a hard-linked regular file before its first removal call ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 7).
+- The check runs at discovery, and a new discovery runs it again. A known candidate whose measurement the discovery carries (section 7) is not counted again: a name that is added outside the unit changes no time of the unit directory. The plan binds the policy of the layout in the file binding of each target, the authorization compares it with the declaration, and the filesystem executor counts the names of each hard-linked file of the tree again before its first removal call and refuses the step when a name is outside the tree ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 7). A step with the `refuse` policy and a hard-linked file is refused before its first call.
 
 The layouts with the `confined` policy in this build:
 
@@ -1236,7 +1236,7 @@ Use the common operation states from [ACTION_CONTRACTS.md](ACTION_CONTRACTS.md).
 | Timeout or crash obscures an effect | Reconcile; preserve unknown outcome; no blind retry |
 | Removal succeeds but capacity stays low | Record the distinction and apply no-effect backoff |
 | Each step skipped, so no call was submitted | Apply no-effect backoff and end the pass; a capacity increase in the window is not a benefit of the operation |
-| Target larger than its planned charge, locked, or (for an eviction) hard-linked at dispatch | Skip the target with no call ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 7) |
+| Target larger than its planned charge, locked, or (for an eviction) hard-linked at dispatch, or, with the `confined` policy, with a name of a hard-linked file outside the tree | Skip the target with no call ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 7) |
 | Cache immediately regrows | Apply rule/incident cooldown; do not repeatedly evict without limits |
 | Producer command passes its deadline, or a stop arrives while it runs | Stop its process group; record `UnknownOutcome` and keep the conflict lease until a reconciliation or an acknowledgment |
 | Producer command exits with a status other than 0 | Record the status and `UnknownOutcome`: a part of the data can be removed; no automatic retry |

@@ -44,6 +44,8 @@
 //! entries. After a stop it issues no call. The entries that it removed
 //! stay removed, and the target directory stays.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -270,13 +272,79 @@ impl Snapshot {
     }
 }
 
+/// How a directory target treats a regular file with more than one name
+/// (a hard-linked file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TreeHardLinks {
+    /// A target that is not an eviction. The removal of one name of such a
+    /// file releases no storage, and the removal counts it apart.
+    Permit,
+    /// An eviction of a layout with the `refuse` policy: such a file
+    /// refuses the tree before the first call.
+    Refuse,
+    /// An eviction of a layout with the `confined` policy
+    /// (`docs/CLEANUP_RULES.md` section 6, "Hard links in a unit"): the
+    /// tree is refused before the first call unless the measurement finds
+    /// each name of each such file in the tree, as the link count of the
+    /// file gives it.
+    Confined,
+}
+
+impl TreeHardLinks {
+    /// Whether the target is an eviction, which never removes a name of a
+    /// file that has a name outside the tree.
+    const fn is_eviction(self) -> bool {
+        !matches!(self, Self::Permit)
+    }
+}
+
+/// The names of the hard-linked regular files of a tree that the
+/// measurement found, by inode. Each entry of a tree is on the device of
+/// the target: an entry on another device refuses the tree.
+#[derive(Debug, Default)]
+struct LinkNames {
+    /// For each object: its link count at the first name, and the number
+    /// of its names that the measurement found.
+    objects: HashMap<u64, (u64, u64)>,
+    /// A later name of an object had another link count than the first:
+    /// a name was added or removed during the measurement.
+    changed: bool,
+}
+
+impl LinkNames {
+    /// Records one name of the object of `metadata`. Returns whether it is
+    /// the first name that the measurement found.
+    fn note(&mut self, metadata: &Metadata) -> bool {
+        match self.objects.entry(metadata.inode) {
+            Entry::Vacant(vacant) => {
+                vacant.insert((metadata.link_count, 1));
+                true
+            }
+            Entry::Occupied(mut occupied) => {
+                let (links, found) = occupied.get_mut();
+                *found = found.saturating_add(1);
+                if *links != metadata.link_count {
+                    self.changed = true;
+                }
+                false
+            }
+        }
+    }
+
+    /// Whether the measurement found each name of each object in the tree,
+    /// and no link count changed.
+    fn are_confined(&self) -> bool {
+        !self.changed && self.objects.values().all(|(links, found)| found == links)
+    }
+}
+
 /// The bounds of a directory target that the binding of the plan gives.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TreeBounds<'a> {
     /// The work charge of the binding.
     pub(super) charge: WorkCharge,
-    /// Whether a regular file with more than one name refuses the tree.
-    pub(super) refuse_hard_links: bool,
+    /// How a regular file with more than one name is treated.
+    pub(super) hard_links: TreeHardLinks,
     /// Whether a Git marker (`.git`) at any depth refuses the tree.
     pub(super) refuse_repositories: bool,
     /// The Git objects that the plan admits, as the binding of the target
@@ -332,18 +400,22 @@ struct Measure<'a> {
     device: DeviceNumber,
     /// The owner of the target directory, which is the owner of the plan.
     owner: u32,
-    /// Whether a regular file with more than one name refuses the tree:
-    /// true for an eviction.
-    refuse_hard_links: bool,
+    /// How a regular file with more than one name is treated.
+    hard_links: TreeHardLinks,
+    /// The names of each hard-linked regular file, for
+    /// [`TreeHardLinks::Confined`].
+    link_names: LinkNames,
     /// Whether a Git marker refuses the tree: true for an eviction.
     refuse_repositories: bool,
     injection: &'a Injection,
     entries: u64,
     /// The allocated bytes of the measured entries below the target. A
-    /// regular file with more than one name is not counted: a scan counts
-    /// its bytes only at the first name that it reads, which can be
-    /// outside the target, and the removal of one of its names releases no
-    /// storage.
+    /// regular file with more than one name is counted one time, at its
+    /// first name, for [`TreeHardLinks::Confined`], as the measurement of
+    /// the rule counts it. For [`TreeHardLinks::Permit`] it is not counted:
+    /// a scan counts its bytes only at the first name that it reads, which
+    /// can be outside the target, and the removal of one of its names
+    /// releases no storage.
     allocated: u64,
 }
 
@@ -353,9 +425,6 @@ impl Measure<'_> {
     /// largest value, so that the comparison with the charge refuses the
     /// tree.
     fn add_allocated(&mut self, metadata: &Metadata) {
-        if metadata.kind == Kind::File && metadata.link_count > 1 {
-            return;
-        }
         let bytes: u64 = u64::try_from(metadata.blocks)
             .ok()
             .and_then(|blocks| blocks.checked_mul(BLOCK_BYTES))
@@ -385,12 +454,26 @@ impl Measure<'_> {
         if metadata.locked {
             return Err(Refusal::skipped(Cause::eligibility(code::LOCKED_OBJECT)));
         }
-        if self.refuse_hard_links && metadata.kind == Kind::File && metadata.link_count > 1 {
-            return Err(Refusal::skipped(Cause::eligibility(
-                code::TARGET_HARD_LINKED,
-            )));
+        let counted: bool = if metadata.kind == Kind::Directory || metadata.link_count <= 1 {
+            true
+        } else {
+            match (self.hard_links, metadata.kind) {
+                (TreeHardLinks::Refuse, Kind::File) => {
+                    return Err(Refusal::skipped(Cause::eligibility(
+                        code::TARGET_HARD_LINKED,
+                    )));
+                }
+                // The object counts one time, at its first name, as the
+                // measurement of the rule counts it. A symbolic link with
+                // more than one name too.
+                (TreeHardLinks::Confined, _) => self.link_names.note(metadata),
+                (_, Kind::File) => false,
+                _ => true,
+            }
+        };
+        if counted {
+            self.add_allocated(metadata);
         }
-        self.add_allocated(metadata);
         Ok(())
     }
 }
@@ -654,6 +737,13 @@ struct Removal<'a> {
     /// The cause that stopped the removal before its end. Each later entry
     /// gets no call.
     halted: Option<Cause>,
+    /// For an eviction: whether a regular file that has more names than
+    /// the removal leaves it stops the removal.
+    hard_links: TreeHardLinks,
+    /// For an eviction, the number of names of each hard-linked regular
+    /// file of the tree that the removal has not removed yet, by inode,
+    /// from the link count of the measurement.
+    remaining_names: HashMap<u64, u64>,
 }
 
 impl Removal<'_> {
@@ -742,6 +832,52 @@ impl Removal<'_> {
         self.stopped
     }
 
+    /// The attempt of an entry with the identity of the measurement that
+    /// changed after it in a way that refuses its call, if it did.
+    fn changed_since_measurement(&mut self, current: &Metadata) -> Option<Attempt> {
+        // A file that became a cloud placeholder after the measurement gets
+        // no call. The directories above it stay, and the result follows
+        // the rules of a partial removal.
+        if current.kind == Kind::File && current.dataless {
+            return Some(Attempt::NotAttempted(Refusal::skipped(Cause::eligibility(
+                code::DATALESS_OBJECT,
+            ))));
+        }
+        // An entry that got a locking flag after the measurement gets no
+        // call, as a placeholder does.
+        if current.locked {
+            return Some(Attempt::NotAttempted(Refusal::skipped(Cause::eligibility(
+                code::LOCKED_OBJECT,
+            ))));
+        }
+        // For an eviction, a regular file with more names than the
+        // measurement and the earlier calls leave it got a name after the
+        // measurement, which can be outside the tree. The removal stops: no
+        // later entry is removed, and a directory that keeps an entry stays.
+        self.name_appeared(current)
+    }
+
+    /// For an eviction, compares the link count of the regular file of
+    /// `current` with the names that the removal has not removed yet: the
+    /// remaining names of a hard-linked file of the measurement, or one
+    /// name. A larger count stops the removal with `target_hard_linked`.
+    fn name_appeared(&mut self, current: &Metadata) -> Option<Attempt> {
+        if !self.hard_links.is_eviction() || current.kind != Kind::File {
+            return None;
+        }
+        let expected: u64 = self
+            .remaining_names
+            .get(&current.inode)
+            .copied()
+            .unwrap_or(1);
+        if current.link_count <= expected {
+            return None;
+        }
+        let cause: Cause = Cause::eligibility(code::TARGET_HARD_LINKED);
+        self.halted = Some(cause.clone());
+        Some(Attempt::NotAttempted(Refusal::skipped(cause)))
+    }
+
     /// For an eviction, reads the names of the open directory `directory`
     /// at `path` again before the removal of its entries. A Git repository
     /// that a process made there after the measurement, and each Git object
@@ -817,22 +953,8 @@ impl Removal<'_> {
         {
             return changed();
         }
-        // A file that became a cloud placeholder after the measurement gets
-        // no call. The directories above it stay, and the result follows
-        // the rules of a partial removal.
-        if current.kind == Kind::File && current.dataless {
-            return (
-                Attempt::NotAttempted(Refusal::skipped(Cause::eligibility(code::DATALESS_OBJECT))),
-                None,
-            );
-        }
-        // An entry that got a locking flag after the measurement gets no
-        // call, as a placeholder does.
-        if current.locked {
-            return (
-                Attempt::NotAttempted(Refusal::skipped(Cause::eligibility(code::LOCKED_OBJECT))),
-                None,
-            );
+        if let Some(attempt) = self.changed_since_measurement(&current) {
+            return (attempt, None);
         }
         self.injection.reach(Checkpoint::EntryChecked, path);
         let is_directory: bool = snapshot.metadata.kind == Kind::Directory;
@@ -874,6 +996,15 @@ impl Removal<'_> {
         let mut outcome: EntryOutcome =
             settle_unlink(&result, parent, name, object, self.injection, path);
         if !is_directory {
+            // A removal that is possible or not known, and a name that is
+            // absent at the call, count as one name less: the check of a
+            // later name of the object is then stricter, not weaker. Only a
+            // call that had no effect leaves the count.
+            if !matches!(outcome, EntryOutcome::NoEffect { .. })
+                && let Some(remaining) = self.remaining_names.get_mut(&current.inode)
+            {
+                *remaining = remaining.saturating_sub(1);
+            }
             return (Attempt::Called(outcome), Some(current));
         }
         let children_done: bool = self.work.remaining_entries == remaining_before
@@ -924,7 +1055,8 @@ pub(super) fn remove_tree(
         home,
         device: located.device,
         owner: located.metadata.owner,
-        refuse_hard_links: tree.refuse_hard_links,
+        hard_links: tree.hard_links,
+        link_names: LinkNames::default(),
         refuse_repositories: tree.refuse_repositories,
         injection,
         entries: 0,
@@ -937,6 +1069,14 @@ pub(super) fn remove_tree(
         1,
         &mut path,
     )?;
+    // A hard-linked file of a confined tree with a name that the
+    // measurement did not find in the tree: the removal of the names in the
+    // tree would free no storage of the object. Nothing is removed.
+    if tree.hard_links == TreeHardLinks::Confined && !measure.link_names.are_confined() {
+        return Err(Refusal::skipped(Cause::eligibility(
+            code::TARGET_HARD_LINKED,
+        )));
+    }
     // The measured entries and the target.
     let entries: u64 = measure.entries.saturating_add(1);
     if entries > tree.charge.items.get() || measure.allocated > tree.charge.work_bytes.get() {
@@ -962,6 +1102,13 @@ pub(super) fn remove_tree(
         target_len: located.path.len(),
         admitted: tree.admitted,
         halted: None,
+        hard_links: tree.hard_links,
+        remaining_names: measure
+            .link_names
+            .objects
+            .iter()
+            .map(|(inode, (links, _))| (*inode, *links))
+            .collect(),
     };
     let mut path: Vec<u8> = located.path.clone();
     let attempt: Attempt = removal.entry(located.parent.as_fd(), &root, &mut path);

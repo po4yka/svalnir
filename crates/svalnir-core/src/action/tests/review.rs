@@ -722,7 +722,7 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
 fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
     let plan = seal(file_content(&ActionClass::EvictRegenerableData));
     let value = serde_json::to_value(&plan).unwrap();
-    assert_eq!(value["content"]["schema_version"], json!(5));
+    assert_eq!(value["content"]["schema_version"], json!(6));
     assert_eq!(
         value["content"]["targets"][0]["binding"]["layout"],
         json!("layout-v1")
@@ -747,7 +747,14 @@ fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
     assert!(serde_json::from_value::<Plan>(first_version).is_err());
 
     // Each new key alone, and each key that has no value, must be present.
-    for key in ["root_path", "root_object", "layout", "rule", "object"] {
+    for key in [
+        "root_path",
+        "root_object",
+        "layout",
+        "rule",
+        "object",
+        "hard_links",
+    ] {
         let mut changed = value.clone();
         changed["content"]["targets"][0]["binding"]
             .as_object_mut()

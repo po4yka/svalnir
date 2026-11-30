@@ -43,7 +43,7 @@ use svalnir_core::process::{
     ProcessStartTime, Uid,
 };
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::rule::{Rule, RuleRegistry};
+use svalnir_core::rule::{HardLinkPolicy, Rule, RuleRegistry};
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use tempfile::TempDir;
@@ -1096,6 +1096,7 @@ impl Tree {
             layout: None,
             charge: measured_charge(&path),
             repositories: Vec::new(),
+            hard_links: HardLinkPolicy::Refuse,
         }
     }
 }

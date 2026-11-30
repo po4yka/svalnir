@@ -32,7 +32,7 @@ use crate::process::{
     AttributionMethod, Pid, ProcessAssociation, ProcessIdentity, ProcessStartTime, Uid,
 };
 use crate::quantity::{ByteDelta, Bytes, EntryCount, Nanoseconds};
-use crate::rule::RuleRef;
+use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::time::{MonotonicNanos, WallTime};
 
 mod owner;
@@ -85,6 +85,7 @@ fn file_binding(entry: &str, bytes: u64) -> FileBinding {
         layout: Some("layout-v1".to_owned()),
         charge: charge(bytes, 1),
         repositories: Vec::new(),
+        hard_links: HardLinkPolicy::Refuse,
     }
 }
 
@@ -520,7 +521,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(5));
+        assert_eq!(value["content"]["schema_version"], json!(6));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -637,6 +638,75 @@ fn a_manual_eviction_plan_may_admit_repositories_and_no_other_plan_may() {
     seal(with_repositories(&evict, list));
 }
 
+fn with_hard_links(class: &ActionClass, policy: HardLinkPolicy) -> PlanContent {
+    let mut content = file_content(class);
+    content.targets[0] = PlanTarget {
+        target_id: target_id("a"),
+        binding: TargetBinding::File(FileBinding {
+            hard_links: policy,
+            ..file_binding("a", 60)
+        }),
+    };
+    content
+}
+
+#[test]
+fn only_a_rule_target_of_an_eviction_binds_the_confined_hard_link_policy() {
+    let plan = seal(with_hard_links(
+        &ActionClass::EvictRegenerableData,
+        HardLinkPolicy::Confined,
+    ));
+    let value = serde_json::to_value(&plan).unwrap();
+    assert_eq!(
+        value["content"]["targets"][0]["binding"]["hard_links"],
+        json!("confined")
+    );
+    assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
+    // Another class binds no confined policy.
+    for class in [ActionClass::MoveToTrash, ActionClass::DeleteSelectedFiles] {
+        let content = with_hard_links(&class, HardLinkPolicy::Confined);
+        assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
+    }
+    // A target with no rule has no layout and no policy of one.
+    let mut content = with_hard_links(&ActionClass::EvictRegenerableData, HardLinkPolicy::Confined);
+    if let TargetBinding::File(file) = &mut content.targets[0].binding {
+        file.rule = None;
+        file.layout = None;
+    }
+    assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
+    // A policy that this build does not recognize is not a default.
+    let content = with_hard_links(
+        &ActionClass::EvictRegenerableData,
+        HardLinkPolicy::from_wire("shared"),
+    );
+    assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Unrecognized);
+}
+
+#[test]
+fn a_stored_plan_of_the_earlier_schema_version_is_refused() {
+    let plan = seal(with_hard_links(
+        &ActionClass::EvictRegenerableData,
+        HardLinkPolicy::Confined,
+    ));
+    let stored = serde_json::to_value(&plan).unwrap();
+    // A plan of version 5 has no hard-link policy in its file binding.
+    let mut earlier = stored.clone();
+    earlier["content"]["schema_version"] = json!(5);
+    earlier["content"]["targets"][0]["binding"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hard_links");
+    assert!(serde_json::from_value::<Plan>(earlier).is_err());
+    // A binding of the present version with no policy is not decoded: no
+    // absent field gets a default value.
+    let mut absent = stored;
+    absent["content"]["targets"][0]["binding"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hard_links");
+    assert!(serde_json::from_value::<Plan>(absent).is_err());
+}
+
 fn rejected(change: impl FnOnce(&mut PlanContent), base: PlanContent) -> PlanError {
     let mut content = base;
     change(&mut content);
@@ -653,7 +723,8 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
         (PlanError::SchemaVersion, Box::new(|c| c.schema_version = 2)),
         (PlanError::SchemaVersion, Box::new(|c| c.schema_version = 3)),
         (PlanError::SchemaVersion, Box::new(|c| c.schema_version = 4)),
-        (PlanError::SchemaVersion, Box::new(|c| c.schema_version = 6)),
+        (PlanError::SchemaVersion, Box::new(|c| c.schema_version = 5)),
+        (PlanError::SchemaVersion, Box::new(|c| c.schema_version = 7)),
         (PlanError::Count, Box::new(|c| c.targets.clear())),
         (PlanError::Count, Box::new(|c| c.steps.clear())),
         (

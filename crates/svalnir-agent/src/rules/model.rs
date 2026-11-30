@@ -16,8 +16,8 @@ use svalnir_core::policy::MAX_CLEANUP_CANDIDATES;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::rule::{
-    CandidateEligibility, Fact, LifecycleState, Rule, RuleCandidate, RuleCandidateError,
-    RuleCandidateRecord, RuleMode, RuleRef,
+    CandidateEligibility, Fact, HardLinkPolicy, LifecycleState, Rule, RuleCandidate,
+    RuleCandidateError, RuleCandidateRecord, RuleMode, RuleRef,
 };
 use svalnir_core::time::WallTime;
 use thiserror::Error;
@@ -558,6 +558,10 @@ pub struct DiscoveredCandidate {
     /// manual eviction (`docs/CLEANUP_RULES.md` section 6). Empty for a unit
     /// with no repository.
     pub repositories: Vec<AdmittedRepository>,
+    /// The hard-link policy of the layout of the candidate in the
+    /// declaration of its rule. The plan binds it, and the executor accepts
+    /// a hard-linked file of the unit only with the confined policy.
+    pub hard_links: HardLinkPolicy,
 }
 
 impl DiscoveredCandidate {
@@ -582,6 +586,7 @@ impl DiscoveredCandidate {
             layout: Some(self.candidate.layout.clone()),
             charge: self.measurement.charge,
             repositories: self.repositories.clone(),
+            hard_links: self.hard_links.clone(),
         }
     }
 

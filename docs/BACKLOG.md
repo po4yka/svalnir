@@ -160,6 +160,7 @@ P1 · M · M3 · merges 1
 - **Changes**: `svalnir-cli`, `svalnir-agent` (`client`). Specification first: `docs/INTERFACES.md` (command list, configuration).
 - **Safety**: The command enables no guard and no rule. It installs no service without the explicit `agent install` step.
 - **Accept**: With a fixture home, the command proposes the existing folders only, writes nothing on a refusal, and writes one validated revision on an approval.
+- **State**: In code and not validated on a host: `svalnir setup` (`docs/INTERFACES.md` section 4) with the shared functions of `client::setup` (the candidate folders, the document with new search roots, and `activate_revision`, which `config apply` now also calls). Tests in a fixture home: the proposal of the existing folders only, no write with no terminal and on a refusal, one revision on an approval that `config show --effective` shows, no guard enabled, and nothing to propose on a second run. The capability probes of the tests read the host as `doctor` does. Not done: `SETUP-05` (the folders with a project marker); a check of the questions on a real terminal.
 - **Depends**: `SETUP-05` (optional).
 
 ### SETUP-02 — First-run flow in the GPUI client

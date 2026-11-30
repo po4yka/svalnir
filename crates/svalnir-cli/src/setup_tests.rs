@@ -1,4 +1,4 @@
-//! Tests of `cli link` and `cli unlink` in a fixture
+//! Tests of `cli link`, `cli unlink`, and `setup` in a fixture
 //! home directory. No test changes a file of the developer, starts the
 //! service manager, or reads a terminal.
 
@@ -179,4 +179,167 @@ fn cli_link_with_no_executable_or_a_different_home_changes_nothing() {
         mismatch.stdout
     );
     assert!(!home.join(".local").exists());
+}
+
+/// The answers of an interactive user, in order.
+fn answers(environment: &mut Environment, answers: &[&str]) {
+    environment.seams.test.answers = Some(std::sync::Arc::new(std::sync::Mutex::new(
+        answers.iter().map(|answer| (*answer).to_owned()).collect(),
+    )));
+}
+
+/// A fixture home with two folders of the list and one other folder.
+fn project_home(environment: &Environment) -> PathBuf {
+    let home: PathBuf = environment.home.clone().unwrap();
+    for name in ["Developer", "Projects", "Music"] {
+        std::fs::create_dir(home.join(name)).unwrap();
+    }
+    home
+}
+
+#[test]
+fn setup_with_no_terminal_prints_the_proposal_and_writes_nothing() {
+    let (environment, directory) = environment();
+    project_home(&environment);
+    let outcome = run(&environment, &["--format", "json", "setup"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    let result = outcome.result();
+    assert_eq!(
+        result["project_folders"],
+        serde_json::json!(["Developer", "Projects"])
+    );
+    assert_eq!(
+        result["search_roots"]["proposed"],
+        serde_json::json!(["Developer", "Projects"])
+    );
+    assert_eq!(result["outcome"], "not_interactive");
+    assert_eq!(result["enabled"], serde_json::json!([]));
+    assert_eq!(result["agent_install_command"], "svalnir agent install");
+    let proposal: &str = result["proposal"].as_str().unwrap();
+    assert!(proposal.contains("search_roots"), "{proposal}");
+    let ids: Vec<&str> = result["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "privacy.full_disk_access",
+            "agent.notifications",
+            "service.background_agent"
+        ]
+    );
+    // Nothing was written: no state directory and no journal.
+    assert!(!directory.path().join("state").exists());
+}
+
+#[test]
+fn setup_writes_nothing_on_a_refusal() {
+    let (mut environment, directory) = environment();
+    project_home(&environment);
+    answers(&mut environment, &["n"]);
+    let outcome = run(&environment, &["--format", "json", "setup"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    assert_eq!(outcome.result()["outcome"], "declined");
+    // The steps and the question went to the terminal.
+    assert!(
+        outcome.stderr.contains("2. Project folders"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(outcome.stderr.contains("[y/N]"), "{}", outcome.stderr);
+    assert!(!directory.path().join("state").exists());
+}
+
+#[test]
+fn setup_writes_one_validated_revision_on_an_approval() {
+    let (mut environment, _directory) = environment();
+    project_home(&environment);
+    answers(&mut environment, &["y"]);
+    let outcome = run(&environment, &["--format", "json", "setup"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    let result = outcome.result();
+    assert_eq!(result["outcome"], "activated", "{}", outcome.stdout);
+    let revision: String = result["activated_revision"].as_str().unwrap().to_owned();
+
+    let effective = run(
+        &environment,
+        &["--format", "json", "config", "show", "--effective"],
+    );
+    assert_eq!(
+        effective.status,
+        ExitStatus::Success,
+        "{}",
+        effective.stdout
+    );
+    let shown: String = effective.stdout.clone();
+    assert!(shown.contains(&revision), "{shown}");
+    assert!(
+        shown.contains("Developer") && shown.contains("Projects"),
+        "{shown}"
+    );
+
+    // No guard is enabled.
+    let status = run(&environment, &["--format", "json", "agent", "status"]);
+    let guards = &status.result()["authority"]["guards"];
+    for guard in guards.as_array().unwrap() {
+        assert!(guard["grant"].is_null(), "{guard}");
+    }
+
+    // A second run has nothing to propose and asks nothing.
+    answers(&mut environment, &[]);
+    let again = run(&environment, &["--format", "json", "setup"]);
+    assert_eq!(again.result()["outcome"], "not_needed");
+    assert_eq!(
+        again.result()["search_roots"]["in_effect"],
+        serde_json::json!(["Developer", "Projects"])
+    );
+    assert_eq!(again.result()["revision_in_effect"], revision.as_str());
+}
+
+#[test]
+fn setup_with_no_project_folder_proposes_nothing() {
+    let (mut environment, directory) = environment();
+    answers(&mut environment, &["y"]);
+    let outcome = run(&environment, &["--format", "json", "setup"]);
+    assert_eq!(outcome.result()["outcome"], "not_needed");
+    assert!(outcome.result()["proposal"].is_null());
+    assert!(!directory.path().join("state").exists());
+}
+
+#[test]
+fn setup_compares_search_roots_with_no_regard_to_case() {
+    let (mut environment, _directory) = environment();
+    project_home(&environment);
+    // The revision in effect has `developer` in lower case.
+    let config = environment.home.clone().unwrap().join("in-effect.toml");
+    std::fs::write(
+        &config,
+        "schema_version = 1\n[cleanup.projects]\nsearch_roots = [\"developer\"]\n",
+    )
+    .unwrap();
+    let applied = run(
+        &environment,
+        &[
+            "--format",
+            "json",
+            "config",
+            "apply",
+            "--config",
+            config.to_str().unwrap(),
+            "--expected-revision",
+            "none",
+        ],
+    );
+    assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+    answers(&mut environment, &["n"]);
+    let outcome = run(&environment, &["--format", "json", "setup"]);
+    let result = outcome.result();
+    assert!(result["problem"].is_null(), "{result}");
+    assert_eq!(
+        result["search_roots"]["proposed"],
+        serde_json::json!(["Projects"])
+    );
 }

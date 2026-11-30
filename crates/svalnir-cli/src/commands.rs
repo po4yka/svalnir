@@ -14,6 +14,7 @@
 //! | `operations`, `history` | `operations show`, `operations wait`, `operations cancel`, `operations acknowledge`, and `history` |
 //! | `agent` | `agent status`, `agent install`, and `agent uninstall` |
 //! | `cli_link` | `cli link` and `cli unlink` |
+//! | `setup` | `setup`, the guided first run |
 //! | `session`, `plan_store`, `plan_view`, `operation_view` | The journal connection and the authority record, the plan documents, and the shared views |
 //!
 //! Milestone 2 has no socket. A command reads and writes the operation
@@ -70,6 +71,8 @@ pub(crate) mod scan;
 pub(crate) mod selection;
 pub(crate) mod session;
 pub(crate) mod sessions;
+#[cfg(unix)]
+pub(crate) mod setup;
 mod start_failure;
 #[cfg(target_os = "macos")]
 pub(crate) mod stop;
@@ -349,6 +352,8 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
             command: OperationsCommand::Acknowledge(arguments),
         } => operations::acknowledge(arguments, invocation),
         Command::History(arguments) => history::history(arguments, invocation),
+        #[cfg(unix)]
+        Command::Setup => setup::run(invocation),
         #[cfg(unix)]
         Command::Cli {
             command: CliCommand::Link,

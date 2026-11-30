@@ -716,6 +716,27 @@ impl Seams {
         }
     }
 
+    /// Whether a question can be asked: the standard input and the
+    /// standard error stream are terminals. A test with answers is
+    /// interactive.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the values of the test"
+        )
+    )]
+    pub(crate) fn interactive(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.test.answers.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            terminal_is_interactive()
+        }
+    }
+
     /// Asks the user to approve an action. The question goes to `stderr`,
     /// so machine output on stdout stays clean. Only the answers `y` and
     /// `yes` approve.

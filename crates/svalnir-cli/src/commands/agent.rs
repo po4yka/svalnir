@@ -182,6 +182,15 @@ impl AgentSummary {
         })
     }
 
+    /// The notification capability of the agent from its latest status
+    /// record. `None` with no record or no capability check.
+    pub(crate) fn notifications(&self) -> Option<&svalnir_agent::notify::NotificationStatus> {
+        self.status
+            .as_ref()
+            .and_then(|status| status.capabilities.as_ref())
+            .and_then(|summary| summary.notifications.as_ref())
+    }
+
     /// The state for the summary of `status`.
     pub(crate) fn state(&self) -> &'static str {
         match (self.coordinator, self.lock_holder) {
@@ -287,7 +296,7 @@ impl StatusView {
     }
 }
 
-fn definition_path(environment: &Environment) -> Option<PathBuf> {
+pub(crate) fn definition_path(environment: &Environment) -> Option<PathBuf> {
     environment
         .home
         .as_ref()

@@ -106,6 +106,9 @@ pub enum Command {
         #[command(subcommand)]
         command: OperationsCommand,
     },
+    /// Guide the first run: capabilities, project folders, and search roots.
+    /// It enables no guard and no rule and registers no service.
+    Setup,
     /// Make or remove the link of this command in `~/.local/bin`.
     Cli {
         #[command(subcommand)]
@@ -172,6 +175,7 @@ impl Command {
                 OperationsCommand::Cancel(_) => "operations cancel",
                 OperationsCommand::Acknowledge(_) => "operations acknowledge",
             },
+            Self::Setup => "setup",
             Self::Cli { command } => match command {
                 CliCommand::Link => "cli link",
                 CliCommand::Unlink => "cli unlink",

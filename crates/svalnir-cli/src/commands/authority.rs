@@ -15,13 +15,12 @@ use svalnir_agent::journal::{OperationJournal, OperationJournalError};
 use svalnir_core::action::ActionClass;
 use svalnir_core::authority::{ActionGrantRef, Generation};
 use svalnir_core::config::ValidatedConfig;
-use svalnir_core::digest::ContentDigest;
 use svalnir_core::grant::{
     Acceptance, Acknowledged, AcknowledgementLevel, ActivationRefusal, ActivationReport,
-    ActivationRequest, AuthorityState, Change, ControlRefusal, DisableRequest, EnableRefusal,
-    EnableReport, EnableRequest, GuardStanding, InstanceInhibition, PauseBasis, PauseReport,
-    PauseRequest, PauseStatus, RearmRequest, RestrictionReport, ResumeReport, ResumeRequest,
-    activate, disable, enable, guard_standing, pause, pause_status, resume,
+    AuthorityState, Change, ControlRefusal, DisableRequest, EnableRefusal, EnableReport,
+    EnableRequest, GuardStanding, InstanceInhibition, PauseBasis, PauseReport, PauseRequest,
+    PauseStatus, RearmRequest, RestrictionReport, ResumeReport, ResumeRequest, disable, enable,
+    guard_standing, pause, pause_status, resume,
 };
 use svalnir_core::id::{ActionGrantId, IncidentId, PolicyRevisionId};
 use svalnir_core::policy::PolicyId;
@@ -42,6 +41,8 @@ use crate::host::Host;
 use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind, NextAction};
 use crate::seams::Confirmation;
 use crate::text::{escape, json_tree, put_line};
+#[cfg(unix)]
+use svalnir_agent::client::setup::{ActivationError, RevisionProposal, activate_revision};
 
 /// The `--expected-revision` value for "no revision is in effect".
 pub(crate) const NO_REVISION: &str = "none";
@@ -207,6 +208,38 @@ fn revision_conflict(
     .with_next_action(NextAction::RefreshObservation)
 }
 
+/// The error of a refused activation.
+#[cfg(unix)]
+fn activation_refusal(refusal: ActivationRefusal) -> ErrorBody {
+    match refusal {
+        ActivationRefusal::WrongPrincipal => wrong_principal(),
+        ActivationRefusal::RevisionConflict {
+            expected,
+            active,
+            content_is_active,
+        } => revision_conflict(
+            expected.as_ref(),
+            active.as_ref(),
+            if content_is_active {
+                " (the revision in effect has the same content as the proposal, so an earlier request possibly succeeded)"
+            } else {
+                ""
+            },
+        ),
+        ActivationRefusal::RevisionIdInUse => session::identity_error(),
+        ActivationRefusal::Scope(error) => ErrorBody::new(
+            "invalid_configuration",
+            ErrorFamily::Request,
+            ErrorStage::Input,
+            format!(
+                "the configuration has no scope that can be activated: {}; the command made no change",
+                escape(&error.to_string())
+            ),
+        )
+        .with_fields(&["config"]),
+    }
+}
+
 /// Parses `--expected-revision`. The text `none` expects no revision.
 fn expected_revision(text: &str) -> Result<Option<PolicyRevisionId>, ErrorBody> {
     if text == NO_REVISION {
@@ -235,10 +268,10 @@ fn registry() -> Result<svalnir_agent::rules::ReviewedRules, ErrorBody> {
 
 /// The report of `config apply`.
 #[derive(Debug, Clone, Serialize)]
-struct ActivationView {
+pub(crate) struct ActivationView {
     source: config_command::SourceView,
     #[serde(flatten)]
-    report: ActivationReport,
+    pub(crate) report: ActivationReport,
     /// The standing of each guard after the activation. An activation
     /// makes no grant.
     activation_makes_no_grant: bool,
@@ -257,6 +290,31 @@ pub(crate) fn config_apply(
         },
         false,
     )?;
+    let (acknowledged, record_changed) = activate_proposal(proposal, expected, invocation)?;
+    emit_control("config apply", acknowledged, record_changed, invocation)
+}
+
+/// The result of an activation: the acknowledgement and whether the
+/// authority record changed.
+#[cfg(unix)]
+pub(crate) type Activation = (Acknowledged<ActivationView>, bool);
+
+/// Validates `proposal` and activates it as a new policy revision with a
+/// compare-and-set on the authority record: the path of `config apply`,
+/// which `setup` also takes. `expected` is the revision that must be in
+/// effect. The function makes the state directory and the journal when
+/// they do not exist; an invalid proposal changes nothing.
+///
+/// # Errors
+///
+/// Returns the error of the validation, of the activation, or of the
+/// journal.
+#[cfg(unix)]
+pub(crate) fn activate_proposal(
+    proposal: Proposal,
+    expected: Option<PolicyRevisionId>,
+    invocation: &mut Invocation<'_>,
+) -> Result<Activation, ErrorBody> {
     let config: ValidatedConfig = config_command::validated(&proposal)?;
     let warnings = config_command::personal_folder_warnings(&config, invocation.environment);
     invocation.warnings.extend(warnings);
@@ -267,50 +325,22 @@ pub(crate) fn config_apply(
 
     let mut journal: OperationJournal = open_journal(invocation.environment)?;
     let stored: StoredAuthority = read_authority(&journal)?;
-    let request = ActivationRequest {
-        principal: session::current_uid(),
+    let request = RevisionProposal {
+        text: &proposal.text,
         config: &config,
-        content: ContentDigest::of_bytes(proposal.text.as_bytes()),
-        expected_revision: expected,
+        expected,
         revision_id,
+        principal: session::current_uid(),
         now,
     };
-    let change: Change<ActivationReport> =
-        activate(&stored.state, &request, &registry).map_err(|refusal| match refusal {
-            ActivationRefusal::WrongPrincipal => wrong_principal(),
-            ActivationRefusal::RevisionConflict {
-                expected,
-                active,
-                content_is_active,
-            } => revision_conflict(
-                expected.as_ref(),
-                active.as_ref(),
-                if content_is_active {
-                    " (the revision in effect has the same content as the proposal, so an earlier request possibly succeeded)"
-                } else {
-                    ""
-                },
-            ),
-            ActivationRefusal::RevisionIdInUse => session::identity_error(),
-            ActivationRefusal::Scope(error) => ErrorBody::new(
-                "invalid_configuration",
-                ErrorFamily::Request,
-                ErrorStage::Input,
-                format!(
-                    "the configuration has no scope that can be activated: {}; the command made no change",
-                    escape(&error.to_string())
-                ),
-            )
-            .with_fields(&["config"]),
-        })?;
-    // The text of the revision is recorded before the authority record
-    // names it, so an agent never reads a revision with no text.
-    if change.needs_persistence() && !change.report.unchanged {
-        journal
-            .record_policy_revision(&change.report.revision, Some(&proposal.text))
-            .map_err(|error| not_persisted(&error, false))?;
-    }
-    let (acknowledged, record_changed) = persist(&mut journal, &stored, change, now)?;
+    let (acknowledged, record_changed) =
+        activate_revision(&mut journal, &stored, &request, &registry).map_err(
+            |error| match error {
+                ActivationError::Refused(refusal) => activation_refusal(refusal),
+                ActivationError::Record(error) => not_persisted(&error, false),
+                ActivationError::Write { error, restriction } => not_persisted(&error, restriction),
+            },
+        )?;
     let acknowledged = Acknowledged {
         level: acknowledged.level,
         state: acknowledged.state,
@@ -321,7 +351,7 @@ pub(crate) fn config_apply(
             activation_makes_no_grant: true,
         },
     };
-    emit_control("config apply", acknowledged, record_changed, invocation)
+    Ok((acknowledged, record_changed))
 }
 
 #[cfg(not(unix))]

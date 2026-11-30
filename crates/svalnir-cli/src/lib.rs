@@ -64,6 +64,9 @@ mod parity_tests;
 #[cfg(target_os = "macos")]
 mod project_evict_tests;
 #[cfg(test)]
+#[cfg(unix)]
+mod setup_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;

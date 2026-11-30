@@ -45,6 +45,9 @@ pub(crate) struct Environment {
     /// the files of mise. A value that is not an absolute path is not used.
     pub(crate) xdg_state_home: Option<OsString>,
     pub(crate) xdg_config_home: Option<OsString>,
+    /// The value of `PATH`, for the report of `cli link`. It selects no
+    /// executable.
+    pub(crate) search_path: Option<OsString>,
     /// The interrupt request of the user.
     pub(crate) interrupt: Interrupt,
     /// The host effects that a test replaces.
@@ -62,6 +65,7 @@ impl Environment {
             current_directory: std::env::current_dir().ok(),
             xdg_state_home: std::env::var_os("XDG_STATE_HOME"),
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
+            search_path: std::env::var_os("PATH"),
             interrupt: Interrupt::for_process(),
             seams: Seams::default(),
         }

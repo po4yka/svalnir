@@ -397,6 +397,9 @@ pub(crate) struct TestSeams {
     /// A change of the process reading of `processes stop`. `None`: the
     /// reading of the host, unchanged.
     pub(crate) process_reading: Option<ProcessReading>,
+    /// The path of the executable of this process, for `cli link`. `None`:
+    /// no executable, so no test links the test binary.
+    pub(crate) own_executable: Option<PathBuf>,
 }
 
 /// The discovery environment of a test.
@@ -670,6 +673,26 @@ impl Seams {
             Arc::new(svalnir_agent::rules::SourceEnvironment(
                 svalnir_agent::platform::process::DarwinProcessSource::new(),
             ))
+        }
+    }
+
+    /// The path of the executable of this process. `None` when the system
+    /// does not give it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the values of the test"
+        )
+    )]
+    pub(crate) fn own_executable(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        {
+            self.test.own_executable.clone()
+        }
+        #[cfg(not(test))]
+        {
+            std::env::current_exe().ok()
         }
     }
 

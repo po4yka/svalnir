@@ -106,6 +106,11 @@ pub enum Command {
         #[command(subcommand)]
         command: OperationsCommand,
     },
+    /// Make or remove the link of this command in `~/.local/bin`.
+    Cli {
+        #[command(subcommand)]
+        command: CliCommand,
+    },
     /// Manage the Svalnir background service.
     Agent {
         #[command(subcommand)]
@@ -167,6 +172,10 @@ impl Command {
                 OperationsCommand::Cancel(_) => "operations cancel",
                 OperationsCommand::Acknowledge(_) => "operations acknowledge",
             },
+            Self::Cli { command } => match command {
+                CliCommand::Link => "cli link",
+                CliCommand::Unlink => "cli unlink",
+            },
             Self::Agent { command } => match command {
                 AgentCommand::Install(_) => "agent install",
                 AgentCommand::Status => "agent status",
@@ -199,6 +208,18 @@ impl Command {
     pub fn is_streaming(&self) -> bool {
         matches!(self, Self::Monitor(_))
     }
+}
+
+/// The link of the CLI.
+#[derive(Debug, Subcommand)]
+pub enum CliCommand {
+    /// Make the symbolic link `~/.local/bin/svalnir` to the `svalnir`
+    /// executable of this installation. An existing object at that path is
+    /// never replaced.
+    Link,
+    /// Remove `~/.local/bin/svalnir` when it is the link that `cli link`
+    /// makes. Each other object stays.
+    Unlink,
 }
 
 #[derive(Debug, Args)]

@@ -117,6 +117,7 @@ pub(crate) fn environment() -> (Environment, TempDirectory) {
             current_directory: Some(directory.path().to_path_buf()),
             xdg_state_home: None,
             xdg_config_home: None,
+            search_path: None,
             interrupt,
             seams,
         },

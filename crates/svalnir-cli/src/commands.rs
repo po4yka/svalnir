@@ -13,6 +13,7 @@
 //! | `apply`, `execution` | The apply flow: the approval, the transient coordinator or the request queue, and the wait |
 //! | `operations`, `history` | `operations show`, `operations wait`, `operations cancel`, `operations acknowledge`, and `history` |
 //! | `agent` | `agent status`, `agent install`, and `agent uninstall` |
+//! | `cli_link` | `cli link` and `cli unlink` |
 //! | `session`, `plan_store`, `plan_view`, `operation_view` | The journal connection and the authority record, the plan documents, and the shared views |
 //!
 //! Milestone 2 has no socket. A command reads and writes the operation
@@ -25,8 +26,8 @@ use clap::CommandFactory;
 use serde::Serialize;
 
 use crate::cli::{
-    AgentCommand, CleanCommand, CleanMode, Cli, Command, ConfigCommand, Format, MemoryCommand,
-    OperationsCommand, PolicyCommand, ProcessesCommand, SwapCommand,
+    AgentCommand, CleanCommand, CleanMode, Cli, CliCommand, Command, ConfigCommand, Format,
+    MemoryCommand, OperationsCommand, PolicyCommand, ProcessesCommand, SwapCommand,
 };
 use crate::environment::Environment;
 use crate::interrupt::Interrupt;
@@ -40,6 +41,8 @@ pub(crate) mod authority;
 pub(crate) mod capacity;
 #[cfg(unix)]
 pub(crate) mod clean;
+#[cfg(unix)]
+pub(crate) mod cli_link;
 #[cfg(unix)]
 mod coding_agent;
 pub(crate) mod config;
@@ -346,6 +349,14 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
             command: OperationsCommand::Acknowledge(arguments),
         } => operations::acknowledge(arguments, invocation),
         Command::History(arguments) => history::history(arguments, invocation),
+        #[cfg(unix)]
+        Command::Cli {
+            command: CliCommand::Link,
+        } => cli_link::link(invocation),
+        #[cfg(unix)]
+        Command::Cli {
+            command: CliCommand::Unlink,
+        } => cli_link::unlink(invocation),
         Command::Agent {
             command: AgentCommand::Status,
         } => agent::status(invocation),

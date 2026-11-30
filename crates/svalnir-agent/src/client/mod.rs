@@ -12,10 +12,13 @@
 //!
 //! [`cleanup`] has the rule checks, the discoveries, the inspections, and
 //! the plan builder calls of the manual cleanup plans that the clients
-//! share.
+//! share. [`link`] makes and removes the link of the CLI in
+//! `~/.local/bin`.
 
 #[cfg(unix)]
 pub mod cleanup;
+#[cfg(unix)]
+pub mod link;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};

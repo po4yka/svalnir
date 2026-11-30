@@ -179,6 +179,7 @@ P1 · S · M3 · merges 1
 - **Behavior**: An action of the client and a CLI command make a symbolic link `~/.local/bin/svalnir` to the `svalnir` executable of the bundle. The action never replaces a file or a link that it did not make, and reports when the directory is not in `PATH`. A second command removes the link that it made.
 - **Changes**: `svalnir-cli`, `svalnir-gui`, `svalnir-agent` (`client`). Specification first: `docs/INTERFACES.md`.
 - **Accept**: Fixture home: a new link is made; an existing foreign file gives a refusal with a stable reason; the removal deletes only a link whose target is the bundle executable.
+- **State**: In code and not validated on a host: `svalnir cli link` and `svalnir cli unlink` with the shared functions of `client::link` (`docs/INTERFACES.md` section 4), with tests in a fixture home for a new link, a link that exists, a foreign file and a foreign link (`link_path_occupied`, `link_not_made_by_svalnir`), and a removal that keeps the executable. The action of the GPUI client is the link step of the first-run view of `SETUP-02`. Not done: a run from an installed application bundle.
 
 ### SETUP-04 — Complete uninstall of Svalnir
 

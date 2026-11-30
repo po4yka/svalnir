@@ -14,8 +14,8 @@ use tempfile::TempDir;
 
 use super::index::{compare, parse};
 use super::{
-    Evidence, UntrackedFiles, WorktreeHead, WorktreeHost, WorktreeInspection, WorktreeLimits,
-    WorktreePresence, WorktreeReport, WorktreeVerdict,
+    Evidence, Landed, UntrackedFiles, WorktreeHead, WorktreeHost, WorktreeInspection,
+    WorktreeLimits, WorktreePresence, WorktreeReport, WorktreeVerdict,
 };
 use crate::protection::ProtectedLocations;
 use crate::rules::ReviewedRules;
@@ -466,4 +466,99 @@ fn a_record_whose_commondir_names_another_directory_has_no_query() {
         Evidence::Unknown("commondir_not_matching")
     );
     assert_eq!(moved.verdict, WorktreeVerdict::NotKnown);
+}
+
+#[test]
+fn the_fact_landed_compares_head_with_the_default_branch_of_the_repository() {
+    let home = Home::new();
+    home.repository();
+    home.worktree("merged");
+    home.worktree("ahead");
+    home.write("Code/ahead/new.txt", b"new\n");
+    home.git("Code/ahead", &["add", "new.txt"]);
+    home.git("Code/ahead", &["commit", "-q", "-m", "not in main"]);
+
+    // A repository with no remote has no default branch.
+    let inspection: WorktreeInspection = home.inspect();
+    assert_eq!(
+        worktree(&inspection, "merged").landed,
+        Evidence::Unknown("default_branch_not_known")
+    );
+
+    // The default branch as a clone records it, with no fetch.
+    home.git(
+        "Code/repo",
+        &["update-ref", "refs/remotes/origin/main", "refs/heads/main"],
+    );
+    home.git(
+        "Code/repo",
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let inspection: WorktreeInspection = home.inspect();
+    let merged = worktree(&inspection, "merged");
+    assert_eq!(merged.landed, Evidence::Known(Landed::Yes));
+    assert_eq!(merged.verdict, WorktreeVerdict::NoWorkSeen);
+    let ahead = worktree(&inspection, "ahead");
+    assert_eq!(ahead.landed, Evidence::Known(Landed::No));
+    // The fact is not in the verdict: the local branch `ahead` has the
+    // commit, so no work is seen although the commit is not landed.
+    assert_eq!(ahead.verdict, WorktreeVerdict::NoWorkSeen);
+
+    // A commit of a branch that the default branch then gets is landed.
+    home.git(
+        "Code/repo",
+        &["update-ref", "refs/remotes/origin/main", "refs/heads/ahead"],
+    );
+    let inspection: WorktreeInspection = home.inspect();
+    assert_eq!(
+        worktree(&inspection, "ahead").landed,
+        Evidence::Known(Landed::Yes)
+    );
+
+    // A default branch that names an absent reference is not known.
+    home.git(
+        "Code/repo",
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/gone",
+        ],
+    );
+    let inspection: WorktreeInspection = home.inspect();
+    assert_eq!(
+        worktree(&inspection, "merged").landed,
+        Evidence::Unknown("git_query_failed")
+    );
+
+    // With no trusted Git, the fact is not known.
+    let inspection: WorktreeInspection = home.inspect_with(Err(GitToolProblem::NotInstalled));
+    assert_eq!(
+        worktree(&inspection, "merged").landed,
+        Evidence::Unknown("git_not_available")
+    );
+}
+
+#[test]
+fn the_default_branch_is_one_remote_tracking_reference() {
+    use super::inspect::default_branch;
+    assert_eq!(
+        default_branch(b"refs/remotes/origin/main\n").as_deref(),
+        Some("refs/remotes/origin/main")
+    );
+    for refused in [
+        &b"refs/heads/main\n"[..],
+        b"refs/remotes/\n",
+        b"refs/remotes/origin/main\nmore\n",
+        b"refs/remotes/origin/a..b\n",
+        b"refs/remotes/origin/main^\n",
+        b"refs/remotes/origin/m ain\n",
+        b"--output=x\n",
+        b"\xff\n",
+    ] {
+        assert_eq!(default_branch(refused), None, "{refused:?}");
+    }
 }

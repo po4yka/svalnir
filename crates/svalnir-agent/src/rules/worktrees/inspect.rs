@@ -104,6 +104,19 @@ pub struct UntrackedFiles {
     pub more: bool,
 }
 
+/// Whether the commit of the `HEAD` of a worktree is in the default
+/// branch of its repository: the remote-tracking reference that
+/// `refs/remotes/origin/HEAD` names, as the repository has it. No query
+/// fetches, so the fact is as old as the last fetch of the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Landed {
+    /// The commit is the commit of that reference or an ancestor of it.
+    Yes,
+    /// The commit is not in the history of that reference.
+    No,
+}
+
 /// The `HEAD` of a worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -186,6 +199,10 @@ pub struct WorktreeReport {
     pub ignored_entries: Evidence<UntrackedFiles>,
     /// The commits of `HEAD` that no local branch has.
     pub unique_commits: Evidence<u64>,
+    /// Whether the commit of `HEAD` is in the default branch. The fact is
+    /// not in the verdict: a commit of the default branch can still have
+    /// work in the work tree.
+    pub landed: Evidence<Landed>,
     /// The summary.
     pub verdict: WorktreeVerdict,
     /// The owner workflow, as a text for the user. Svalnir does not run
@@ -551,6 +568,7 @@ impl Walker<'_> {
             untracked_files: Evidence::Unknown("work_tree_not_examined"),
             ignored_entries: Evidence::Unknown("work_tree_not_examined"),
             unique_commits: Evidence::Unknown("git_not_available"),
+            landed: Evidence::Unknown("git_not_available"),
             verdict: WorktreeVerdict::NotKnown,
             owner_workflow: WORKFLOW_NOT_KNOWN,
         };
@@ -565,10 +583,12 @@ impl Walker<'_> {
             report.untracked_files = Evidence::Unknown("commondir_not_matching");
             report.ignored_entries = Evidence::Unknown("commondir_not_matching");
             report.unique_commits = Evidence::Unknown("commondir_not_matching");
+            report.landed = Evidence::Unknown("commondir_not_matching");
         } else if let Ok(git) = self.host.git {
             // The commits need no work tree, so a worktree whose
-            // directory is absent has this fact too.
+            // directory is absent has these facts too.
             report.unique_commits = unique_commits(git, record);
+            report.landed = landed(git, record);
             if let (WorktreePresence::Present, Some(path)) = (presence, &path) {
                 report.staged_changes = staged_changes(git, record, path);
                 report.untracked_files = other_files(
@@ -770,4 +790,62 @@ fn unique_commits(git: &GitTool, record: &Path) -> Evidence<u64> {
         Ok(_) => Evidence::Unknown("git_query_failed"),
         Err(reason) => Evidence::Unknown(reason),
     }
+}
+
+/// The largest output of the query of the default branch, in bytes.
+const MAX_REFERENCE_OUTPUT: usize = 1024;
+
+/// Whether the commit of the `HEAD` of `record` is in the default branch:
+/// the remote-tracking reference that `refs/remotes/origin/HEAD` names.
+/// The two queries read references and commits only; neither fetches. A
+/// repository with no such reference, a reference of another form, and a
+/// failed query give an unknown fact.
+fn landed(git: &GitTool, record: &Path) -> Evidence<Landed> {
+    let target: String = match query(
+        git,
+        record,
+        None,
+        &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+        MAX_REFERENCE_OUTPUT,
+    ) {
+        Ok(output) if output.code == 0 && !output.truncated => {
+            match default_branch(&output.stdout) {
+                Some(target) => target,
+                None => return Evidence::Unknown("default_branch_not_valid"),
+            }
+        }
+        // With `-q`, an absent reference and a reference that is not
+        // symbolic both end with the status 1.
+        Ok(output) if output.code == 1 => return Evidence::Unknown("default_branch_not_known"),
+        Ok(_) => return Evidence::Unknown("git_query_failed"),
+        Err(reason) => return Evidence::Unknown(reason),
+    };
+    match query(
+        git,
+        record,
+        None,
+        &["merge-base", "--is-ancestor", "HEAD", &target],
+        0,
+    ) {
+        Ok(output) if output.code == 0 => Evidence::Known(Landed::Yes),
+        Ok(output) if output.code == 1 => Evidence::Known(Landed::No),
+        Ok(_) => Evidence::Unknown("git_query_failed"),
+        Err(reason) => Evidence::Unknown(reason),
+    }
+}
+
+/// The reference that the output of `symbolic-ref` names: one line, a
+/// remote-tracking reference below `refs/remotes/`, with no byte that can
+/// make it an option or a revision expression.
+pub(super) fn default_branch(output: &[u8]) -> Option<String> {
+    let text: &str = std::str::from_utf8(output).ok()?;
+    let line: &str = text.strip_suffix('\n').unwrap_or(text);
+    let name: &str = line.strip_prefix("refs/remotes/")?;
+    let valid: bool = !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_graphic()
+                && !matches!(byte, b'^' | b'~' | b':' | b'?' | b'*' | b'[' | b'\\' | b'@')
+        })
+        && !name.contains("..");
+    valid.then(|| line.to_owned())
 }

@@ -998,6 +998,7 @@ P1 · S · M4 · merges 1
 - **Changes**: `svalnir-agent` (`rules::worktrees`, `rules::git`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Safety**: A read-only Git query with the constrained environment and a time limit. No fetch.
 - **Accept**: Fixture repositories for each value; a repository with no remote gives `unknown`.
+- **State**: In code on 2026-11-30 (`rules::worktrees`), not validated on a host: the inspection reports `landed` for each worktree from `symbolic-ref -q refs/remotes/origin/HEAD` and `merge-base --is-ancestor`, with the constrained environment and the deadline of the Git queries and no fetch; `unknown` has the reason (`default_branch_not_known` for a repository with no remote, `default_branch_not_valid`, a failed query, or no Git). `clean inspect` shows it in JSON and in one text line for each worktree. Not in code: a configured name of the default branch, which `docs/CLEANUP_RULES.md` does not specify.
 
 ### WT-05 — Worktree locations of coding tools as optional search roots
 

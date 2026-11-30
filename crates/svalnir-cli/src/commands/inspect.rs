@@ -22,7 +22,7 @@ use svalnir_agent::rules::projects::{
     ProjectUnitOutcome, RootKind, RootSource, SearchRootEntry, SearchRootOutcome, SearchRootReport,
     argument_root,
 };
-use svalnir_agent::rules::worktrees::WorktreeInspection;
+use svalnir_agent::rules::worktrees::{Evidence, WorktreeInspection};
 use svalnir_agent::rules::{
     DiscoveryHost, EvictionDiscovery, ReviewedRules, SharedEnvironment, SkipReason,
 };
@@ -481,6 +481,20 @@ impl InspectView {
                     repository.work_tree.display(),
                     repository.worktrees.len()
                 );
+                for worktree in &repository.worktrees {
+                    put_line!(
+                        out,
+                        "    {}   {}   {}{}   landed: {}",
+                        worktree.name,
+                        worktree.path.as_ref().map_or_else(
+                            || "(no directory)".to_owned(),
+                            |path| path.display().to_string()
+                        ),
+                        label(&worktree.verdict),
+                        if worktree.locked { ", locked" } else { "" },
+                        evidence_label(&worktree.landed)
+                    );
+                }
             }
         }
         put_line!(out, "{}", self.note);
@@ -594,6 +608,14 @@ fn render_owner(out: &mut String, inspection: &OwnerInspection) {
 
 /// The short label of a serialized value: its text, or the text of its
 /// `kind` field with its `reason` field.
+/// The text of a fact of a worktree: its value, or why it is not known.
+fn evidence_label<T: Serialize>(evidence: &Evidence<T>) -> String {
+    match evidence {
+        Evidence::Known(value) => label(value),
+        Evidence::Unknown(reason) => format!("unknown ({reason})"),
+    }
+}
+
 fn label<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(text)) => text,

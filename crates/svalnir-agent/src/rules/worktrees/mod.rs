@@ -10,7 +10,9 @@
 //! inspection reports, for each linked worktree, its branch or detached
 //! state, whether its index has changes that no commit has, how many
 //! tracked files changed in its work tree, how many files Git does not
-//! track, and how many commits of its `HEAD` no local branch has.
+//! track, how many commits of its `HEAD` no local branch has, and whether
+//! that `HEAD` is in the default branch of the repository (the fact
+//! "landed", which is not in the verdict).
 
 mod index;
 mod inspect;
@@ -31,8 +33,8 @@ use svalnir_core::rule::{
 
 pub(in crate::rules) use inspect::MAX_DIRECTORY_ENTRIES;
 pub use inspect::{
-    Evidence, RepositoryReport, UntrackedFiles, WorktreeHead, WorktreeHost, WorktreeInspection,
-    WorktreeLimits, WorktreePresence, WorktreeReport, WorktreeVerdict,
+    Evidence, Landed, RepositoryReport, UntrackedFiles, WorktreeHead, WorktreeHost,
+    WorktreeInspection, WorktreeLimits, WorktreePresence, WorktreeReport, WorktreeVerdict,
 };
 
 use super::registry::RegistryError;

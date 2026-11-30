@@ -144,7 +144,11 @@ fn a_plan_is_sent_only_after_its_confirmation(cx: &mut TestAppContext) {
         Some("Remove 2 entries")
     );
     let estimate = label(handle, "confirm-estimate", cx).expect("estimate");
-    assert!(estimate.starts_with("Estimated: about "), "{estimate}");
+    // The estimate names its measure (`DESIGN.md` §6, "Outcome line").
+    assert!(
+        estimate.starts_with("Estimated reclaimable bytes: about "),
+        "{estimate}"
+    );
     assert!(label(handle, "confirm-expiry", cx).is_some());
     // The confirmation alone sends nothing.
     assert_eq!(state_of(&view, PROJECT, cx), None);
@@ -161,8 +165,25 @@ fn a_plan_is_sent_only_after_its_confirmation(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let text = label(handle, &format!("cleanup-state-{PROJECT}"), cx).expect("state");
     assert!(
-        text.starts_with("Completed: Operation op-fixture-clean completed."),
+        text.starts_with(&format!(
+            "Completed: Operation op-fixture-clean-{PROJECT} completed."
+        )),
         "{text}"
+    );
+    // The next read gives the outcome line: the removal that the executor
+    // verified and the observed capacity change, each with its label.
+    cx.update_window(handle, |_, window, cx| window.press("cmd-r", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let outcome = label(handle, &format!("cleanup-outcome-{PROJECT}"), cx).expect("outcome");
+    assert!(
+        outcome
+            .starts_with("Completed: Removed, verified by the executor: 2.2 GiB in 2 of 2 targets"),
+        "{outcome}"
+    );
+    assert!(
+        outcome.contains("Observed capacity change: +2.0 GiB"),
+        "{outcome}"
     );
 }
 

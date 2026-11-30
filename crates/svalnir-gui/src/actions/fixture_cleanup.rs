@@ -11,10 +11,11 @@
 use super::{
     ActionState, Unavailable,
     cleanup::{
-        CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget, OwnerFacts, PlanKind,
-        RootRow, RuleFamily, RuleInspection, SizeKind, UnitRow,
+        CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget,
+        OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind, UnitRow,
     },
 };
+use crate::data::model::{Measured, OperationPhase};
 use std::time::{Duration, SystemTime};
 use svalnir_agent::rules::{
     XCODE_DERIVED_DATA_REVISION, clear::CLEAR_RULE_REVISION, producers::EXTENDED_RULE_REVISION,
@@ -378,6 +379,61 @@ pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProp
         plan: None,
         targets,
     })
+}
+
+/// The operation of the fixture cleanup of `rule`.
+#[must_use]
+pub fn operation_of(rule: &str) -> String {
+    format!("op-fixture-clean-{rule}")
+}
+
+/// The final phase of a fixture cleanup operation: Partial for the rule of
+/// Go, an unknown outcome for the clear rule of Cargo, and Completed for
+/// each other rule, so that each outcome line has a fixture.
+#[must_use]
+pub fn operation_phase(operation: &str) -> (OperationPhase, String) {
+    match operation.strip_prefix("op-fixture-clean-") {
+        Some("go.build-cache") => (OperationPhase::Partial, "Partial".to_owned()),
+        Some("cargo.registry-cache") => (OperationPhase::Unknown, "UnknownOutcome".to_owned()),
+        _ => (OperationPhase::Completed, "Completed".to_owned()),
+    }
+}
+
+/// The fixture outcome of a cleanup operation.
+#[must_use]
+pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let capacity =
+        |before: u64, after: u64| Some((Measured::Value(before), Measured::Value(after)));
+    match operation.strip_prefix("op-fixture-clean-")? {
+        "go.build-cache" => Some(CleanupOutcome {
+            targets: 1,
+            verified_targets: 0,
+            removed_bytes: None,
+            scope: Some((
+                Measured::Value(3 * GIB),
+                Measured::Unavailable("no measurement after the command".to_owned()),
+            )),
+            capacity: capacity(40 * GIB, 41 * GIB),
+        }),
+        "cargo.registry-cache" => Some(CleanupOutcome {
+            targets: 3,
+            verified_targets: 1,
+            removed_bytes: Some(GIB / 2),
+            scope: None,
+            capacity: Some((
+                Measured::Value(40 * GIB),
+                Measured::Unavailable("the volume did not answer".to_owned()),
+            )),
+        }),
+        _ => Some(CleanupOutcome {
+            targets: 2,
+            verified_targets: 2,
+            removed_bytes: Some(2 * GIB + GIB / 4),
+            scope: None,
+            capacity: capacity(40 * GIB, 42 * GIB),
+        }),
+    }
 }
 
 /// The fixture exclusions: the personal folders of the template default,

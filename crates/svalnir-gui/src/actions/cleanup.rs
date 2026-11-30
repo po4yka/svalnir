@@ -9,6 +9,7 @@
 //! refused with `rule_mode_not_validated` before a directory is read.
 
 use super::ActionState;
+use crate::data::model::{Measured, OperationPhase};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 use svalnir_agent::scan::CancellationToken;
 use svalnir_core::action::Plan;
@@ -458,6 +459,96 @@ pub fn bytes_label(bytes: u64) -> String {
     format!("{value}.{tenth} {}", UNITS[unit])
 }
 
+/// The result of a cleanup operation with a final record, for the outcome
+/// line of its rule (`DESIGN.md` §6, "Outcome line"). Two figures with two
+/// labels: the removal that the executor verified, and the observed change
+/// of the available capacity. Neither is the estimate of the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupOutcome {
+    /// The number of targets of the operation.
+    pub targets: usize,
+    /// The number of targets whose effect the executor verified.
+    pub verified_targets: usize,
+    /// The sum of the sealed sizes (the charge that the plan binds) of the
+    /// file targets with a verified removal. `None` when the operation has
+    /// no file target.
+    pub removed_bytes: Option<u64>,
+    /// The private allocated bytes of the scope of an owner command,
+    /// measured before and after the command.
+    pub scope: Option<(Measured<u64>, Measured<u64>)>,
+    /// The available capacity of the volume, observed before and after the
+    /// operation. `None` when the journal has no capacity observation.
+    pub capacity: Option<(Measured<u64>, Measured<u64>)>,
+}
+
+/// The signed text of the change from `before` to `after`, for example
+/// "+1.5 GiB" or "\u{2212}200.0 MiB".
+#[must_use]
+pub fn change_label(before: u64, after: u64) -> String {
+    if after >= before {
+        format!("+{}", bytes_label(after - before))
+    } else {
+        format!("\u{2212}{}", bytes_label(before - after))
+    }
+}
+
+fn pair_text(name: &str, pair: &(Measured<u64>, Measured<u64>)) -> String {
+    match pair {
+        (Measured::Value(before), Measured::Value(after)) => format!(
+            "{name}: {} ({} before, {} after)",
+            change_label(*before, *after),
+            bytes_label(*before),
+            bytes_label(*after)
+        ),
+        (Measured::Unavailable(reason), _) | (_, Measured::Unavailable(reason)) => {
+            format!("{name}: not measured ({reason})")
+        }
+    }
+}
+
+impl CleanupOutcome {
+    /// The label and the value of the removal that the executor verified.
+    #[must_use]
+    pub fn removed_text(&self) -> String {
+        let counted: String = format!("{} of {} targets", self.verified_targets, self.targets);
+        match (&self.scope, self.removed_bytes) {
+            (Some(scope), _) => pair_text("Scope of the command, private allocated", scope),
+            (None, Some(bytes)) => format!(
+                "Removed, verified by the executor: {} in {counted} (the sealed size of each target)",
+                bytes_label(bytes)
+            ),
+            (None, None) => format!("Removed, verified by the executor: {counted}"),
+        }
+    }
+
+    /// The label and the value of the observed capacity change.
+    #[must_use]
+    pub fn capacity_text(&self) -> String {
+        self.capacity.as_ref().map_or_else(
+            || "Observed capacity change: the journal has no observation".to_owned(),
+            |capacity| pair_text("Observed capacity change", capacity),
+        )
+    }
+
+    /// The sentence of the outcome line for an operation in `phase`.
+    #[must_use]
+    pub fn sentence(&self, phase: OperationPhase) -> String {
+        let removed: String = self.removed_text();
+        let capacity: String = self.capacity_text();
+        match phase {
+            OperationPhase::Unknown => format!(
+                "The outcome is not known: {} of {} targets verified. {capacity}. Check the targets, then acknowledge the operation in History.",
+                self.verified_targets, self.targets
+            ),
+            OperationPhase::Partial => format!(
+                "{removed}; {} not done. {capacity}.",
+                self.targets.saturating_sub(self.verified_targets)
+            ),
+            _ => format!("{removed}. {capacity}."),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +636,58 @@ mod tests {
         assert_eq!(bytes_label(1536), "1.5 KiB");
         assert_eq!(bytes_label(1024 * 1024 - 1), "1023.9 KiB");
         assert_eq!(bytes_label(3 * 1024 * 1024 * 1024), "3.0 GiB");
+    }
+
+    #[test]
+    fn the_outcome_line_has_two_labeled_figures_for_each_final_state() {
+        use super::super::fixture_cleanup::{operation_of, operation_phase, outcome};
+        let complete = outcome(&operation_of("project.dependency-directory")).unwrap();
+        let (phase, _) = operation_phase(&operation_of("project.dependency-directory"));
+        assert_eq!(phase, OperationPhase::Completed);
+        assert_eq!(
+            complete.sentence(phase),
+            "Removed, verified by the executor: 2.2 GiB in 2 of 2 targets (the sealed size of each target). Observed capacity change: +2.0 GiB (40.0 GiB before, 42.0 GiB after)."
+        );
+        // The two figures differ: the observed change is not the removal.
+        assert_ne!(complete.removed_text(), complete.capacity_text());
+
+        let partial = outcome(&operation_of("go.build-cache")).unwrap();
+        let (phase, _) = operation_phase(&operation_of("go.build-cache"));
+        assert_eq!(phase, OperationPhase::Partial);
+        let sentence: String = partial.sentence(phase);
+        assert!(
+            sentence.starts_with("Scope of the command, private allocated: not measured"),
+            "{sentence}"
+        );
+        assert!(sentence.contains("1 not done"), "{sentence}");
+
+        let unknown = outcome(&operation_of("cargo.registry-cache")).unwrap();
+        let (phase, _) = operation_phase(&operation_of("cargo.registry-cache"));
+        assert_eq!(phase, OperationPhase::Unknown);
+        let sentence: String = unknown.sentence(phase);
+        assert!(
+            sentence.starts_with("The outcome is not known: 1 of 3 targets verified."),
+            "{sentence}"
+        );
+        assert!(
+            sentence.contains("not measured (the volume did not answer)"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn a_capacity_decrease_and_no_observation_have_their_own_text() {
+        assert_eq!(change_label(2048, 1024), "\u{2212}1.0 KiB");
+        let outcome = CleanupOutcome {
+            targets: 1,
+            verified_targets: 1,
+            removed_bytes: Some(1024),
+            scope: None,
+            capacity: None,
+        };
+        assert_eq!(
+            outcome.capacity_text(),
+            "Observed capacity change: the journal has no observation"
+        );
     }
 }

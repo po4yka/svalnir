@@ -955,6 +955,37 @@ impl AppModel {
             })
             .detach();
         }
+        // The outcome line of a cleanup operation with a final record: the
+        // removal that the executor verified and the observed capacity
+        // change.
+        for (slot, operation) in self.actions.outcomes_to_read() {
+            if !self.stop_reads.insert(slot.clone()) {
+                continue;
+            }
+            let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                let id: String = operation.clone();
+                let read = cx
+                    .background_spawn(async move { port.cleanup_outcome(&id) })
+                    .await;
+                if this
+                    .update(cx, |model, cx| {
+                        model.stop_reads.remove(&slot);
+                        match read {
+                            Some(outcome) => {
+                                model.actions.record_outcome(&slot, &operation, outcome);
+                            }
+                            None => model.actions.outcome_not_read(&slot, &operation),
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    tracing::debug!("the model closed before the read finished");
+                }
+            })
+            .detach();
+        }
         if self.actions.end_long_waits(Instant::now(), STOP_WAIT_LIMIT) {
             cx.notify();
         }

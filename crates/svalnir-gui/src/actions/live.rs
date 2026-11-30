@@ -13,10 +13,13 @@
 use super::{
     ADMISSION_GRACE, Action, ActionPort, ActionState, AuthorityPath, StopProposal, StopTarget,
     UNEXPECTED_COMPLETION, Unavailable,
-    cleanup::{CleanupProposal, CleanupRequest, CleanupSnapshot},
+    cleanup::{CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot},
     live_cleanup,
 };
-use crate::data::{live_records::collect_processes, model::OperationPhase};
+use crate::data::{
+    live_records::{collect_processes, observed_bytes},
+    model::{Measured, OperationPhase},
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -43,7 +46,7 @@ use svalnir_agent::{
     scan::CancellationToken,
 };
 use svalnir_core::{
-    action::{ClientRole, Plan, PlanApproval},
+    action::{ClientRole, Plan, PlanApproval, ResourceEffect, TargetBinding},
     authority::Generation,
     config::{ExclusionScope, ValidatedConfig, add_exclusion, remove_exclusion},
     file::LosslessPath,
@@ -609,6 +612,23 @@ impl ActionPort for LivePort {
         ))
     }
 
+    fn cleanup_outcome(&self, operation: &str) -> Option<CleanupOutcome> {
+        let directory: &Path = self.state_directory.as_deref()?;
+        let journal = observe::open_existing_journal_read_only(&journal_path(directory)).ok()??;
+        let operation = journal
+            .try_operation(&OperationId::new(operation).ok()?)
+            .ok()??;
+        let (phase, _) = OperationPhase::of(operation.state());
+        if matches!(phase, OperationPhase::Pending | OperationPhase::Running) {
+            return None;
+        }
+        let plan: Plan = journal.try_plan(operation.plan_id()).ok()??;
+        let effects = journal
+            .resource_effects(operation.operation_id())
+            .unwrap_or_default();
+        Some(outcome_of(&plan, &operation.target_results(), &effects))
+    }
+
     fn inspect_rules(&self, cancel: &CancellationToken) -> Result<CleanupSnapshot, String> {
         let registry: ReviewedRules = self
             .registry()
@@ -910,6 +930,71 @@ pub(super) fn expiry_wall(plan: &Plan) -> SystemTime {
     created
         .checked_add(Duration::from_nanos(lifetime))
         .unwrap_or(created)
+}
+
+/// The outcome of a cleanup operation from its sealed plan, its target
+/// results, and its resource observations. The removed bytes are the sealed
+/// sizes of the file targets whose removal the executor verified: a target
+/// result has no byte count.
+pub(super) fn outcome_of(
+    plan: &Plan,
+    results: &[svalnir_core::action::TargetResult],
+    effects: &[ResourceEffect],
+) -> CleanupOutcome {
+    let verified = |target: &svalnir_core::id::TargetId| {
+        results
+            .iter()
+            .any(|result| &result.target_id == target && result.effect.is_verified())
+    };
+    let mut removed: Option<u64> = None;
+    for target in &plan.targets {
+        if let TargetBinding::File(file) = &target.binding {
+            let sum: u64 = removed.unwrap_or(0);
+            removed = Some(if verified(&target.target_id) {
+                sum.saturating_add(file.charge.work_bytes.get())
+            } else {
+                sum
+            });
+        }
+    }
+    let mut outcome = CleanupOutcome {
+        targets: plan.targets.len(),
+        verified_targets: plan
+            .targets
+            .iter()
+            .filter(|target| verified(&target.target_id))
+            .count(),
+        removed_bytes: removed,
+        scope: None,
+        capacity: None,
+    };
+    for effect in effects {
+        match effect {
+            ResourceEffect::Capacity(capacity) => {
+                outcome.capacity = Some((
+                    observed_bytes(capacity.before()),
+                    observed_bytes(capacity.after()),
+                ));
+            }
+            ResourceEffect::ScopeAllocation(scope) => {
+                let private = |measurement: &svalnir_core::action::ScopeMeasurement| {
+                    measurement.private_allocated_bytes.map_or_else(
+                        || Measured::Unavailable("private size not measured".to_owned()),
+                        |bytes| Measured::Value(bytes.get()),
+                    )
+                };
+                outcome.scope = Some((
+                    private(scope.before()),
+                    scope.after().map_or_else(
+                        || Measured::Unavailable("no measurement after the command".to_owned()),
+                        private,
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    outcome
 }
 
 /// The text of the built-in template.

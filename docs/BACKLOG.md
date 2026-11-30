@@ -799,6 +799,7 @@ P1 · S · M3 · merges 1
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` section 6.
 - **Safety**: C-ACCT. An animated value ends at the measured value.
 - **Accept**: Fixture operations for a complete, a partial, and an unknown result; C-GUI screenshots.
+- **State**: In code, not validated on a host: the outcome line of `DESIGN.md` §6 in the rule block of the Cleanup section, with the removal that the executor verified (the sealed sizes of the targets with a verified removal, or the scope measurement of an owner command) and the observed capacity change from the journal, each with its label; the plan dialog names the measure of its estimate. The values do not move. Local screenshots of the fixture window (`--send-plan project.dependency-directory`) in the dark and the light theme and with `--reduce-motion` show the state pill of the completed operation, but the outcome line is below the visible area of a window of the screen height, so no screenshot shows it; a GUI test reads its accessible label. The view is not checked against `DESIGN.md`.
 
 ### CLN-11 — Stable tile geometry and the Removal pattern
 

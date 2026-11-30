@@ -3,7 +3,7 @@
 
 use super::{
     Action, ActionPort, ActionState, AuthorityPath, StopProposal, StopTarget, Unavailable,
-    cleanup::{CleanupProposal, CleanupRequest, CleanupSnapshot},
+    cleanup::{CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot},
     fixture_cleanup,
 };
 use crate::data::{
@@ -162,8 +162,8 @@ impl ActionPort for FixturePort {
                     operation: "op-fixture-stop".to_owned(),
                     since: Instant::now(),
                 },
-                Action::Clean { .. } => ActionState::Running {
-                    operation: "op-fixture-clean".to_owned(),
+                Action::Clean { proposal } => ActionState::Running {
+                    operation: fixture_cleanup::operation_of(&proposal.rule),
                     since: Instant::now(),
                 },
                 _ if is_authority(action) => AuthorityPath::Agent.annotate(accepted(action), true),
@@ -231,9 +231,9 @@ impl ActionPort for FixturePort {
         })
     }
 
-    fn operation_state(&self, _operation: &str) -> Option<(OperationPhase, String)> {
+    fn operation_state(&self, operation: &str) -> Option<(OperationPhase, String)> {
         match self.script {
-            ActionScript::Accept => Some((OperationPhase::Completed, "Completed".to_owned())),
+            ActionScript::Accept => Some(fixture_cleanup::operation_phase(operation)),
             _ => None,
         }
     }
@@ -246,6 +246,13 @@ impl ActionPort for FixturePort {
             return Err("The read was cancelled.".to_owned());
         }
         Ok(fixture_cleanup::exclusions())
+    }
+
+    fn cleanup_outcome(&self, operation: &str) -> Option<CleanupOutcome> {
+        match self.script {
+            ActionScript::Accept => fixture_cleanup::outcome(operation),
+            _ => None,
+        }
     }
 
     fn admission_state(&self, _request: &str) -> Option<ActionState> {

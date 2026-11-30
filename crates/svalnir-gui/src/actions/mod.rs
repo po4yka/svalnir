@@ -360,6 +360,10 @@ impl AuthorityPath {
     }
 }
 
+/// The most reads of the outcome of one cleanup operation that gave
+/// nothing: the state line then stays the one of the final record.
+pub const OUTCOME_READS: u8 = 3;
+
 /// The sentence of an authority change that needed no write.
 pub const NOTHING_WRITTEN: &str =
     "Nothing was written: the authority record already had this state.";
@@ -415,6 +419,12 @@ pub enum ActionState {
         phase: OperationPhase,
         /// The operation-state name of its final record in the journal.
         state: String,
+        /// The removal that the executor verified and the observed
+        /// capacity change, once the window read them.
+        outcome: Option<Box<cleanup::CleanupOutcome>>,
+        /// The reads of the outcome that gave nothing. The window stops to
+        /// read after [`OUTCOME_READS`].
+        reads: u8,
     },
     /// The window did not read the final record of the cleanup operation in
     /// time. The operation can still end; History shows it.
@@ -549,11 +559,17 @@ impl ActionState {
                 operation,
                 phase,
                 state,
-            } => match phase {
-                OperationPhase::Completed => format!(
+                outcome,
+                ..
+            } => match (phase, outcome) {
+                (_, Some(outcome)) => format!(
+                    "Operation {operation} ended in the state {state}. {}",
+                    outcome.sentence(*phase)
+                ),
+                (OperationPhase::Completed, None) => format!(
                     "Operation {operation} completed. History shows the effect of each target and the observed change of the volume."
                 ),
-                _ => format!("Operation {operation} ended in the state {state}. See History."),
+                (_, None) => format!("Operation {operation} ended in the state {state}. See History."),
             },
             Self::Settled {
                 operation,
@@ -695,6 +711,11 @@ pub trait ActionPort: Send + Sync + Debug {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<svalnir_agent::client::cleanup::exclusions::ExclusionRow>, String>;
+
+    /// The removal that the executor verified and the observed capacity
+    /// change of the cleanup operation `operation`, when the journal has
+    /// its final record.
+    fn cleanup_outcome(&self, operation: &str) -> Option<cleanup::CleanupOutcome>;
 
     /// The state of a stop whose request `request` waits for admission:
     /// `WaitingForExit` when the agent admitted the plan, or the refusal.
@@ -915,6 +936,52 @@ impl ActionBook {
             .collect()
     }
 
+    /// The cleanup operations with a final record whose outcome the window
+    /// did not read yet: the slot and the operation.
+    #[must_use]
+    pub fn outcomes_to_read(&self) -> Vec<(Slot, String)> {
+        self.states
+            .iter()
+            .filter_map(|(slot, state)| match state {
+                ActionState::Finished {
+                    operation,
+                    outcome: None,
+                    reads,
+                    ..
+                } if *reads < OUTCOME_READS => Some((slot.clone(), operation.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Records the outcome of the cleanup operation `operation`, whose
+    /// final record the slot has. Another state changes nothing.
+    pub fn record_outcome(&mut self, slot: &Slot, operation: &str, read: cleanup::CleanupOutcome) {
+        if let Some(ActionState::Finished {
+            operation: finished,
+            outcome,
+            ..
+        }) = self.states.get_mut(slot)
+            && finished == operation
+        {
+            *outcome = Some(Box::new(read));
+        }
+    }
+
+    /// Records that a read of the outcome of `operation` gave nothing, so
+    /// the window reads it at most [`OUTCOME_READS`] times.
+    pub fn outcome_not_read(&mut self, slot: &Slot, operation: &str) {
+        if let Some(ActionState::Finished {
+            operation: finished,
+            reads,
+            ..
+        }) = self.states.get_mut(slot)
+            && finished == operation
+        {
+            *reads = reads.saturating_add(1);
+        }
+    }
+
     /// Records the phase and the operation-state name `state` of a stop
     /// operation that waits for the exit. A phase that is not final changes
     /// nothing.
@@ -942,6 +1009,8 @@ impl ActionBook {
                     operation: operation.to_owned(),
                     phase,
                     state: state.to_owned(),
+                    outcome: None,
+                    reads: 0,
                 };
             }
             _ => {}
@@ -1351,5 +1420,62 @@ mod tests {
         assert!(
             matches!(book.state(&slot), Some(ActionState::ResultNotRead { operation }) if operation == "op-3")
         );
+    }
+
+    #[test]
+    fn a_finished_cleanup_gets_its_outcome_once() {
+        let mut book = ActionBook::default();
+        let slot = Slot::Cleanup("project.dependency-directory".to_owned());
+        book.states.insert(
+            slot.clone(),
+            ActionState::Running {
+                operation: "op-1".to_owned(),
+                since: Instant::now(),
+            },
+        );
+        assert_eq!(book.outcomes_to_read().len(), 0);
+        book.settle(&slot, "op-1", OperationPhase::Completed, "Completed");
+        assert_eq!(
+            book.outcomes_to_read(),
+            vec![(slot.clone(), "op-1".to_owned())]
+        );
+        let outcome = cleanup::CleanupOutcome {
+            targets: 1,
+            verified_targets: 1,
+            removed_bytes: Some(1024),
+            scope: None,
+            capacity: None,
+        };
+        // An outcome of a different operation changes nothing.
+        book.record_outcome(&slot, "op-2", outcome.clone());
+        assert_eq!(book.outcomes_to_read().len(), 1);
+        book.record_outcome(&slot, "op-1", outcome);
+        assert_eq!(book.outcomes_to_read().len(), 0);
+        let sentence: String = book.state(&slot).unwrap().sentence(Instant::now());
+        assert!(
+            sentence.contains("Removed, verified by the executor: 1.0 KiB in 1 of 1 targets"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn an_outcome_that_cannot_be_read_is_read_a_bounded_number_of_times() {
+        let mut book = ActionBook::default();
+        let slot = Slot::Cleanup("cargo.registry-cache".to_owned());
+        book.states.insert(
+            slot.clone(),
+            ActionState::Running {
+                operation: "op-1".to_owned(),
+                since: Instant::now(),
+            },
+        );
+        book.settle(&slot, "op-1", OperationPhase::Unknown, "UnknownOutcome");
+        for _ in 0..OUTCOME_READS {
+            assert_eq!(book.outcomes_to_read().len(), 1);
+            book.outcome_not_read(&slot, "op-1");
+        }
+        assert_eq!(book.outcomes_to_read().len(), 0);
+        // The state line stays the one of the final record.
+        assert_eq!(book.state(&slot).unwrap().pill().0, "Unknown outcome");
     }
 }

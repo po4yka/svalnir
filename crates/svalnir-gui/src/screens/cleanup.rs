@@ -9,13 +9,16 @@
 
 use crate::{
     actions::{
-        Action, Slot,
+        Action, ActionState, Slot,
         cleanup::{
-            CleanupDraft, CleanupOptions, CleanupProposal, CleanupSnapshot, MIN_SIZES, PlanKind,
-            RuleInspection, UnitRow, bytes_label, plan_gate,
+            CleanupDraft, CleanupOptions, CleanupOutcome, CleanupProposal, CleanupSnapshot,
+            MIN_SIZES, PlanKind, RuleInspection, UnitRow, bytes_label, plan_gate,
         },
     },
-    data::{model::Loadable, store::AppModel},
+    data::{
+        model::{Loadable, OperationPhase},
+        store::AppModel,
+    },
     screens::{
         common::{
             ago, body_line, caption, failed_body, inset, problem_lines, skeleton_rows, until,
@@ -409,10 +412,67 @@ fn min_size_control(
 
 /// The plan control of a rule, the reason when it is off, and the state of
 /// its last plan.
+/// The outcome line of a cleanup operation with a final record (`DESIGN.md`
+/// §6): the icon and the name of the state, then two figures with two
+/// labels: the removal that the executor verified, and the observed
+/// capacity change. Each value is the value that the journal has; nothing
+/// moves toward it.
+fn outcome_line(
+    rule: &str,
+    state: &ActionState,
+    phase: OperationPhase,
+    name: &str,
+    outcome: &CleanupOutcome,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    let (pill, tone, icon) = state.pill();
+    let removed: String = outcome.removed_text();
+    let capacity: String = outcome.capacity_text();
+    let figure = |id: String, text: String| {
+        div()
+            .id(SharedString::from(id))
+            .font_family(mono.clone())
+            .text_size(px(12.0))
+            .min_w_0()
+            .child(text)
+    };
+    let note: Option<String> = match phase {
+        OperationPhase::Unknown => Some(
+            "The outcome is not known. Check the targets, then acknowledge the operation in History."
+                .to_owned(),
+        ),
+        OperationPhase::Partial => Some(format!(
+            "{} of {} targets not done ({name}).",
+            outcome.targets.saturating_sub(outcome.verified_targets),
+            outcome.targets
+        )),
+        _ => None,
+    };
+    v_flex()
+        .id(SharedString::from(format!("cleanup-outcome-{rule}")))
+        .test_support()
+        .role(Role::Status)
+        .aria_label(format!("{pill}: {}", outcome.sentence(phase)))
+        .min_w_0()
+        .gap(tokens::SPACE_1)
+        .child(StatusPill::new(pill, tone).icon(icon))
+        .child(figure(format!("cleanup-outcome-removed-{rule}"), removed))
+        .child(figure(format!("cleanup-outcome-capacity-{rule}"), capacity))
+        .children(note.map(|note| {
+            div()
+                .text_size(px(12.0))
+                .text_color(to_hsla(tokens.warning))
+                .child(note)
+        }))
+        .into_any_element()
+}
+
 fn plan_controls(
     rule: &RuleInspection,
     model_entity: &Entity<AppModel>,
     model: &AppModel,
+    mono: &SharedString,
     tokens: &Tokens,
 ) -> Vec<AnyElement> {
     let Some(kind) = rule.plan else {
@@ -473,11 +533,24 @@ fn plan_controls(
                 .min_w_0()
                 .items_start()
                 .gap(tokens::SPACE_2)
-                .child(div().flex_1().min_w_0().child(action_status_short(
-                    SharedString::from(format!("cleanup-state-{}", rule.rule)),
-                    state,
-                    tokens,
-                )))
+                .child(
+                    div().flex_1().min_w_0().child(match state {
+                        // The outcome line replaces the state line once the
+                        // window read the outcome of the final record.
+                        ActionState::Finished {
+                            phase,
+                            state: name,
+                            outcome: Some(outcome),
+                            ..
+                        } => outcome_line(&rule.rule, state, *phase, name, outcome, mono, tokens),
+                        _ => action_status_short(
+                            SharedString::from(format!("cleanup-state-{}", rule.rule)),
+                            state,
+                            tokens,
+                        )
+                        .into_any_element(),
+                    }),
+                )
                 .child(
                     ActionButton::new(
                         SharedString::from(format!("cleanup-details-{}", rule.rule)),
@@ -722,7 +795,7 @@ fn rule_block(
                 .flatten(),
         )
         .children(plan_options(rule, options, model_entity, tokens))
-        .children(plan_controls(rule, model_entity, model, tokens))
+        .children(plan_controls(rule, model_entity, model, mono, tokens))
         .into_any_element()
 }
 
@@ -999,11 +1072,14 @@ fn plan_body(
 ) -> AnyElement {
     let estimate: String = match proposal.estimate {
         Some(bytes) => format!(
-            "Estimated: about {}. {}",
+            "Estimated reclaimable bytes: about {}. {} After the operation, this rule shows the removal that the executor verified and the observed capacity change.",
             bytes_label(bytes),
             proposal.estimate_statement
         ),
-        None => format!("Estimated: not known. {}", proposal.estimate_statement),
+        None => format!(
+            "Estimated reclaimable bytes: not known. {}",
+            proposal.estimate_statement
+        ),
     };
     let mut body = v_flex()
         .gap(tokens::SPACE_2)

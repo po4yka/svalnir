@@ -37,9 +37,9 @@ use svalnir_core::process::{
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{
     ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, CandidateEligibility, DeletionMethod,
-    Fact, LayoutSupport, LifecycleState, OwnerAttribution, PromotionEvidence, Retention, RootBase,
-    Rule, RuleBudget, RuleCandidate, RuleCandidateRecord, RuleDeclaration, RuleExclusions,
-    RuleMode, RuleOwner, RuleRef, RuleRegistry,
+    Fact, HardLinkPolicy, LayoutSupport, LifecycleState, OwnerAttribution, PromotionEvidence,
+    Retention, RootBase, Rule, RuleBudget, RuleCandidate, RuleCandidateRecord, RuleDeclaration,
+    RuleExclusions, RuleMode, RuleOwner, RuleRef, RuleRegistry,
 };
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
@@ -167,6 +167,7 @@ pub(crate) fn rule(lifecycle: LifecycleState) -> Rule {
         layouts: vec![LayoutSupport {
             layout: LAYOUT.to_owned(),
             lifecycle,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         roots: vec![ApprovedRoot {
             base: RootBase::UserHome,

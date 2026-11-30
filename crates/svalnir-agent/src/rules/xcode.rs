@@ -77,9 +77,9 @@ use svalnir_core::id::{RuleId, RuleRevisionId};
 use svalnir_core::policy::{ActivityFact, RebuildCost};
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, Fact, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, Fact, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
 };
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
@@ -325,10 +325,12 @@ fn declaration() -> Result<RuleDeclaration, RegistryError> {
             LayoutSupport {
                 layout: XCODE_DERIVED_DATA_LAYOUT.to_owned(),
                 lifecycle: LifecycleState::Proposed,
+                hard_links: HardLinkPolicy::Refuse,
             },
             LayoutSupport {
                 layout: XCODE_ORPHAN_LAYOUT.to_owned(),
                 lifecycle: LifecycleState::Proposed,
+                hard_links: HardLinkPolicy::Refuse,
             },
         ],
         roots: vec![ApprovedRoot {

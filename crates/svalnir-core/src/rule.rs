@@ -232,6 +232,23 @@ pub struct ApprovedRoot {
     pub relative: LosslessPath,
 }
 
+wire_enum! {
+    /// How a unit of a layout with a hard-linked regular file (a file with
+    /// more than one name) is treated (`docs/CLEANUP_RULES.md` section 6,
+    /// "Hard links in a unit").
+    HardLinkPolicy {
+        /// A unit with a hard-linked regular file is refused. This is the
+        /// policy of each layout that the documentation of its producer does
+        /// not show to make hard links inside the unit.
+        Refuse => "refuse",
+        /// A unit is accepted when each name of each hard-linked regular
+        /// file is in the unit: the measurement finds as many names of the
+        /// object in the unit as its link count. A unit with a name outside
+        /// it is refused.
+        Confined => "confined",
+    }
+}
+
 /// One supported layout and its lifecycle state.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LayoutSupport {
@@ -239,6 +256,9 @@ pub struct LayoutSupport {
     pub layout: String,
     /// The validated state of the rule revision for this layout.
     pub lifecycle: LifecycleState,
+    /// How a unit of this layout with a hard-linked regular file is
+    /// treated.
+    pub hard_links: HardLinkPolicy,
 }
 
 impl LayoutSupport {
@@ -412,6 +432,10 @@ pub enum RuleDeclarationError {
     /// empty, `.`, or `..` component.
     #[error("a root path or a protected descendant is not a confined relative path")]
     Root,
+    /// A layout has the confined hard-link policy, and the rule does not
+    /// remove a unit with a bounded unlink of regular files.
+    #[error("a layout has the confined hard-link policy, and the rule does not unlink files")]
+    HardLinks,
 }
 
 fn check_text(text: &str) -> Result<(), RuleDeclarationError> {
@@ -438,6 +462,56 @@ fn check_list<T: PartialEq>(list: &[T]) -> Result<(), RuleDeclarationError> {
         return Err(RuleDeclarationError::List);
     }
     Ok(())
+}
+
+impl RuleDeclaration {
+    /// Checks one supported layout: its name, its hard-link policy, and its
+    /// lifecycle state.
+    fn check_layout(&self, support: &LayoutSupport) -> Result<(), RuleDeclarationError> {
+        check_text(&support.layout)?;
+        match support.hard_links {
+            HardLinkPolicy::Refuse => {}
+            // The confined policy is a property of a unit whose names
+            // the rule unlinks one by one.
+            HardLinkPolicy::Confined => {
+                if self.deletion_method != DeletionMethod::BoundedUnlink
+                    || !self
+                        .exclusions
+                        .supported_object_types
+                        .contains(&FileObjectType::RegularFile)
+                {
+                    return Err(RuleDeclarationError::HardLinks);
+                }
+            }
+            HardLinkPolicy::Unrecognized(_) => {
+                return Err(RuleDeclarationError::Unrecognized);
+            }
+        }
+        if let Some(evidence) = support.lifecycle.evidence() {
+            check_text(&evidence.record)?;
+        }
+        // A validated state names a mode that the implementation has.
+        let has = |mode: &RuleMode| self.modes.contains(mode);
+        let state_agrees: bool = match support.lifecycle {
+            LifecycleState::Unrecognized => {
+                return Err(RuleDeclarationError::Unrecognized);
+            }
+            LifecycleState::ManualActionValidated { .. } => {
+                has(&RuleMode::ManualTrash) || has(&RuleMode::ManualEviction)
+            }
+            // A layout of the configuration and a layout of unmarked
+            // directories are for a manual action only, so no evidence
+            // can promote them to this state.
+            LifecycleState::AutomaticEvictionValidated { .. } => {
+                has(&RuleMode::AutomaticEviction) && !is_manual_only_layout(&support.layout)
+            }
+            _ => true,
+        };
+        if !state_agrees {
+            return Err(RuleDeclarationError::Mode);
+        }
+        Ok(())
+    }
 }
 
 impl Check for RuleDeclaration {
@@ -491,30 +565,7 @@ impl Check for RuleDeclaration {
         }
 
         for support in &self.layouts {
-            check_text(&support.layout)?;
-            if let Some(evidence) = support.lifecycle.evidence() {
-                check_text(&evidence.record)?;
-            }
-            // A validated state names a mode that the implementation has.
-            let has = |mode: &RuleMode| self.modes.contains(mode);
-            let state_agrees: bool = match support.lifecycle {
-                LifecycleState::Unrecognized => {
-                    return Err(RuleDeclarationError::Unrecognized);
-                }
-                LifecycleState::ManualActionValidated { .. } => {
-                    has(&RuleMode::ManualTrash) || has(&RuleMode::ManualEviction)
-                }
-                // A layout of the configuration and a layout of unmarked
-                // directories are for a manual action only, so no evidence
-                // can promote them to this state.
-                LifecycleState::AutomaticEvictionValidated { .. } => {
-                    has(&RuleMode::AutomaticEviction) && !is_manual_only_layout(&support.layout)
-                }
-                _ => true,
-            };
-            if !state_agrees {
-                return Err(RuleDeclarationError::Mode);
-            }
+            self.check_layout(support)?;
         }
         if self.roots.iter().any(|root| !is_confined(&root.relative)) {
             return Err(RuleDeclarationError::Root);
@@ -589,6 +640,16 @@ impl RuleDeclaration {
         } else {
             Err(RuleRefusal::ModeNotValidated)
         }
+    }
+
+    /// The hard-link policy of `layout`. A layout that the declaration does
+    /// not have gets [`HardLinkPolicy::Refuse`]: no unit of an unknown
+    /// layout is accepted with a hard-linked file.
+    pub fn hard_link_policy(&self, layout: &str) -> HardLinkPolicy {
+        self.layouts
+            .iter()
+            .find(|support| support.layout == layout)
+            .map_or(HardLinkPolicy::Refuse, |support| support.hard_links.clone())
     }
 }
 
@@ -935,7 +996,7 @@ mod tests {
 
     use super::{
         ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, CandidateEligibility,
-        DeletionMethod, EligibilityPredicate, Fact, LayoutSupport, LifecycleState,
+        DeletionMethod, EligibilityPredicate, Fact, HardLinkPolicy, LayoutSupport, LifecycleState,
         OwnerAttribution, PromotionEvidence, Retention, RootBase, Rule, RuleBudget, RuleCandidate,
         RuleCandidateError, RuleCandidateRecord, RuleDeclaration, RuleDeclarationError,
         RuleExclusions, RuleMode, RuleOwner, RuleRef, RuleRefusal, RuleRegistry,
@@ -976,6 +1037,7 @@ mod tests {
             layouts: vec![LayoutSupport {
                 layout: "temporary-v1".to_owned(),
                 lifecycle,
+                hard_links: HardLinkPolicy::Refuse,
             }],
             roots: vec![ApprovedRoot {
                 base: RootBase::SvalnirState,
@@ -1011,10 +1073,48 @@ mod tests {
     }
 
     #[test]
+    fn the_confined_hard_link_policy_needs_a_bounded_unlink_of_regular_files() {
+        let confined = |mut declaration: RuleDeclaration| {
+            declaration.layouts[0].hard_links = HardLinkPolicy::Confined;
+            declaration
+        };
+        let complete: RuleDeclaration = confined(declaration(LifecycleState::Proposed));
+        assert_eq!(complete.check(), Ok(()));
+        assert_eq!(
+            complete.hard_link_policy("temporary-v1"),
+            HardLinkPolicy::Confined
+        );
+        // A layout that the declaration does not have refuses links.
+        assert_eq!(
+            complete.hard_link_policy("temporary-v2"),
+            HardLinkPolicy::Refuse
+        );
+        let mut operation: RuleDeclaration = complete.clone();
+        operation.deletion_method = DeletionMethod::ProducerOperation;
+        assert_eq!(operation.check(), Err(RuleDeclarationError::HardLinks));
+        let mut no_files: RuleDeclaration = complete;
+        no_files.exclusions.supported_object_types = vec![FileObjectType::Directory];
+        assert_eq!(no_files.check(), Err(RuleDeclarationError::HardLinks));
+        // The refuse policy has no such condition.
+        let mut refusing: RuleDeclaration = declaration(LifecycleState::Proposed);
+        refusing.deletion_method = DeletionMethod::ProducerOperation;
+        assert_eq!(refusing.check(), Ok(()));
+        // A policy that this build does not recognize is not a default.
+        let mut unknown: RuleDeclaration = declaration(LifecycleState::Proposed);
+        unknown.layouts[0].hard_links = HardLinkPolicy::from_wire("shared");
+        assert_eq!(unknown.check(), Err(RuleDeclarationError::Unrecognized));
+        assert_eq!(
+            serde_json::to_value(HardLinkPolicy::Confined).unwrap(),
+            json!("confined")
+        );
+    }
+
+    #[test]
     fn a_layout_of_the_configuration_never_permits_an_automatic_mode() {
         let configured = |lifecycle: LifecycleState| LayoutSupport {
             layout: super::USER_CONFIGURED_LAYOUT.to_owned(),
             lifecycle,
+            hard_links: HardLinkPolicy::Refuse,
         };
         // Also a promoted state permits at most a manual mode.
         let manual = configured(LifecycleState::ManualActionValidated {
@@ -1058,6 +1158,7 @@ mod tests {
             lifecycle: LifecycleState::AutomaticEvictionValidated {
                 evidence: evidence(),
             },
+            hard_links: HardLinkPolicy::Refuse,
         };
         assert!(other.permits(&RuleMode::AutomaticEviction));
     }
@@ -1067,6 +1168,7 @@ mod tests {
         let unmarked = |lifecycle: LifecycleState| LayoutSupport {
             layout: format!("python-venv{}", super::UNMARKED_LAYOUT_SUFFIX),
             lifecycle,
+            hard_links: HardLinkPolicy::Refuse,
         };
         assert!(super::is_manual_only_layout("python-venv+unmarked"));
         assert!(!super::is_manual_only_layout("python-venv"));

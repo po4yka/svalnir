@@ -43,9 +43,9 @@ use svalnir_core::id::{RuleId, RuleRevisionId, TargetId};
 use svalnir_core::policy::{ActivityFact, RebuildCost};
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, Fact, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, Fact, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
 };
 use svalnir_core::time::WallTime;
 
@@ -190,6 +190,7 @@ fn declaration() -> Result<RuleDeclaration, RegistryError> {
         layouts: vec![LayoutSupport {
             layout: EXPIRED_TEMPORARY_LAYOUT.to_owned(),
             lifecycle: LifecycleState::Proposed,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         roots: vec![ApprovedRoot {
             base: RootBase::UserHome,

@@ -26,8 +26,9 @@ use crate::process::Uid;
 use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 use crate::rule::{
     ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, CandidateEligibility, DeletionMethod,
-    Fact, LayoutSupport, LifecycleState, OwnerAttribution, PromotionEvidence, Retention, RootBase,
-    Rule, RuleBudget, RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    Fact, HardLinkPolicy, LayoutSupport, LifecycleState, OwnerAttribution, PromotionEvidence,
+    Retention, RootBase, Rule, RuleBudget, RuleDeclaration, RuleExclusions, RuleMode, RuleOwner,
+    RuleRef,
 };
 use crate::time::{MonotonicNanos, WallTime};
 
@@ -166,6 +167,7 @@ fn declaration(lifecycle: LifecycleState) -> RuleDeclaration {
         layouts: vec![LayoutSupport {
             layout: LAYOUT.to_owned(),
             lifecycle,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         roots: vec![ApprovedRoot {
             base: RootBase::SvalnirState,

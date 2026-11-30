@@ -917,6 +917,7 @@ P1 · M · M4 · merges 1
 - **Changes**: `svalnir-core` (`rule`), `svalnir-agent` (`rules`, `scan`). Specification first: `docs/CLEANUP_RULES.md` section 6, `docs/RESOURCE_MODEL.md` section 8.
 - **Safety**: A link count that is larger than the names found in the unit refuses the unit, as now. The policy is set for each layout in the declaration; the default stays "refuse".
 - **Accept**: Fixtures: links confined to the unit (accepted, counted one time), one name outside the unit (refused), and a link added between discovery and admission (refused).
+- **State**: In code, not validated on a host. `svalnir-core` has the policy `HardLinkPolicy` (`refuse`, `confined`) on each layout of a rule declaration, with `refuse` for each layout except `cargo-target` of `project.dependency-directory` (revision r8). The unit measurement of `svalnir-agent` counts the names of each hard-linked object by device and inode and refuses a unit with a name outside it, a link count that changes during the measurement, or more than 262,144 such objects; the scanner counts the object one time. Fixture tests cover links in the unit, a name outside it, and a name added after a discovery (refused at the next discovery). A known candidate whose measurement a discovery carries is not counted again. The plan binding and the executor do not have the policy yet (`EXE-02`), so the executor refuses each eviction step with a hard-linked file.
 
 ### EXE-02 — Remove a unit with confined hard links in the filesystem executor
 

@@ -55,9 +55,9 @@ use svalnir_core::rule::owner::{
     OwnerOperation, OwnerOperationDeclaration, ParameterPart, ParameterValues,
 };
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
 };
 
 pub use guard::{
@@ -340,6 +340,7 @@ fn own_declaration(
         layouts: vec![LayoutSupport {
             layout: spec.layout.to_owned(),
             lifecycle: LifecycleState::Proposed,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         roots: vec![declared_root(spec)?],
         retention: Retention {
@@ -382,6 +383,7 @@ fn extended_declaration(
     declaration.layouts.push(LayoutSupport {
         layout: spec.layout.to_owned(),
         lifecycle: LifecycleState::Proposed,
+        hard_links: HardLinkPolicy::Refuse,
     });
     if !declaration.modes.contains(&RuleMode::ManualEviction) {
         declaration.modes.push(RuleMode::ManualEviction);
@@ -799,6 +801,7 @@ impl ProducerRule {
             layout: self.layout().cloned().unwrap_or_else(|| LayoutSupport {
                 layout: self.spec.layout.to_owned(),
                 lifecycle: LifecycleState::Proposed,
+                hard_links: HardLinkPolicy::Refuse,
             }),
             kind: self.spec.kind,
             needs_include_clear: matches!(self.spec.kind, OwnerOperationKind::Clear),

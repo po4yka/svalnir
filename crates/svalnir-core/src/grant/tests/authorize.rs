@@ -25,7 +25,7 @@ use crate::id::{IncidentId, StepId};
 use crate::policy::{EvaluationClock, PolicyId};
 use crate::process::Uid;
 use crate::quantity::Nanoseconds;
-use crate::rule::{LayoutSupport, LifecycleState};
+use crate::rule::{HardLinkPolicy, LayoutSupport, LifecycleState};
 
 const DISK: PolicyId = PolicyId::DiskGuard;
 const MEMORY: PolicyId = PolicyId::MemoryGuard;
@@ -1123,6 +1123,7 @@ fn a_layout_that_is_only_proposed_is_not_evicted_under_a_validated_layout_of_its
     declaration.layouts.push(LayoutSupport {
         layout: "layout-v2".to_owned(),
         lifecycle: LifecycleState::Proposed,
+        hard_links: HardLinkPolicy::Refuse,
     });
     let two_layouts = || {
         Registry(vec![

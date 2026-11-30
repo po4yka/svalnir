@@ -73,6 +73,8 @@ mod discover_tests;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
+mod hard_link_tests;
+#[cfg(test)]
 mod layouts_tests;
 #[cfg(test)]
 mod recency_tests;
@@ -85,9 +87,9 @@ use svalnir_core::id::{RuleId, RuleRevisionId};
 use svalnir_core::policy::RebuildCost;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef, USER_CONFIGURED_LAYOUT,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef, USER_CONFIGURED_LAYOUT,
 };
 
 pub(in crate::rules) use activity::inventory;
@@ -139,8 +141,22 @@ pub const PROJECT_RULE_ID: &str = "project.dependency-directory";
 /// refuses a unit that a rule of a parent directory ignores
 /// (`ignored_by_a_rule_of_a_parent_directory`), and refuses a unit with a
 /// `.git` entry between the project and the unit
-/// (`repository_between_project_and_unit`).
-pub const PROJECT_RULE_REVISION: &str = "r7";
+/// (`repository_between_project_and_unit`). Revision `r8` gives the layout
+/// `cargo-target` the confined hard-link policy
+/// ([`CONFINED_HARD_LINK_LAYOUTS`]).
+pub const PROJECT_RULE_REVISION: &str = "r8";
+
+/// The layouts with the confined hard-link policy (`docs/CLEANUP_RULES.md`
+/// section 6, "Hard links in a unit"): the documentation of the producer
+/// shows hard links between names inside the directory. Each other layout,
+/// a layout of unmarked units, and `user-configured` refuse a unit with a
+/// hard-linked file.
+///
+/// - `cargo-target`: the incremental compilation of the Rust compiler,
+///   which Cargo runs with its session directories in `target`, can make
+///   hard links from the files of the previous session directory to the
+///   new one.
+pub const CONFINED_HARD_LINK_LAYOUTS: &[&str] = &["cargo-target"];
 
 const MINUTE: u64 = 60_000_000_000;
 const DAY: u64 = 86_400_000_000_000;
@@ -205,6 +221,11 @@ fn declaration(table: &[ProjectLayout]) -> Result<RuleDeclaration, RegistryError
             .map(|layout| LayoutSupport {
                 layout: layout.to_owned(),
                 lifecycle: LifecycleState::Proposed,
+                hard_links: if CONFINED_HARD_LINK_LAYOUTS.contains(&layout) {
+                    HardLinkPolicy::Confined
+                } else {
+                    HardLinkPolicy::Refuse
+                },
             })
             .collect(),
         roots,

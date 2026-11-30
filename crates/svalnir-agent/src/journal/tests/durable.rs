@@ -15,9 +15,9 @@ use svalnir_core::policy::RebuildCost;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
 };
 
 use super::super::schema::APPLICATION_ID;
@@ -847,6 +847,7 @@ fn rule(revision: &str) -> Rule {
         layouts: vec![LayoutSupport {
             layout: "temporary-v1".to_owned(),
             lifecycle: LifecycleState::Proposed,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         roots: vec![ApprovedRoot {
             base: RootBase::SvalnirState,

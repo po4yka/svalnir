@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use svalnir_core::process::Uid;
-use svalnir_core::rule::{LifecycleState, PromotionEvidence};
+use svalnir_core::rule::{HardLinkPolicy, LifecycleState, PromotionEvidence};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
 use super::eviction::DiscoveryEnvironment;
@@ -351,6 +351,7 @@ pub fn owner_fixture_rule(
         layouts: vec![LayoutSupport {
             layout: OWNER_FIXTURE_LAYOUT.to_owned(),
             lifecycle,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         roots: vec![ApprovedRoot {
             base: RootBase::UserHome,

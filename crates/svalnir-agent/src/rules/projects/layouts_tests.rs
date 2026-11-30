@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use svalnir_core::config::{UserLayout, parse_and_validate};
 use svalnir_core::quantity::Nanoseconds;
-use svalnir_core::rule::{LifecycleState, RuleMode, RuleRefusal, RuleRegistry};
+use svalnir_core::rule::{HardLinkPolicy, LifecycleState, RuleMode, RuleRefusal, RuleRegistry};
 
 use super::DirectoryName::Distinctive;
 use super::inspect::{ChildSearch, find_protected, glob_matches};
@@ -656,6 +656,7 @@ fn a_layout_of_the_configuration_permits_no_automatic_mode() {
     let promoted = svalnir_core::rule::LayoutSupport {
         layout: "user-configured".to_owned(),
         lifecycle: manual_action_validated(),
+        hard_links: HardLinkPolicy::Refuse,
     };
     assert!(promoted.permits(&RuleMode::ManualEviction));
     assert!(!promoted.permits(&RuleMode::AutomaticEviction));

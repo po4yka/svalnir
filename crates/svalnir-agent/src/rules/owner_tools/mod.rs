@@ -34,9 +34,9 @@ use svalnir_core::policy::RebuildCost;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
 };
 
 pub use container::{
@@ -173,6 +173,7 @@ fn declaration(spec: &OwnerToolSpec) -> Result<RuleDeclaration, RegistryError> {
             .map(|layout| LayoutSupport {
                 layout: (*layout).to_owned(),
                 lifecycle: LifecycleState::Proposed,
+                hard_links: HardLinkPolicy::Refuse,
             })
             .collect(),
         roots: spec

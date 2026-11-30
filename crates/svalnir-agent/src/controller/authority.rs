@@ -458,7 +458,7 @@ mod tests {
         let authority = SharedAuthority::new(records);
         let rule = |id: &str| svalnir_core::rule::RuleRef {
             id: RuleId::new(id).unwrap(),
-            revision: RuleRevisionId::new("r7").unwrap(),
+            revision: RuleRevisionId::new("r8").unwrap(),
         };
         // A unit that is gone ends the check before the listing.
         let gone: std::path::PathBuf = root.join("app/missing/node_modules");

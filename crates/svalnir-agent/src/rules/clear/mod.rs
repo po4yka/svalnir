@@ -57,9 +57,9 @@ use svalnir_core::id::{RuleId, RuleRevisionId};
 use svalnir_core::policy::RebuildCost;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{
-    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, LayoutSupport,
-    LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget, RuleDeclaration,
-    RuleExclusions, RuleMode, RuleOwner, RuleRef,
+    ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, HardLinkPolicy,
+    LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
+    RuleDeclaration, RuleExclusions, RuleMode, RuleOwner, RuleRef,
 };
 
 pub use discover::recheck_unit;
@@ -802,6 +802,7 @@ fn declaration(spec: &ClearSpec) -> Result<RuleDeclaration, RegistryError> {
         layouts: vec![LayoutSupport {
             layout: spec.layout.to_owned(),
             lifecycle: LifecycleState::Proposed,
+            hard_links: HardLinkPolicy::Refuse,
         }],
         // The default locations are discovery hints: a pattern with `*` is
         // expanded by the discovery ([`resolve`]), and the approved root of

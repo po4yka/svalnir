@@ -380,10 +380,10 @@ impl AgentStatus for FailedListing {
     }
 }
 
-struct World {
-    home: Home,
+pub(super) struct World {
+    pub(super) home: Home,
     evidence: FixtureEnvironment,
-    registry: ReviewedRules,
+    pub(super) registry: ReviewedRules,
     /// The option `--allow-unmarked` of each request.
     allow_unmarked: bool,
 }
@@ -391,7 +391,7 @@ struct World {
 impl World {
     /// A world whose clock is 30 days after the fixture, so each fixture is
     /// older than the minimum age of the rule.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::days_later(30)
     }
 
@@ -418,7 +418,7 @@ impl World {
         SearchRoots::new(vec![PathBuf::from("Code")]).unwrap()
     }
 
-    fn discover(&self, include_active: bool) -> EvictionDiscovery {
+    pub(super) fn discover(&self, include_active: bool) -> EvictionDiscovery {
         let head = GitHeadActivity::new(Ok(&self.home.git));
         self.discover_with(
             &Self::code(),
@@ -469,7 +469,7 @@ impl World {
 }
 
 /// The paths of the candidates with no blocker.
-fn eligible(discovery: &EvictionDiscovery) -> Vec<PathBuf> {
+pub(super) fn eligible(discovery: &EvictionDiscovery) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = discovery
         .candidates
         .iter()
@@ -482,7 +482,7 @@ fn eligible(discovery: &EvictionDiscovery) -> Vec<PathBuf> {
 
 /// The reasons of the unit `relative` (below the root `Code`): of a
 /// skipped unit, or the blockers of a candidate.
-fn reasons(discovery: &EvictionDiscovery, relative: &str) -> Vec<SkipReason> {
+pub(super) fn reasons(discovery: &EvictionDiscovery, relative: &str) -> Vec<SkipReason> {
     for root in &discovery.roots {
         if let RootResult::Examined { skipped, .. } = &root.result
             && let Some(unit) = skipped
@@ -867,7 +867,7 @@ fn the_environment_checks_a_unit_of_the_rule_only() {
     let modules: PathBuf = home.path.join("Code/app/node_modules");
     let project_rule = svalnir_core::rule::RuleRef {
         id: RuleId::new(PROJECT_RULE_ID).unwrap(),
-        revision: svalnir_core::id::RuleRevisionId::new("r7").unwrap(),
+        revision: svalnir_core::id::RuleRevisionId::new("r8").unwrap(),
     };
     let root: PathBuf = home.path.join("Code");
     assert_eq!(

@@ -329,7 +329,7 @@ pub(crate) fn status(invocation: &mut Invocation<'_>) -> Result<ExitStatus, Comm
     Ok(ExitStatus::Success)
 }
 
-fn service_error(code: &'static str, message: impl Into<String>) -> ErrorBody {
+pub(crate) fn service_error(code: &'static str, message: impl Into<String>) -> ErrorBody {
     ErrorBody::new(code, ErrorFamily::Native, ErrorStage::Dispatch, message)
         .with_next_action(NextAction::None)
 }
@@ -337,7 +337,7 @@ fn service_error(code: &'static str, message: impl Into<String>) -> ErrorBody {
 /// A per-user service is of the user of the session. The superuser has no
 /// such session, and a definition that the superuser owns is not usable
 /// for the user.
-fn refuse_superuser() -> Result<(), ErrorBody> {
+pub(crate) fn refuse_superuser() -> Result<(), ErrorBody> {
     if session::current_uid().get() == 0 {
         return Err(service_error(
             "superuser_not_supported",
@@ -348,7 +348,11 @@ fn refuse_superuser() -> Result<(), ErrorBody> {
 }
 
 /// Asks for the approval of a change of the registered services.
-fn approve(invocation: &mut Invocation<'_>, yes: bool, question: &str) -> Result<(), ErrorBody> {
+pub(crate) fn approve(
+    invocation: &mut Invocation<'_>,
+    yes: bool,
+    question: &str,
+) -> Result<(), ErrorBody> {
     if yes {
         return Ok(());
     }

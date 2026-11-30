@@ -54,7 +54,7 @@ fn changes_state(command: &Command) -> bool {
             | AgentCommand::Uninstall { .. } => true,
             AgentCommand::Status => false,
         },
-        Command::Cli { .. } | Command::Setup => true,
+        Command::Cli { .. } | Command::Setup | Command::Uninstall(_) => true,
         Command::Memory { command } => match command {
             MemoryCommand::Status => false,
         },

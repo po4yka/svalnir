@@ -109,6 +109,9 @@ pub enum Command {
     /// Guide the first run: capabilities, project folders, and search roots.
     /// It enables no guard and no rule and registers no service.
     Setup,
+    /// Remove each registered part of Svalnir from this host. The state
+    /// directory and the log stay unless `--remove-state` is given.
+    Uninstall(UninstallArgs),
     /// Make or remove the link of this command in `~/.local/bin`.
     Cli {
         #[command(subcommand)]
@@ -176,6 +179,7 @@ impl Command {
                 OperationsCommand::Acknowledge(_) => "operations acknowledge",
             },
             Self::Setup => "setup",
+            Self::Uninstall(_) => "uninstall",
             Self::Cli { command } => match command {
                 CliCommand::Link => "cli link",
                 CliCommand::Unlink => "cli unlink",
@@ -604,6 +608,19 @@ pub enum AgentCommand {
     Resume,
     /// Remove the registered services of Svalnir.
     Uninstall(AgentServiceArgs),
+}
+
+/// Options of `uninstall`.
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Approve the removal of the registered parts without a prompt. It
+    /// does not approve the removal of the state directory.
+    #[arg(long)]
+    pub yes: bool,
+    /// Also remove the state directory and the log directory, after a
+    /// second question on a terminal. The operation journal is then lost.
+    #[arg(long)]
+    pub remove_state: bool,
 }
 
 /// Options of a command that changes the registered services of the host.

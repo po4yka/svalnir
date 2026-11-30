@@ -190,6 +190,7 @@ P1 · M · M3 · merges 1
 - **Changes**: `svalnir-cli`. Specification first: `docs/INTERFACES.md` (command list and section 4).
 - **Safety**: The removal of the state directory needs a second explicit option and a confirmation that states that the journal is lost.
 - **Accept**: With a fake `ServiceHost`, the command removes each part, reports a part that stays, and is idempotent on a second run.
+- **State**: In code and not validated on a host: `svalnir uninstall` with `--yes` and `--remove-state` (`docs/INTERFACES.md` section 4). The `ServiceHost` interface has two more methods, `client_processes` (a read of the process table that signals nothing) and `remove_directory`. Tests with a fake `ServiceHost` in a fixture home: each part removed with the state kept, a part that stays (a running client, a failed unload, a foreign file at the link path) with exit `4`, an idempotent second run, and the state directory removed only with `--remove-state` and a second approval on a terminal, and kept while a client runs or when it is not private. Not done: a run against a real host (not authorized); the helper and the login item, which this build does not install.
 
 ### SETUP-05 — Suggested search roots for the project rules
 

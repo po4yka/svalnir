@@ -1,4 +1,4 @@
-//! Tests of `cli link`, `cli unlink`, and `setup` in a fixture
+//! Tests of `cli link`, `cli unlink`, `setup`, and `uninstall` in a fixture
 //! home directory. No test changes a file of the developer, starts the
 //! service manager, or reads a terminal.
 
@@ -342,4 +342,307 @@ fn setup_compares_search_roots_with_no_regard_to_case() {
         result["search_roots"]["proposed"],
         serde_json::json!(["Projects"])
     );
+}
+
+/// A service host that records its calls and keeps the service state in
+/// memory. It signals nothing and changes only the temporary directory.
+#[derive(Debug, Default)]
+struct FakeHost {
+    calls: std::sync::Mutex<Vec<String>>,
+    loaded: std::sync::Mutex<bool>,
+    clients: Vec<u32>,
+    fail_unload: bool,
+}
+
+impl crate::seams::ServiceHost for FakeHost {
+    fn agent_program(&self) -> Result<PathBuf, crate::seams::ProgramProblem> {
+        Err(crate::seams::ProgramProblem::NotFound)
+    }
+
+    fn definition_exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn prepare_log_directory(&self, _path: &Path) -> Result<(), crate::seams::ServiceFailure> {
+        unreachable!("uninstall prepares no log directory")
+    }
+
+    fn write_definition(
+        &self,
+        _path: &Path,
+        _text: &str,
+    ) -> Result<(), crate::seams::ServiceFailure> {
+        unreachable!("uninstall writes no definition")
+    }
+
+    fn remove_definition(&self, path: &Path) -> Result<(), crate::seams::ServiceFailure> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push("remove_definition".to_owned());
+        drop(std::fs::remove_file(path));
+        Ok(())
+    }
+
+    fn load(&self, _uid: u32, _path: &Path) -> Result<(), crate::seams::ServiceFailure> {
+        unreachable!("uninstall loads nothing")
+    }
+
+    fn unload(&self, _uid: u32, label: &str) -> Result<(), crate::seams::ServiceFailure> {
+        self.calls.lock().unwrap().push(format!("unload {label}"));
+        if self.fail_unload {
+            return Err(crate::seams::ServiceFailure {
+                step: "unload",
+                detail: "the service manager did not unload the service (status 5)".to_owned(),
+            });
+        }
+        *self.loaded.lock().unwrap() = false;
+        Ok(())
+    }
+
+    fn is_loaded(&self, _uid: u32, _label: &str) -> Result<bool, crate::seams::ServiceFailure> {
+        Ok(*self.loaded.lock().unwrap())
+    }
+
+    fn pause(&self, _interval: std::time::Duration) {}
+
+    fn client_processes(&self, _uid: u32) -> Result<Vec<u32>, crate::seams::ServiceFailure> {
+        Ok(self.clients.clone())
+    }
+
+    fn remove_directory(&self, path: &Path) -> Result<(), crate::seams::ServiceFailure> {
+        self.calls.lock().unwrap().push(format!(
+            "remove_directory {}",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        crate::seams::removed_directory(
+            path,
+            std::os::unix::fs::MetadataExt::uid(&path.parent().unwrap().metadata().unwrap()),
+        )
+        .map_err(|detail| crate::seams::ServiceFailure {
+            step: "remove_directory",
+            detail,
+        })
+    }
+}
+
+/// An installed fixture: a definition file, a loaded service, the link of
+/// `cli link`, a state directory with a journal file, and a log directory.
+fn installed(host: FakeHost) -> (Environment, TempDirectory, std::sync::Arc<FakeHost>) {
+    let (mut environment, directory) = environment();
+    with_bundle(&mut environment, &directory);
+    let home: PathBuf = environment.home.clone().unwrap();
+    let definition = home.join("Library/LaunchAgents/dev.po4yka.svalnir.agent.plist");
+    std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
+    std::fs::write(&definition, b"<plist/>").unwrap();
+    *host.loaded.lock().unwrap() = true;
+    let host = std::sync::Arc::new(host);
+    environment.seams.test.service_host =
+        Some(std::sync::Arc::clone(&host) as std::sync::Arc<dyn crate::seams::ServiceHost>);
+    assert_eq!(
+        run(&environment, &["cli", "link"]).status,
+        ExitStatus::Success
+    );
+    let state = directory.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(state.join("config.toml"), b"schema_version = 1\n").unwrap();
+    std::fs::create_dir_all(home.join("Library/Logs/Svalnir")).unwrap();
+    std::fs::write(home.join("Library/Logs/Svalnir/agent.log"), b"log").unwrap();
+    (environment, directory, host)
+}
+
+fn part<'a>(result: &'a Value, name: &str) -> &'a Value {
+    result["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["part"] == name)
+        .unwrap()
+}
+
+#[test]
+fn uninstall_removes_each_part_and_keeps_the_state_by_default() {
+    let (environment, directory, host) = installed(FakeHost::default());
+    let home: PathBuf = environment.home.clone().unwrap();
+    // No terminal and no `--yes`: nothing changes.
+    let refused = run(&environment, &["--format", "json", "uninstall"]);
+    assert_eq!(refused.error_code(), "approval_required");
+    assert!(host.calls.lock().unwrap().is_empty());
+
+    let outcome = run(&environment, &["--format", "json", "uninstall", "--yes"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    let result = outcome.result();
+    assert_eq!(part(&result, "launch_agent")["before"], "present");
+    assert_eq!(part(&result, "launch_agent")["action"], "removed");
+    assert_eq!(part(&result, "launch_agent")["after"], "absent");
+    assert_eq!(part(&result, "cli_link")["action"], "removed");
+    assert_eq!(part(&result, "cli_link")["after"], "absent");
+    assert_eq!(part(&result, "status_item")["after"], "absent");
+    assert_eq!(
+        part(&result, "privileged_helper")["after"],
+        "not_in_this_build"
+    );
+    assert_eq!(part(&result, "state_directory")["action"], "kept");
+    assert_eq!(part(&result, "state_directory")["after"], "present");
+    assert_eq!(part(&result, "log_directory")["after"], "present");
+    assert_eq!(
+        result["remaining"],
+        serde_json::json!(["state_directory", "log_directory"])
+    );
+    assert_eq!(
+        *host.calls.lock().unwrap(),
+        ["unload dev.po4yka.svalnir.agent", "remove_definition"]
+    );
+    assert!(link_of(&home).symlink_metadata().is_err());
+    assert!(directory.path().join("state/config.toml").exists());
+    assert!(home.join("Library/Logs/Svalnir/agent.log").exists());
+
+    // A second run is idempotent: nothing to remove, no question, no call.
+    host.calls.lock().unwrap().clear();
+    let again = run(&environment, &["--format", "json", "uninstall"]);
+    assert_eq!(again.status, ExitStatus::Success, "{}", again.stdout);
+    assert_eq!(part(&again.result(), "launch_agent")["action"], "none");
+    assert!(host.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn uninstall_reports_a_part_that_stays() {
+    let (environment, _directory, _host) = installed(FakeHost {
+        clients: vec![4242],
+        fail_unload: true,
+        ..FakeHost::default()
+    });
+    let home: PathBuf = environment.home.clone().unwrap();
+    // A file at the path of the link that the command did not make.
+    std::fs::remove_file(link_of(&home)).unwrap();
+    std::fs::write(link_of(&home), b"a different program").unwrap();
+
+    let outcome = run(&environment, &["--format", "json", "uninstall", "--yes"]);
+    assert_eq!(outcome.status, ExitStatus::Partial, "{}", outcome.stdout);
+    let result = outcome.result();
+    assert_eq!(part(&result, "launch_agent")["action"], "failed");
+    assert_eq!(part(&result, "launch_agent")["after"], "present");
+    assert_eq!(part(&result, "status_item")["action"], "stays");
+    assert!(
+        part(&result, "status_item")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("4242")
+    );
+    assert_eq!(part(&result, "cli_link")["action"], "stays");
+    assert_eq!(
+        std::fs::read(link_of(&home)).unwrap(),
+        b"a different program"
+    );
+    let remaining = result["remaining"].as_array().unwrap();
+    for name in ["launch_agent", "status_item", "cli_link"] {
+        assert!(remaining.iter().any(|part| part == name), "{result}");
+    }
+}
+
+#[test]
+fn the_state_directory_needs_the_option_and_an_answer_on_a_terminal() {
+    // `--remove-state --yes` with no terminal keeps the state.
+    let (environment, directory, host) = installed(FakeHost::default());
+    let kept = run(
+        &environment,
+        &["--format", "json", "uninstall", "--yes", "--remove-state"],
+    );
+    assert_eq!(kept.status, ExitStatus::Success, "{}", kept.stdout);
+    assert_eq!(part(&kept.result(), "state_directory")["action"], "kept");
+    assert!(directory.path().join("state/config.toml").exists());
+    assert!(
+        !host
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.starts_with("remove_directory"))
+    );
+
+    // A refusal of the second question keeps it.
+    let (mut environment, directory, _host) = installed(FakeHost::default());
+    answers(&mut environment, &["y", "n"]);
+    let declined = run(
+        &environment,
+        &["--format", "json", "uninstall", "--remove-state"],
+    );
+    assert_eq!(
+        part(&declined.result(), "state_directory")["action"],
+        "kept"
+    );
+    assert!(
+        declined.stderr.contains("journal is lost"),
+        "{}",
+        declined.stderr
+    );
+    assert!(directory.path().join("state").exists());
+
+    // Two approvals remove the state directory and the log directory.
+    let (mut environment, directory, host) = installed(FakeHost::default());
+    let home: PathBuf = environment.home.clone().unwrap();
+    answers(&mut environment, &["y", "y"]);
+    let removed = run(
+        &environment,
+        &["--format", "json", "uninstall", "--remove-state"],
+    );
+    assert_eq!(removed.status, ExitStatus::Success, "{}", removed.stdout);
+    let result = removed.result();
+    assert_eq!(part(&result, "state_directory")["action"], "removed");
+    assert_eq!(part(&result, "state_directory")["after"], "absent");
+    assert_eq!(part(&result, "log_directory")["after"], "absent");
+    assert_eq!(result["remaining"], serde_json::json!([]));
+    assert!(!directory.path().join("state").exists());
+    assert!(!home.join("Library/Logs/Svalnir").exists());
+    assert!(
+        host.calls
+            .lock()
+            .unwrap()
+            .contains(&"remove_directory state".to_owned())
+    );
+}
+
+#[test]
+fn the_state_stays_while_a_client_runs_or_when_it_is_not_private() {
+    // A running GPUI client can write the state directory again.
+    let (mut environment, directory, host) = installed(FakeHost {
+        clients: vec![4242],
+        ..FakeHost::default()
+    });
+    answers(&mut environment, &["y", "y"]);
+    let outcome = run(
+        &environment,
+        &["--format", "json", "uninstall", "--remove-state"],
+    );
+    let state = part(&outcome.result(), "state_directory").clone();
+    assert_eq!(state["action"], "kept", "{state}");
+    assert!(state["detail"].as_str().unwrap().contains("GPUI client"));
+    assert!(directory.path().join("state").exists());
+    assert!(
+        !host
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.starts_with("remove_directory"))
+    );
+
+    // A state directory that the group can read is not a state directory
+    // that the command removes, for example a wrong `SVALNIR_STATE_DIR`.
+    let (mut environment, directory, _host) = installed(FakeHost::default());
+    std::fs::set_permissions(
+        directory.path().join("state"),
+        std::fs::Permissions::from_mode(0o750),
+    )
+    .unwrap();
+    answers(&mut environment, &["y", "y"]);
+    let outcome = run(
+        &environment,
+        &["--format", "json", "uninstall", "--remove-state"],
+    );
+    let state = part(&outcome.result(), "state_directory").clone();
+    assert_eq!(state["action"], "kept", "{state}");
+    assert!(state["detail"].as_str().unwrap().contains("private"));
+    assert!(directory.path().join("state/config.toml").exists());
 }

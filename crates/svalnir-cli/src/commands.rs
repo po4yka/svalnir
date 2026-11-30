@@ -15,6 +15,7 @@
 //! | `agent` | `agent status`, `agent install`, and `agent uninstall` |
 //! | `cli_link` | `cli link` and `cli unlink` |
 //! | `setup` | `setup`, the guided first run |
+//! | `uninstall` | `uninstall`, the removal of each registered part |
 //! | `session`, `plan_store`, `plan_view`, `operation_view` | The journal connection and the authority record, the plan documents, and the shared views |
 //!
 //! Milestone 2 has no socket. A command reads and writes the operation
@@ -76,6 +77,8 @@ pub(crate) mod setup;
 mod start_failure;
 #[cfg(target_os = "macos")]
 pub(crate) mod stop;
+#[cfg(unix)]
+pub(crate) mod uninstall;
 
 const LICENSE_SPDX_ID: &str = "GPL-3.0-only";
 const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
@@ -354,6 +357,8 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         Command::History(arguments) => history::history(arguments, invocation),
         #[cfg(unix)]
         Command::Setup => setup::run(invocation),
+        #[cfg(unix)]
+        Command::Uninstall(arguments) => uninstall::run(arguments, invocation),
         #[cfg(unix)]
         Command::Cli {
             command: CliCommand::Link,

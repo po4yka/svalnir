@@ -160,6 +160,36 @@ pub(crate) trait ServiceHost: Debug + Send + Sync {
     fn is_loaded(&self, uid: u32, label: &str) -> Result<bool, ServiceFailure>;
     /// Waits for `interval` between two queries of the service manager.
     fn pause(&self, interval: std::time::Duration);
+    /// The process IDs of the GPUI client (`svalnir-gui`) of the user
+    /// `uid` that run now: the processes of the menu bar item. The query
+    /// signals nothing. The default has no answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ServiceFailure`] when the process table cannot be read.
+    fn client_processes(&self, uid: u32) -> Result<Vec<u32>, ServiceFailure> {
+        let _ = uid;
+        Err(ServiceFailure {
+            step: "client_processes",
+            detail: "this service host cannot read the process table".to_owned(),
+        })
+    }
+    /// Removes the directory `path` and all of its content: the state
+    /// directory or the log directory of Svalnir, for `uninstall
+    /// --remove-state` only. A path that does not exist is not an error. A
+    /// symbolic link, an object that is not a directory, and a directory of
+    /// a different owner are refused. The default removes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ServiceFailure`] when the directory stays.
+    fn remove_directory(&self, path: &Path) -> Result<(), ServiceFailure> {
+        let _ = path;
+        Err(ServiceFailure {
+            step: "remove_directory",
+            detail: "this service host removes no directory".to_owned(),
+        })
+    }
 }
 
 /// The service host of the running system: the file system and
@@ -330,6 +360,81 @@ impl ServiceHost for SystemServiceHost {
     fn pause(&self, interval: std::time::Duration) {
         std::thread::sleep(interval);
     }
+
+    fn client_processes(&self, uid: u32) -> Result<Vec<u32>, ServiceFailure> {
+        use svalnir_agent::platform::process::{DarwinProcessSource, ProcessSource as _};
+
+        let source = DarwinProcessSource::new();
+        let pids = source.list_pids().map_err(|error| ServiceFailure {
+            step: "client_processes",
+            detail: format!("the process table cannot be read: {error:?}"),
+        })?;
+        let mut found: Vec<u32> = Vec::new();
+        for pid in pids {
+            // A process that ends during the query, or that this user
+            // cannot query, is not a client of this user.
+            let Ok(info) = source.process_info(pid) else {
+                continue;
+            };
+            if info.effective_uid.get() != uid || info.zombie {
+                continue;
+            }
+            let Ok(path) = source.executable_path(pid) else {
+                continue;
+            };
+            if path.to_path_buf().file_name() == Some(std::ffi::OsStr::new(CLIENT_PROGRAM_NAME))
+                && let Ok(pid) = u32::try_from(pid.get())
+            {
+                found.push(pid);
+            }
+        }
+        Ok(found)
+    }
+
+    fn remove_directory(&self, path: &Path) -> Result<(), ServiceFailure> {
+        removed_directory(path, crate::commands::session::current_uid().get()).map_err(|detail| {
+            ServiceFailure {
+                step: "remove_directory",
+                detail,
+            }
+        })
+    }
+}
+
+/// The file name of the executable of the GPUI client.
+#[cfg(not(test))]
+const CLIENT_PROGRAM_NAME: &str = "svalnir-gui";
+
+/// Removes the directory `path` of the user `uid` and its content.
+///
+/// # Errors
+///
+/// Returns the reason, with no path, when the directory stays.
+pub(crate) fn removed_directory(path: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "the directory cannot be examined: {}",
+                error.kind()
+            ));
+        }
+    };
+    if !metadata.is_dir() {
+        return Err(
+            "the object at the path is a symbolic link or not a directory; it stays".to_owned(),
+        );
+    }
+    if metadata.uid() != uid {
+        return Err("a different user owns the directory; it stays".to_owned());
+    }
+    // `remove_dir_all` does not follow a symbolic link inside the
+    // directory: it removes the link.
+    std::fs::remove_dir_all(path)
+        .map_err(|error| format!("the directory was not removed completely: {}", error.kind()))
 }
 
 /// An action of a test that runs while a question waits.
@@ -1021,5 +1126,39 @@ mod log_directory_tests {
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
         let refused = refused.unwrap_err();
         assert!(refused.contains("was not made"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod removed_directory_tests {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use super::removed_directory;
+
+    #[test]
+    fn a_directory_of_this_user_is_removed_and_a_link_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let uid: u32 = root.path().metadata().unwrap().uid();
+        let state = root.path().join("state");
+        std::fs::create_dir_all(state.join("plans")).unwrap();
+        std::fs::write(state.join("operations.sqlite"), b"journal").unwrap();
+        // A link inside the directory is removed, not followed.
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("kept"), b"kept").unwrap();
+        std::os::unix::fs::symlink(&outside, state.join("link")).unwrap();
+        removed_directory(&state, uid).unwrap();
+        assert!(!state.exists());
+        assert_eq!(std::fs::read(outside.join("kept")).unwrap(), b"kept");
+        // An absent directory is not an error.
+        removed_directory(&state, uid).unwrap();
+        // A symbolic link at the path is refused and stays.
+        let link = root.path().join("state-link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(removed_directory(&link, uid).is_err());
+        assert!(outside.join("kept").exists());
+        // A directory of a different owner is refused.
+        assert!(removed_directory(&outside, uid.wrapping_add(1)).is_err());
+        assert!(outside.exists());
     }
 }

@@ -137,6 +137,20 @@ pub struct UnitRow {
     /// Why the unit is not a candidate now, as the stable names of the
     /// rule. `None` when the inspection found no reason.
     pub reason: Option<String>,
+    /// The exact path text for an exclusion: the path when it is absolute
+    /// and valid UTF-8, so that the configuration names this unit. `None`:
+    /// the unit has no "Exclude" control.
+    pub exclude_path: Option<String>,
+}
+
+/// The exact path text of `path` for an exclusion: `None` for a path that
+/// is not absolute or not valid UTF-8, whose display text would name a
+/// different path.
+#[must_use]
+pub fn exclusion_path(path: Option<&std::path::Path>) -> Option<String> {
+    path.filter(|path| path.is_absolute())
+        .and_then(std::path::Path::to_str)
+        .map(str::to_owned)
 }
 
 /// The owner command of a rule: the facts of its inspection or of its

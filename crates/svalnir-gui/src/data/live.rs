@@ -101,7 +101,7 @@ impl LiveSource {
 /// record (or `HOME` when the record cannot be read) and the Full Disk
 /// Access state of this process (`docs/RESOURCE_MODEL.md` section 8,
 /// "Consent-gated areas"). With no known home directory, there is no gate.
-fn consent_gate() -> Option<ConsentGate> {
+pub(crate) fn consent_gate() -> Option<ConsentGate> {
     let account = svalnir_agent::platform::account::process_account_source();
     let home: PathBuf = match account.home_directory() {
         Ok(Some(home)) => home,

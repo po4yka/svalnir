@@ -854,7 +854,7 @@ fn storage_context(environment: &Environment, warnings: &mut Vec<Warning>) -> Cl
 /// The consent gate of a scan: the home directory of the account record (or
 /// `HOME` when the record cannot be read) and the Full Disk Access state of
 /// this process. With no known home directory, there is no gate.
-fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
+pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
     let home: PathBuf = match environment.seams.account_source().home_directory() {
         Ok(Some(home)) => home,
         _ => environment.home.clone()?,

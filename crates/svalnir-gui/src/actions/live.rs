@@ -26,6 +26,8 @@ use svalnir_agent::{
     client::{
         self, ActiveConfig, ActiveConfigError, AgentPresence, ManualStopError, ManualStopPlan,
         StateDirectoryError, StopMode, WaitError,
+        cleanup::exclusions::{ExclusionRow, exclusion_rows},
+        setup::{ActivationError, RevisionProposal, activate_revision},
     },
     journal::{
         JournalOptions, OperationJournal, OperationJournalError, QueuedRequest, RequestBody,
@@ -43,11 +45,12 @@ use svalnir_agent::{
 use svalnir_core::{
     action::{ClientRole, Plan, PlanApproval},
     authority::Generation,
+    config::{ExclusionScope, ValidatedConfig, add_exclusion, remove_exclusion},
     file::LosslessPath,
     grant::{
-        Acknowledged, Change, ControlClock, ControlRefusal, DisableRequest, EnableRefusal,
-        EnableRequest, InstanceInhibition, PauseRefusal, PauseRequest, ResumeRequest, disable,
-        enable, pause, resume,
+        Acknowledged, ActivationRefusal, Change, ControlClock, ControlRefusal, DisableRequest,
+        EnableRefusal, EnableRequest, InstanceInhibition, PauseRefusal, PauseRequest,
+        ResumeRequest, disable, enable, pause, resume,
     },
     id::{
         ActionGrantId, ApplicationInstanceId, IncidentId, OperationId, PolicyRevisionId, RequestId,
@@ -442,6 +445,23 @@ impl ActionPort for LivePort {
                 Self::authority_action(&path, action)
                     .map(|(state, written)| route.annotate(state, written))
             }),
+            Action::Exclude { path, scope, add } => {
+                self.authority_gate().and_then(|(journal_file, route)| {
+                    let mut journal: OperationJournal = open_or_create(&journal_file)?;
+                    let stored: StoredAuthority = read_authority(&journal)?;
+                    let (_, wall) = clocks()?;
+                    let change = ExclusionChange {
+                        path,
+                        scope: *scope,
+                        add: *add,
+                        principal: observe::current_uid(),
+                        home: self.environment.home.as_deref(),
+                        wall,
+                    };
+                    exclude(&mut journal, &stored, &change)
+                        .map(|(state, written)| route.annotate(state, written))
+                })
+            }
             _ => self.queued_action(action),
         };
         result.unwrap_or_else(|state| state)
@@ -455,7 +475,7 @@ impl ActionPort for LivePort {
             Err(_) => return Err(ActionState::refused("journal_unavailable")),
         };
         let stored: StoredAuthority = read_authority(&journal)?;
-        let ActiveConfig { active, config } = client::active_config(&journal, &stored.state)
+        let ActiveConfig { active, config, .. } = client::active_config(&journal, &stored.state)
             .map_err(|error| match error {
                 ActiveConfigError::NoActiveRevision => {
                     ActionState::refused("no_active_policy_revision")
@@ -561,6 +581,34 @@ impl ActionPort for LivePort {
         Some(OperationPhase::of(operation.state()))
     }
 
+    fn exclusions(&self, cancel: &CancellationToken) -> Result<Vec<ExclusionRow>, String> {
+        let journal: Option<OperationJournal> = match self.state_directory.as_deref() {
+            Some(directory) => observe::open_existing_journal_read_only(&journal_path(directory))
+                .map_err(|_| "The operation journal cannot be read.".to_owned())?,
+            None => None,
+        };
+        let (text, _) = match &journal {
+            Some(journal) => {
+                let stored: StoredAuthority = read_authority(journal)
+                    .map_err(|_| "The authority record cannot be read.".to_owned())?;
+                exclusion_base(journal, &stored)
+                    .map_err(|_| "The configuration in effect cannot be read.".to_owned())?
+            }
+            None => (TEMPLATE_DOCUMENT.to_owned(), None),
+        };
+        let config: ValidatedConfig = svalnir_core::config::parse_and_validate(&text)
+            .result
+            .map_err(|_| "The configuration in effect is not valid.".to_owned())?;
+        Ok(exclusion_rows(
+            &config,
+            self.environment.home.as_deref(),
+            crate::data::live::consent_gate().as_ref(),
+            true,
+            &svalnir_agent::scan::WallScanClock,
+            cancel,
+        ))
+    }
+
     fn inspect_rules(&self, cancel: &CancellationToken) -> Result<CleanupSnapshot, String> {
         let registry: ReviewedRules = self
             .registry()
@@ -585,7 +633,7 @@ impl ActionPort for LivePort {
             Err(_) => return Err(ActionState::refused("journal_unavailable")),
         };
         let stored: StoredAuthority = read_authority(&journal)?;
-        let ActiveConfig { active, config } = client::active_config(&journal, &stored.state)
+        let ActiveConfig { active, config, .. } = client::active_config(&journal, &stored.state)
             .map_err(|error| match error {
                 ActiveConfigError::NoActiveRevision => {
                     ActionState::refused("no_active_policy_revision")
@@ -862,6 +910,101 @@ pub(super) fn expiry_wall(plan: &Plan) -> SystemTime {
     created
         .checked_add(Duration::from_nanos(lifetime))
         .unwrap_or(created)
+}
+
+/// The text of the built-in template.
+const TEMPLATE_DOCUMENT: &str = "schema_version = 1\n";
+
+/// The document that an exclusion change starts from, and the revision that
+/// the change expects: the text of the revision in effect, or the template
+/// with no revision.
+fn exclusion_base(
+    journal: &OperationJournal,
+    stored: &StoredAuthority,
+) -> Result<(String, Option<PolicyRevisionId>), ActionState> {
+    if stored.state.active.is_none() {
+        return Ok((TEMPLATE_DOCUMENT.to_owned(), None));
+    }
+    let active: ActiveConfig =
+        client::active_config(journal, &stored.state).map_err(|error| match error {
+            ActiveConfigError::NoActiveRevision => {
+                ActionState::refused("no_active_policy_revision")
+            }
+            ActiveConfigError::Journal(error) => journal_refusal(&error),
+            ActiveConfigError::SourceNotUsable => {
+                ActionState::refused("policy_revision_source_not_usable")
+            }
+        })?;
+    Ok((active.text, Some(active.active.revision.revision_id)))
+}
+
+/// One change of a path exclusion.
+struct ExclusionChange<'a> {
+    path: &'a str,
+    scope: ExclusionScope,
+    add: bool,
+    principal: svalnir_core::process::Uid,
+    home: Option<&'a Path>,
+    wall: WallTime,
+}
+
+/// Adds or removes one path exclusion: a new document of the revision in
+/// effect, validated and activated with the shared activation of the agent
+/// library, as `svalnir config exclusions add` and `remove` do. Each
+/// refusal has the code of the CLI.
+fn exclude(
+    journal: &mut OperationJournal,
+    stored: &StoredAuthority,
+    change: &ExclusionChange<'_>,
+) -> Result<(ActionState, bool), ActionState> {
+    let (base, expected) = exclusion_base(journal, stored)?;
+    let edited = if change.add {
+        add_exclusion(&base, change.scope, change.path)
+    } else {
+        remove_exclusion(&base, change.scope, change.path, change.home)
+    };
+    let text: String = edited.map_err(|error| ActionState::Refused {
+        code: error.code().to_owned(),
+        reason: capitalized(&error.to_string()),
+    })?;
+    let config: ValidatedConfig = svalnir_core::config::parse_and_validate(&text)
+        .result
+        .map_err(|_| ActionState::refused("invalid_configuration"))?;
+    let registry: ReviewedRules =
+        ReviewedRules::new().map_err(|_| ActionState::refused("rule_registry_unavailable"))?;
+    let revision_id: PolicyRevisionId = PolicyRevisionId::new(client::new_id("rev"))
+        .map_err(|_| ActionState::refused("identity_unavailable"))?;
+    let proposal = RevisionProposal {
+        text: &text,
+        config: &config,
+        expected,
+        revision_id: revision_id.clone(),
+        principal: change.principal,
+        now: change.wall,
+    };
+    match activate_revision(journal, stored, &proposal, &registry) {
+        Ok((_, written)) => Ok((
+            accepted(format!(
+                "{} {}: revision {revision_id} is in effect with the new exclusion list.",
+                if change.add {
+                    "Excluded"
+                } else {
+                    "The exclusion is removed for"
+                },
+                change.path
+            )),
+            written,
+        )),
+        Err(ActivationError::Refused(refusal)) => Err(ActionState::refused(match refusal {
+            ActivationRefusal::RevisionConflict { .. } => "revision_conflict",
+            ActivationRefusal::WrongPrincipal => "wrong_principal",
+            ActivationRefusal::RevisionIdInUse => "identity_unavailable",
+            ActivationRefusal::Scope(_) => "invalid_configuration",
+        })),
+        Err(ActivationError::Record(error) | ActivationError::Write { error, .. }) => {
+            Err(journal_refusal(&error))
+        }
+    }
 }
 
 #[cfg(test)]

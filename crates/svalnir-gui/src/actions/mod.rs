@@ -56,6 +56,9 @@ pub enum Slot {
     Stop(String),
     /// The plan control of one cleanup rule.
     Cleanup(String),
+    /// The exclude and remove controls of one path exclusion, by its path
+    /// text.
+    Exclusion(String),
 }
 
 /// What the user asks for. Each value has the identities that the user
@@ -116,6 +119,17 @@ pub enum Action {
         /// The reviewed plan and what it binds.
         proposal: Arc<CleanupProposal>,
     },
+    /// Add a path exclusion, or remove one that the user added: a new
+    /// configuration document of the revision in effect, validated and
+    /// activated as `config apply` does.
+    Exclude {
+        /// The path text of the configuration grammar.
+        path: String,
+        /// The list of the exclusion.
+        scope: svalnir_core::config::ExclusionScope,
+        /// `true` adds the path; `false` removes it.
+        add: bool,
+    },
 }
 
 impl Action {
@@ -131,6 +145,7 @@ impl Action {
             }
             Self::Stop { proposal, .. } => Slot::Stop(proposal.instance.clone()),
             Self::Clean { proposal } => Slot::Cleanup(proposal.rule.clone()),
+            Self::Exclude { path, .. } => Slot::Exclusion(path.clone()),
         }
     }
 
@@ -151,6 +166,8 @@ impl Action {
                 cleanup::PlanKind::Evict => "Remove",
                 cleanup::PlanKind::Owner => "Run",
             },
+            Self::Exclude { add: true, .. } => "Exclude",
+            Self::Exclude { add: false, .. } => "Remove exclusion",
         }
     }
 }
@@ -667,6 +684,17 @@ pub trait ActionPort: Send + Sync + Debug {
     /// The phase and the operation-state name of the operation
     /// `operation`, when the journal has it.
     fn operation_state(&self, operation: &str) -> Option<(OperationPhase, String)>;
+
+    /// The path exclusions of the configuration in effect, with their
+    /// measured sizes. Read-only; `cancel` stops the measurement.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when no configuration can be read.
+    fn exclusions(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<svalnir_agent::client::cleanup::exclusions::ExclusionRow>, String>;
 
     /// The state of a stop whose request `request` waits for admission:
     /// `WaitingForExit` when the agent admitted the plan, or the refusal.

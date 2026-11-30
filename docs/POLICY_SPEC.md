@@ -482,6 +482,14 @@ The default of `[protections].excluded_paths`, when the document does not give t
 
 An exact manual selection may remove appropriate user-owned personal files through its own authorization and executor contract: the user names each entry, and a selection is never the whole of a scan. The planned removal plan of `git.linked-worktree` is not such a selection: it is a rule plan for one worktree that the user names ([CLEANUP_RULES.md](CLEANUP_RULES.md) section 12). A manual force-quit request needs its own explicit authorization even when automatic force is enabled; disabling automatic force does not independently prohibit that manual request. Automatic grants cannot be reused to justify a different manual action. Neither a `--force` flag nor administrator access bypasses hard protections, explicitly applicable global/manual exclusions, identity checks, or helper ceilings.
 
+### Path exclusions editor
+
+`svalnir config exclusions list`, `add`, and `remove` ([INTERFACES.md](INTERFACES.md) section 4) and the exclusion list of the GPUI client ([DESIGN.md](../DESIGN.md) §4) show and change the path exclusions of the configuration in effect: `[protections].excluded_paths` (scope: manual and automatic actions) and `[disk_guard.exclusions].paths` (scope: automatic disk-guard work). Each exclusion shows its scope and its measured allocated size, or the reason for no size. The editor has these rules:
+
+- An exclusion only adds protection. An add puts the path in the list and keeps each other path. An add to a document with no `excluded_paths` writes the personal folders of the default list and the path, so no default protection goes away.
+- A remove takes only a path that the user added. A personal folder of the default list has no remove control, and a remove that would leave a personal folder with no protection that it had, also through a different spelling of the folder, is refused (`default_protection`); to permit a manual cleanup inside one, the user activates a configuration as the paragraph on the default of `excluded_paths` says.
+- Each change is a new configuration document: the text of the revision in effect (or the built-in template when no revision is in effect) with the one change, with each other key, comment, and format kept. The document goes through the validation and the activation of `config apply`, with the revision that the editor read as the expected revision, so a concurrent change of the revision refuses the change (`revision_conflict`). A path that the configuration grammar refuses is refused with its reason (`invalid_exclusion_path`), and nothing is activated.
+
 ## 13. Journal failure, restart, and lost budgets
 
 Permanent filesystem mutation requires durable intent and dispatch consumption. Process intervention also requires durability by default.

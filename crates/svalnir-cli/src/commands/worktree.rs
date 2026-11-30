@@ -315,7 +315,7 @@ pub(crate) fn plan(
     let now: Now = Now::read(&host)?;
     let mut journal: OperationJournal = session::open_journal(environment)?;
     let authority = session::read_authority(&journal)?;
-    let ActiveConfig { active, config } = session::active_config(&journal, &authority.state)?;
+    let ActiveConfig { active, config, .. } = session::active_config(&journal, &authority.state)?;
     let locations: ProtectedLocations = ProtectedLocations::resolve(
         environment.home.as_deref(),
         environment.state_directory().ok().as_deref(),

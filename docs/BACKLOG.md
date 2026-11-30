@@ -836,6 +836,7 @@ P1 · M · M3 · merges 1
 - **Changes**: `svalnir-gui`, `svalnir-cli`, `svalnir-core` (`config`). Specification first: `docs/POLICY_SPEC.md`, `docs/INTERFACES.md`.
 - **Safety**: An exclusion only adds protection. The default protections of the personal folders cannot be removed through this editor.
 - **Accept**: Fixture configuration: an add and a remove give a validated revision; an invalid path is refused with a reason; a default protection has no remove control.
+- **State**: In code, not validated on a host: `svalnir_core::config` (`add_exclusion`, `remove_exclusion`, `exclusions`, with `toml_edit`, so the edit keeps the comments of the document), the activation of `config apply` (`svalnir_agent::client::setup::activate_revision`, which `svalnir setup` also uses), the bounded size measurement `client::cleanup::exclusions`, `svalnir config exclusions list|add|remove`, and in the GPUI client the exclusion list at the end of the Cleanup section with a remove control for a path that the user added, the pill "Default protection" with no remove control, and an "Exclude" control on each unit of an inspection. Not built: the row action "Exclude" on a segment of the Storage chart. The local screenshots of the fixture window show the "Exclude" controls in both themes; the exclusion list is below the visible area, so no screenshot shows it. The view is not checked against `DESIGN.md`.
 
 ### CLN-15 — Report of large generated directories that no layout explains
 

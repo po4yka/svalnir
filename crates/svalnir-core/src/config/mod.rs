@@ -36,6 +36,7 @@
 //! `config validate`).
 
 mod check;
+mod exclusions;
 mod finding;
 mod layout;
 mod locations;
@@ -48,6 +49,10 @@ mod tests;
 mod validate;
 
 pub use check::{CheckId, CheckOutcome, CheckReport, CheckStatus};
+pub use exclusions::{
+    Exclusion, ExclusionEditError, ExclusionScope, add_exclusion, exclusions,
+    is_default_protection, remove_exclusion,
+};
 pub use finding::{Finding, FindingCode, Location};
 pub use layout::glob_matches;
 pub use locations::{CACHE_LOCATION_RULES, MAX_CACHE_LOCATIONS};

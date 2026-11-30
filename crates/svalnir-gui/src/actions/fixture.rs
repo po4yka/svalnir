@@ -110,7 +110,11 @@ fn fixture_target(pid: i32, name: String, group: &str) -> StopTarget {
 const fn is_authority(action: &Action) -> bool {
     matches!(
         action,
-        Action::Pause { .. } | Action::Resume | Action::Enable { .. } | Action::Disable { .. }
+        Action::Pause { .. }
+            | Action::Resume
+            | Action::Enable { .. }
+            | Action::Disable { .. }
+            | Action::Exclude { .. }
     )
 }
 
@@ -232,6 +236,16 @@ impl ActionPort for FixturePort {
             ActionScript::Accept => Some((OperationPhase::Completed, "Completed".to_owned())),
             _ => None,
         }
+    }
+
+    fn exclusions(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<svalnir_agent::client::cleanup::exclusions::ExclusionRow>, String> {
+        if cancel.is_cancelled() {
+            return Err("The read was cancelled.".to_owned());
+        }
+        Ok(fixture_cleanup::exclusions())
     }
 
     fn admission_state(&self, _request: &str) -> Option<ActionState> {

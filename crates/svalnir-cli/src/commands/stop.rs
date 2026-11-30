@@ -391,7 +391,7 @@ fn new_plan(
     now: &Now,
 ) -> Result<StoredPlan, ErrorBody> {
     let authority = session::read_authority(journal)?;
-    let ActiveConfig { active, config } = session::active_config(journal, &authority.state)?;
+    let ActiveConfig { active, config, .. } = session::active_config(journal, &authority.state)?;
     check_protection(key, candidate.hard_protection)?;
     let plan_text: String = session::new_id("plan");
     let plan_id: PlanId = PlanId::new(plan_text.clone()).map_err(|_| session::identity_error())?;
@@ -535,7 +535,7 @@ fn new_leftover_plan(
         return Err(no_leftover(key));
     }
     let authority = session::read_authority(journal)?;
-    let ActiveConfig { active, config } = session::active_config(journal, &authority.state)?;
+    let ActiveConfig { active, config, .. } = session::active_config(journal, &authority.state)?;
     let plan_text: String = session::new_id("plan");
     let plan_id: PlanId = PlanId::new(plan_text.clone()).map_err(|_| session::identity_error())?;
     let home = environment

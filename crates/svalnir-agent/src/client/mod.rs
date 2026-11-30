@@ -427,6 +427,8 @@ pub struct ActiveConfig {
     pub active: ActiveRevision,
     /// The validated configuration of the revision.
     pub config: ValidatedConfig,
+    /// The configuration text of the revision.
+    pub text: String,
 }
 
 /// Reads the configuration text of the revision in effect of `state` and
@@ -461,6 +463,7 @@ pub fn active_config(
     Ok(ActiveConfig {
         active: active.clone(),
         config,
+        text: source,
     })
 }
 

@@ -43,6 +43,9 @@ gpui-kit = "=0.10.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.2.1"
+# The configuration edit of the exclusion editor keeps the comments and the
+# format of the document. The same version is in the GUI graph.
+toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
 
 # Content digests of plans and policy revisions. The same version is in the
 # GUI graph through gpui-kit.

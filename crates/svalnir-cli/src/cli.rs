@@ -205,6 +205,11 @@ impl Command {
                 ConfigCommand::Validate(_) => "config validate",
                 ConfigCommand::Show(_) => "config show",
                 ConfigCommand::Apply(_) => "config apply",
+                ConfigCommand::Exclusions { command } => match command {
+                    ExclusionsCommand::List(_) => "config exclusions list",
+                    ExclusionsCommand::Add(_) => "config exclusions add",
+                    ExclusionsCommand::Remove(_) => "config exclusions remove",
+                },
             },
             Self::History(_) => "history",
             Self::Doctor => "doctor",
@@ -814,6 +819,52 @@ pub enum ConfigCommand {
     Show(ConfigShowArgs),
     /// Activate a validated configuration revision.
     Apply(ConfigApplyArgs),
+    /// List, add, or remove the path exclusions of the configuration in
+    /// effect.
+    Exclusions {
+        #[command(subcommand)]
+        command: ExclusionsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ExclusionsCommand {
+    /// List the path exclusions with their scope and size. This command
+    /// changes no file.
+    List(ExclusionListArgs),
+    /// Add a path exclusion: a new configuration revision with the path.
+    Add(ExclusionChangeArgs),
+    /// Remove a path exclusion that the user added. A default protection
+    /// of a personal folder cannot be removed.
+    Remove(ExclusionChangeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ExclusionListArgs {
+    /// Do not measure the size of each path.
+    #[arg(long)]
+    pub no_size: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ExclusionChangeArgs {
+    /// The path, in the grammar of the configuration: absolute, or below
+    /// the home directory with `~/`.
+    #[arg(value_name = "PATH")]
+    pub path: String,
+    /// The list: `all` (`[protections].excluded_paths`, manual and
+    /// automatic actions) or `automatic` (`[disk_guard.exclusions].paths`).
+    #[arg(long, value_enum, default_value_t = ExclusionScopeArg::All)]
+    pub scope: ExclusionScopeArg,
+}
+
+/// The list of a path exclusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExclusionScopeArg {
+    /// Manual and automatic actions.
+    All,
+    /// Automatic disk-guard work.
+    Automatic,
 }
 
 #[derive(Debug, Args)]

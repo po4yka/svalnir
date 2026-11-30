@@ -36,6 +36,7 @@ fn unit(path: &str, size: u64, kind: SizeKind, reason: Option<&str>) -> UnitRow 
         size_kind: kind,
         partial: false,
         reason: reason.map(str::to_owned),
+        exclude_path: Some(path.to_owned()),
     }
 }
 
@@ -247,6 +248,7 @@ fn worktree_rule() -> RuleInspection {
             size_kind: SizeKind::AllocatedUpperBound,
             partial: false,
             reason: Some("uncommitted_changes".to_owned()),
+            exclude_path: Some("/Users/fixture/Projects/engine/.worktrees/fix-cache".to_owned()),
         }],
         ..base(
             "git.linked-worktree",
@@ -376,6 +378,70 @@ pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProp
         plan: None,
         targets,
     })
+}
+
+/// The fixture exclusions: the personal folders of the template default,
+/// with no remove control, and one path that the user added.
+#[must_use]
+pub fn exclusions() -> Vec<svalnir_agent::client::cleanup::exclusions::ExclusionRow> {
+    use svalnir_agent::client::cleanup::exclusions::{ExclusionRow, ExclusionSize};
+    use svalnir_core::config::ExclusionScope;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let row =
+        |path: &str, scope: ExclusionScope, default: bool, size: ExclusionSize| ExclusionRow {
+            path: path.to_owned(),
+            expanded: Some(path.replacen('~', "/Users/fixture", 1)),
+            scope,
+            default_protection: default,
+            size,
+        };
+    let measured = |bytes: u64| ExclusionSize::Measured {
+        allocated_bytes: bytes,
+        complete: true,
+    };
+    vec![
+        row(
+            "~/Desktop",
+            ExclusionScope::ManualAndAutomatic,
+            true,
+            measured(GIB / 3),
+        ),
+        row(
+            "~/Documents",
+            ExclusionScope::ManualAndAutomatic,
+            true,
+            ExclusionSize::Measured {
+                allocated_bytes: 41 * GIB,
+                complete: false,
+            },
+        ),
+        row(
+            "~/Downloads",
+            ExclusionScope::ManualAndAutomatic,
+            true,
+            measured(12 * GIB),
+        ),
+        row(
+            "~/Public",
+            ExclusionScope::ManualAndAutomatic,
+            true,
+            ExclusionSize::Unavailable {
+                reason: "path_absent".to_owned(),
+            },
+        ),
+        row(
+            "~/Developer/keep",
+            ExclusionScope::ManualAndAutomatic,
+            false,
+            measured(3 * GIB),
+        ),
+        row(
+            "~/Library/Caches/keep",
+            ExclusionScope::Automatic,
+            false,
+            measured(GIB / 2),
+        ),
+    ]
 }
 
 #[cfg(test)]

@@ -266,6 +266,9 @@ pub struct AppModel {
     pub cleanup: Loadable<CleanupSnapshot>,
     /// The options of each cleanup rule, and the plan dialog that is open.
     pub cleanup_book: CleanupBook,
+    /// The path exclusions of the configuration in effect, with their
+    /// measured sizes. `Loading` until the Storage screen asks for them.
+    pub exclusions: Loadable<Vec<svalnir_agent::client::cleanup::exclusions::ExclusionRow>>,
     /// The inspection of the cleanup rules that runs or waits.
     inspection: Inspection,
     /// The cancellation of the inspection that runs.
@@ -359,6 +362,7 @@ impl AppModel {
             standing: Vec::new(),
             cleanup: Loadable::Loading,
             cleanup_book: CleanupBook::default(),
+            exclusions: Loadable::Loading,
             inspection: Inspection::Idle,
             inspection_cancel: None,
             inspection_run: 0,
@@ -630,8 +634,14 @@ impl AppModel {
                 .await;
             if this
                 .update(cx, |model, cx| {
+                    let excluded: bool = matches!(slot, Slot::Exclusion(_));
                     model.actions.set(slot, state);
                     model.refresh_kinds(false, false, cx);
+                    // A change of an exclusion makes a new revision: the
+                    // list is read again.
+                    if excluded {
+                        model.read_exclusions(cx);
+                    }
                     cx.notify();
                 })
                 .is_err()
@@ -750,11 +760,34 @@ impl AppModel {
                     model.inspection = Inspection::Idle;
                     model.inspection_cancel = None;
                     model.cleanup = loaded(result);
+                    model.read_exclusions(cx);
                     cx.notify();
                 })
                 .is_err()
             {
                 tracing::debug!("the model closed before the inspection finished");
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the path exclusions of the configuration in effect, with their
+    /// measured sizes, on a background thread.
+    pub fn read_exclusions(&mut self, cx: &mut Context<Self>) {
+        let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+        let cancel: CancellationToken = CancellationToken::new();
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = cx
+                .background_spawn(async move { port.exclusions(&cancel) })
+                .await;
+            if this
+                .update(cx, |model, cx| {
+                    model.exclusions = loaded(result);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                tracing::debug!("the model closed before the read finished");
             }
         })
         .detach();

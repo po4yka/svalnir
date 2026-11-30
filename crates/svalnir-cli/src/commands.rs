@@ -51,6 +51,8 @@ pub(crate) mod config;
 pub(crate) mod disk;
 pub(crate) mod doctor;
 pub(crate) mod evict;
+#[cfg(unix)]
+pub(crate) mod exclusions;
 #[cfg(target_os = "macos")]
 pub(crate) mod execution;
 #[cfg(unix)]
@@ -294,6 +296,10 @@ fn dispatch_read_only(
         Command::Policy {
             command: PolicyCommand::Simulate(arguments),
         } => policy::simulate(arguments, invocation),
+        #[cfg(unix)]
+        Command::Clean {
+            command: CleanCommand::Explain(arguments),
+        } => inspect::explain(arguments, invocation),
         _ => return None,
     })
 }
@@ -321,10 +327,6 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         } => inspect::inspect(arguments, invocation),
         #[cfg(unix)]
         Command::Clean {
-            command: CleanCommand::Explain(arguments),
-        } => inspect::explain(arguments, invocation),
-        #[cfg(unix)]
-        Command::Clean {
             command: CleanCommand::Plan(arguments),
         } => {
             if worktree::requested(arguments) {
@@ -348,6 +350,10 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         Command::Config {
             command: ConfigCommand::Apply(arguments),
         } => authority::config_apply(arguments, invocation),
+        #[cfg(unix)]
+        Command::Config {
+            command: ConfigCommand::Exclusions { command },
+        } => exclusions::run(command, invocation),
         Command::Policy {
             command: PolicyCommand::Enable(arguments),
         } => authority::policy_enable(arguments, invocation),

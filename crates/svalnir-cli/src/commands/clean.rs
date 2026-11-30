@@ -804,7 +804,7 @@ pub(crate) fn plan(
     let now: Now = Now::read(&host)?;
     let mut journal: OperationJournal = session::open_journal(environment)?;
     let authority = session::read_authority(&journal)?;
-    let ActiveConfig { active, config } = session::active_config(&journal, &authority.state)?;
+    let ActiveConfig { active, config, .. } = session::active_config(&journal, &authority.state)?;
 
     let plan_text: String = session::new_id("plan");
     let plan_id: PlanId = PlanId::new(plan_text.clone()).map_err(|_| session::identity_error())?;

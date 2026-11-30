@@ -151,7 +151,7 @@ fn persist<R>(
         .map_err(|error| not_persisted(&error, restriction))
 }
 
-fn emit_control<R: Serialize>(
+pub(crate) fn emit_control<R: Serialize>(
     command: &'static str,
     acknowledged: Acknowledged<R>,
     record_changed: bool,

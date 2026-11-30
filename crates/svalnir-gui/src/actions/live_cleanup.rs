@@ -16,6 +16,7 @@ use super::{
     cleanup::{
         CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget, OwnerFacts, PlanKind,
         RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, UNIT_LIMIT, UnitRow,
+        exclusion_path,
     },
 };
 use std::{
@@ -228,6 +229,7 @@ fn cache_unit(path: &Path, measurement: &CacheMeasurement) -> UnitRow {
         size_kind,
         partial: measurement.partial,
         reason: None,
+        exclude_path: exclusion_path(Some(path)),
     }
 }
 
@@ -252,6 +254,7 @@ fn refused_unit(path: &Path, reason: &str) -> UnitRow {
         size_kind: SizeKind::AllocatedUpperBound,
         partial: false,
         reason: Some(reason.to_owned()),
+        exclude_path: exclusion_path(Some(path)),
     }
 }
 
@@ -387,6 +390,7 @@ fn add_owner(inspection: &mut RuleInspection, owner: &OwnerInspection) {
                 size_kind: kind,
                 partial: !measured.complete,
                 reason: None,
+                exclude_path: exclusion_path(owner.scope.path.as_deref()),
             },
         );
     }
@@ -488,6 +492,7 @@ fn inspect_worktrees(
                     size_kind: SizeKind::AllocatedUpperBound,
                     partial: false,
                     reason: repository.refused.map(str::to_owned),
+                    exclude_path: exclusion_path(worktree.path.as_deref()),
                 },
             );
         }
@@ -552,6 +557,9 @@ fn inspect_clear(
                 size_kind,
                 partial: false,
                 reason: blocker_names(candidate),
+                exclude_path: exclusion_path(Some(
+                    &candidate.candidate.candidate.path.to_path_buf(),
+                )),
             },
         );
     }

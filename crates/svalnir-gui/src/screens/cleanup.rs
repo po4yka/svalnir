@@ -9,7 +9,7 @@
 
 use crate::{
     actions::{
-        Slot,
+        Action, Slot,
         cleanup::{
             CleanupDraft, CleanupOptions, CleanupProposal, CleanupSnapshot, MIN_SIZES, PlanKind,
             RuleInspection, UnitRow, bytes_label, plan_gate,
@@ -32,9 +32,9 @@ use crate::{
     },
 };
 use gpui_kit::{
-    AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, IconName, WindowExt as _, checkbox::Checkbox, dialog::Dialog, h_flex,
         v_flex,
@@ -42,6 +42,8 @@ use gpui_kit::{
     div, point, px,
 };
 use std::{sync::Arc, time::SystemTime};
+use svalnir_agent::client::cleanup::exclusions::{ExclusionRow, ExclusionSize};
+use svalnir_core::config::ExclusionScope;
 
 /// The step of an arrow key in the target list.
 const TARGET_ROW_STEP: f32 = 24.0;
@@ -85,6 +87,8 @@ fn unit_line(
     rule: &str,
     index: usize,
     unit: &UnitRow,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
@@ -121,6 +125,198 @@ fn unit_line(
                     reason.map(|reason| div().text_color(to_hsla(tokens.warning)).child(reason)),
                 ),
         )
+        .children(unit.exclude_path.as_deref().map(|path| {
+            exclude_control(
+                &format!("cleanup-exclude-{rule}-{index}"),
+                path,
+                model_entity,
+                model,
+                tokens,
+            )
+        }))
+        .into_any_element()
+}
+
+/// The "Exclude" control of a path, with the state line of its last change.
+/// An exclusion only adds protection: it is a new configuration document
+/// that the window validates and activates as `config apply` does.
+fn exclude_control(
+    id: &str,
+    path: &str,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    tokens: &Tokens,
+) -> AnyElement {
+    let slot: Slot = Slot::Exclusion(path.to_owned());
+    let sender: Entity<AppModel> = model_entity.clone();
+    let target: String = path.to_owned();
+    h_flex()
+        .gap(tokens::SPACE_2)
+        .items_start()
+        .flex_wrap()
+        .child(
+            ActionButton::new(SharedString::from(id.to_owned()), "Exclude")
+                .variant(ButtonVariant::Quiet)
+                .loading(model.actions.is_busy(&slot))
+                .on_click(move |_, _, cx| {
+                    let action = Action::Exclude {
+                        path: target.clone(),
+                        scope: ExclusionScope::ManualAndAutomatic,
+                        add: true,
+                    };
+                    sender.update(cx, |model, cx| model.run_action(action, cx));
+                }),
+        )
+        .children(model.actions.state(&slot).map(|state| {
+            div().flex_1().min_w_0().child(action_status_short(
+                SharedString::from(format!("{id}-state")),
+                state,
+                tokens,
+            ))
+        }))
+        .into_any_element()
+}
+
+/// The text of the size of an exclusion, or the reason for no size.
+#[must_use]
+pub fn exclusion_size(size: &ExclusionSize) -> String {
+    match size {
+        ExclusionSize::Measured {
+            allocated_bytes,
+            complete: true,
+        } => format!("{} allocated", bytes_label(*allocated_bytes)),
+        ExclusionSize::Measured {
+            allocated_bytes, ..
+        } => format!(
+            "at least {} allocated (the measurement stopped at its bound)",
+            bytes_label(*allocated_bytes)
+        ),
+        ExclusionSize::Unavailable { reason } => format!("— no size: {reason}"),
+    }
+}
+
+/// The path exclusions of the configuration in effect (`DESIGN.md` §4,
+/// "Exclusion list"): each with its scope and its size, a remove control
+/// for a path that the user added, and none for a default protection.
+fn exclusions_block(
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    let rows: Vec<AnyElement> = match &model.exclusions {
+        Loadable::Loading => vec![skeleton_rows(2)],
+        Loadable::Unavailable(reason) => {
+            vec![failed_body("cleanup-exclusions-failed", reason, tokens)]
+        }
+        Loadable::Ready(rows) | Loadable::Stale(rows) => rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| exclusion_row(index, row, model_entity, model, mono, tokens))
+            .collect(),
+    };
+    v_flex()
+        .id("cleanup-exclusions")
+        .test_support()
+        .role(Role::List)
+        .aria_label("Path exclusions of the configuration in effect")
+        .gap(tokens::SPACE_2)
+        .pt(tokens::SPACE_3)
+        .border_t_1()
+        .border_color(to_hsla(tokens.border))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Path exclusions"),
+        )
+        .child(caption(
+            "cleanup-exclusions-intro",
+            "An exclusion only adds protection: no action includes the path or a path below it. Each change is a new configuration that the window validates and activates as config apply does. A default protection of a personal folder has no remove control.",
+            tokens,
+        ))
+        .children(rows)
+        .into_any_element()
+}
+
+fn exclusion_row(
+    index: usize,
+    row: &ExclusionRow,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    let scope: &str = match row.scope {
+        ExclusionScope::ManualAndAutomatic => "Manual and automatic",
+        ExclusionScope::Automatic => "Automatic disk-guard work",
+    };
+    let size: String = exclusion_size(&row.size);
+    let slot: Slot = Slot::Exclusion(row.path.clone());
+    let control: AnyElement = if row.default_protection {
+        StatusPill::new("Default protection", Tone::Brand)
+            .icon(IconName::Info)
+            .into_any_element()
+    } else {
+        let sender: Entity<AppModel> = model_entity.clone();
+        let path: String = row.path.clone();
+        let list = row.scope;
+        ActionButton::new(
+            SharedString::from(format!("cleanup-exclusion-remove-{index}")),
+            "Remove",
+        )
+        .variant(ButtonVariant::Quiet)
+        .loading(model.actions.is_busy(&slot))
+        .on_click(move |_, _, cx| {
+            let action = Action::Exclude {
+                path: path.clone(),
+                scope: list,
+                add: false,
+            };
+            sender.update(cx, |model, cx| model.run_action(action, cx));
+        })
+        .into_any_element()
+    };
+    v_flex()
+        .id(SharedString::from(format!("cleanup-exclusion-{index}")))
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label(format!(
+            "{}: {scope}, {size}{}",
+            row.path,
+            if row.default_protection {
+                ", default protection"
+            } else {
+                ""
+            }
+        ))
+        .min_w_0()
+        .child(
+            h_flex()
+                .gap(tokens::SPACE_2)
+                .items_center()
+                .flex_wrap()
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(px(12.0))
+                        .child(row.path.clone()),
+                )
+                .child(control),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(format!("{scope} · {size}")),
+        )
+        .children(model.actions.state(&slot).map(|state| {
+            action_status_short(
+                SharedString::from(format!("cleanup-exclusion-state-{index}")),
+                state,
+                tokens,
+            )
+        }))
         .into_any_element()
 }
 
@@ -329,7 +525,13 @@ fn rule_heading(rule: &RuleInspection, tokens: &Tokens) -> AnyElement {
 }
 
 /// The roots and the units of the inspection of a rule.
-fn rule_findings(rule: &RuleInspection, mono: &SharedString, tokens: &Tokens) -> Vec<AnyElement> {
+fn rule_findings(
+    rule: &RuleInspection,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> Vec<AnyElement> {
     let id: &str = rule.rule.as_str();
     let mut out: Vec<AnyElement> = Vec::new();
     // A rule with more than one layout shows the state of each, for example
@@ -369,7 +571,15 @@ fn rule_findings(rule: &RuleInspection, mono: &SharedString, tokens: &Tokens) ->
             .gap(tokens::SPACE_2)
             .min_w_0();
         for (index, unit) in rule.units.iter().enumerate() {
-            list = list.child(unit_line(id, index, unit, mono, tokens));
+            list = list.child(unit_line(
+                id,
+                index,
+                unit,
+                model_entity,
+                model,
+                mono,
+                tokens,
+            ));
         }
         if rule.units_omitted > 0 {
             list = list.child(caption(
@@ -493,7 +703,7 @@ fn rule_block(
         .border_t_1()
         .border_color(to_hsla(tokens.border))
         .child(rule_heading(rule, tokens))
-        .children(rule_findings(rule, mono, tokens))
+        .children(rule_findings(rule, model_entity, model, mono, tokens))
         .children(owner_inset(rule, mono, tokens))
         .children(rule.notes.iter().enumerate().map(|(index, note)| {
             caption(format!("cleanup-note-{id}-{index}"), note.clone(), tokens)
@@ -581,6 +791,7 @@ fn rules_body(
             ),
             tokens,
         ))
+        .child(exclusions_block(model_entity, model, mono, tokens))
         .into_any_element()
 }
 
@@ -942,7 +1153,7 @@ pub fn open_cleanup(
                     ]))
             }
             Some(CleanupDraft::Ready(proposal)) => {
-                let action = crate::actions::Action::Clean {
+                let action = Action::Clean {
                     proposal: Arc::clone(&proposal),
                 };
                 let sender: Entity<AppModel> = model.clone();
@@ -978,6 +1189,7 @@ mod tests {
             size_kind: SizeKind::WholeCache,
             partial: true,
             reason: None,
+            exclude_path: None,
         };
         assert_eq!(
             unit_size(&unit),

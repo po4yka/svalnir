@@ -19,7 +19,9 @@ use crate::output::{ErrorBody, ErrorFamily, ErrorStage, NextAction};
 /// The match names each command and has no wildcard, so that a new
 /// command does not compile before it has a classification.
 fn changes_state(command: &Command) -> bool {
-    use crate::cli::{ConfigCommand, MemoryCommand, ProcessesCommand, SwapCommand};
+    use crate::cli::{
+        ConfigCommand, ExclusionsCommand, MemoryCommand, ProcessesCommand, SwapCommand,
+    };
     match command {
         Command::Clean { command } => match command {
             CleanCommand::Plan { .. } | CleanCommand::Apply { .. } => true,
@@ -39,6 +41,7 @@ fn changes_state(command: &Command) -> bool {
         },
         Command::Config { command } => match command {
             ConfigCommand::Apply { .. } => true,
+            ConfigCommand::Exclusions { command } => !matches!(command, ExclusionsCommand::List(_)),
             ConfigCommand::Validate { .. } | ConfigCommand::Show { .. } => false,
         },
         Command::Policy { command } => match command {

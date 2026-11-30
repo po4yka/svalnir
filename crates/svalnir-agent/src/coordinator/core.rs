@@ -861,6 +861,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             &ActionStage::Admission,
             time,
         )?;
+        self.check_protections(plan)?;
+        self.check_owner_bindings(plan, time)?;
+        Ok(None)
+    }
+
+    /// The protections of each target at admission: the catalog of hard
+    /// protections of processes, the catalog of protected file locations,
+    /// and the `[protections]` table of the policy revision in effect.
+    fn check_protections(&self, plan: &Plan) -> Result<(), Box<ActionError>> {
         // The catalog of hard protections, for the members of an
         // application target and for the one process of a process target.
         for target in &plan.targets {
@@ -870,14 +879,31 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 return Err(Box::new(admission_error(
                     code::TARGET_PROTECTED,
                     ErrorFamily::Eligibility,
-                    plan_id,
+                    &plan.plan_id,
                 )));
             }
         }
-        self.check_file_protection(plan)?;
-        self.check_user_protections(plan)?;
-        self.check_owner_bindings(plan, time)?;
-        Ok(None)
+        let has_file: bool = plan.targets.iter().any(|target| {
+            matches!(
+                target.binding,
+                TargetBinding::File(_) | TargetBinding::OwnerOperation(_)
+            )
+        });
+        if !has_file {
+            return self.check_user_protections(plan, None);
+        }
+        // One reading of the mount table for the plan, for the catalog and
+        // for the table. With no table, the protection of a path is not
+        // known and the plan is refused.
+        let Some(mounts) = self.authority.mount_table() else {
+            return Err(Box::new(admission_error(
+                code::TARGET_PROTECTION_UNKNOWN,
+                ErrorFamily::Evidence,
+                &plan.plan_id,
+            )));
+        };
+        self.check_file_protection(plan, &mounts)?;
+        self.check_user_protections(plan, Some(&mounts))
     }
 
     /// The catalog of protected file locations, for each file target of
@@ -891,33 +917,18 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// refuses the plan with `target_protected`. A target whose protection
     /// is not known refuses it with `target_protection_unknown`: an
     /// unknown protection is not "not protected".
-    fn check_file_protection(&self, plan: &Plan) -> Result<(), Box<ActionError>> {
-        let has_file: bool = plan.targets.iter().any(|target| {
-            matches!(
-                target.binding,
-                TargetBinding::File(_) | TargetBinding::OwnerOperation(_)
-            )
-        });
-        if !has_file {
-            return Ok(());
-        }
+    fn check_file_protection(
+        &self,
+        plan: &Plan,
+        mounts: &MountTable,
+    ) -> Result<(), Box<ActionError>> {
         let locations: ProtectedLocations = self.authority.protected_locations();
-        // One reading of the mount table for the plan. With no table, the
-        // protection of a path is not known and the plan is refused.
-        let Some(mounts) = self.authority.mount_table() else {
-            return Err(Box::new(admission_error(
-                code::TARGET_PROTECTION_UNKNOWN,
-                ErrorFamily::Evidence,
-                &plan.plan_id,
-            )));
-        };
-        let mounts: Option<MountTable> = Some(mounts);
         for target in &plan.targets {
             let fact: ProtectionFact = match &target.binding {
-                TargetBinding::File(file) => locations.of_binding(file, mounts.as_ref()),
+                TargetBinding::File(file) => locations.of_binding(file, Some(mounts)),
                 // The entry of an owner operation is its scope root.
                 TargetBinding::OwnerOperation(owner) => {
-                    locations.of_scope_root(&owner.root_path.to_path_buf(), mounts.as_ref())
+                    locations.of_scope_root(&owner.root_path.to_path_buf(), Some(mounts))
                 }
                 TargetBinding::Application(_) | TargetBinding::Process(_) => continue,
             };
@@ -949,7 +960,14 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// `target_protected`. A table that is not known, a `~/` path that does
     /// not resolve, or evidence that the table cannot be applied to refuses
     /// it with `target_protection_unknown`.
-    fn check_user_protections(&self, plan: &Plan) -> Result<(), Box<ActionError>> {
+    ///
+    /// `mounts` is the one reading of the mount table of the plan; a plan
+    /// with a file target always has one.
+    fn check_user_protections(
+        &self,
+        plan: &Plan,
+        mounts: Option<&MountTable>,
+    ) -> Result<(), Box<ActionError>> {
         let refuse = |code: &'static str, family: ErrorFamily| {
             Box::new(admission_error(code, family, &plan.plan_id))
         };
@@ -964,27 +982,16 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             .home_directory()
             .and_then(|home| LosslessPath::from_path(home).ok());
         let excluded: ExcludedPaths = ExcludedPaths::resolve(&protections, home.as_ref());
-        let has_file: bool = plan.targets.iter().any(|target| {
-            matches!(
-                target.binding,
-                TargetBinding::File(_) | TargetBinding::OwnerOperation(_)
-            )
-        });
-        let mounts: Option<MountTable> = if has_file {
-            MountTable::read().ok()
-        } else {
-            None
-        };
         for target in &plan.targets {
             let (is_protected, is_unknown): (bool, bool) = match &target.binding {
                 TargetBinding::File(file) => excluded_verdict(
                     &excluded,
                     &file.root_path,
                     Some(&file.relative_entry),
-                    mounts.as_ref(),
+                    mounts,
                 ),
                 TargetBinding::OwnerOperation(owner) => {
-                    excluded_verdict(&excluded, &owner.root_path, None, mounts.as_ref())
+                    excluded_verdict(&excluded, &owner.root_path, None, mounts)
                 }
                 TargetBinding::Application(_) | TargetBinding::Process(_) => {
                     let verdict: ProcessProtection = process_protection(

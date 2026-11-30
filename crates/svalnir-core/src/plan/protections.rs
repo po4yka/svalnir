@@ -5,8 +5,12 @@
 //! applies the same predicates again at admission, with the table of the
 //! policy revision in effect, so a plan that a different process built, or
 //! that an older configuration allowed, is examined against the table now
-//! (`docs/ACTION_CONTRACTS.md` section 4). This module has the one copy of
-//! the comparison; it reads no clock, file, or process.
+//! (`docs/ACTION_CONTRACTS.md` section 4). The process predicate is the one
+//! copy that the stop builder and the coordinator use. The path predicate
+//! is the `PathSet::overlaps` comparison that the cleanup and owner
+//! builders also use; the coordinator applies it to the resolved forms of
+//! a path too, so admission is at least as strict as the builders. The
+//! module reads no clock, file, or process.
 
 use super::paths::{PathSet, is_canonical};
 use crate::config::Protections;

@@ -313,6 +313,13 @@ fn coordinator_dependencies(
     records.project_layouts = active.as_ref().map_or_else(Vec::new, |active| {
         active.config.cleanup().projects.layouts.clone()
     });
+    // The `[protections]` table of the same configuration, which the
+    // coordinator applies to each target again at admission. With no
+    // configuration in effect, the table is not known and each plan is
+    // refused, as at the agent.
+    records.protections = active
+        .as_ref()
+        .map(|active| active.config.protections().clone());
     records.project_agents = active.as_ref().map_or_else(
         || PaseoAgents::new(false, None),
         |active| {

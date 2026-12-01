@@ -797,7 +797,7 @@ Redaction changes an export, not the original filesystem. The UI must explain wh
 
 ## Platform and distribution
 
-The first release supports **Apple Silicon** only, and only the major macOS release that is current at the time of the release (owner decision of 2026-11-30; on that date it is macOS 27). The release has no Intel build and no universal build. The support of that one macOS release must still be verified against the pinned GPUI version, native APIs, and packaging path. The artifact scripts build for `aarch64-apple-darwin` with macOS 13.0 as the deployment target; the change of that value to the supported release is planned ([CONTRIBUTING.md](CONTRIBUTING.md#ci-and-releases)).
+The first release supports **Apple Silicon** only, and only the major macOS release that is current at the time of the release (owner decision of 2026-11-30; on that date it is macOS 27). The release has no Intel build and no universal build. The support of that one macOS release must still be verified against the pinned GPUI version, native APIs, and packaging path. The artifact scripts build for `aarch64-apple-darwin` with macOS 27.0 as the deployment target (owner decision of 2026-12-01), so an executable of the artifacts does not start on an earlier release ([CONTRIBUTING.md](CONTRIBUTING.md#ci-and-releases)).
 
 `SMAppService` availability from macOS 13 does not, by itself, establish that the entire application supports macOS 13. Individual advanced features may require newer releases or additional entitlements.
 

@@ -1,0 +1,8 @@
+# Configuration of actionlint (scripts/check.sh workflows).
+self-hosted-runner:
+  # `xcode-27` is a GitHub-hosted image (macOS 27 with Xcode 27), not a
+  # self-hosted runner. The label list of actionlint does not have it yet, so
+  # it is declared here. The artifact jobs use it because the deployment
+  # target of the artifacts is macOS 27.0.
+  labels:
+    - xcode-27

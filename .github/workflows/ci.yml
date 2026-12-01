@@ -45,7 +45,11 @@ jobs:
     # A run of this workflow from its own triggers has no `inputs.package`.
     # In a called run, `github.workflow` is the name of the caller.
     if: github.workflow == 'CI' || inputs.package
-    runs-on: macos-latest
+    # The deployment target of the artifacts is macOS 27.0
+    # (scripts/package-layout.sh). The `macos-latest` image is macOS 26 with
+    # Xcode 26, which cannot run the executables that the artifact check
+    # starts. The `xcode-27` image is macOS 27 with Xcode 27.
+    runs-on: xcode-27
     timeout-minutes: 60
     permissions:
       contents: read

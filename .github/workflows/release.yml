@@ -74,7 +74,9 @@ jobs:
   build:
     name: Build macOS artifacts
     needs: checks
-    runs-on: macos-latest
+    # macOS 27 with Xcode 27: the deployment target of the artifacts is macOS
+    # 27.0, and the artifact check starts the executables.
+    runs-on: xcode-27
     timeout-minutes: 60
     # This job runs dependency build scripts. It gets no token that can sign
     # attestations or write to the repository, and no signing identity: the

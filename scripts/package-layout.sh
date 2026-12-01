@@ -15,7 +15,7 @@ readonly MACHO_ARCH="arm64"
 # The bundle identifier of Svalnir.app and the prefix of each code identifier.
 readonly BUNDLE_ID="dev.po4yka.svalnir"
 # The deployment target of each executable and LSMinimumSystemVersion.
-readonly MIN_MACOS="13.0"
+readonly MIN_MACOS="27.0"
 # The executable that CFBundleExecutable names.
 readonly BUNDLE_EXECUTABLE="svalnir-gui"
 # Each executable of an artifact. All of them are in one directory, so the

@@ -6,7 +6,7 @@ The artifacts are development builds. They are not signed with a Developer ID an
 
 ## Layout contract
 
-The target is `aarch64-apple-darwin`, and the deployment target is macOS 13.0. The first release supports Apple Silicon only and only the major macOS release that is current at the time of the release (owner decision of 2026-11-30), so `aarch64-apple-darwin` is the one target, and the deployment target changes to that release before the first release; `scripts/package-layout.sh` does not have that change. `scripts/check-artifacts.sh` fails for an executable of another architecture or of another deployment target. `VERSION` is the workspace version in `Cargo.toml`.
+The target is `aarch64-apple-darwin`, and the deployment target is macOS 27.0. The first release supports Apple Silicon only and only the major macOS release that is current at the time of the release (owner decision of 2026-11-30; on 2026-12-01 the owner set the deployment target to macOS 27.0, the current major release), so `aarch64-apple-darwin` is the one target. An executable of the artifacts does not start on an earlier macOS release. The CI and release jobs that make the artifacts run on the GitHub-hosted image `xcode-27` (macOS 27 with Xcode 27), because the `macos-latest` image is macOS 26 and cannot start the executables that the artifact check runs. `scripts/check-artifacts.sh` fails for an executable of another architecture or of another deployment target. `VERSION` is the workspace version in `Cargo.toml`.
 
 `svalnir-VERSION-aarch64-apple-darwin.tar.gz`:
 
@@ -65,7 +65,7 @@ After you edit the icon, regenerate both files in `packaging/macos/icon-resource
 ```sh
 icon_build=$(mktemp -d)
 xcrun actool --compile "$icon_build" --platform macosx --target-device mac \
-    --minimum-deployment-target 13.0 --app-icon AppIcon \
+    --minimum-deployment-target 27.0 --app-icon AppIcon \
     --output-partial-info-plist "$icon_build/Info.plist" packaging/macos/AppIcon.icon
 cp "$icon_build/AppIcon.icns" "$icon_build/Assets.car" packaging/macos/icon-resources/
 ```

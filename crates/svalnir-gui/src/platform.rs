@@ -3,7 +3,9 @@
 //! This is the only module of the client that calls `AppKit` or the C
 //! library directly. It also opens a fixed pane of System Settings through
 //! a port ([`SettingsPort`]), and shows an item in Finder and writes plain
-//! text to the pasteboard through a second port ([`DesktopPort`]).
+//! text to the pasteboard through a second port ([`DesktopPort`]), and
+//! keeps the recent scan roots of Storage in the preferences of the client
+//! through a third port ([`PreferencesPort`]).
 
 /// The accessibility display settings that change how the client draws.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -304,6 +306,115 @@ pub fn copy_text(text: &str, cx: &gpui_kit::App) -> Result<(), String> {
     match cx.try_global::<DesktopOpener>() {
         Some(opener) => opener.0.copy_text(text),
         None => Err("the client has no port for the pasteboard".to_owned()),
+    }
+}
+
+/// The key of the recent scan roots in the preferences of the client.
+pub const RECENT_ROOTS_KEY: &str = "RecentScanRoots";
+
+/// The port of the preferences of the client: the last roots that the user
+/// chose for a scan of Storage. They are preferences of the window, not
+/// part of the configuration, and no policy reads them. A test gives a port
+/// that keeps them in memory, so no test writes the preferences of the
+/// host.
+pub trait PreferencesPort: Send + Sync + std::fmt::Debug {
+    /// The recent scan roots, the newest first. An unreadable value gives
+    /// no root.
+    fn recent_scan_roots(&self) -> Vec<std::path::PathBuf>;
+
+    /// Replaces the recent scan roots.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the preferences did not take the value.
+    fn set_recent_scan_roots(&self, roots: &[std::path::PathBuf]) -> Result<(), String>;
+}
+
+/// The port of the running system: the standard user defaults of the
+/// client process, an array of strings under [`RECENT_ROOTS_KEY`]. A root
+/// that is not valid UTF-8 is not kept.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemPreferences;
+
+impl PreferencesPort for SystemPreferences {
+    fn recent_scan_roots(&self) -> Vec<std::path::PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+            let key = objc2_foundation::NSString::from_str(RECENT_ROOTS_KEY);
+            defaults
+                .stringArrayForKey(&key)
+                .map_or_else(Vec::new, |array| {
+                    array
+                        .iter()
+                        .map(|text| std::path::PathBuf::from(text.to_string()))
+                        .collect()
+                })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Vec::new()
+        }
+    }
+
+    fn set_recent_scan_roots(&self, roots: &[std::path::PathBuf]) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let texts: Vec<objc2::rc::Retained<objc2_foundation::NSString>> = roots
+                .iter()
+                .filter_map(|root| root.to_str())
+                .map(objc2_foundation::NSString::from_str)
+                .collect();
+            let array = objc2_foundation::NSArray::from_retained_slice(&texts);
+            let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+            let key = objc2_foundation::NSString::from_str(RECENT_ROOTS_KEY);
+            let value: &objc2::runtime::AnyObject = &array;
+            // SAFETY: an array of strings is a property list value, which
+            // is the type that `setObject:forKey:` takes.
+            unsafe { defaults.setObject_forKey(Some(value), &key) };
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = roots;
+            Err("the preferences exist only on macOS".to_owned())
+        }
+    }
+}
+
+/// The preferences port of the application.
+#[derive(Debug, Clone)]
+pub struct PreferencesStore(pub std::sync::Arc<dyn PreferencesPort>);
+
+impl gpui_kit::Global for PreferencesStore {}
+
+/// Sets the preferences port of the application. The client sets
+/// [`SystemPreferences`] at its start; a test sets a port in memory.
+pub fn install_preferences_port(port: std::sync::Arc<dyn PreferencesPort>, cx: &mut gpui_kit::App) {
+    cx.set_global(PreferencesStore(port));
+}
+
+/// The recent scan roots through the port of the application; none with no
+/// port.
+#[must_use]
+pub fn recent_scan_roots(cx: &gpui_kit::App) -> Vec<std::path::PathBuf> {
+    cx.try_global::<PreferencesStore>()
+        .map_or_else(Vec::new, |store| store.0.recent_scan_roots())
+}
+
+/// Replaces the recent scan roots through the port of the application.
+///
+/// # Errors
+///
+/// Returns the reason when no port is set or the preferences did not take
+/// the value.
+pub fn set_recent_scan_roots(
+    roots: &[std::path::PathBuf],
+    cx: &gpui_kit::App,
+) -> Result<(), String> {
+    match cx.try_global::<PreferencesStore>() {
+        Some(store) => store.0.set_recent_scan_roots(roots),
+        None => Err("the client has no port for its preferences".to_owned()),
     }
 }
 

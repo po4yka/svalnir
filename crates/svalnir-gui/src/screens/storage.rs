@@ -12,7 +12,7 @@ use crate::{
         },
         store::AppModel,
     },
-    platform::{SettingsPane, open_settings},
+    platform::{SettingsPane, open_settings, recent_scan_roots, set_recent_scan_roots},
     shell::nav::{NavLayout, Section},
     theme::{
         motion, palette,
@@ -59,6 +59,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
+        menu::{DropdownMenu as _, PopupMenuItem},
         skeleton::Skeleton,
         v_flex,
     },
@@ -198,6 +199,16 @@ pub struct StorageScreen {
     /// open the pane. `None` after a pane opened, and before a press.
     settings_problem: Option<String>,
     focused: Option<usize>,
+    /// The folder that the user chose with "Choose folder…": the base of
+    /// the path stack in place of the default root. `None`: the default
+    /// root.
+    chosen_root: Option<PathBuf>,
+    /// The recent chosen roots, the newest first, from the preferences of
+    /// the client; `None` before the first render reads them.
+    recent: Option<Vec<PathBuf>>,
+    /// Why the last chosen folder was not scanned, or why the window could
+    /// not keep it in its recent list.
+    choice_problem: Option<String>,
     path_stack: Vec<PathBuf>,
     /// The size of the folder in the scan, as the parent level measured it.
     scale: Option<u64>,
@@ -236,6 +247,9 @@ impl StorageScreen {
             settings_problem: None,
             selected: (None, BTreeSet::new()),
             focused: None,
+            chosen_root: None,
+            recent: None,
+            choice_problem: None,
             path_stack: Vec::new(),
             scale: None,
             clock: Clock::system(),
@@ -329,12 +343,95 @@ impl StorageScreen {
         )
     }
 
-    /// The root of the next scan: the top of the path stack, else the default.
+    /// The root of the next scan: the top of the path stack, else the
+    /// chosen folder, else the default.
     fn root(&self, cx: &Context<Self>) -> Option<PathBuf> {
         self.path_stack
             .last()
             .cloned()
+            .or_else(|| self.base_root(cx))
+    }
+
+    /// The base of the path stack: the chosen folder, else the default.
+    fn base_root(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        self.chosen_root
+            .clone()
             .or_else(|| self.model.read(cx).default_scan_root())
+    }
+
+    /// Opens the system folder dialog through the path prompt of GPUI and
+    /// scans the folder that the user selects. A cancel changes nothing.
+    pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Scan".into()),
+        });
+        cx.spawn(async move |this, cx: &mut gpui_kit::AsyncApp| {
+            let chosen: Result<Option<PathBuf>, String> = match answer.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(format!("The folder dialog failed: {error}.")),
+                Err(_) => Ok(None),
+            };
+            // A screen that is gone takes no answer.
+            let _gone = this.update(cx, |screen, cx| match chosen {
+                Ok(Some(path)) => screen.scan_folder(path, cx),
+                Ok(None) => {}
+                Err(problem) => {
+                    screen.choice_problem = Some(problem);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Scans `path` as the new base of the path stack: the folder that the
+    /// folder dialog or the recent list gives. A folder in a guarded folder
+    /// that the choice of `[scan].guarded_folders` leaves out is not
+    /// scanned, and the screen says why (`ACC-04`).
+    pub fn scan_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let model: &AppModel = self.model.read(cx);
+        if matches!(model.scan, ScanState::Running { .. }) {
+            self.choice_problem = Some(
+                "A scan runs. Choose the folder again when it ends or after you cancel it."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        let default: Option<PathBuf> = model.default_scan_root();
+        let left_out: Vec<GuardedFolder> = match &model.folder_choice {
+            Loadable::Ready(choice) | Loadable::Stale(choice) => choice.left_out(),
+            // With no known choice, each guarded folder is left out.
+            Loadable::Loading | Loadable::Unavailable(_) => GuardedFolder::ALL.to_vec(),
+        };
+        if let Some(home) = default.as_deref()
+            && let Some(folder) = left_out_folder(&path, home, &left_out)
+        {
+            self.choice_problem = Some(left_out_text(&path, folder));
+            cx.notify();
+            return;
+        }
+        self.choice_problem = None;
+        let mut recent: Vec<PathBuf> = self.recent.clone().unwrap_or_default();
+        if default.as_deref() == Some(path.as_path()) {
+            self.chosen_root = None;
+        } else {
+            recent = remember_root(&recent, &path);
+            if let Err(reason) = set_recent_scan_roots(&recent, cx) {
+                self.choice_problem = Some(format!(
+                    "The window could not keep the folder in its recent list: {reason}."
+                ));
+            }
+            self.chosen_root = Some(path);
+        }
+        self.recent = Some(recent);
+        self.path_stack.clear();
+        self.scale = None;
+        self.start(cx);
+        cx.notify();
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -369,6 +466,66 @@ impl StorageScreen {
         self.scale = None;
         self.start(cx);
     }
+}
+
+/// The most roots in the recent list of "Choose folder…".
+pub const RECENT_ROOTS: usize = 5;
+
+/// `recent` with `root` first, each root one time, at most
+/// [`RECENT_ROOTS`].
+#[must_use]
+pub fn remember_root(recent: &[PathBuf], root: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = vec![root.to_path_buf()];
+    roots.extend(
+        recent
+            .iter()
+            .filter(|known| known.as_path() != root)
+            .cloned(),
+    );
+    roots.truncate(RECENT_ROOTS);
+    roots
+}
+
+/// The left-out guarded folder that `root` is or is in: a folder of `home`
+/// whose name is a guarded folder of `left_out`. Names are compared with
+/// the case of ASCII letters ignored, as on a volume that ignores case.
+/// `home` itself and a root outside it are in no guarded folder.
+#[must_use]
+pub fn left_out_folder(
+    root: &Path,
+    home: &Path,
+    left_out: &[GuardedFolder],
+) -> Option<GuardedFolder> {
+    let mut names = root.components();
+    for expected in home.components() {
+        let actual = names.next()?;
+        if !actual
+            .as_os_str()
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(expected.as_os_str().as_encoded_bytes())
+        {
+            return None;
+        }
+    }
+    let first = names.next()?;
+    left_out.iter().copied().find(|folder| {
+        folder
+            .folder_name()
+            .as_bytes()
+            .eq_ignore_ascii_case(first.as_os_str().as_encoded_bytes())
+    })
+}
+
+/// The sentence of a chosen folder that the choice of guarded folders
+/// leaves out.
+#[must_use]
+pub fn left_out_text(root: &Path, folder: GuardedFolder) -> String {
+    format!(
+        "The window did not scan {}: it is in {}, which your choice of guarded folders leaves out, so the window does not open it. Include {} with \"Change…\" before a scan of the home folder, then choose the folder again.",
+        root.display(),
+        folder.folder_name(),
+        folder.folder_name()
+    )
 }
 
 /// One sentence of the choice of the guarded folders.
@@ -971,15 +1128,74 @@ impl StorageScreen {
         .into_any_element()
     }
 
+    /// "Choose folder…", the menu of the recent folders, and the line of
+    /// the last refused choice (`STOR-10`).
+    fn folder_controls(&self, cx: &mut Context<Self>, tokens: &Tokens) -> AnyElement {
+        let this: Entity<Self> = cx.entity();
+        let default: Option<PathBuf> = self.model.read(cx).default_scan_root();
+        let base: Option<PathBuf> = self.base_root(cx);
+        // The default root first when a chosen folder replaces it, then the
+        // recent folders, with no entry for the base of now.
+        let mut entries: Vec<(String, PathBuf)> = Vec::new();
+        if self.chosen_root.is_some()
+            && let Some(home) = &default
+        {
+            entries.push((format!("Home folder: {}", home.display()), home.clone()));
+        }
+        for root in self.recent.iter().flatten() {
+            if Some(root) != base.as_ref() && Some(root) != default.as_ref() {
+                entries.push((root.display().to_string(), root.clone()));
+            }
+        }
+        let mut row = h_flex()
+            .gap(tokens::SPACE_2)
+            .items_center()
+            .flex_wrap()
+            .child(
+                ActionButton::new("scan-choose-folder", "Choose folder…")
+                    .variant(ButtonVariant::Quiet)
+                    .on_click(cx.listener(|screen, _, _, cx| screen.choose_folder(cx))),
+            );
+        if !entries.is_empty() {
+            row = row.child(
+                Button::new("scan-recent-folders")
+                    .ghost()
+                    .small()
+                    .label("Recent folders")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (label, root) in entries.clone() {
+                            let entity: Entity<Self> = this.clone();
+                            menu =
+                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    let root: PathBuf = root.clone();
+                                    entity.update(cx, |screen, cx| screen.scan_folder(root, cx));
+                                }));
+                        }
+                        menu
+                    }),
+            );
+        }
+        v_flex()
+            .gap(tokens::SPACE_1)
+            .child(row)
+            .children(
+                self.choice_problem
+                    .clone()
+                    .map(|text| caption("scan-choose-problem", format!("Problem: {text}"), tokens)),
+            )
+            .into_any_element()
+    }
+
+    /// The levels of the path stack below the base root. `None` at the
+    /// default root.
     fn breadcrumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.path_stack.is_empty() {
+        if self.path_stack.is_empty() && self.chosen_root.is_none() {
             return None;
         }
         let mut row = h_flex().gap(tokens::SPACE_1).items_center().flex_wrap();
         let default: String = self
-            .model
-            .read(cx)
-            .default_scan_root()
+            .base_root(cx)
             .map_or_else(|| "Root".to_owned(), |p| last_component(&p));
         let mut levels: Vec<(usize, String)> = vec![(0, default)];
         levels.extend(
@@ -1052,11 +1268,15 @@ impl StorageScreen {
             );
         }
         body.child(
-            h_flex().child(
-                ActionButton::new("scan-start", format!("Scan {name}"))
-                    .variant(ButtonVariant::Primary)
-                    .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
-            ),
+            h_flex()
+                .gap(tokens::SPACE_2)
+                .items_start()
+                .child(
+                    ActionButton::new("scan-start", format!("Scan {name}"))
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+                )
+                .child(self.folder_controls(cx, tokens)),
         )
         .into_any_element()
     }
@@ -1693,10 +1913,14 @@ impl StorageScreen {
                 ))
                 .child(caption("scan-footer", done_footer(summary), tokens))
                 .child(
-                    h_flex().child(
-                        ActionButton::new("scan-rescan", "Rescan")
-                            .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
-                    ),
+                    h_flex()
+                        .gap(tokens::SPACE_2)
+                        .items_start()
+                        .child(
+                            ActionButton::new("scan-rescan", "Rescan")
+                                .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+                        )
+                        .child(self.folder_controls(cx, tokens)),
                 )
                 .into_any_element();
         }
@@ -1766,10 +1990,14 @@ impl StorageScreen {
         }
         col.child(caption("scan-footer", done_footer(summary), tokens))
             .child(
-                h_flex().child(
-                    ActionButton::new("scan-rescan", "Rescan")
-                        .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
-                ),
+                h_flex()
+                    .gap(tokens::SPACE_2)
+                    .items_start()
+                    .child(
+                        ActionButton::new("scan-rescan", "Rescan")
+                            .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+                    )
+                    .child(self.folder_controls(cx, tokens)),
             )
             .into_any_element()
     }
@@ -2155,6 +2383,9 @@ impl Render for StorageScreen {
             ScanState::Running { .. } | ScanState::Failed { .. } => self.breadcrumb(cx),
             ScanState::Idle | ScanState::Done(_) => None,
         };
+        if self.recent.is_none() {
+            self.recent = Some(recent_scan_roots(cx));
+        }
         self.last_render = Instant::now();
         if !matches!(scan, ScanState::Done(_)) {
             self.twinkle = None;
@@ -2186,10 +2417,14 @@ impl Render for StorageScreen {
                         .child(reason.clone()),
                 )
                 .child(
-                    h_flex().child(
-                        ActionButton::new("scan-retry", "Try again")
-                            .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
-                    ),
+                    h_flex()
+                        .gap(tokens::SPACE_2)
+                        .items_start()
+                        .child(
+                            ActionButton::new("scan-retry", "Try again")
+                                .on_click(cx.listener(|screen, _, _, cx| screen.start(cx))),
+                        )
+                        .child(self.folder_controls(cx, tokens)),
                 )
                 .into_any_element(),
         };
@@ -2311,6 +2546,52 @@ mod tests {
         assert_eq!(by_allocated[0].name, "i19");
         let by_logical: Vec<LargeItem> = largest_rows(&items, SizeMetric::Logical);
         assert_eq!(by_logical[0].name, "i0");
+    }
+
+    #[test]
+    fn a_chosen_root_goes_first_once_and_the_list_is_bounded() {
+        let roots: Vec<PathBuf> = (0..RECENT_ROOTS)
+            .map(|index| PathBuf::from(format!("/r{index}")))
+            .collect();
+        let again: Vec<PathBuf> = remember_root(&roots, Path::new("/r3"));
+        assert_eq!(again[0], PathBuf::from("/r3"));
+        assert_eq!(again.len(), RECENT_ROOTS);
+        assert_eq!(
+            again
+                .iter()
+                .filter(|r| r.as_path() == Path::new("/r3"))
+                .count(),
+            1
+        );
+        let new: Vec<PathBuf> = remember_root(&roots, Path::new("/new"));
+        assert_eq!(new.len(), RECENT_ROOTS);
+        assert_eq!(new[0], PathBuf::from("/new"));
+        assert!(!new.contains(&PathBuf::from("/r4")));
+    }
+
+    #[test]
+    fn a_root_in_a_left_out_guarded_folder_is_found_with_any_case() {
+        let home: &Path = Path::new("/Users/ada");
+        let out: [GuardedFolder; 1] = [GuardedFolder::Documents];
+        for root in ["/Users/ada/Documents", "/users/ADA/documents/a/b"] {
+            assert_eq!(
+                left_out_folder(Path::new(root), home, &out),
+                Some(GuardedFolder::Documents),
+                "{root}"
+            );
+        }
+        for root in [
+            "/Users/ada",
+            "/Users/ada/Desktop",
+            "/Users/bob/Documents",
+            "/Volumes/x",
+        ] {
+            assert_eq!(left_out_folder(Path::new(root), home, &out), None, "{root}");
+        }
+        assert_eq!(
+            left_out_folder(Path::new("/Users/ada/Documents"), home, &[]),
+            None
+        );
     }
 
     #[test]

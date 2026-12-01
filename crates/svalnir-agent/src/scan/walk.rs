@@ -3,9 +3,12 @@
 //! The traversal is a loop with an explicit stack of open directories. The
 //! stack has one frame for each level, so its length is at most
 //! `max_depth + 1`. The traversal keeps the totals of each open directory,
-//! the set of hard-linked objects, and the bounded lists. It keeps no entry.
+//! the set of hard-linked objects, and the bounded lists. It keeps no entry
+//! after it examined the entry. With more than one worker, each open
+//! directory holds a bounded batch of entries that a pool measured ahead
+//! (`batch`).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::os::fd::{AsFd as _, BorrowedFd};
@@ -20,6 +23,7 @@ use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::storage::{Classification, Classifier, FileKind, LeafKind, Placement, RuleId};
 use svalnir_core::time::WallTime;
 
+use super::batch::{self, BATCH_ENTRIES, BatchPlan, Batches, MAX_PENDING_ENTRIES, Prepared, Probe};
 use super::categories::{AboveRoot, Ancestry, AncestryProbe, CategoryTally};
 use super::consent::{ConsentGate, GuardedArea};
 use super::control::{CancellationToken, ScanClock, ScanObserver};
@@ -204,6 +208,13 @@ struct Frame {
     recognized: Option<RuleId>,
     /// `st_mtime` of the directory object.
     modified: Option<WallTime>,
+    /// The entries of the last batch that the traversal did not examine
+    /// yet, in the sequence of the listing. Empty with one worker.
+    pending: VecDeque<Prepared>,
+    /// Whether the listing gave its last entry to a batch.
+    listing_ended: bool,
+    /// The read error of the listing after the entries of `pending`.
+    listing_error: Option<io::Error>,
 }
 
 /// The directories of the stack for a marker question of the classifier.
@@ -305,6 +316,9 @@ struct Walker<'a> {
     listed: Option<RawMetadata>,
     /// How the scan reads the entries of a directory.
     listing: DirectoryListing,
+    /// The pool, the bound, and the measurements of the current name of a
+    /// scan with more than one worker.
+    batches: Batches,
     examined: EntryCount,
     kinds: ScanTotals,
     shared: SharedStorageEvidence,
@@ -366,6 +380,9 @@ impl Walker<'_> {
             placement,
             recognized,
             modified: wall_time_of(metadata.modified),
+            pending: VecDeque::new(),
+            listing_ended: false,
+            listing_error: None,
         });
         if let Some(own) = own_allocated {
             self.private.add_allocated(own);
@@ -423,7 +440,12 @@ impl Walker<'_> {
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
     }
 
-    fn stat_current(&self) -> io::Result<RawMetadata> {
+    fn stat_current(&mut self) -> io::Result<RawMetadata> {
+        if let Some(stat) = self.batches.stat.take() {
+            #[cfg(test)]
+            batch::test_support::used();
+            return stat;
+        }
         let frame: &Frame = self
             .stack
             .last()
@@ -487,8 +509,26 @@ impl Walker<'_> {
 
     /// Reads the private-size attributes of the current name. When the
     /// kernel refuses `ATTR_CMNEXT_CLONE_REFCNT`, the call is sent again
-    /// without it, and no later call of the scan asks for it.
+    /// without it, and no later call of the scan asks for it. With a pool,
+    /// the other entries of the batch of the refused entry were already
+    /// sent with it; each of them is refused and sent again by its worker,
+    /// with the same answer.
     fn query_private(&mut self) -> io::Result<PrivateAttributes> {
+        if let Some(probe) = self.take_probe() {
+            #[cfg(test)]
+            batch::test_support::used();
+            // The answer of the worker is the answer that the call below
+            // gives: the same request, and the same change of
+            // `clone_count_supported` at a refusal.
+            if probe.refused_clone_count && self.clone_count_supported {
+                self.clone_count_supported = false;
+                return probe.result;
+            }
+            let asked: bool = probe.asked_clone_count && !probe.refused_clone_count;
+            if asked == self.clone_count_supported {
+                return probe.result;
+            }
+        }
         let first: io::Result<PrivateAttributes> =
             self.query_private_once(self.clone_count_supported);
         match first {
@@ -498,6 +538,16 @@ impl Walker<'_> {
             }
             result => result,
         }
+    }
+
+    /// The private-size attributes of the current name that its batch
+    /// read. A test hook of the private-size attributes sees each request,
+    /// so with a hook the scan sends the requests itself.
+    fn take_probe(&mut self) -> Option<Probe> {
+        let probe: Option<Probe> = self.batches.probe.take();
+        #[cfg(test)]
+        let probe: Option<Probe> = probe.filter(|_| self.injection.private.is_none());
+        probe
     }
 
     fn query_private_once(&mut self, with_clone_count: bool) -> io::Result<PrivateAttributes> {
@@ -900,6 +950,9 @@ impl Walker<'_> {
             placement,
             recognized,
             modified: wall_time_of(measured.modified),
+            pending: VecDeque::new(),
+            listing_ended: false,
+            listing_error: None,
         });
     }
 
@@ -910,6 +963,7 @@ impl Walker<'_> {
         let Some(frame) = self.stack.pop() else {
             return;
         };
+        self.batches.pending = self.batches.pending.saturating_sub(frame.pending.len());
         self.path.truncate(frame.path_len);
         let mut partial: bool = frame.partial;
         let allocated: Bytes = frame
@@ -995,6 +1049,88 @@ impl Walker<'_> {
         completion
     }
 
+    /// Makes the next entry of the current directory the current name,
+    /// from its batch, and reads a new batch when the last one is
+    /// examined. Returns `false` at the end of the directory, and the read
+    /// error of the listing after the entries that it gave.
+    fn next_prepared(&mut self) -> io::Result<bool> {
+        if self.stack.last().is_some_and(|frame| {
+            frame.pending.is_empty() && !frame.listing_ended && frame.listing_error.is_none()
+        }) {
+            self.read_batch();
+        }
+        let Some(frame) = self.stack.last_mut() else {
+            return Ok(false);
+        };
+        if let Some(entry) = frame.pending.pop_front() {
+            self.batches.pending = self.batches.pending.saturating_sub(1);
+            self.name = entry.name;
+            self.listed = entry.listed;
+            self.batches.stat = entry.stat;
+            self.batches.probe = entry.probe;
+            return Ok(true);
+        }
+        match frame.listing_error.take() {
+            Some(error) => {
+                frame.listing_ended = true;
+                Err(error)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Reads the next batch of the current directory and has the pool
+    /// measure it. The batch has no more entries than the entry limit lets
+    /// the scan examine, plus the one at which the scan stops, and keeps
+    /// the entries of all batches within [`MAX_PENDING_ENTRIES`].
+    fn read_batch(&mut self) {
+        let below_limit: u64 = self
+            .limits
+            .max_entries
+            .get()
+            .saturating_sub(self.examined.get())
+            .saturating_add(1);
+        let size: usize = BATCH_ENTRIES
+            .min(MAX_PENDING_ENTRIES.saturating_sub(self.batches.pending))
+            .min(usize::try_from(below_limit).unwrap_or(usize::MAX))
+            .max(1);
+        let plan = BatchPlan {
+            root_device: self.root_device,
+            probe: self
+                .private
+                .is_available()
+                .then_some(self.clone_count_supported),
+        };
+        let Some(frame) = self.stack.last_mut() else {
+            return;
+        };
+        let mut entries: Vec<Prepared> = Vec::with_capacity(size);
+        while entries.len() < size {
+            let mut name: Vec<u8> = Vec::new();
+            let mut listed: Option<RawMetadata> = None;
+            match frame.stream.next_entry(&mut name, &mut listed) {
+                Ok(true) => entries.push(Prepared::listed(name, listed)),
+                Ok(false) => {
+                    frame.listing_ended = true;
+                    break;
+                }
+                Err(error) => {
+                    frame.listing_error = Some(error);
+                    break;
+                }
+            }
+        }
+        batch::measure_batch(
+            self.batches.pool.as_ref(),
+            frame.stream.descriptor(),
+            plan,
+            &mut entries,
+            self.cancel,
+        );
+        self.batches.pending = self.batches.pending.saturating_add(entries.len());
+        frame.pending.extend(entries);
+    }
+
     fn walk(&mut self) -> ScanCompletion {
         loop {
             if self.stack.is_empty() {
@@ -1006,10 +1142,15 @@ impl Walker<'_> {
             if self.deadline.as_ref().is_some_and(Deadline::passed) {
                 return self.stop(ScanCompletion::DeadlineReached);
             }
-            let Some(frame) = self.stack.last_mut() else {
-                return ScanCompletion::Finished;
+            let next: io::Result<bool> = if self.batches.pool.is_some() {
+                self.next_prepared()
+            } else {
+                let Some(frame) = self.stack.last_mut() else {
+                    return ScanCompletion::Finished;
+                };
+                frame.stream.next_entry(&mut self.name, &mut self.listed)
             };
-            match frame.stream.next_entry(&mut self.name, &mut self.listed) {
+            match next {
                 Ok(true) => {
                     if let Some(completion) = self.entry() {
                         return completion;
@@ -1017,8 +1158,9 @@ impl Walker<'_> {
                 }
                 Ok(false) => self.finish_directory(),
                 Err(error) => {
-                    let directory_len: usize = frame.path_len;
-                    self.path.truncate(directory_len);
+                    if let Some(frame) = self.stack.last() {
+                        self.path.truncate(frame.path_len);
+                    }
                     self.record(cause_of(&error), Some(&error));
                     self.finish_directory();
                 }
@@ -1281,6 +1423,7 @@ pub(super) fn scan_listing_with(
         name: Vec::new(),
         listed: None,
         listing,
+        batches: Batches::new(request.limits.workers),
         examined: EntryCount::ZERO,
         kinds: ScanTotals::default(),
         shared: SharedStorageEvidence::default(),

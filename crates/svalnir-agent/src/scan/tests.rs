@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use svalnir_core::file::{DeviceNumber, LosslessPath};
@@ -34,7 +35,7 @@ use super::{
     ScanCompletion, ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult, ScanTimestamp,
     WallScanClock, run_scan,
 };
-use super::{DirectoryListing, run_scan_with_listing};
+use super::{DirectoryListing, MAX_SCAN_WORKERS, run_scan_with_listing};
 
 static NEXT_TREE: AtomicU32 = AtomicU32::new(0);
 
@@ -1552,7 +1553,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(7));
+    assert_eq!(value["schema_version"], json!(8));
     assert_eq!(value["scan_id"], json!("scan_test"));
     // Each largest directory has the modification time of its object.
     let directory = &value["largest_directories"][0];
@@ -1574,6 +1575,7 @@ fn the_result_round_trips_as_json() {
     assert_eq!(value["limits"]["max_depth"], json!(1));
     // No longest duration is a null, not zero.
     assert_eq!(value["limits"]["max_duration"], Value::Null);
+    assert_eq!(value["limits"]["workers"], json!(1));
     assert!(value["largest_files"][0]["allocated_bytes"].is_string());
     assert!(value.get("exclusive_bytes").is_none());
 
@@ -2716,4 +2718,212 @@ fn a_volume_that_refuses_the_bulk_call_is_read_with_readdir() {
         0
     };
     assert_eq!(FALLBACKS.with(Cell::get), expected);
+}
+
+/// [`varied_tree`] with a folder of more entries than two batches and hard
+/// links in that folder, so that a batch has names of an object that is
+/// already in the totals.
+fn wide_tree() -> TempTree {
+    let tree = varied_tree();
+    for file in 0..150 {
+        tree.file(&format!("wide/f{file:03}.bin"), file * 31 + 1);
+    }
+    let source: PathBuf = tree.path("wide/f007.bin");
+    fs::hard_link(&source, tree.path("wide/g-second.bin")).unwrap();
+    fs::hard_link(&source, tree.path("d2/g-third.bin")).unwrap();
+    tree
+}
+
+fn scan_workers(
+    root: &Path,
+    listing: DirectoryListing,
+    limits: ScanLimits,
+    cancel: &CancellationToken,
+    observer: &mut dyn ScanObserver,
+) -> ScanResult {
+    run_scan_with_listing(
+        &request(root, limits),
+        listing,
+        cancel,
+        &WallScanClock,
+        observer,
+    )
+    .unwrap()
+}
+
+fn with_workers(workers: u32) -> ScanLimits {
+    ScanLimits {
+        workers,
+        ..ScanLimits::default()
+    }
+}
+
+/// Asserts that two results of one tree are equal in each measured part.
+fn assert_same_result(first: &ScanResult, second: &ScanResult) {
+    assert_eq!(digest_of(first), digest_of(second));
+    assert_eq!(first.completion, second.completion);
+    assert_eq!(first.coverage, second.coverage);
+    assert_eq!(first.entries_examined, second.entries_examined);
+    assert_eq!(first.totals, second.totals);
+    assert_eq!(first.private_allocation, second.private_allocation);
+    assert_eq!(first.shared_storage, second.shared_storage);
+    assert_eq!(first.regions, second.regions);
+    assert_eq!(first.regions_omitted, second.regions_omitted);
+    assert_eq!(first.boundaries, second.boundaries);
+    assert_eq!(first.largest_files, second.largest_files);
+    assert_eq!(first.largest_directories, second.largest_directories);
+    assert_eq!(first.categories, second.categories);
+}
+
+#[test]
+fn the_worker_counts_give_the_same_result() {
+    use super::batch::test_support::USED;
+
+    let tree = wide_tree();
+    for listing in [DirectoryListing::Bulk, DirectoryListing::Readdir] {
+        let one: ScanResult = scan_workers(
+            &tree.root,
+            listing,
+            with_workers(1),
+            &CancellationToken::new(),
+            &mut NoObserver,
+        );
+        assert_eq!(one.completion, ScanCompletion::Finished);
+        USED.with(|count| count.set(0));
+        for workers in [0, 2, 4, MAX_SCAN_WORKERS] {
+            let many: ScanResult = scan_workers(
+                &tree.root,
+                listing,
+                with_workers(workers),
+                &CancellationToken::new(),
+                &mut NoObserver,
+            );
+            assert_same_result(&one, &many);
+            // The scan used the measurements of the pool.
+            assert_eq!(
+                USED.with(Cell::get) > 0,
+                workers > 1,
+                "{listing:?} {workers}"
+            );
+            USED.with(|count| count.set(0));
+            // The saved bounds keep the count of the request.
+            assert_eq!(many.limits.workers, workers);
+        }
+    }
+}
+
+#[test]
+fn the_worker_counts_stop_at_the_same_entry() {
+    let tree = wide_tree();
+    // 70 names is in the second batch of the wide folder or of another
+    // folder, so the limit is inside a batch.
+    for max_entries in [1, 70, 200] {
+        let limits = |workers: u32| ScanLimits {
+            max_entries: count(max_entries),
+            workers,
+            ..ScanLimits::default()
+        };
+        let one: ScanResult = scan_workers(
+            &tree.root,
+            DirectoryListing::Bulk,
+            limits(1),
+            &CancellationToken::new(),
+            &mut NoObserver,
+        );
+        let many: ScanResult = scan_workers(
+            &tree.root,
+            DirectoryListing::Bulk,
+            limits(4),
+            &CancellationToken::new(),
+            &mut NoObserver,
+        );
+        assert_eq!(one.completion, ScanCompletion::EntryLimitReached);
+        assert_eq!(one.entries_examined, count(max_entries));
+        assert_same_result(&one, &many);
+    }
+}
+
+/// Cancels the scan at a listed name and records the time of the cancel.
+struct CancelAt {
+    token: CancellationToken,
+    at: u64,
+    listed: u64,
+    cancelled_at: Option<Instant>,
+}
+
+impl ScanObserver for CancelAt {
+    fn entry_listed(&mut self, _path: &Path) {
+        self.listed += 1;
+        if self.listed == self.at {
+            self.token.cancel();
+            self.cancelled_at = Some(Instant::now());
+        }
+    }
+}
+
+#[test]
+fn a_cancel_stops_each_worker_at_the_entry_of_one_worker() {
+    let tree = wide_tree();
+    let mut results: Vec<ScanResult> = Vec::new();
+    for workers in [1, 4] {
+        let token = CancellationToken::new();
+        let mut observer = CancelAt {
+            token: token.clone(),
+            at: 90,
+            listed: 0,
+            cancelled_at: None,
+        };
+        let result: ScanResult = scan_workers(
+            &tree.root,
+            DirectoryListing::Bulk,
+            with_workers(workers),
+            &token,
+            &mut observer,
+        );
+        // The scan returns only after the pool ended its work, and the
+        // cancel latency budget of VALIDATION.md section 10 is 100 ms.
+        let latency: Duration = observer.cancelled_at.unwrap().elapsed();
+        assert!(latency < Duration::from_millis(100), "{latency:?}");
+        assert_eq!(result.completion, ScanCompletion::Cancelled);
+        // The name at which the cancel came is examined; the scan stops
+        // before the next one.
+        assert_eq!(result.entries_examined, count(90));
+        results.push(result);
+    }
+    assert_same_result(&results[0], &results[1]);
+}
+
+#[test]
+fn a_worker_count_above_the_maximum_is_refused() {
+    let tree = TempTree::new("workers-limit");
+    tree.file("a.bin", 10);
+    let refused = run_scan(
+        &request(&tree.root, with_workers(MAX_SCAN_WORKERS + 1)),
+        &CancellationToken::new(),
+        &WallScanClock,
+        &mut NoObserver,
+    );
+    assert!(
+        matches!(refused, Err(ScanError::LimitTooLarge { field: "workers" })),
+        "{refused:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn each_pool_thread_turns_off_the_materialization_of_dataless_files() {
+    use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
+
+    use super::native::materialization_policy_of_this_thread;
+
+    let pool = super::batch::scan_pool(4).unwrap();
+    let policies: Vec<libc::c_int> = pool.install(|| {
+        (0..64)
+            .into_par_iter()
+            .map(|_| materialization_policy_of_this_thread())
+            .collect()
+    });
+    // 1 is `IOPOL_MATERIALIZE_DATALESS_FILES_OFF`.
+    assert!(policies.iter().all(|policy| *policy == 1), "{policies:?}");
+    assert!(super::batch::scan_pool(1).is_none());
 }

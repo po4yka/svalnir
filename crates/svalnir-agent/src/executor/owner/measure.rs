@@ -62,6 +62,8 @@ pub fn measure_scope(
             max_hard_link_objects: 100_000,
             max_recognized_locations: 0,
             max_duration: None,
+            // The agent measures with one worker.
+            workers: 1,
         },
         volume: None,
         categories: None,

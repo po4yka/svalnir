@@ -27,6 +27,8 @@ harness = false
 # declared Milestone 2 modules. No rendering crate is permitted in this graph.
 [dependencies]
 libc.workspace = true
+# The worker pool of a scan with more than one worker (`scan::batch`).
+rayon.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

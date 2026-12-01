@@ -19,7 +19,7 @@ use svalnir_agent::scan::{
     CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, LargeFile, NoObserver,
     PrivateAllocation, PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion,
     ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
-    run_scan,
+    run_scan, user_scan_workers,
 };
 use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
 use svalnir_core::file::LosslessPath;
@@ -999,11 +999,13 @@ pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
 }
 
 /// Scans `root` and, with `save`, records the result. `max_duration` is the
-/// longest duration of the scan (`ScanLimits::max_duration`).
+/// longest duration of the scan (`ScanLimits::max_duration`), and `workers`
+/// its worker count (`ScanLimits::workers`).
 pub(crate) fn scan_root(
     root: &Path,
     save: bool,
     max_duration: Option<Nanoseconds>,
+    workers: u32,
     environment: &Environment,
 ) -> Result<ScanView, ErrorBody> {
     let lossless: LosslessPath =
@@ -1033,6 +1035,7 @@ pub(crate) fn scan_root(
         root: lossless.clone(),
         limits: ScanLimits {
             max_duration,
+            workers,
             ..ScanLimits::default()
         },
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
@@ -1215,8 +1218,15 @@ pub(crate) fn scan(
     let max_duration: Option<Nanoseconds> = arguments
         .max_duration
         .map(|limit| Nanoseconds::try_from(limit).unwrap_or(Nanoseconds::new(u64::MAX)));
-    let mut view: ScanView =
-        scan_root(&root, arguments.save, max_duration, invocation.environment)?;
+    // A scan that the user starts measures on a small pool.
+    let workers: u32 = arguments.workers.unwrap_or_else(user_scan_workers);
+    let mut view: ScanView = scan_root(
+        &root,
+        arguments.save,
+        max_duration,
+        workers,
+        invocation.environment,
+    )?;
     view.file_review = FileReview::of(&view.scan, &arguments.review, wall_now());
     invocation.warnings.append(&mut view.warnings);
     invocation.emit(Kind::Snapshot, &view, ScanView::render)?;

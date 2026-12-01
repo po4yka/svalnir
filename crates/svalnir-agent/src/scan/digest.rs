@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use svalnir_core::digest::ContentDigest;
 use svalnir_core::observation::Coverage;
-use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 
 use super::model::{
     CategoryBreakdown, CategoryTotal, CategoryUnavailable, PrivateAllocation, RegionCause,
@@ -99,6 +99,56 @@ enum CategoriesView {
     },
 }
 
+/// The bounds of a result that the digest binds: each field of
+/// [`ScanLimits`] in its sequence, but the worker count, which changes the
+/// time of a scan and not its result (`docs/RESOURCE_MODEL.md` section 8,
+/// "Parallel measurement"). The encoding is the encoding of digest
+/// version 4.
+#[derive(Serialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the names are the serialized names of the ScanLimits fields"
+)]
+struct LimitsView {
+    max_depth: u32,
+    max_entries: EntryCount,
+    max_largest_files: usize,
+    max_largest_directories: usize,
+    max_recorded_regions: usize,
+    max_recorded_boundaries: usize,
+    max_hard_link_objects: usize,
+    max_recognized_locations: usize,
+    max_duration: Option<Nanoseconds>,
+}
+
+impl LimitsView {
+    fn of(limits: &ScanLimits) -> Self {
+        let ScanLimits {
+            max_depth,
+            max_entries,
+            max_largest_files,
+            max_largest_directories,
+            max_recorded_regions,
+            max_recorded_boundaries,
+            max_hard_link_objects,
+            max_recognized_locations,
+            max_duration,
+            workers: _,
+        } = *limits;
+        Self {
+            max_depth,
+            max_entries,
+            max_largest_files,
+            max_largest_directories,
+            max_recorded_regions,
+            max_recorded_boundaries,
+            max_hard_link_objects,
+            max_recognized_locations,
+            max_duration,
+        }
+    }
+}
+
 /// The content of a result that the digest binds, in a fixed sequence.
 #[derive(Serialize)]
 struct DigestView {
@@ -106,7 +156,7 @@ struct DigestView {
     schema_version: u32,
     completion: ScanCompletion,
     coverage: Coverage,
-    limits: ScanLimits,
+    limits: LimitsView,
     entries_examined: EntryCount,
     totals: ScanTotals,
     shared_storage: SharedStorageEvidence,
@@ -134,7 +184,7 @@ pub fn result_digest(result: &ScanResult) -> Result<ContentDigest, serde_json::E
         schema_version: result.schema_version,
         completion: result.completion,
         coverage: result.coverage.clone(),
-        limits: result.limits,
+        limits: LimitsView::of(&result.limits),
         entries_examined: result.entries_examined,
         totals: result.totals,
         shared_storage: result.shared_storage,

@@ -40,6 +40,10 @@
 //! - On macOS the scan reads the names and the metadata of a directory in
 //!   batches with `getattrlistbulk`, and measures with `fstatat` each entry
 //!   that a batch does not describe exactly ([`DirectoryListing`]).
+//! - With more than one worker ([`ScanLimits::workers`]), a pool measures
+//!   the entries of each listing batch, and the scan thread keeps the
+//!   traversal and the aggregation, so the result does not depend on the
+//!   worker count.
 //! - Each directory below the root is opened relative to its open parent,
 //!   with no-follow protection, and is then compared with the measured
 //!   object.
@@ -58,6 +62,8 @@
 //!   each counted regular file with `getattrlistat`, and gives the private
 //!   allocated bytes of the root as a [`PrivateAllocation`].
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod batch;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod categories;
 mod consent;
@@ -89,12 +95,13 @@ pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{
     CategoryBreakdown, CategoryTotal, CategoryUnavailable, DirectoryRecord, EntryKind, EntryRecord,
     LargeDirectory, LargeFile, MAX_DEPTH_LIMIT, MAX_HARD_LINK_OBJECTS_LIMIT,
-    MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT, METRIC_SCAN_ALLOCATED_BYTES,
-    METRIC_SCAN_ENTRIES, METRIC_SCAN_EXCLUSIVE_BYTES, METRIC_SCAN_LOGICAL_BYTES, MountBoundary,
-    PrivateAllocation, PrivateBytes, PrivateSizeUnavailable, RecognizedLocation, RegionCause,
-    RegionKind, SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits,
-    ScanObservations, ScanRegion, ScanRequest, ScanResult, ScanTimestamp, ScanTotals,
-    ScanVolumeEvidence, SharedStorageEvidence,
+    MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT, MAX_SCAN_WORKERS,
+    METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES, METRIC_SCAN_EXCLUSIVE_BYTES,
+    METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation, PrivateBytes,
+    PrivateSizeUnavailable, RecognizedLocation, RegionCause, RegionKind,
+    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanObservations,
+    ScanRegion, ScanRequest, ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence,
+    SharedStorageEvidence, user_scan_workers,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use native::DirectoryListing;

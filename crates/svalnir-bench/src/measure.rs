@@ -35,17 +35,25 @@ pub enum ScanMethod {
     /// (the default of the scanner), and `fstatat` only for an entry that a
     /// batch does not describe exactly.
     Bulk,
+    /// The listing of [`ScanMethod::Bulk`] with [`PARALLEL_WORKERS`]
+    /// workers: a pool measures each listing batch, and the scan thread
+    /// keeps the traversal and the aggregation.
+    Parallel,
 }
+
+/// The worker count of [`ScanMethod::Parallel`].
+pub const PARALLEL_WORKERS: u32 = 4;
 
 impl ScanMethod {
     /// Each method, in a fixed sequence.
-    pub const ALL: [Self; 2] = [Self::Fstatat, Self::Bulk];
+    pub const ALL: [Self; 3] = [Self::Fstatat, Self::Bulk, Self::Parallel];
 
     /// The stable name of the method.
     pub fn name(self) -> &'static str {
         match self {
             Self::Fstatat => "fstatat",
             Self::Bulk => "bulk",
+            Self::Parallel => "parallel",
         }
     }
 
@@ -53,7 +61,15 @@ impl ScanMethod {
     pub fn listing(self) -> DirectoryListing {
         match self {
             Self::Fstatat => DirectoryListing::Readdir,
-            Self::Bulk => DirectoryListing::Bulk,
+            Self::Bulk | Self::Parallel => DirectoryListing::Bulk,
+        }
+    }
+
+    /// The worker count of the scanner for the method.
+    pub fn workers(self) -> u32 {
+        match self {
+            Self::Fstatat | Self::Bulk => 1,
+            Self::Parallel => PARALLEL_WORKERS,
         }
     }
 
@@ -322,7 +338,14 @@ pub fn run_method(
     cancel: &CancellationToken,
     observer: &mut dyn ScanObserver,
 ) -> Result<ScanResult, ScanError> {
-    run_scan_with_listing(request, method.listing(), cancel, &NoClock, observer)
+    let request = ScanRequest {
+        limits: ScanLimits {
+            workers: method.workers(),
+            ..request.limits
+        },
+        ..request.clone()
+    };
+    run_scan_with_listing(&request, method.listing(), cancel, &NoClock, observer)
 }
 
 /// Whether the result has category totals whose sums are the scan totals.
@@ -435,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn the_two_listings_have_equal_digests_on_fixtures_of_each_shape() {
+    fn the_three_methods_have_equal_digests_on_fixtures_of_each_shape() {
         let parent = tempfile::tempdir().unwrap();
         let shapes: [FixtureSpec; 4] = [
             spec(7),
@@ -462,9 +485,15 @@ mod tests {
         ];
         for shape in shapes {
             let fixture = Fixture::generate(&shape, parent.path()).unwrap();
-            let result = parity(ScanMethod::Fstatat, ScanMethod::Bulk, fixture.root()).unwrap();
-            assert!(result.equal, "{shape:?}");
-            assert_eq!(result.first.entries, result.second.entries);
+            // Two listings, and one and four workers.
+            for (first, second) in [
+                (ScanMethod::Fstatat, ScanMethod::Bulk),
+                (ScanMethod::Bulk, ScanMethod::Parallel),
+            ] {
+                let result = parity(first, second, fixture.root()).unwrap();
+                assert!(result.equal, "{first:?} {second:?} {shape:?}");
+                assert_eq!(result.first.entries, result.second.entries);
+            }
         }
     }
 

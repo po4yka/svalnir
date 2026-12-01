@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 7;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 8;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -46,6 +46,21 @@ pub const MAX_LARGEST_ITEMS_LIMIT: usize = 10_000;
 pub const MAX_RECORDED_REGIONS_LIMIT: usize = 100_000;
 /// The largest permitted number of hard-linked objects that a scan tracks.
 pub const MAX_HARD_LINK_OBJECTS_LIMIT: usize = 16_000_000;
+/// The largest permitted [`ScanLimits::workers`].
+pub const MAX_SCAN_WORKERS: u32 = 8;
+/// The most workers of a scan that the user starts
+/// ([`user_scan_workers`]).
+const USER_SCAN_WORKERS: u32 = 4;
+
+/// The worker count of a scan that the user starts: the smaller of 4 and
+/// the number of processors that the system reports, and 1 when the system
+/// reports none.
+#[must_use]
+pub fn user_scan_workers() -> u32 {
+    std::thread::available_parallelism().map_or(1, |count| {
+        u32::try_from(count.get()).map_or(USER_SCAN_WORKERS, |count| count.min(USER_SCAN_WORKERS))
+    })
+}
 
 /// The bounds of one scan.
 ///
@@ -87,6 +102,13 @@ pub struct ScanLimits {
     /// [`ScanCompletion::DeadlineReached`]. `None` sets no limit, and the
     /// scan then reads the clock only at its start and its end.
     pub max_duration: Option<Nanoseconds>,
+    /// The number of threads that measure the entries of the scan
+    /// (`docs/RESOURCE_MODEL.md` section 8, "Parallel measurement"). With
+    /// more than one, a pool of this many threads measures each listing
+    /// batch, and the scan thread keeps the traversal and the aggregation,
+    /// so the result is the result of one worker. 0 is read as 1. The
+    /// agent uses 1.
+    pub workers: u32,
 }
 
 impl Default for ScanLimits {
@@ -101,6 +123,7 @@ impl Default for ScanLimits {
             max_hard_link_objects: 1_000_000,
             max_recognized_locations: 100,
             max_duration: None,
+            workers: 1,
         }
     }
 }
@@ -134,6 +157,9 @@ impl ScanLimits {
         }
         if self.max_recognized_locations > MAX_LARGEST_ITEMS_LIMIT {
             return too_large("max_recognized_locations");
+        }
+        if self.workers > MAX_SCAN_WORKERS {
+            return too_large("workers");
         }
         Ok(())
     }

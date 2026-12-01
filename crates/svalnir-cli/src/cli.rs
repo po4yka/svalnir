@@ -250,6 +250,11 @@ pub struct ScanArgs {
     /// and the totals of the measured part.
     #[arg(long = "max-duration", value_name = "DURATION", value_parser = positive_duration)]
     pub max_duration: Option<Duration>,
+    /// Measure the entries on this many threads, from 1 to 8. The count
+    /// changes the time of the scan, not its result. The default is the
+    /// smaller of 4 and the number of processors.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(svalnir_agent::scan::MAX_SCAN_WORKERS)))]
+    pub workers: Option<u32>,
     #[command(flatten)]
     pub review: FileReviewArgs,
 }

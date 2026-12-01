@@ -1046,6 +1046,72 @@ fn a_scan_takes_the_longest_duration_into_its_limits() {
 }
 
 #[test]
+fn a_scan_takes_the_worker_count_into_its_limits() {
+    let (environment, directory) = environment();
+    let root = directory.path().join("tree");
+    std::fs::create_dir_all(root.join("folder")).unwrap();
+    for index in 0..20 {
+        std::fs::write(
+            root.join(format!("folder/file{index}")),
+            vec![7_u8; index * 100],
+        )
+        .unwrap();
+    }
+    let scan_with = |extra: &[&str]| {
+        let mut words: Vec<&str> = vec!["scan", root.to_str().unwrap(), "--format", "json"];
+        words.extend_from_slice(extra);
+        run_with(&environment, &words)
+    };
+    let one = scan_with(&["--workers", "1"]);
+    assert_eq!(one.status, ExitStatus::Success, "{}", one.stdout);
+    let eight = scan_with(&["--workers", "8"]);
+    assert_eq!(eight.status, ExitStatus::Success, "{}", eight.stdout);
+    let one = &one.envelope()["result"]["scan"];
+    let eight = &eight.envelope()["result"]["scan"];
+    assert_eq!(one["limits"]["workers"], 1);
+    assert_eq!(eight["limits"]["workers"], 8);
+    // The count changes the time of the scan, not its result.
+    for part in [
+        "totals",
+        "entries_examined",
+        "private_allocation",
+        "shared_storage",
+        "largest_directories",
+        "regions",
+    ] {
+        assert!(!one[part].is_null(), "{part}: {one}");
+        assert_eq!(one[part], eight[part], "{part}");
+    }
+    // Another process of the host can read a file between the two scans, so
+    // the access times are not compared.
+    let files = |scan: &Value| -> Vec<Value> {
+        let mut files: Vec<Value> = scan["largest_files"].as_array().unwrap().clone();
+        for file in &mut files {
+            file.as_object_mut().unwrap().remove("accessed");
+        }
+        files
+    };
+    assert_eq!(files(one).len(), 20);
+    assert_eq!(files(one), files(eight));
+
+    // Without the option, a scan that the user starts uses the default.
+    let default = scan_with(&[]);
+    assert_eq!(
+        default.envelope()["result"]["scan"]["limits"]["workers"],
+        svalnir_agent::scan::user_scan_workers()
+    );
+
+    // A count outside 1 to 8 is an invalid argument.
+    for count in ["0", "9"] {
+        let refused = run_with(
+            &environment,
+            &["scan", root.to_str().unwrap(), "--workers", count],
+        );
+        assert_eq!(refused.status, ExitStatus::Usage, "{}", refused.stdout);
+    }
+}
+
+#[test]
 fn a_scan_without_full_disk_access_does_not_open_a_gated_area() {
     let (mut environment, directory) = environment();
     let home = directory.path().join("home");

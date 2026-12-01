@@ -824,6 +824,8 @@ fn measure_unit(
         },
         max_recognized_locations: 0,
         max_duration: None,
+        // The agent measures with one worker.
+        workers: 1,
     };
     let request: ScanRequest = ScanRequest {
         scan_id: ScanId::new(UNIT_SCAN_ID)

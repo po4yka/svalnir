@@ -511,6 +511,7 @@ mod tests {
     fn report() -> SessionReport {
         attribute_sessions(&SessionSnapshot {
             principal: Uid::new(501),
+            launchd_markers: Reading::Available(SessionMarkers::default()),
             processes: vec![
                 process(
                     300,
@@ -543,6 +544,7 @@ mod tests {
     fn report_with_attributed_leftovers() -> SessionReport {
         attribute_sessions(&SessionSnapshot {
             principal: Uid::new(501),
+            launchd_markers: Reading::Available(SessionMarkers::default()),
             processes: vec![
                 process(
                     300,

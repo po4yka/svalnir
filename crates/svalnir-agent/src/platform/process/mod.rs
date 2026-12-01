@@ -55,6 +55,8 @@ mod context;
 mod derived;
 mod inventory;
 #[cfg(target_os = "macos")]
+mod launchd;
+#[cfg(target_os = "macos")]
 mod native;
 mod rank;
 mod session;
@@ -102,7 +104,9 @@ pub use inventory::{
 #[cfg(target_os = "macos")]
 pub use native::DarwinProcessSource;
 pub use rank::{RankMetric, RankValue, RankedProcess, Ranking, rank_processes};
-pub use session::{SESSION_MARKER_METRIC, read_session_markers, session_snapshot};
+pub use session::{
+    SESSION_MARKER_METRIC, launchd_domain_markers, read_session_markers, session_snapshot,
+};
 pub use source::{
     ProcessSource, QueryFailure, RawArguments, RawListeningSocket, RawListeningSockets, RawPaths,
     RawProcessInfo, RawUsage, RawVnode, RunningApplication, SocketFamily, Timebase, VnodeObject,

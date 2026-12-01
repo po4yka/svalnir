@@ -957,6 +957,7 @@ mod tests {
         };
         attribute_sessions(&SessionSnapshot {
             principal: Uid::new(501),
+            launchd_markers: Reading::Available(SessionMarkers::default()),
             processes: vec![SessionProcess {
                 pid: Pid::new(300).unwrap(),
                 start_time: Some(ProcessStartTime::new(7)),

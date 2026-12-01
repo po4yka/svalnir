@@ -33,6 +33,17 @@
 //! process is thus a leftover exactly when, for each kind of its markers,
 //! the liveness of the kind is known to be "not alive". In each other case
 //! it is not a leftover; an unknown fact never makes a leftover.
+//!
+//! # The environment of the launchd user domain
+//!
+//! `launchd` gives the variables of the environment of the user domain to
+//! each process that it starts. When a marker name of a kind is in that
+//! environment, a process that `launchd` started has the marker with no
+//! coding agent. Thus, when the reading of that environment has the marker
+//! of a kind, or the reading is not known, a parent chain of the kind that
+//! ends at `launchd` (process ID 1) is `unknown`, not detached, and such a
+//! process is never a leftover. A chain that ends for another cause, for
+//! example at a parent of another user, is not changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -76,6 +87,10 @@ pub struct SessionSnapshot {
     pub principal: Uid,
     /// The processes.
     pub processes: Vec<SessionProcess>,
+    /// The marker names that the environment of the launchd user domain
+    /// has, as a marker reading. An unavailable reading is `unknown`, not
+    /// "no marker": each chain that ends at `launchd` is then `unknown`.
+    pub launchd_markers: Reading<SessionMarkers>,
     /// Each process of the user is in the snapshot. False when the identity
     /// of a process of the user could not be read: then no kind is known to
     /// have no live agent, and a parent that is not in the snapshot is not
@@ -393,36 +408,59 @@ enum ChainEnd {
 struct Index<'a> {
     by_pid: BTreeMap<Pid, &'a SessionProcess>,
     complete: bool,
+    launchd_markers: &'a Reading<SessionMarkers>,
 }
 
-impl Index<'_> {
-    /// The live parent of `child`: `Ok(None)` when the chain ends, `Err`
-    /// when the end is not known.
-    fn parent(
-        &self,
-        child: &SessionProcess,
-        child_start: ProcessStartTime,
-    ) -> Result<Option<(&SessionProcess, ProcessStartTime)>, ()> {
+/// One step up the parent chain.
+enum Step<'a> {
+    /// The live parent and its start time.
+    Parent(&'a SessionProcess, ProcessStartTime),
+    /// The parent is `launchd`: it started the process, or it adopted the
+    /// process when the parent exited.
+    Launchd,
+    /// The chain ends for another cause.
+    End,
+    /// The end is not known.
+    Unknown,
+}
+
+impl<'a> Index<'a> {
+    /// The live parent of `child`.
+    fn parent(&self, child: &SessionProcess, child_start: ProcessStartTime) -> Step<'a> {
         let Some(parent_pid) = child.parent_pid else {
-            return Ok(None);
+            return Step::End;
         };
         // `launchd` adopts a process whose parent exited.
         if parent_pid.get() <= 1 {
-            return Ok(None);
+            return Step::Launchd;
         }
         let Some(parent) = self.by_pid.get(&parent_pid).copied() else {
             // A process of another user, or a process that exited.
-            return if self.complete { Ok(None) } else { Err(()) };
+            return if self.complete {
+                Step::End
+            } else {
+                Step::Unknown
+            };
         };
         let Some(parent_start) = parent.start_time else {
-            return Err(());
+            return Step::Unknown;
         };
         // A parent starts before its child: a later process with the same
         // process ID is another process, and the parent exited.
         if parent_start > child_start {
-            return Ok(None);
+            return Step::End;
         }
-        Ok(Some((parent, parent_start)))
+        Step::Parent(parent, parent_start)
+    }
+
+    /// The end of a chain of `kind` at `launchd`: detached only when the
+    /// environment of the launchd user domain is known to have no marker
+    /// of the kind.
+    fn launchd_end(&self, kind: AgentKind) -> ChainEnd {
+        match self.launchd_markers {
+            Reading::Available(markers) if markers.of(kind).is_none() => ChainEnd::Detached,
+            _ => ChainEnd::Unknown,
+        }
     }
 
     /// The end of the parent chain of `process` for `kind`. Each process of
@@ -436,9 +474,10 @@ impl Index<'_> {
         let mut current: (&SessionProcess, ProcessStartTime) = (process, start);
         for _ in 0..MAX_PARENT_CHAIN {
             let parent = match self.parent(current.0, current.1) {
-                Ok(Some(parent)) => parent,
-                Ok(None) => return ChainEnd::Detached,
-                Err(()) => return ChainEnd::Unknown,
+                Step::Parent(parent, parent_start) => (parent, parent_start),
+                Step::Launchd => return self.launchd_end(kind),
+                Step::End => return ChainEnd::Detached,
+                Step::Unknown => return ChainEnd::Unknown,
             };
             let key = ProcessKey {
                 pid: parent.0.pid,
@@ -603,6 +642,7 @@ pub fn attribute_sessions(snapshot: &SessionSnapshot) -> SessionReport {
     let index: Index<'_> = Index {
         by_pid: own.iter().map(|process| (process.pid, *process)).collect(),
         complete: snapshot.complete,
+        launchd_markers: &snapshot.launchd_markers,
     };
     let unreadable: usize = own
         .iter()

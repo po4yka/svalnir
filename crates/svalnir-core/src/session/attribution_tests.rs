@@ -45,9 +45,19 @@ fn marked(mut base: SessionProcess, names: &[&str]) -> SessionProcess {
 }
 
 fn report(processes: Vec<SessionProcess>) -> SessionReport {
+    report_with_launchd(processes, Reading::Available(SessionMarkers::default()))
+}
+
+/// The report of `processes` with the reading `launchd` of the environment
+/// of the launchd user domain.
+fn report_with_launchd(
+    processes: Vec<SessionProcess>,
+    launchd: Reading<SessionMarkers>,
+) -> SessionReport {
     attribute_sessions(&SessionSnapshot {
         principal: Uid::new(USER),
         processes,
+        launchd_markers: launchd,
         complete: true,
     })
 }
@@ -211,6 +221,7 @@ fn unknown_readings_never_make_a_leftover() {
     let incomplete: SessionReport = attribute_sessions(&SessionSnapshot {
         principal: Uid::new(USER),
         processes: vec![marked(process(300, 1, 3_000, SERVER), &CHILD)],
+        launchd_markers: Reading::Available(SessionMarkers::default()),
         complete: false,
     });
     assert!(!incomplete.process(&key(300, 3_000)).unwrap().leftover);
@@ -300,4 +311,59 @@ fn a_session_identity_has_a_text_form_that_parses_back() {
     ] {
         assert!(SessionId::from_str(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_marker_in_the_launchd_domain_makes_a_chain_to_launchd_unknown() {
+    // The agent exited, and `launchd` is the parent of the server. With the
+    // marker of the kind in the environment of the launchd user domain,
+    // `launchd` could have given the marker: no process is a leftover.
+    let processes = || {
+        vec![
+            marked(process(300, 1, 3_000, SERVER), &WITH_ID),
+            marked(process(301, 300, 3_100, SERVER), &CHILD),
+            // A chain that ends at a parent of another user is not changed.
+            marked(process(400, 77, 4_000, SERVER), &CHILD),
+        ]
+    };
+    let in_domain: SessionReport = report_with_launchd(
+        processes(),
+        Reading::Available(SessionMarkers::from_names(["CLAUDE_CODE_CHILD_SESSION"])),
+    );
+    for unknown in [key(300, 3_000), key(301, 3_100)] {
+        let attributed = in_domain.process(&unknown).unwrap();
+        assert_eq!(attributed.attribution, SessionAttribution::Unknown);
+        assert!(!attributed.leftover);
+        assert_eq!(
+            attributed.sessions,
+            vec![SessionId::Unknown(AgentKind::ClaudeCode)]
+        );
+    }
+    let other = in_domain.process(&key(400, 4_000)).unwrap();
+    assert_eq!(other.attribution, SessionAttribution::Detached);
+    assert!(other.leftover);
+
+    // A marker of another kind in the domain does not change the chain.
+    let other_kind: SessionReport = report_with_launchd(
+        processes(),
+        Reading::Available(SessionMarkers::from_names(["GEMINI_CLI"])),
+    );
+    assert!(other_kind.process(&key(300, 3_000)).unwrap().leftover);
+
+    // A reading that is not known is not "no marker".
+    let not_known: SessionReport = report_with_launchd(
+        processes(),
+        Reading::Unavailable(UnavailableReason::Unsupported),
+    );
+    for unknown in [key(300, 3_000), key(301, 3_100)] {
+        let attributed = not_known.process(&unknown).unwrap();
+        assert_eq!(attributed.attribution, SessionAttribution::Unknown);
+        assert!(!attributed.leftover);
+    }
+    assert!(not_known.process(&key(400, 4_000)).unwrap().leftover);
+    assert!(
+        not_known
+            .session(&SessionId::Closed(AgentKind::ClaudeCode))
+            .is_some_and(|session| session.processes == vec![key(400, 4_000)])
+    );
 }

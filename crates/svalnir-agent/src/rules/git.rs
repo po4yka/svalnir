@@ -222,7 +222,7 @@ fn is_protected(metadata: &fs::Metadata) -> bool {
 /// The resolved path of `path` when it is an executable regular file that
 /// passes the checks of [`GitTool::locate`]. The Paseo source of the
 /// project activity uses the same checks.
-pub(in crate::rules) fn verified(path: &Path) -> Result<PathBuf, GitToolProblem> {
+pub(crate) fn verified(path: &Path) -> Result<PathBuf, GitToolProblem> {
     let resolved: PathBuf = match fs::canonicalize(path) {
         Ok(resolved) => resolved,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -405,7 +405,7 @@ impl GitTool {
 ///
 /// Returns a [`GitFailure`] when the process does not start, passes the
 /// deadline, ends with a signal, or its output cannot be read.
-pub(in crate::rules) fn run_bounded(
+pub(crate) fn run_bounded(
     mut command: Command,
     max_output: usize,
     limit: Duration,

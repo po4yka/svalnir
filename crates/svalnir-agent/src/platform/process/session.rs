@@ -152,6 +152,7 @@ pub fn session_snapshot<S: ProcessSource>(source: &S) -> SessionSnapshot {
         return SessionSnapshot {
             principal,
             processes: Vec::new(),
+            launchd_markers: Reading::Unavailable(UnavailableReason::NotCollected),
             complete: false,
         };
     };
@@ -188,6 +189,18 @@ pub fn session_snapshot<S: ProcessSource>(source: &S) -> SessionSnapshot {
     SessionSnapshot {
         principal,
         processes,
+        launchd_markers: launchd_domain_markers(source),
         complete,
+    }
+}
+
+/// The marker reading of the environment of the launchd domain of the user:
+/// the marker names that `launchd` gives to each process that it starts. A
+/// failed query is unavailable, not "no marker".
+pub fn launchd_domain_markers<S: ProcessSource>(source: &S) -> Reading<SessionMarkers> {
+    let names: Vec<&'static str> = marker_names();
+    match source.launchd_environment_names(&names) {
+        Ok(present) => Reading::Available(SessionMarkers::from_names(present)),
+        Err(failure) => Reading::Unavailable(failure.reason()),
     }
 }

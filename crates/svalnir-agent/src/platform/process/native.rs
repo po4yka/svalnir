@@ -1477,4 +1477,11 @@ impl ProcessSource for DarwinProcessSource {
     ) -> Result<Vec<&'static str>, QueryFailure> {
         environment_names(pid, names)
     }
+
+    fn launchd_environment_names(
+        &self,
+        names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        super::launchd::environment_names(names)
+    }
 }

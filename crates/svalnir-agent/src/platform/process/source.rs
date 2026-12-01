@@ -513,6 +513,27 @@ pub trait ProcessSource {
         let _ = (pid, names);
         Err(QueryFailure::Unsupported)
     }
+
+    /// The names of `names` that the environment of the launchd domain of
+    /// the caller has: the variables that `launchd` gives to each process
+    /// that it starts for the user.
+    ///
+    /// The query gives presence only. It keeps and returns no value. The
+    /// result has each found name once, in the order of `names`.
+    ///
+    /// The default implementation is for a source with no such query: the
+    /// reading is then not known, which is not "no name".
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`QueryFailure`] when the environment cannot be read.
+    fn launchd_environment_names(
+        &self,
+        names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        let _ = names;
+        Err(QueryFailure::Unsupported)
+    }
 }
 
 /// The names of `names` that the environment strings `strings` have: each

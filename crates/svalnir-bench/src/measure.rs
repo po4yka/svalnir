@@ -241,29 +241,12 @@ impl From<MeasureError> for io::Error {
 /// Returns a [`MeasureError`] when the scan does not start or the digest
 /// cannot be made.
 pub fn measure(method: ScanMethod, root: &Path) -> Result<Measurement, MeasureError> {
-    let request = ScanRequest {
-        scan_id: ScanId::new("scan_bench").map_err(|_| MeasureError::Path)?,
-        root: LosslessPath::from_path(root).map_err(|_| MeasureError::Path)?,
-        limits: ScanLimits::default(),
-        volume: None,
-        // The root of the fixture is its home directory, so each object
-        // has a category and the layouts of the rule apply.
-        categories: Some(ClassifierContext {
-            home: LosslessPath::from_path(root).ok(),
-            user: None,
-            search_roots: Vec::new(),
-            layouts: storage_layouts(&[]),
-        }),
-        // The fixture is not below the home directory of the user.
-        consent: None,
-    };
+    let request: ScanRequest = bench_request(root)?;
     let mut calls = ScannerCalls::default();
     let before: Option<TaskEvents> = task_events();
     let started: Instant = Instant::now();
-    let result: ScanResult = match method {
-        ScanMethod::Fstatat => run_scan(&request, &CancellationToken::new(), &NoClock, &mut calls),
-    }
-    .map_err(MeasureError::Scan)?;
+    let result: ScanResult = run_method(method, &request, &CancellationToken::new(), &mut calls)
+        .map_err(MeasureError::Scan)?;
     let elapsed_ns: u64 = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let after: Option<TaskEvents> = task_events();
     let system_calls: SystemCalls = match (before, after) {
@@ -290,6 +273,48 @@ pub fn measure(method: ScanMethod, root: &Path) -> Result<Measurement, MeasureEr
         regions: result.regions.len(),
         category_sums_equal: category_sums_equal(&result),
     })
+}
+
+/// The scan request of the benchmark for the tree at `root`: the default
+/// limits, and the root as the home directory of the classifier, so that
+/// each object has a category and the layouts of the rule apply. The
+/// fixture is not below the home directory of the user, so the request has
+/// no consent gate.
+///
+/// # Errors
+///
+/// Returns [`MeasureError::Path`] for a root that is not a valid path.
+pub fn bench_request(root: &Path) -> Result<ScanRequest, MeasureError> {
+    Ok(ScanRequest {
+        scan_id: ScanId::new("scan_bench").map_err(|_| MeasureError::Path)?,
+        root: LosslessPath::from_path(root).map_err(|_| MeasureError::Path)?,
+        limits: ScanLimits::default(),
+        volume: None,
+        categories: Some(ClassifierContext {
+            home: LosslessPath::from_path(root).ok(),
+            user: None,
+            search_roots: Vec::new(),
+            layouts: storage_layouts(&[]),
+        }),
+        consent: None,
+    })
+}
+
+/// Runs `request` with `method`. The clock gives no time: the digest binds
+/// none.
+///
+/// # Errors
+///
+/// Returns the [`ScanError`] of a scan that did not start.
+pub fn run_method(
+    method: ScanMethod,
+    request: &ScanRequest,
+    cancel: &CancellationToken,
+    observer: &mut dyn ScanObserver,
+) -> Result<ScanResult, ScanError> {
+    match method {
+        ScanMethod::Fstatat => run_scan(request, cancel, &NoClock, observer),
+    }
 }
 
 /// Whether the result has category totals whose sums are the scan totals.

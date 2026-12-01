@@ -330,6 +330,32 @@ Procedure:
 
 The first run of a fixture has cold metadata caches, and later runs have warm caches. Record which runs are cold. The system-call counts include each thread of the process; the program runs no other work during a scan. The unreadable folder of a fixture gives a `permission_denied` region only for a user without privilege.
 
+### Benchmark suites and development budgets
+
+Backlog task `SCAN-02` (in code, not run as a recorded measurement): `svalnir-bench suites` runs four suites and checks each measure against a development budget. Owner decision of 2026-11-30: the suites also measure the removal of a tree of 100,000 entries by the filesystem executor, because an optimization of the executor needs that measurement first.
+
+| Suite | Measure | Unit and bound | Workload |
+| --- | --- | --- | --- |
+| `scan` | `scan.throughput` | Counted names for each second of the scan call; minimum | The default fixture of the generator (seed 1, 10,000 files), one scan for each run |
+| `scan` | `scan.peak_footprint` | Bytes; maximum | The largest physical footprint of the process during the same scan (`ri_interval_max_phys_footprint` of `proc_pid_rusage`, whose read before the scan starts a new interval), minus the footprint before the scan. macOS only |
+| `scan` | `scan.cancel_latency` | Nanoseconds; maximum | The time from the cancel call on another thread to the return of the scan, cancelled when the scan listed half of the names of the fixture |
+| `policy` | `policy.evaluation` | Nanoseconds; maximum | The mean time of one evaluation of the disk guard and the memory guard, over 1,000 evaluations of synthetic snapshots (no host collector) |
+| `journal` | `journal.write` | Nanoseconds; maximum | The mean time of one durable write of a request to the queue of a new operation journal in a temporary directory, over 200 writes |
+| `removal` | `executor.removal` | Nanoseconds; maximum | The step of the filesystem executor (class `DeleteSelectedFiles`) that removes a tree of 100,000 entries, in folders of 1,000 entries, below an approved root in a temporary directory |
+
+Each suite makes its own directory below the parent directory of the run (the `--parent` option, else the temporary directory of the process) and deletes it. The removal suite removes only the tree that it made. No suite reads or changes another file, and no suite needs a privilege.
+
+The tracked file `crates/svalnir-bench/budgets.toml` gives one budget for each measure: the measure, the unit, the bound (`maximum` or `minimum`), the limit, and a note with the workload. A budget is a development limit for a release build of the crate. It is not an approved limit of a release gate, and this section keeps the statement above: no limit is approved. The check compares the worst value of the runs with the limit, and the report gives each value, the worst value, the limit, and the verdict `within_budget`, `over_budget`, or `no_budget`. The cancellation budget (100 ms) applies to each scan method and each worker count.
+
+Procedure:
+
+1. Build the program on the host of the measurement: `cargo build --release --locked -p svalnir-bench`.
+2. Record the build revision, the hardware, the macOS version, the filesystem of the parent directory, and the background workload.
+3. Run `svalnir-bench suites` (options: `--suite NAME` for each suite to run, `--runs N` with the default 3, `--method NAME` for the scan suite, `--budgets FILE`, `--removal-entries N`, and the fixture options of `scan`). Record the full JSON output. The exit status is 1 when a measure is not within its budget or has no budget.
+4. `--slow MEASURE:MILLISECONDS` adds a delay inside each measured interval of one measure. A run with a delay above the budget must end with exit status 1; that run shows that the check finds a slow path, and its values are not a measurement.
+
+A run on a development host is a measurement of that host. It is not a validation record, and no measure passes a gate on its result. A change of a limit in the budgets file needs the measurement and the reason in its commit message.
+
 ## 11. Developer commands and change selection
 
 The command menu is in [CONTRIBUTING.md](../CONTRIBUTING.md#command-menu). Inspect test targets for host mutations before running them; a broad `cargo test` is not permission to install helpers or exercise real cleanup. Cargo's test command can execute unit, integration, and documentation tests. [Cargo reference][cargo-test]

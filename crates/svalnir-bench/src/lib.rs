@@ -7,11 +7,18 @@
 //!   generator makes and deletes.
 //! - [`measure`]: one measured scan (duration, scanner calls, system calls,
 //!   and the result digest), and the parity of two scan methods.
+//! - [`suites`] and [`budget`]: the suites of the measures of
+//!   `docs/VALIDATION.md` section 10, each checked against the tracked
+//!   budgets file `budgets.toml`.
 //! - The `svalnir-bench` program, which prints the measurements as JSON.
 //!
 //! `docs/VALIDATION.md` section 10 ("Scan benchmark and parity") gives the
-//! procedure. A measurement is a characterization and has no limit.
+//! procedure. A measurement of [`measure`] is a characterization and has no
+//! limit. A budget of [`budget`] is a development limit, not an approved
+//! limit of a release gate.
 
+pub mod budget;
 pub mod fixture;
 pub mod measure;
 mod rng;
+pub mod suites;

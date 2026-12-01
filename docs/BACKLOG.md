@@ -246,6 +246,7 @@ P2 · M · M3 · merges 1
 - **Changes**: the harness of `SCAN-01`. Specification first: `docs/VALIDATION.md`.
 - **Accept**: A run prints each measure and its budget; an injected slow path fails the budget check.
 - **Depends**: `SCAN-01`.
+- **State**: Done in code on 2026-12-01, not run as a recorded measurement. `svalnir-bench suites` has the suites `scan` (throughput, peak footprint, cancellation latency), `policy`, `journal`, and `removal` (a tree of 100,000 entries removed by the filesystem executor in a temporary directory); the tracked `crates/svalnir-bench/budgets.toml` gives a development budget for each measure, and the report gives each value against its budget. `--slow MEASURE:MILLISECONDS` injects a delay; a test shows that it fails the budget check. `docs/VALIDATION.md` section 10, "Benchmark suites and development budgets", has the procedure. No budget is an approved release limit.
 
 ### SCAN-03 — Bulk directory listing in the scanner
 

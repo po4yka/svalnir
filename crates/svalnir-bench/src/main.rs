@@ -4,6 +4,8 @@
 //! svalnir-bench scan   [FIXTURE OPTIONS] [--method NAME] [--runs N]
 //! svalnir-bench parity [FIXTURE OPTIONS] [--first NAME] [--second NAME]
 //! svalnir-bench methods
+//! svalnir-bench suites [FIXTURE OPTIONS] [--suite NAME]... [--method NAME] [--runs N]
+//!                      [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]
 //! ```
 //!
 //! Fixture options: `--seed N`, `--files N`, `--files-per-folder N`,
@@ -13,17 +15,31 @@
 //! below the parent, scans it, prints one JSON document on standard output,
 //! and deletes the directory.
 //!
-//! Exit status: 0 on success, 1 when the parity digests differ, 2 for a
-//! usage error, and 3 when the fixture or a scan failed.
+//! `suites` runs the suites of `docs/VALIDATION.md` section 10 (`scan`,
+//! `policy`, `journal`, and `removal`; default: each) and checks each
+//! measure against the budgets file (default: the tracked
+//! `crates/svalnir-bench/budgets.toml`). `--slow` adds a delay to each
+//! measured interval of one measure, to show that the check finds a slow
+//! path.
+//!
+//! Exit status: 0 on success, 1 when the parity digests differ or a measure
+//! is not within its budget, 2 for a usage error, and 3 when the fixture, a
+//! scan, or a suite failed.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use serde::Serialize;
+use svalnir_bench::budget::{Budgets, DEFAULT_BUDGETS};
 use svalnir_bench::fixture::{Fixture, FixtureSpec, FixtureSummary};
 use svalnir_bench::measure::{Measurement, Parity, ScanMethod, measure, parity};
+use svalnir_bench::suites::{MEASURES, SlowPath, Suite, SuiteConfig, SuiteReport, run_suites};
 
-const USAGE: &str = "usage: svalnir-bench scan|parity|methods [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME]";
+const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
+
+/// The largest number of entries of the tree of the removal suite.
+const MAX_REMOVAL_ENTRIES: u32 = 1_000_000;
 
 /// The largest number of runs of one `scan` command.
 const MAX_RUNS: u32 = 1_000;
@@ -39,6 +55,31 @@ enum Command {
         second: ScanMethod,
     },
     Methods,
+    Suites {
+        method: ScanMethod,
+        suites: Vec<Suite>,
+        runs: Option<u32>,
+        budgets: Option<PathBuf>,
+        removal_entries: Option<u32>,
+        slow: Option<SlowPath>,
+    },
+}
+
+fn slow_path(value: Option<String>) -> Result<SlowPath, String> {
+    let text: String = value.ok_or("`--slow` needs MEASURE:MILLISECONDS")?;
+    let (name, milliseconds) = text
+        .split_once(':')
+        .ok_or("`--slow` needs MEASURE:MILLISECONDS")?;
+    let measure: &'static str = MEASURES
+        .iter()
+        .map(|(measure, _, _)| *measure)
+        .find(|measure| *measure == name && *measure != svalnir_bench::suites::SCAN_PEAK_FOOTPRINT)
+        .ok_or_else(|| format!("`{name}` is not a measure with a time"))?;
+    let milliseconds: u64 = number("--slow", Some(milliseconds))?;
+    Ok(SlowPath {
+        measure,
+        delay: Duration::from_millis(milliseconds),
+    })
 }
 
 #[derive(Debug)]
@@ -64,7 +105,11 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut spec = FixtureSpec::default();
     let mut parent: PathBuf = std::env::temp_dir();
     let mut scan_method = ScanMethod::Fstatat;
-    let mut runs: u32 = 1;
+    let mut runs: Option<u32> = None;
+    let mut suites: Vec<Suite> = Vec::new();
+    let mut budgets: Option<PathBuf> = None;
+    let mut removal_entries: Option<u32> = None;
+    let mut slow: Option<SlowPath> = None;
     let mut first = ScanMethod::Fstatat;
     let mut second = ScanMethod::Fstatat;
     while let Some(word) = words.next() {
@@ -85,20 +130,51 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
                     .ok_or("`--parent` needs a path")?;
             }
             "--method" => scan_method = method(&word, words.next())?,
-            "--runs" => runs = number(&word, words.next().as_deref())?,
+            "--runs" => runs = Some(number(&word, words.next().as_deref())?),
+            "--suite" => {
+                let name: String = words.next().ok_or("`--suite` needs a suite name")?;
+                suites.push(Suite::parse(&name).ok_or_else(|| format!("`{name}` is not a suite"))?);
+            }
+            "--budgets" => {
+                budgets = Some(
+                    words
+                        .next()
+                        .map(PathBuf::from)
+                        .ok_or("`--budgets` needs a path")?,
+                );
+            }
+            "--removal-entries" => {
+                removal_entries = Some(number(&word, words.next().as_deref())?);
+            }
+            "--slow" => slow = Some(slow_path(words.next())?),
             "--first" => first = method(&word, words.next())?,
             "--second" => second = method(&word, words.next())?,
             other => return Err(format!("`{other}` is not an option")),
         }
     }
-    if runs == 0 || runs > MAX_RUNS {
+    if runs.is_some_and(|runs| runs == 0 || runs > MAX_RUNS) {
         return Err("`--runs` must be 1 to 1,000".to_owned());
+    }
+    if removal_entries.is_some_and(|entries| entries == 0 || entries > MAX_REMOVAL_ENTRIES) {
+        return Err("`--removal-entries` must be 1 to 1,000,000".to_owned());
     }
     spec.validate().map_err(|error| error.to_string())?;
     let command: Command = match verb.as_str() {
         "scan" => Command::Scan {
             method: scan_method,
+            runs: runs.unwrap_or(1),
+        },
+        "suites" => Command::Suites {
+            method: scan_method,
+            suites: if suites.is_empty() {
+                Suite::ALL.to_vec()
+            } else {
+                suites
+            },
             runs,
+            budgets,
+            removal_entries,
+            slow,
         },
         "parity" => Command::Parity { first, second },
         "methods" => Command::Methods,
@@ -141,6 +217,9 @@ fn print<T: Serialize>(value: &T) -> Result<(), ExitCode> {
 }
 
 fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
+    if matches!(arguments.command, Command::Suites { .. }) {
+        return run_suite_command(arguments);
+    }
     if matches!(arguments.command, Command::Methods) {
         let names: Vec<&str> = ScanMethod::ALL.iter().map(|method| method.name()).collect();
         print(&names)?;
@@ -190,8 +269,55 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
                 ExitCode::from(1)
             })
         }
-        Command::Methods => Ok(ExitCode::SUCCESS),
+        // Each of the two commands returned above.
+        Command::Methods | Command::Suites { .. } => Ok(ExitCode::SUCCESS),
     }
+}
+
+/// Runs the suites and prints the report.
+fn run_suite_command(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
+    let Command::Suites {
+        method,
+        suites,
+        runs,
+        budgets,
+        removal_entries,
+        slow,
+    } = &arguments.command
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let text: String = match budgets {
+        Some(path) => std::fs::read_to_string(path).map_err(|error| {
+            eprintln!("svalnir-bench: the budgets file cannot be read: {error}");
+            ExitCode::from(2)
+        })?,
+        None => DEFAULT_BUDGETS.to_owned(),
+    };
+    let budgets: Budgets = Budgets::parse(&text).map_err(|error| {
+        eprintln!("svalnir-bench: {error}");
+        ExitCode::from(2)
+    })?;
+    let standard: SuiteConfig = SuiteConfig::standard(arguments.parent.clone());
+    let config = SuiteConfig {
+        suites: suites.clone(),
+        runs: runs.unwrap_or(standard.runs),
+        scan_spec: arguments.spec.clone(),
+        method: *method,
+        removal_entries: removal_entries.unwrap_or(standard.removal_entries),
+        slow: *slow,
+        ..standard
+    };
+    let report: SuiteReport = run_suites(&config, &budgets).map_err(|error| {
+        eprintln!("svalnir-bench: a suite failed: {error}");
+        ExitCode::from(3)
+    })?;
+    print(&report)?;
+    Ok(if report.within_budgets {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 fn main() -> ExitCode {

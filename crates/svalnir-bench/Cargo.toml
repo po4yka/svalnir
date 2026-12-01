@@ -23,6 +23,8 @@ serde.workspace = true
 serde_json.workspace = true
 svalnir-agent.workspace = true
 svalnir-core.workspace = true
+# The budgets file of the suites.
+toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

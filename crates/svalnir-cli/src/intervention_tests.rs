@@ -2104,7 +2104,7 @@ fn a_child_that_ignores_the_request_is_forced_after_the_grace_period() {
     let world = world_for_stop();
     let mut child: ChildGuard = spawn_child(true);
     let target: String = child.target();
-    let stop = run(
+    let stop = json(
         &world.environment,
         &[
             "processes",
@@ -2124,9 +2124,35 @@ fn a_child_that_ignores_the_request_is_forced_after_the_grace_period() {
         stop.stdout,
         stop.stderr
     );
-    assert!(stop.stdout.contains("): Completed"), "{}", stop.stdout);
-    assert!(stop.stdout.contains("exit observed"), "{}", stop.stdout);
     assert!(child.has_exited());
+    let operation = &stop.result()["operation"];
+    assert_eq!(operation["state"], "Completed");
+    // Defect D-18 of host run 5: the graceful step left the child running
+    // and the force step verified its exit. The view keeps both records,
+    // and the counts have one target with its final result.
+    let effects: Vec<&str> = operation["target_results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["effect"].as_str().unwrap())
+        .collect();
+    assert_eq!(effects, ["StillRunning", "ExitVerified"]);
+    assert_eq!(operation["effects"]["exit_verified"], 1);
+    assert_eq!(operation["effects"]["still_running"], 0);
+    let operation_id: &str = operation["operation_id"].as_str().unwrap();
+    let show = json(
+        &world.environment,
+        &["operations", "show", "--operation", operation_id],
+    );
+    assert_eq!(show.status, ExitStatus::Success, "{}", show.stdout);
+    assert_eq!(show.result()["operation"]["effects"], operation["effects"]);
+    let history = json(&world.environment, &["history"]);
+    let record = &history.result()["records"][0];
+    assert_eq!(record["effects"]["exit_verified"], 1);
+    assert_eq!(record["effects"]["still_running"], 0);
+    let text = run(&world.environment, &["history"]);
+    assert!(text.stdout.contains("1 exit observed"), "{}", text.stdout);
+    assert!(!text.stdout.contains("still running"), "{}", text.stdout);
 }
 
 #[test]
@@ -2230,6 +2256,11 @@ fn a_cancel_stops_the_force_step_of_a_stop() {
     );
     assert_eq!(stop.status, ExitStatus::Partial);
     assert!(!child.has_exited());
+    // The force step did not run, so its record does not hide the observed
+    // condition of the child in the counts (review of defect D-18).
+    let effects = &outcome["operation"]["effects"];
+    assert_eq!(effects["still_running"], 1, "{}", stop.stdout);
+    assert_eq!(effects["skipped"], 0, "{}", stop.stdout);
     let show = json(
         &world.environment,
         &["operations", "show", "--operation", &operation],

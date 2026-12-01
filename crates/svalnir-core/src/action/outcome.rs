@@ -384,6 +384,75 @@ impl Check for TargetResultRecord {
 /// A target, or one member of an application target.
 type ResultKey<'a> = (&'a TargetId, Option<&'a ProcessGenerationId>);
 
+/// The final result of each target, and of each member of an application
+/// target, in execution sequence.
+///
+/// `results` has the results of the steps in execution sequence. When more
+/// than one step has a result for one target or one member, for example a
+/// graceful step that gave `StillRunning` and a force step that gave
+/// `ExitVerified`, only the last result is its final condition. A later
+/// record for the target as a whole replaces each earlier record of the
+/// target and of its members, and a later record for one member replaces
+/// the earlier record for the target as a whole
+/// (`docs/ACTION_CONTRACTS.md` section 9). [`aggregate`] uses these
+/// results; a count of effects uses [`counted_results`].
+#[must_use]
+pub fn final_results(results: &[TargetResult]) -> Vec<&TargetResult> {
+    reduce(results, false)
+}
+
+/// The result of each target, and of each member of an application target,
+/// that a count of effects counts, in execution sequence: one for each
+/// target or member, not one for each record of a step.
+///
+/// The rules are those of [`final_results`], with one exception: a record
+/// `Skipped` with no submitted call does not replace an earlier record of
+/// its target or of a member of it. Such a record is of a step that did not
+/// run, for example a force step after a cancel or one that needs a
+/// reconciliation first, and it does not describe the target. So a target
+/// that stays after its graceful step counts as `StillRunning`, and a
+/// graceful step with an indeterminate effect counts as `UnknownOutcome`
+/// (`docs/ACTION_CONTRACTS.md` section 9).
+#[must_use]
+pub fn counted_results(results: &[TargetResult]) -> Vec<&TargetResult> {
+    reduce(results, true)
+}
+
+/// The last record of each key. With `keep_observed`, a `Skipped` record
+/// with no submitted call does not replace an earlier record of its target
+/// or member; it is kept only for a key with no earlier record.
+fn reduce(results: &[TargetResult], keep_observed: bool) -> Vec<&TargetResult> {
+    // The index of the final record of each key.
+    let mut last: BTreeMap<ResultKey<'_>, usize> = BTreeMap::new();
+    for (index, result) in results.iter().enumerate() {
+        let step_did_not_run: bool = matches!(result.effect, TargetEffect::Skipped)
+            && matches!(result.dispatch, DispatchState::NotSubmitted);
+        // The records that this record would replace.
+        let replaces = |(target, member): &ResultKey<'_>| {
+            *target == &result.target_id
+                && (result.member.is_none()
+                    || member.is_none()
+                    || *member == result.member.as_ref())
+        };
+        if keep_observed && step_did_not_run && last.keys().any(replaces) {
+            continue;
+        }
+        match &result.member {
+            None => last.retain(|(target, _), _| *target != &result.target_id),
+            Some(_) => {
+                last.remove(&(&result.target_id, None));
+            }
+        }
+        last.insert((&result.target_id, result.member.as_ref()), index);
+    }
+    let mut indices: Vec<usize> = last.into_values().collect();
+    indices.sort_unstable();
+    indices
+        .into_iter()
+        .filter_map(|index| results.get(index))
+        .collect()
+}
+
 /// Aggregates the target results of an operation into its state.
 ///
 /// `results` has the results of the steps in execution sequence. When more
@@ -420,24 +489,12 @@ pub fn aggregate(results: &[TargetResult]) -> Result<OperationState, OutcomeErro
     if results.iter().any(indeterminate) {
         return Ok(OperationState::UnknownOutcome);
     }
-    let mut final_results: BTreeMap<ResultKey<'_>, &TargetResult> = BTreeMap::new();
-    for result in results {
-        // A later record for the target as a whole replaces each earlier
-        // record of the target, and a later record for one member
-        // replaces the earlier record for the target as a whole.
-        match &result.member {
-            None => final_results.retain(|(target, _), _| *target != &result.target_id),
-            Some(_) => {
-                final_results.remove(&(&result.target_id, None));
-            }
-        }
-        final_results.insert((&result.target_id, result.member.as_ref()), result);
-    }
+    let last: Vec<&TargetResult> = final_results(results);
     let submitted: bool = results
         .iter()
         .any(|result| result.dispatch.is_possibly_submitted());
-    let all_met: bool = final_results
-        .values()
+    let all_met: bool = last
+        .iter()
         .all(|result| result.effect.is_final_condition_met());
     let state = if all_met {
         if submitted {
@@ -445,10 +502,7 @@ pub fn aggregate(results: &[TargetResult]) -> Result<OperationState, OutcomeErro
         } else {
             OperationState::NoAction
         }
-    } else if final_results
-        .values()
-        .any(|result| result.effect.is_verified())
-    {
+    } else if last.iter().any(|result| result.effect.is_verified()) {
         OperationState::Partial
     } else if results
         .iter()

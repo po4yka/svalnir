@@ -15,7 +15,7 @@ use svalnir_agent::coordinator::{OperationView, Phase, WorkTotals};
 use svalnir_agent::journal::{OperationJournal, OperationOrigin};
 use svalnir_core::action::{
     AfterSample, AfterSampleState, ClientName, ClientRole, DispatchState, Durability, Operation,
-    OperationState, ResourceEffect, TargetEffect, TargetResult, TriggerClass,
+    OperationState, ResourceEffect, TargetEffect, TargetResult, TriggerClass, counted_results,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{ExecutorEpochId, OperationId, PlanId, TargetId};
@@ -40,7 +40,14 @@ const NO_MEASUREMENT_NOTE: &str = "This view has no resource observation for the
 /// The statement about a record that the durable journal does not have.
 const DEGRADED_NOTE: &str = "A record of this operation is not in the durable journal. The state is that of the executing process; a restart reconciles the operation from fresh evidence.";
 
-/// The number of target records with each effect.
+/// The number of targets, and of members of an application target, with
+/// each final effect.
+///
+/// A target with records of more than one step, for example a graceful
+/// step that gave `StillRunning` and a force step that gave
+/// `ExitVerified`, counts once, with the effect of its last record. A
+/// `Skipped` record of a step with no call does not replace an earlier
+/// record (`counted_results`, `docs/ACTION_CONTRACTS.md` section 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub(crate) struct EffectCounts {
     /// Entries that were moved to Trash. Not reclaimed capacity.
@@ -66,7 +73,7 @@ pub(crate) struct EffectCounts {
 impl EffectCounts {
     pub(crate) fn of(results: &[TargetResult]) -> Self {
         let mut counts = Self::default();
-        for result in results {
+        for result in counted_results(results) {
             let slot: &mut u64 = match &result.effect {
                 TargetEffect::Trashed => &mut counts.moved_to_trash,
                 TargetEffect::Removed => &mut counts.permanently_removed,
@@ -620,6 +627,68 @@ mod tests {
             ..EffectCounts::default()
         };
         assert_eq!(counts.summary(), "1 permanently removed, 2 moved to Trash");
+    }
+
+    #[test]
+    fn a_target_with_a_graceful_and_a_force_step_counts_once() {
+        use svalnir_core::action::{
+            Attribution, Checked, DispatchState, Durability, EffectEvidence, NativeResult,
+            StopReason, TargetEffect, TargetResult, TargetResultRecord,
+        };
+        use svalnir_core::id::{AdapterId, TargetId};
+        use svalnir_core::time::WallTime;
+
+        let record = |target: &str, effect: TargetEffect| -> TargetResult {
+            // A verified effect is an observation with a source and a time.
+            let verified: bool = effect.is_verified();
+            let attribution = if verified {
+                Attribution::Established
+            } else {
+                Attribution::NotApplicable
+            };
+            Checked::new(TargetResultRecord {
+                target_id: TargetId::new(target).unwrap(),
+                member: None,
+                dispatch: DispatchState::Submitted,
+                effect,
+                evidence: EffectEvidence {
+                    native: NativeResult::Succeeded,
+                    source: verified.then(|| AdapterId::new("example.adapter").unwrap()),
+                    observed_at: verified.then(|| WallTime::from_unix(1_794_830_400, 0).unwrap()),
+                    ..EffectEvidence::none()
+                },
+                attribution,
+                durability: Durability::Durable,
+                stop_reason: StopReason::Completed,
+                failure: None,
+            })
+            .unwrap()
+        };
+        // Defect D-18 of host run 5: the graceful step left the application
+        // running and the force step verified its exit.
+        let results = [
+            record("app", TargetEffect::StillRunning),
+            record("app", TargetEffect::ExitVerified),
+        ];
+        let counts = EffectCounts::of(&results);
+        assert_eq!(
+            counts,
+            EffectCounts {
+                exit_verified: 1,
+                ..EffectCounts::default()
+            }
+        );
+        assert_eq!(counts.summary(), "1 exit observed");
+        // A graceful step that verified the exit, and a second target that
+        // still runs after its only step.
+        let results = [
+            record("app", TargetEffect::ExitVerified),
+            record("other", TargetEffect::StillRunning),
+        ];
+        assert_eq!(
+            EffectCounts::of(&results).summary(),
+            "1 exit observed, 1 still running"
+        );
     }
 
     #[test]

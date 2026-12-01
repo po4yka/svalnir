@@ -42,7 +42,7 @@ use svalnir_agent::{
     runtime::{AgentStatus, RunState, journal_path, start_failure::read_start_failure},
 };
 use svalnir_core::{
-    action::{Operation, Plan, ResourceEffect, TargetBinding},
+    action::{Operation, Plan, ResourceEffect, TargetBinding, TargetResult, counted_results},
     grant::{AuthorityState, GenerationBasis, PauseBasis, PauseStatus, Threshold, ThresholdValue},
     id::TargetId,
     observation::{Observation, Reading},
@@ -868,6 +868,23 @@ fn target_path(plan: Option<&Plan>, target_id: &TargetId) -> Option<PathBuf> {
     }
 }
 
+/// The number of targets, and of members of an application target, with
+/// each final effect, in the sequence of the first occurrence. A target
+/// with records of more than one step counts once, with the effect of its
+/// last record; a `Skipped` record of a step with no call does not replace
+/// an earlier record (`docs/ACTION_CONTRACTS.md` section 9).
+fn effect_counts(results: &[TargetResult]) -> Vec<(String, usize)> {
+    let mut effects: Vec<(String, usize)> = Vec::new();
+    for result in counted_results(results) {
+        let name: &str = result.effect.as_str();
+        match effects.iter_mut().find(|(known, _)| known == name) {
+            Some((_, count)) => *count += 1,
+            None => effects.push((name.to_owned(), 1)),
+        }
+    }
+    effects
+}
+
 fn operation_detail(
     operation: &Operation,
     plan: Option<&Plan>,
@@ -887,14 +904,7 @@ fn operation_detail(
             action_classes.push(name.to_owned());
         }
     }
-    let mut effects: Vec<(String, usize)> = Vec::new();
-    for result in operation.target_results() {
-        let name: &str = result.effect.as_str();
-        match effects.iter_mut().find(|(known, _)| known == name) {
-            Some((_, count)) => *count += 1,
-            None => effects.push((name.to_owned(), 1)),
-        }
-    }
+    let effects: Vec<(String, usize)> = effect_counts(&operation.target_results());
     let step_details: Vec<StepDetail> = operation
         .steps()
         .iter()
@@ -1688,6 +1698,63 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
             }
         );
         assert!(stale.rows.value().is_some());
+    }
+
+    #[test]
+    fn a_target_with_a_graceful_and_a_force_step_counts_once() {
+        use svalnir_core::action::{
+            Attribution, Checked, DispatchState, EffectEvidence, NativeResult, StopReason,
+            TargetEffect, TargetResultRecord,
+        };
+        use svalnir_core::id::AdapterId;
+
+        let record = |target: &str, effect: TargetEffect| -> TargetResult {
+            // A verified effect is an observation with a source and a time.
+            let verified: bool = effect.is_verified();
+            Checked::new(TargetResultRecord {
+                target_id: TargetId::new(target).unwrap(),
+                member: None,
+                dispatch: DispatchState::Submitted,
+                effect,
+                evidence: EffectEvidence {
+                    native: NativeResult::Succeeded,
+                    source: verified.then(|| AdapterId::new("example.adapter").unwrap()),
+                    observed_at: verified.then(|| WallTime::from_unix(1_794_830_400, 0).unwrap()),
+                    ..EffectEvidence::none()
+                },
+                attribution: if verified {
+                    Attribution::Established
+                } else {
+                    Attribution::NotApplicable
+                },
+                durability: Durability::Durable,
+                stop_reason: StopReason::Completed,
+                failure: None,
+            })
+            .unwrap()
+        };
+        // Defect D-18 of host run 5: the History detail said one exit and
+        // one process that still runs for one application.
+        let results = [
+            record("app", TargetEffect::StillRunning),
+            record("app", TargetEffect::ExitVerified),
+            record("other", TargetEffect::StillRunning),
+        ];
+        assert_eq!(
+            effect_counts(&results),
+            vec![
+                ("ExitVerified".to_owned(), 1),
+                ("StillRunning".to_owned(), 1)
+            ]
+        );
+        let results = [
+            record("app", TargetEffect::StillRunning),
+            record("app", TargetEffect::ExitVerified),
+        ];
+        assert_eq!(
+            effect_counts(&results),
+            vec![("ExitVerified".to_owned(), 1)]
+        );
     }
 
     #[test]

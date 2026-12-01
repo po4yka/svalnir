@@ -12,7 +12,7 @@ use super::{
     PlanState, PlanTarget, PlannedStep, Principal, RecordingMode, RepositoryKind, RequestEnvelope,
     Reservation, ResourceEffect, ResourceLease, StepLimits, StepState, StopReason, TargetBinding,
     TargetEffect, TargetResult, TargetResultRecord, TransitionError, Trigger, TriggerClass,
-    Validity, WorkCharge, aggregate, aggregate_step,
+    Validity, WorkCharge, aggregate, aggregate_step, counted_results, final_results,
 };
 use crate::authority::{ActionGrantRef, AuthorityBinding, Generation, PrivilegeGrantRef};
 use crate::digest::ContentDigest;
@@ -1599,6 +1599,207 @@ fn aggregation_follows_the_precedence_of_the_specification() {
     }
     assert_eq!(aggregate(&[]), Err(OutcomeError::NoResults));
     assert_eq!(aggregate_step(&[]), Err(OutcomeError::NoResults));
+}
+
+/// The effect of each final result, with its target and member.
+fn final_effects(results: &[TargetResult]) -> Vec<(String, Option<String>, TargetEffect)> {
+    final_results(results)
+        .into_iter()
+        .map(|result| {
+            (
+                result.target_id.to_string(),
+                result.member.as_ref().map(ToString::to_string),
+                result.effect.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The effect of each counted result, with its target and member.
+fn counted_effects(results: &[TargetResult]) -> Vec<(String, Option<String>, TargetEffect)> {
+    counted_results(results)
+        .into_iter()
+        .map(|result| {
+            (
+                result.target_id.to_string(),
+                result.member.as_ref().map(ToString::to_string),
+                result.effect.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_step_that_did_not_run_does_not_hide_the_observed_condition_in_a_count() {
+    let for_member = |generation: &str, effect: TargetEffect| {
+        Checked::new(TargetResultRecord {
+            member: Some(ProcessGenerationId::new(generation).unwrap()),
+            ..record("app", effect)
+        })
+        .unwrap()
+    };
+    let member = |generation: &str, effect: TargetEffect| {
+        ("app".to_owned(), Some(generation.to_owned()), effect)
+    };
+    // A cancel during the grace period: the force step records `Skipped`
+    // with no call, and the application still runs.
+    let results = vec![
+        result("app", TargetEffect::StillRunning),
+        result("app", TargetEffect::Skipped),
+    ];
+    assert_eq!(
+        counted_effects(&results),
+        vec![("app".to_owned(), None, TargetEffect::StillRunning)]
+    );
+    // The graceful step needs a reconciliation, and the force step is
+    // skipped: the count keeps the indeterminate effect, as the state does.
+    let results = vec![
+        for_member("proc_1", TargetEffect::UnknownOutcome),
+        result("app", TargetEffect::Skipped),
+    ];
+    assert_eq!(
+        counted_effects(&results),
+        vec![member("proc_1", TargetEffect::UnknownOutcome)]
+    );
+    assert_eq!(aggregate(&results), Ok(OperationState::UnknownOutcome));
+    // A verified member and a skipped member, then a force step with no
+    // call: the verified exit stays in the count.
+    let results = vec![
+        for_member("proc_1", TargetEffect::ExitVerified),
+        for_member("proc_2", TargetEffect::Skipped),
+        result("app", TargetEffect::Skipped),
+    ];
+    assert_eq!(
+        counted_effects(&results),
+        vec![
+            member("proc_1", TargetEffect::ExitVerified),
+            member("proc_2", TargetEffect::Skipped),
+        ]
+    );
+    // A target with no earlier record counts its skip, and a step with a
+    // call still replaces the earlier records.
+    let results = vec![
+        result("b", TargetEffect::Skipped),
+        result("app", TargetEffect::StillRunning),
+        result("app", TargetEffect::ExitVerified),
+    ];
+    assert_eq!(
+        counted_effects(&results),
+        vec![
+            ("b".to_owned(), None, TargetEffect::Skipped),
+            ("app".to_owned(), None, TargetEffect::ExitVerified),
+        ]
+    );
+    // The aggregation keeps its rules: the later record is the final
+    // condition of the target.
+    assert_eq!(
+        final_effects(&[
+            result("app", TargetEffect::StillRunning),
+            result("app", TargetEffect::Skipped),
+        ]),
+        vec![("app".to_owned(), None, TargetEffect::Skipped)]
+    );
+}
+
+#[test]
+fn the_last_step_gives_the_one_final_result_of_a_target() {
+    let for_member = |generation: &str, effect: TargetEffect| {
+        Checked::new(TargetResultRecord {
+            member: Some(ProcessGenerationId::new(generation).unwrap()),
+            ..record("app", effect)
+        })
+        .unwrap()
+    };
+    // Defect D-18 of host run 5: a graceful step that left the target
+    // running and a force step that verified its exit are one target with
+    // one final result, not one exit and one process that still runs.
+    let results = vec![
+        result("app", TargetEffect::StillRunning),
+        result("app", TargetEffect::ExitVerified),
+    ];
+    assert_eq!(
+        final_effects(&results),
+        vec![("app".to_owned(), None, TargetEffect::ExitVerified)]
+    );
+    assert_eq!(aggregate(&results), Ok(OperationState::Completed));
+    // The same for one member of an application target.
+    let results = vec![
+        for_member("proc_1", TargetEffect::StillRunning),
+        for_member("proc_1", TargetEffect::ExitVerified),
+    ];
+    assert_eq!(
+        final_effects(&results),
+        vec![(
+            "app".to_owned(),
+            Some("proc_1".to_owned()),
+            TargetEffect::ExitVerified
+        )]
+    );
+    // A graceful step that already verified the exit has one result, and
+    // a force step that is not necessary records `AlreadyExited`.
+    let results = vec![result("app", TargetEffect::ExitVerified)];
+    assert_eq!(
+        final_effects(&results),
+        vec![("app".to_owned(), None, TargetEffect::ExitVerified)]
+    );
+    let results = vec![
+        result("app", TargetEffect::ExitVerified),
+        result("app", TargetEffect::AlreadyExited),
+    ];
+    assert_eq!(
+        final_effects(&results),
+        vec![("app".to_owned(), None, TargetEffect::AlreadyExited)]
+    );
+    // A record for the target as a whole replaces the earlier records of
+    // its members, and a record for a member replaces the earlier record
+    // for the target as a whole. A member with no later record keeps its
+    // result.
+    let results = vec![
+        for_member("proc_1", TargetEffect::StillRunning),
+        for_member("proc_2", TargetEffect::StillRunning),
+        result("app", TargetEffect::ExitVerified),
+    ];
+    assert_eq!(
+        final_effects(&results),
+        vec![("app".to_owned(), None, TargetEffect::ExitVerified)]
+    );
+    let results = vec![
+        result("app", TargetEffect::StillRunning),
+        for_member("proc_1", TargetEffect::ExitVerified),
+        for_member("proc_2", TargetEffect::StillRunning),
+        for_member("proc_2", TargetEffect::ExitVerified),
+    ];
+    assert_eq!(
+        final_effects(&results),
+        vec![
+            (
+                "app".to_owned(),
+                Some("proc_1".to_owned()),
+                TargetEffect::ExitVerified
+            ),
+            (
+                "app".to_owned(),
+                Some("proc_2".to_owned()),
+                TargetEffect::ExitVerified
+            ),
+        ]
+    );
+    // Other targets keep their own results, in execution sequence.
+    let results = vec![
+        result("b", TargetEffect::Removed),
+        result("app", TargetEffect::StillRunning),
+        result("c", TargetEffect::Trashed),
+        result("app", TargetEffect::ExitVerified),
+    ];
+    assert_eq!(
+        final_effects(&results),
+        vec![
+            ("b".to_owned(), None, TargetEffect::Removed),
+            ("c".to_owned(), None, TargetEffect::Trashed),
+            ("app".to_owned(), None, TargetEffect::ExitVerified),
+        ]
+    );
+    assert_eq!(final_results(&[]), Vec::<&TargetResult>::new());
 }
 
 #[test]

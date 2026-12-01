@@ -14,8 +14,8 @@ use std::time::Instant;
 use serde::Serialize;
 use svalnir_agent::rules::projects::storage_layouts;
 use svalnir_agent::scan::{
-    CancellationToken, EntryRecord, ScanClock, ScanError, ScanLimits, ScanObserver, ScanRequest,
-    ScanResult, ScanTimestamp, result_digest, run_scan,
+    CancellationToken, DirectoryListing, EntryRecord, ScanClock, ScanError, ScanLimits,
+    ScanObserver, ScanRequest, ScanResult, ScanTimestamp, result_digest, run_scan_with_listing,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::ScanId;
@@ -23,27 +23,37 @@ use svalnir_core::observation::Coverage;
 use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::storage::ClassifierContext;
 
-/// A scan method that the benchmark and the parity tool can run.
-///
-/// This build has one method. A second method (for example the bulk
-/// listing of `SCAN-03` in `docs/BACKLOG.md`) is added here, and the parity
-/// tool then compares its digest with the digest of [`ScanMethod::Fstatat`].
+/// A scan method that the benchmark and the parity tool can run. The
+/// parity tool compares the digests of two methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanMethod {
-    /// The scanner of `svalnir-agent`: `readdir` and one `fstatat` for each
-    /// name.
+    /// The scanner of `svalnir-agent` with the listing `readdir` and one
+    /// `fstatat` for each name.
     Fstatat,
+    /// The scanner of `svalnir-agent` with the listing `getattrlistbulk`
+    /// (the default of the scanner), and `fstatat` only for an entry that a
+    /// batch does not describe exactly.
+    Bulk,
 }
 
 impl ScanMethod {
     /// Each method, in a fixed sequence.
-    pub const ALL: [Self; 1] = [Self::Fstatat];
+    pub const ALL: [Self; 2] = [Self::Fstatat, Self::Bulk];
 
     /// The stable name of the method.
     pub fn name(self) -> &'static str {
         match self {
             Self::Fstatat => "fstatat",
+            Self::Bulk => "bulk",
+        }
+    }
+
+    /// The listing of the scanner for the method.
+    pub fn listing(self) -> DirectoryListing {
+        match self {
+            Self::Fstatat => DirectoryListing::Readdir,
+            Self::Bulk => DirectoryListing::Bulk,
         }
     }
 
@@ -312,9 +322,7 @@ pub fn run_method(
     cancel: &CancellationToken,
     observer: &mut dyn ScanObserver,
 ) -> Result<ScanResult, ScanError> {
-    match method {
-        ScanMethod::Fstatat => run_scan(request, cancel, &NoClock, observer),
-    }
+    run_scan_with_listing(request, method.listing(), cancel, &NoClock, observer)
 }
 
 /// Whether the result has category totals whose sums are the scan totals.
@@ -380,7 +388,8 @@ mod tests {
     #[test]
     fn the_method_names_are_stable() {
         assert_eq!(ScanMethod::parse("fstatat"), Some(ScanMethod::Fstatat));
-        assert_eq!(ScanMethod::parse("bulk"), None);
+        assert_eq!(ScanMethod::parse("bulk"), Some(ScanMethod::Bulk));
+        assert_eq!(ScanMethod::parse("readdir"), None);
     }
 
     #[test]
@@ -422,6 +431,40 @@ mod tests {
         let measured = measure(ScanMethod::Fstatat, fixture.root()).unwrap();
         if !root_user {
             assert_eq!(measured.regions, 1);
+        }
+    }
+
+    #[test]
+    fn the_two_listings_have_equal_digests_on_fixtures_of_each_shape() {
+        let parent = tempfile::tempdir().unwrap();
+        let shapes: [FixtureSpec; 4] = [
+            spec(7),
+            FixtureSpec {
+                files: 600,
+                files_per_folder: 300,
+                fan_out: 2,
+                hard_link_per_mille: 200,
+                ..spec(8)
+            },
+            FixtureSpec {
+                files: 400,
+                files_per_folder: 1,
+                fan_out: 3,
+                symlinks: 40,
+                ..spec(9)
+            },
+            FixtureSpec {
+                clones: 0,
+                unreadable_folder: false,
+                hard_link_per_mille: 0,
+                ..spec(10)
+            },
+        ];
+        for shape in shapes {
+            let fixture = Fixture::generate(&shape, parent.path()).unwrap();
+            let result = parity(ScanMethod::Fstatat, ScanMethod::Bulk, fixture.root()).unwrap();
+            assert!(result.equal, "{shape:?}");
+            assert_eq!(result.first.entries, result.second.entries);
         }
     }
 

@@ -34,6 +34,7 @@ use super::{
     ScanCompletion, ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult, ScanTimestamp,
     WallScanClock, run_scan,
 };
+use super::{DirectoryListing, run_scan_with_listing};
 
 static NEXT_TREE: AtomicU32 = AtomicU32::new(0);
 
@@ -162,6 +163,21 @@ fn scan_limited(root: &Path, limits: ScanLimits) -> ScanResult {
 fn scan_observed(root: &Path, observer: &mut dyn ScanObserver) -> ScanResult {
     run_scan(
         &request(root, ScanLimits::default()),
+        &CancellationToken::new(),
+        &WallScanClock,
+        observer,
+    )
+    .unwrap()
+}
+
+fn scan_listed(
+    root: &Path,
+    listing: DirectoryListing,
+    observer: &mut dyn ScanObserver,
+) -> ScanResult {
+    run_scan_with_listing(
+        &request(root, ScanLimits::default()),
+        listing,
         &CancellationToken::new(),
         &WallScanClock,
         observer,
@@ -545,7 +561,9 @@ fn an_entry_removed_during_the_scan_is_a_changed_region() {
         action: |path: &Path| fs::remove_file(path).unwrap(),
     };
 
-    let result: ScanResult = scan_observed(&tree.root, &mut observer);
+    // With `readdir`, the scan measures the name after the listing, so the
+    // removal is a region.
+    let result: ScanResult = scan_listed(&tree.root, DirectoryListing::Readdir, &mut observer);
 
     assert_eq!(result.completion, ScanCompletion::Finished);
     assert_eq!(result.coverage, Coverage::Partial);
@@ -557,6 +575,29 @@ fn an_entry_removed_during_the_scan_is_a_changed_region() {
     assert_eq!(result.totals.logical_bytes, Bytes::new(400));
     assert_eq!(result.totals.entries, count(1));
     assert_eq!(result.entries_examined, count(2));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bulk_listing_measures_a_name_at_the_listing() {
+    let tree = TempTree::new("removed-bulk");
+    tree.file("keep.bin", 400);
+    let victim: PathBuf = tree.file("victim.bin", 900);
+    let mut observer = OnName {
+        name: "victim.bin",
+        at_measure: false,
+        action: |path: &Path| fs::remove_file(path).unwrap(),
+    };
+
+    // The batch has the metadata of each name, so the file removed after
+    // the listing is in the totals, as it was at the listing.
+    let result: ScanResult = scan_listed(&tree.root, DirectoryListing::Bulk, &mut observer);
+
+    assert_eq!(result.completion, ScanCompletion::Finished);
+    assert!(!victim.exists());
+    assert_eq!(result.regions, []);
+    assert_eq!(result.totals.logical_bytes, Bytes::new(1_300));
+    assert_eq!(result.totals.entries, count(2));
 }
 
 #[test]
@@ -2597,4 +2638,82 @@ fn a_large_file_has_its_kind_and_its_two_times_as_separate_readings() {
         .find(|file| file.path == lossless(&tree.path("notes")))
         .unwrap();
     assert_eq!(notes.kind, svalnir_core::storage::FileKind::Other);
+}
+
+/// A tree with each kind of entry that the two listings measure: nested
+/// folders, an empty folder, files of several sizes, hard links in two
+/// folders, symbolic links, a FIFO, and an unreadable folder.
+fn varied_tree() -> TempTree {
+    let tree = TempTree::new("listing-parity");
+    for folder in 0..6 {
+        for file in 0..25 {
+            tree.file(
+                &format!("d{folder}/sub{}/f{file}.bin", file % 3),
+                folder * 700 + file * 13,
+            );
+        }
+    }
+    tree.dir("empty");
+    let first: PathBuf = tree.file("links/source.bin", 5_000);
+    fs::hard_link(&first, tree.path("d1/second-name.bin")).unwrap();
+    fs::hard_link(&first, tree.path("d4/third-name.bin")).unwrap();
+    symlink("d0", tree.path("to-d0")).unwrap();
+    symlink("absent", tree.path("dangling")).unwrap();
+    let fifo = std::ffi::CString::new(tree.path("pipe").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `fifo` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let locked: PathBuf = tree.dir("locked");
+    tree.file("locked/hidden.bin", 10);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    tree
+}
+
+fn digest_of(result: &ScanResult) -> String {
+    super::result_digest(result).unwrap().as_str().to_owned()
+}
+
+#[test]
+fn the_two_listings_give_the_same_result() {
+    let tree = varied_tree();
+    let bulk: ScanResult = scan_listed(&tree.root, DirectoryListing::Bulk, &mut NoObserver);
+    let readdir: ScanResult = scan_listed(&tree.root, DirectoryListing::Readdir, &mut NoObserver);
+    assert_eq!(digest_of(&bulk), digest_of(&readdir));
+    assert_eq!(bulk.totals, readdir.totals);
+    assert_eq!(bulk.private_allocation, readdir.private_allocation);
+    assert_eq!(bulk.shared_storage, readdir.shared_storage);
+    assert_eq!(bulk.regions, readdir.regions);
+    assert_eq!(bulk.largest_files, readdir.largest_files);
+    assert_eq!(bulk.largest_directories, readdir.largest_directories);
+    assert_eq!(bulk.totals.other_entries, count(1));
+}
+
+#[test]
+fn a_volume_that_refuses_the_bulk_call_is_read_with_readdir() {
+    use super::native::bulk_test_support::{FALLBACKS, REFUSE};
+
+    let tree = varied_tree();
+    let readdir: ScanResult = scan_listed(&tree.root, DirectoryListing::Readdir, &mut NoObserver);
+    FALLBACKS.with(|count| count.set(0));
+    REFUSE.with(|refuse| refuse.set(true));
+    let refused: ScanResult = scan_listed(&tree.root, DirectoryListing::Bulk, &mut NoObserver);
+    REFUSE.with(|refuse| refuse.set(false));
+    assert_eq!(digest_of(&refused), digest_of(&readdir));
+    // The root and each folder that the scan opened fell back; the
+    // unreadable folder is not opened by a user without privilege.
+    let denied: u64 = u64::try_from(
+        refused
+            .regions
+            .iter()
+            .filter(|region| region.cause == RegionCause::PermissionDenied)
+            .count(),
+    )
+    .unwrap();
+    // Another system has no bulk call and reads each directory with
+    // `readdir` from the start.
+    let expected: u64 = if cfg!(target_os = "macos") {
+        refused.totals.directories.get() + 1 - denied
+    } else {
+        0
+    };
+    assert_eq!(FALLBACKS.with(Cell::get), expected);
 }

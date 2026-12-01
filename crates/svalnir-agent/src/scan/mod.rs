@@ -37,6 +37,9 @@
 //! - The scan stays on the device of the root. An entry with another device
 //!   number is recorded as a [`MountBoundary`] and is not counted.
 //! - A symbolic link is counted as an entry and is not followed.
+//! - On macOS the scan reads the names and the metadata of a directory in
+//!   batches with `getattrlistbulk`, and measures with `fstatat` each entry
+//!   that a batch does not describe exactly ([`DirectoryListing`]).
 //! - Each directory below the root is opened relative to its open parent,
 //!   with no-follow protection, and is then compared with the measured
 //!   object.
@@ -94,7 +97,9 @@ pub use model::{
     ScanVolumeEvidence, SharedStorageEvidence,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use walk::{file_private_allocation, run_scan};
+pub use native::DirectoryListing;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use walk::{file_private_allocation, run_scan, run_scan_with_listing};
 
 /// The private allocated bytes of one regular file. This build has no
 /// scanner for the host operating system, so they are unavailable.

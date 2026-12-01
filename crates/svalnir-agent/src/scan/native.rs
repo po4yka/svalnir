@@ -3,15 +3,19 @@
 //! Each `unsafe` block of the scanner is in this file. The scanner opens the
 //! root one time by its path. It opens each other directory with `openat`
 //! relative to the open parent directory, with `O_NOFOLLOW` and
-//! `O_DIRECTORY`, and it measures each entry with `fstatat` and
-//! `AT_SYMLINK_NOFOLLOW`. No call below the root resolves a path of more
-//! than one component, so a replaced path component cannot redirect the
-//! scan.
+//! `O_DIRECTORY`. It reads the entries of a directory in batches with
+//! `getattrlistbulk` on the directory descriptor, or with `readdir`, and
+//! measures an entry that a batch does not describe exactly with `fstatat`
+//! and `AT_SYMLINK_NOFOLLOW` ([`DirectoryListing`]). No call below the root
+//! resolves a path of more than one component, so a replaced path
+//! component cannot redirect the scan.
 
 use std::ffi::CStr;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
+use std::os::fd::{
+    AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd,
+};
 use std::ptr::NonNull;
 
 use svalnir_core::file::DeviceNumber;
@@ -607,4 +611,685 @@ pub(super) fn private_attributes(
     _with_clone_count: bool,
 ) -> io::Result<PrivateAttributes> {
     Ok(PrivateAttributes::default())
+}
+
+/// How the scanner reads the entries of a directory
+/// (`docs/RESOURCE_MODEL.md` section 8, "Directory listing").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DirectoryListing {
+    /// `getattrlistbulk(2)` on the directory descriptor: the names and the
+    /// metadata of a batch of entries in one call, and `fstatat` only for
+    /// an entry that the batch does not describe exactly. A volume that
+    /// refuses the call is read with `readdir`. Only macOS has the call;
+    /// another system uses `readdir`.
+    #[default]
+    Bulk,
+    /// `readdir` for the names and one `fstatat` for each name.
+    Readdir,
+}
+
+/// The size of the buffer of one `getattrlistbulk` call. The scanner holds
+/// one buffer for each open directory of a bulk listing.
+pub(super) const BULK_BUFFER_BYTES: usize = 32 * 1024;
+
+/// The open directory of a scan, with the way its entries are read.
+#[derive(Debug)]
+pub(super) enum Listing {
+    /// `readdir` names; the caller measures each name with `fstatat`.
+    Stream(DirStream),
+    /// `getattrlistbulk` batches.
+    Bulk(BulkDir),
+}
+
+impl Listing {
+    /// Makes the listing of an open directory. The listing takes the
+    /// descriptor. With [`DirectoryListing::Bulk`], the first call reads
+    /// the first batch; when that call fails, for example on a volume that
+    /// does not support it, the directory is read with `readdir`, which
+    /// gives the same names and reports a failure of its own.
+    pub(super) fn open(descriptor: OwnedFd, method: DirectoryListing) -> io::Result<Self> {
+        let descriptor: OwnedFd = match method {
+            DirectoryListing::Readdir => descriptor,
+            DirectoryListing::Bulk if !cfg!(target_os = "macos") => descriptor,
+            DirectoryListing::Bulk => match BulkDir::start(descriptor) {
+                Ok(bulk) => return Ok(Self::Bulk(bulk)),
+                Err(descriptor) => {
+                    // A failed call can have moved the offset of the
+                    // directory; `readdir` starts at the offset.
+                    // SAFETY: `descriptor` is an open descriptor that this
+                    // function owns; the call takes integers only.
+                    let _offset: libc::off_t =
+                        unsafe { libc::lseek(descriptor.as_raw_fd(), 0, libc::SEEK_SET) };
+                    #[cfg(test)]
+                    bulk_test_support::FALLBACKS.with(|count| count.set(count.get() + 1));
+                    descriptor
+                }
+            },
+        };
+        DirStream::from_descriptor(descriptor).map(Self::Stream)
+    }
+
+    /// The descriptor of the directory, for `openat`, `fstatat`, and
+    /// `getattrlistat`.
+    pub(super) fn descriptor(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Stream(stream) => stream.descriptor(),
+            Self::Bulk(bulk) => bulk.descriptor.as_fd(),
+        }
+    }
+
+    /// Reads the next entry: its name into `name`, with its NUL terminator,
+    /// and into `metadata` the metadata of the listing when it is exactly
+    /// the metadata of `fstatat`, else `None`. Returns `false` at the end of
+    /// the directory. The names `.` and `..` are not given.
+    pub(super) fn next_entry(
+        &mut self,
+        name: &mut Vec<u8>,
+        metadata: &mut Option<RawMetadata>,
+    ) -> io::Result<bool> {
+        match self {
+            Self::Stream(stream) => {
+                *metadata = None;
+                stream.next_name(name)
+            }
+            Self::Bulk(bulk) => bulk.next_entry(name, metadata),
+        }
+    }
+}
+
+/// A directory that the scanner reads with `getattrlistbulk(2)`.
+///
+/// Buffer invariants: `buffer` has [`BULK_BUFFER_BYTES`] bytes. After a
+/// call that returned `count > 0` entries, the kernel wrote `count`
+/// records from the start of the buffer, each beginning with its `u32`
+/// length; `offset` is the start of the next unread record and `remaining`
+/// the number of unread records. Each read of a record checks its bounds
+/// against the buffer, so a record that does not agree with its length
+/// gives an error and no read outside the buffer. The buffer is read only
+/// as bytes; no reference to a kernel structure is made.
+#[derive(Debug)]
+pub(super) struct BulkDir {
+    descriptor: OwnedFd,
+    buffer: Vec<u8>,
+    offset: usize,
+    remaining: usize,
+    /// The previous call returned 0: the directory has no more entry.
+    finished: bool,
+}
+
+/// The attribute request of a bulk listing and its constants of
+/// `<sys/attr.h>`, `<sys/vnode.h>`, and `<sys/stat.h>` in the macOS 27.2
+/// SDK.
+#[cfg(target_os = "macos")]
+mod bulk_request {
+    /// `ATTR_CMN_ERROR`. The `libc` crate does not have this constant.
+    pub(super) const ATTR_CMN_ERROR: libc::attrgroup_t = 0x2000_0000;
+
+    /// The common attributes, in the order in which the kernel packs them
+    /// after `ATTR_CMN_RETURNED_ATTRS`: by increasing bit value.
+    pub(super) const COMMON: libc::attrgroup_t = libc::ATTR_CMN_RETURNED_ATTRS
+        | libc::ATTR_CMN_NAME
+        | libc::ATTR_CMN_DEVID
+        | libc::ATTR_CMN_OBJTYPE
+        | libc::ATTR_CMN_MODTIME
+        | libc::ATTR_CMN_CHGTIME
+        | libc::ATTR_CMN_ACCTIME
+        | libc::ATTR_CMN_OWNERID
+        | libc::ATTR_CMN_FLAGS
+        | libc::ATTR_CMN_FILEID
+        | ATTR_CMN_ERROR;
+    /// The file attributes, which the kernel packs after the common ones
+    /// for an entry that is not a directory.
+    pub(super) const FILE: libc::attrgroup_t =
+        libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_DATALENGTH;
+
+    const _: () = assert!(libc::ATTR_CMN_RETURNED_ATTRS == 0x8000_0000);
+    const _: () = assert!(libc::ATTR_CMN_NAME == 0x0000_0001);
+    const _: () = assert!(libc::ATTR_CMN_DEVID == 0x0000_0002);
+    const _: () = assert!(libc::ATTR_CMN_OBJTYPE == 0x0000_0008);
+    const _: () = assert!(libc::ATTR_CMN_MODTIME == 0x0000_0400);
+    const _: () = assert!(libc::ATTR_CMN_CHGTIME == 0x0000_0800);
+    const _: () = assert!(libc::ATTR_CMN_ACCTIME == 0x0000_1000);
+    const _: () = assert!(libc::ATTR_CMN_OWNERID == 0x0000_8000);
+    const _: () = assert!(libc::ATTR_CMN_FLAGS == 0x0004_0000);
+    const _: () = assert!(libc::ATTR_CMN_FILEID == 0x0200_0000);
+    const _: () = assert!(libc::ATTR_FILE_LINKCOUNT == 0x0000_0001);
+    const _: () = assert!(libc::ATTR_FILE_ALLOCSIZE == 0x0000_0004);
+    const _: () = assert!(libc::ATTR_FILE_DATALENGTH == 0x0000_0200);
+    const _: () = assert!(size_of::<libc::attribute_set_t>() == 20);
+    const _: () = assert!(size_of::<libc::attrreference_t>() == 8);
+    const _: () = assert!(size_of::<libc::dev_t>() == 4);
+    const _: () = assert!(size_of::<libc::uid_t>() == 4);
+    const _: () = assert!(size_of::<libc::off_t>() == 8);
+    const _: () = assert!(size_of::<libc::timespec>() == 16);
+}
+
+/// The fields of one bulk record, from its bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct BulkFields {
+    common: u32,
+    file: u32,
+    device: i32,
+    object_type: u32,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    accessed: (i64, i64),
+    owner: u32,
+    flags: u32,
+    file_id: u64,
+    error: u32,
+    link_count: u32,
+    allocated: i64,
+    data_length: i64,
+}
+
+/// Reads fixed-size values from a record in sequence. Each read is checked
+/// against the end of the record.
+struct RecordReader<'a> {
+    record: &'a [u8],
+    at: usize,
+}
+
+impl RecordReader<'_> {
+    fn take<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        let end: usize = self.at.checked_add(N).ok_or_else(invalid_record)?;
+        let bytes: [u8; N] = self
+            .record
+            .get(self.at..end)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or_else(invalid_record)?;
+        self.at = end;
+        Ok(bytes)
+    }
+
+    fn u32(&mut self) -> io::Result<u32> {
+        self.take::<4>().map(u32::from_ne_bytes)
+    }
+
+    fn i32(&mut self) -> io::Result<i32> {
+        self.take::<4>().map(i32::from_ne_bytes)
+    }
+
+    fn u64(&mut self) -> io::Result<u64> {
+        self.take::<8>().map(u64::from_ne_bytes)
+    }
+
+    fn i64(&mut self) -> io::Result<i64> {
+        self.take::<8>().map(i64::from_ne_bytes)
+    }
+
+    fn timespec(&mut self) -> io::Result<(i64, i64)> {
+        Ok((self.i64()?, self.i64()?))
+    }
+}
+
+fn invalid_record() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
+}
+
+/// The attribute group bits of `<sys/attr.h>`, for the parser. The values
+/// are the same on each system; only macOS sends the request.
+mod bits {
+    pub(super) const NAME: u32 = 0x0000_0001;
+    pub(super) const DEVID: u32 = 0x0000_0002;
+    pub(super) const OBJTYPE: u32 = 0x0000_0008;
+    pub(super) const MODTIME: u32 = 0x0000_0400;
+    pub(super) const CHGTIME: u32 = 0x0000_0800;
+    pub(super) const ACCTIME: u32 = 0x0000_1000;
+    pub(super) const OWNERID: u32 = 0x0000_8000;
+    pub(super) const FLAGS: u32 = 0x0004_0000;
+    pub(super) const FILEID: u32 = 0x0200_0000;
+    pub(super) const ERROR: u32 = 0x2000_0000;
+    pub(super) const FILE_LINKCOUNT: u32 = 0x0000_0001;
+    pub(super) const FILE_ALLOCSIZE: u32 = 0x0000_0004;
+    pub(super) const FILE_DATALENGTH: u32 = 0x0000_0200;
+    /// The common attributes that an exact record needs.
+    pub(super) const NEEDED_COMMON: u32 =
+        DEVID | OBJTYPE | MODTIME | CHGTIME | ACCTIME | OWNERID | FLAGS | FILEID;
+    /// The file attributes that an exact record needs.
+    pub(super) const NEEDED_FILE: u32 = FILE_LINKCOUNT | FILE_ALLOCSIZE | FILE_DATALENGTH;
+    /// `UF_COMPRESSED` of `<sys/stat.h>`.
+    pub(super) const UF_COMPRESSED: u32 = 0x0000_0020;
+    /// `SF_DATALESS` of `<sys/stat.h>`.
+    pub(super) const SF_DATALESS: u32 = 0x4000_0000;
+    /// `VREG`, `VDIR`, and `VLNK` of `enum vtype` in `<sys/vnode.h>`.
+    pub(super) const VREG: u32 = 1;
+    pub(super) const VDIR: u32 = 2;
+    pub(super) const VLNK: u32 = 5;
+}
+
+/// Parses one record: the name into `name`, with its NUL terminator, and
+/// the fields. The record has its length, the returned attribute set (the
+/// common, volume, directory, file, and fork groups), `ATTR_CMN_ERROR`
+/// when it is returned, and then each other returned attribute in the
+/// order of its bit, the common group first.
+/// `ATTR_CMN_NAME` is an `attrreference_t` whose offset is relative to its
+/// own position in the record.
+fn parse_record(record: &[u8], name: &mut Vec<u8>) -> io::Result<BulkFields> {
+    let mut reader = RecordReader { record, at: 0 };
+    let _length: u32 = reader.u32()?;
+    let common: u32 = reader.u32()?;
+    let _volume: u32 = reader.u32()?;
+    let directory: u32 = reader.u32()?;
+    let file: u32 = reader.u32()?;
+    let _fork: u32 = reader.u32()?;
+    let mut fields = BulkFields {
+        common,
+        file,
+        ..BulkFields::default()
+    };
+    // `ATTR_CMN_ERROR` is right after the returned attribute set, before
+    // each other attribute (`getattrlistbulk(2)`).
+    if common & bits::ERROR != 0 {
+        fields.error = reader.u32()?;
+    }
+    if common & bits::NAME == 0 {
+        return Err(invalid_record());
+    }
+    let reference_at: usize = reader.at;
+    let offset: i32 = reader.i32()?;
+    let length: u32 = reader.u32()?;
+    let start: usize = usize::try_from(
+        i64::from(offset) + i64::try_from(reference_at).map_err(|_| invalid_record())?,
+    )
+    .map_err(|_| invalid_record())?;
+    let end: usize = start
+        .checked_add(usize::try_from(length).map_err(|_| invalid_record())?)
+        .ok_or_else(invalid_record)?;
+    let text: &[u8] = record.get(start..end).ok_or_else(invalid_record)?;
+    // The length counts the NUL terminator; the name ends at the first NUL.
+    let until_nul: usize = text
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or_else(invalid_record)?;
+    name.clear();
+    name.extend_from_slice(&text[..=until_nul]);
+    if common & bits::DEVID != 0 {
+        fields.device = reader.i32()?;
+    }
+    if common & bits::OBJTYPE != 0 {
+        fields.object_type = reader.u32()?;
+    }
+    if common & bits::MODTIME != 0 {
+        fields.modified = reader.timespec()?;
+    }
+    if common & bits::CHGTIME != 0 {
+        fields.changed = reader.timespec()?;
+    }
+    if common & bits::ACCTIME != 0 {
+        fields.accessed = reader.timespec()?;
+    }
+    if common & bits::OWNERID != 0 {
+        fields.owner = reader.u32()?;
+    }
+    if common & bits::FLAGS != 0 {
+        fields.flags = reader.u32()?;
+    }
+    if common & bits::FILEID != 0 {
+        fields.file_id = reader.u64()?;
+    }
+    // The request has no directory attribute: a record with one is not a
+    // record of this request.
+    if directory != 0 {
+        return Err(invalid_record());
+    }
+    if file & bits::FILE_LINKCOUNT != 0 {
+        fields.link_count = reader.u32()?;
+    }
+    if file & bits::FILE_ALLOCSIZE != 0 {
+        fields.allocated = reader.i64()?;
+    }
+    if file & bits::FILE_DATALENGTH != 0 {
+        fields.data_length = reader.i64()?;
+    }
+    Ok(fields)
+}
+
+/// The metadata of a record, when it is exactly the metadata that
+/// `fstatat` with `AT_SYMLINK_NOFOLLOW` gives for the entry. `None` makes
+/// the caller measure the entry with `fstatat`: a record with an error, a
+/// record without an attribute that the scanner uses, a directory (its
+/// device and its size are those of the covered object at a mount point,
+/// and the scanner opens it anyway), a compressed file (whose sizes the
+/// kernel can report another way), and an object with several names (so
+/// that hard-link deduplication keeps the identity of `st_ino`).
+fn exact_metadata(fields: &BulkFields) -> Option<RawMetadata> {
+    if fields.error != 0
+        || fields.common & bits::NEEDED_COMMON != bits::NEEDED_COMMON
+        || fields.file & bits::NEEDED_FILE != bits::NEEDED_FILE
+        || fields.object_type == bits::VDIR
+        || fields.flags & bits::UF_COMPRESSED != 0
+        || fields.link_count != 1
+    {
+        return None;
+    }
+    let kind: EntryKind = match fields.object_type {
+        bits::VREG => EntryKind::File,
+        bits::VLNK => EntryKind::Symlink,
+        _ => EntryKind::Other,
+    };
+    // `st_blocks` is the allocation rounded up to units of 512 bytes. A
+    // negative allocation stays negative, so the caller refuses it.
+    let blocks: i64 = if fields.allocated < 0 {
+        fields.allocated
+    } else {
+        fields.allocated / 512 + i64::from(fields.allocated % 512 != 0)
+    };
+    Some(RawMetadata {
+        kind,
+        size: fields.data_length,
+        blocks,
+        link_count: u64::from(fields.link_count),
+        device: Some(DeviceNumber::new(fields.device)),
+        inode: fields.file_id,
+        dataless: fields.flags & bits::SF_DATALESS != 0,
+        compressed: false,
+        owner: fields.owner,
+        modified: fields.modified,
+        changed: fields.changed,
+        accessed: fields.accessed,
+    })
+}
+
+#[cfg(target_os = "macos")]
+const _: () = assert!(bits::ERROR == bulk_request::ATTR_CMN_ERROR);
+#[cfg(target_os = "macos")]
+const _: () = assert!(bits::UF_COMPRESSED == libc::UF_COMPRESSED);
+#[cfg(target_os = "macos")]
+const _: () = assert!(bits::SF_DATALESS == SF_DATALESS);
+
+impl BulkDir {
+    /// Reads the first batch. Returns the descriptor when the call fails.
+    fn start(descriptor: OwnedFd) -> Result<Self, OwnedFd> {
+        let mut bulk = Self {
+            descriptor,
+            buffer: vec![0; BULK_BUFFER_BYTES],
+            offset: 0,
+            remaining: 0,
+            finished: false,
+        };
+        match bulk.fill() {
+            Ok(()) => Ok(bulk),
+            Err(_) => Err(bulk.descriptor),
+        }
+    }
+
+    /// Reads the next batch into the buffer.
+    #[cfg(target_os = "macos")]
+    fn fill(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        if bulk_test_support::REFUSE.with(std::cell::Cell::get) {
+            return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+        }
+        let mut request = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: bulk_request::COMMON,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: bulk_request::FILE,
+            forkattr: 0,
+        };
+        // SAFETY: `descriptor` is an open directory that this value owns,
+        // `request` is a valid `attrlist` for the call, and `buffer` is
+        // valid for a write of its full length, which is the size that the
+        // call gets. The call keeps no pointer after it returns. The
+        // options are 0: no attribute is packed that the returned set does
+        // not name.
+        let count: libc::c_int = unsafe {
+            libc::getattrlistbulk(
+                self.descriptor.as_raw_fd(),
+                (&raw mut request).cast(),
+                self.buffer.as_mut_ptr().cast(),
+                self.buffer.len(),
+                0,
+            )
+        };
+        self.offset = 0;
+        match usize::try_from(count) {
+            Err(_) => Err(io::Error::last_os_error()),
+            Ok(0) => {
+                self.finished = true;
+                self.remaining = 0;
+                // The directory has no more entry: release the buffer.
+                self.buffer = Vec::new();
+                Ok(())
+            }
+            Ok(count) => {
+                self.remaining = count;
+                Ok(())
+            }
+        }
+    }
+
+    /// This system has no `getattrlistbulk`.
+    #[cfg(not(target_os = "macos"))]
+    fn fill(&mut self) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn next_entry(
+        &mut self,
+        name: &mut Vec<u8>,
+        metadata: &mut Option<RawMetadata>,
+    ) -> io::Result<bool> {
+        loop {
+            if self.remaining == 0 {
+                if self.finished {
+                    return Ok(false);
+                }
+                self.fill()?;
+                continue;
+            }
+            let header: [u8; 4] = self
+                .buffer
+                .get(self.offset..self.offset.saturating_add(4))
+                .and_then(|slice| slice.try_into().ok())
+                .ok_or_else(invalid_record)?;
+            let length: usize =
+                usize::try_from(u32::from_ne_bytes(header)).map_err(|_| invalid_record())?;
+            let end: usize = self
+                .offset
+                .checked_add(length)
+                .filter(|end| *end <= self.buffer.len() && length >= 24)
+                .ok_or_else(invalid_record)?;
+            let record: &[u8] = &self.buffer[self.offset..end];
+            self.offset = end;
+            self.remaining -= 1;
+            let fields: BulkFields = parse_record(record, name)?;
+            let bytes: &[u8] = name.strip_suffix(&[0]).unwrap_or(name);
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            *metadata = exact_metadata(&fields);
+            return Ok(true);
+        }
+    }
+}
+
+/// The injection of a test: a volume that refuses `getattrlistbulk`, and
+/// the count of the directories that the scan then read with `readdir`.
+/// Both are of the calling thread, which is the thread of the scan.
+#[cfg(test)]
+pub(super) mod bulk_test_support {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(in crate::scan) static REFUSE: Cell<bool> = const { Cell::new(false) };
+        pub(in crate::scan) static FALLBACKS: Cell<u64> = const { Cell::new(0) };
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::{BulkFields, bits, exact_metadata, parse_record};
+    use crate::scan::model::EntryKind;
+
+    /// A record as the kernel packs it, from the fields of `fields`.
+    fn record(fields: &BulkFields, name: &[u8]) -> Vec<u8> {
+        let mut body: Vec<u8> = Vec::new();
+        for group in [fields.common, 0, 0, fields.file, 0] {
+            body.extend_from_slice(&group.to_ne_bytes());
+        }
+        if fields.common & bits::ERROR != 0 {
+            body.extend_from_slice(&fields.error.to_ne_bytes());
+        }
+        // The name reference; its offset is set below.
+        let reference_at: usize = 4 + body.len();
+        body.extend_from_slice(&[0; 8]);
+        if fields.common & bits::DEVID != 0 {
+            body.extend_from_slice(&fields.device.to_ne_bytes());
+        }
+        if fields.common & bits::OBJTYPE != 0 {
+            body.extend_from_slice(&fields.object_type.to_ne_bytes());
+        }
+        for (bit, time) in [
+            (bits::MODTIME, fields.modified),
+            (bits::CHGTIME, fields.changed),
+            (bits::ACCTIME, fields.accessed),
+        ] {
+            if fields.common & bit != 0 {
+                body.extend_from_slice(&time.0.to_ne_bytes());
+                body.extend_from_slice(&time.1.to_ne_bytes());
+            }
+        }
+        if fields.common & bits::OWNERID != 0 {
+            body.extend_from_slice(&fields.owner.to_ne_bytes());
+        }
+        if fields.common & bits::FLAGS != 0 {
+            body.extend_from_slice(&fields.flags.to_ne_bytes());
+        }
+        if fields.common & bits::FILEID != 0 {
+            body.extend_from_slice(&fields.file_id.to_ne_bytes());
+        }
+        if fields.file & bits::FILE_LINKCOUNT != 0 {
+            body.extend_from_slice(&fields.link_count.to_ne_bytes());
+        }
+        if fields.file & bits::FILE_ALLOCSIZE != 0 {
+            body.extend_from_slice(&fields.allocated.to_ne_bytes());
+        }
+        if fields.file & bits::FILE_DATALENGTH != 0 {
+            body.extend_from_slice(&fields.data_length.to_ne_bytes());
+        }
+        let name_at: usize = 4 + body.len();
+        body.extend_from_slice(name);
+        body.push(0);
+        while !body.len().is_multiple_of(4) {
+            body.push(0);
+        }
+        let offset: i32 = i32::try_from(name_at - reference_at).unwrap();
+        let length: u32 = u32::try_from(name.len() + 1).unwrap();
+        let at: usize = reference_at - 4;
+        body[at..at + 4].copy_from_slice(&offset.to_ne_bytes());
+        body[at + 4..at + 8].copy_from_slice(&length.to_ne_bytes());
+        let total: u32 = u32::try_from(body.len() + 4).unwrap();
+        let mut record: Vec<u8> = total.to_ne_bytes().to_vec();
+        record.extend_from_slice(&body);
+        record
+    }
+
+    fn file_fields() -> BulkFields {
+        BulkFields {
+            common: 0x8000_0000 | bits::NAME | bits::NEEDED_COMMON | bits::ERROR,
+            file: bits::NEEDED_FILE,
+            device: 16_777_234,
+            object_type: 1,
+            modified: (1_800_000_000, 5),
+            changed: (1_800_000_001, 6),
+            accessed: (1_800_000_002, 7),
+            owner: 501,
+            flags: 0,
+            file_id: 42,
+            error: 0,
+            link_count: 1,
+            allocated: 4_097,
+            data_length: 4_000,
+        }
+    }
+
+    #[test]
+    fn a_record_of_a_regular_file_gives_the_metadata_of_fstatat() {
+        let fields = file_fields();
+        let mut name: Vec<u8> = Vec::new();
+        let parsed = parse_record(&record(&fields, b"data.bin"), &mut name).unwrap();
+        assert_eq!(parsed, fields);
+        assert_eq!(name, b"data.bin\0");
+        let metadata = exact_metadata(&parsed).unwrap();
+        assert_eq!(metadata.kind, EntryKind::File);
+        assert_eq!(metadata.size, 4_000);
+        // 4,097 bytes are 9 units of 512 bytes, rounded up.
+        assert_eq!(metadata.blocks, 9);
+        assert_eq!(metadata.inode, 42);
+        assert_eq!(metadata.link_count, 1);
+        assert_eq!(metadata.owner, 501);
+        assert_eq!(metadata.modified, (1_800_000_000, 5));
+        assert_eq!(metadata.changed, (1_800_000_001, 6));
+        assert_eq!(metadata.accessed, (1_800_000_002, 7));
+        assert!(!metadata.dataless && !metadata.compressed);
+    }
+
+    #[test]
+    fn an_entry_that_the_record_does_not_describe_exactly_is_measured_again() {
+        let mut name: Vec<u8> = Vec::new();
+        let cases: [fn(&mut BulkFields); 6] = [
+            |fields| fields.object_type = 2,
+            |fields| fields.flags = bits::UF_COMPRESSED,
+            |fields| fields.link_count = 2,
+            |fields| fields.error = 13,
+            |fields| fields.common &= !bits::FILEID,
+            |fields| fields.file &= !bits::FILE_ALLOCSIZE,
+        ];
+        for change in cases {
+            let mut fields = file_fields();
+            change(&mut fields);
+            let parsed = parse_record(&record(&fields, b"x"), &mut name).unwrap();
+            assert_eq!(exact_metadata(&parsed), None, "{fields:?}");
+        }
+        // A symbolic link and a dataless file have exact metadata.
+        let mut link = file_fields();
+        link.object_type = 5;
+        let parsed = parse_record(&record(&link, b"l"), &mut name).unwrap();
+        assert_eq!(exact_metadata(&parsed).unwrap().kind, EntryKind::Symlink);
+        let mut dataless = file_fields();
+        dataless.flags = bits::SF_DATALESS;
+        let parsed = parse_record(&record(&dataless, b"d"), &mut name).unwrap();
+        assert!(exact_metadata(&parsed).unwrap().dataless);
+    }
+
+    #[test]
+    fn an_error_record_has_its_name_and_is_measured_again() {
+        // The kernel returns only the name and the error of an entry whose
+        // attributes it could not read.
+        let fields = BulkFields {
+            common: 0x8000_0000 | bits::NAME | bits::ERROR,
+            file: 0,
+            error: 13,
+            ..BulkFields::default()
+        };
+        let whole: Vec<u8> = record(&fields, b"secret.bin");
+        // The error is the first value after the attribute set.
+        assert_eq!(whole[24..28], 13_u32.to_ne_bytes());
+        let mut name: Vec<u8> = Vec::new();
+        let parsed = parse_record(&whole, &mut name).unwrap();
+        assert_eq!(name, b"secret.bin\0");
+        assert_eq!(parsed.error, 13);
+        assert_eq!(exact_metadata(&parsed), None);
+    }
+
+    #[test]
+    fn a_record_that_does_not_agree_with_its_length_is_refused() {
+        let mut name: Vec<u8> = Vec::new();
+        let whole: Vec<u8> = record(&file_fields(), b"name");
+        for cut in [3, 20, 30, whole.len() - 8] {
+            assert!(parse_record(&whole[..cut], &mut name).is_err(), "{cut}");
+        }
+        // A name reference outside the record.
+        let mut far: Vec<u8> = whole.clone();
+        far[28..32].copy_from_slice(&4_000_i32.to_ne_bytes());
+        assert!(parse_record(&far, &mut name).is_err());
+        // A name without a NUL terminator in its length.
+        let mut open: Vec<u8> = whole;
+        open[32..36].copy_from_slice(&2_u32.to_ne_bytes());
+        assert!(parse_record(&open, &mut name).is_err());
+    }
 }

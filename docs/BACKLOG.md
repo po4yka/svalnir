@@ -258,6 +258,7 @@ P2 · M · M3 · merges 5
 - **Safety**: The FFI is small, with documented buffer and lifetime invariants. Private allocated bytes keep their present source, or the task states the new source.
 - **Accept**: The parity tool of `SCAN-01` shows equal digests for the two methods on each fixture. The benchmark shows the change in system calls.
 - **Depends**: `SCAN-01`.
+- **State**: Done in code on 2026-12-01, not validated on a host. The scanner reads each directory with `getattrlistbulk` (`DirectoryListing::Bulk`, the default; `docs/RESOURCE_MODEL.md` section 8, "Directory listing"), measures with `fstatat` each directory, compressed file, multiply linked object, and record with an error or a missing attribute, and reads a directory with `readdir` when the first bulk call fails. The private allocated bytes keep their `getattrlistat` source. `svalnir-bench` has the method `bulk`; tests show equal digests of the two methods on four fixture shapes and on a tree with hard links, symbolic links, a FIFO, and an unreadable folder, and the fallback with an injected refusal. The benchmark numbers of this host are in the commit message.
 
 ### SCAN-04 — Bounded parallel traversal
 

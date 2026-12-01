@@ -11,7 +11,9 @@
 //! Fixture options: `--seed N`, `--files N`, `--files-per-folder N`,
 //! `--fan-out N`, `--hard-links PER_MILLE`, `--symlinks N`, `--clones N`,
 //! `--max-file-bytes N`, `--no-unreadable`, and `--parent DIR` (default: the
-//! temporary directory of the process). The program makes a new directory
+//! temporary directory of the process). `--root DIR` makes `scan` and
+//! `parity` read an existing tree, read only, in place of a fixture. The
+//! program makes a new directory
 //! below the parent, scans it, prints one JSON document on standard output,
 //! and deletes the directory.
 //!
@@ -36,7 +38,7 @@ use svalnir_bench::fixture::{Fixture, FixtureSpec, FixtureSummary};
 use svalnir_bench::measure::{Measurement, Parity, ScanMethod, measure, parity};
 use svalnir_bench::suites::{MEASURES, SlowPath, Suite, SuiteConfig, SuiteReport, run_suites};
 
-const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
+const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
 
 /// The largest number of entries of the tree of the removal suite.
 const MAX_REMOVAL_ENTRIES: u32 = 1_000_000;
@@ -87,6 +89,8 @@ struct Arguments {
     command: Command,
     spec: FixtureSpec,
     parent: PathBuf,
+    /// An existing tree that `scan` and `parity` read in place of a fixture.
+    root: Option<PathBuf>,
 }
 
 fn number<T: std::str::FromStr>(name: &str, value: Option<&str>) -> Result<T, String> {
@@ -104,6 +108,7 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let verb: String = words.next().ok_or("a command is necessary")?;
     let mut spec = FixtureSpec::default();
     let mut parent: PathBuf = std::env::temp_dir();
+    let mut root: Option<PathBuf> = None;
     let mut scan_method = ScanMethod::Fstatat;
     let mut runs: Option<u32> = None;
     let mut suites: Vec<Suite> = Vec::new();
@@ -123,6 +128,14 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--clones" => spec.clones = number(&word, words.next().as_deref())?,
             "--max-file-bytes" => spec.max_file_bytes = number(&word, words.next().as_deref())?,
             "--no-unreadable" => spec.unreadable_folder = false,
+            "--root" => {
+                root = Some(
+                    words
+                        .next()
+                        .map(PathBuf::from)
+                        .ok_or("`--root` needs a path")?,
+                );
+            }
             "--parent" => {
                 parent = words
                     .next()
@@ -184,13 +197,15 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
         command,
         spec,
         parent,
+        root,
     })
 }
 
 #[derive(Serialize)]
 struct ScanReport<'a> {
     spec: &'a FixtureSpec,
-    fixture: &'a FixtureSummary,
+    /// The fixture, or `null` for a run with `--root`.
+    fixture: Option<&'a FixtureSummary>,
     runs: Vec<Measurement>,
     /// Whether each run has the digest of the first run.
     digests_equal: bool,
@@ -199,7 +214,8 @@ struct ScanReport<'a> {
 #[derive(Serialize)]
 struct ParityReport<'a> {
     spec: &'a FixtureSpec,
-    fixture: &'a FixtureSummary,
+    /// The fixture, or `null` for a run with `--root`.
+    fixture: Option<&'a FixtureSummary>,
     parity: Parity,
 }
 
@@ -225,11 +241,22 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
         print(&names)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let fixture: Fixture =
-        Fixture::generate(&arguments.spec, &arguments.parent).map_err(|error| {
-            eprintln!("svalnir-bench: the fixture failed: {error}");
-            ExitCode::from(3)
-        })?;
+    // With `--root`, the program reads the existing tree and makes no
+    // fixture: a scan changes nothing.
+    let fixture: Option<Fixture> = match &arguments.root {
+        Some(_) => None,
+        None => Some(
+            Fixture::generate(&arguments.spec, &arguments.parent).map_err(|error| {
+                eprintln!("svalnir-bench: the fixture failed: {error}");
+                ExitCode::from(3)
+            })?,
+        ),
+    };
+    let root: &std::path::Path = match (&fixture, &arguments.root) {
+        (Some(fixture), _) => fixture.root(),
+        (None, Some(root)) => root,
+        (None, None) => return Err(ExitCode::from(3)),
+    };
     let failed = |error: svalnir_bench::measure::MeasureError| {
         eprintln!("svalnir-bench: {error}");
         ExitCode::from(3)
@@ -238,14 +265,14 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
         Command::Scan { method, runs } => {
             let mut measurements: Vec<Measurement> = Vec::new();
             for _ in 0..runs {
-                measurements.push(measure(method, fixture.root()).map_err(failed)?);
+                measurements.push(measure(method, root).map_err(failed)?);
             }
             let digests_equal: bool = measurements
                 .windows(2)
                 .all(|pair| pair[0].digest == pair[1].digest);
             print(&ScanReport {
                 spec: &arguments.spec,
-                fixture: fixture.summary(),
+                fixture: fixture.as_ref().map(Fixture::summary),
                 runs: measurements,
                 digests_equal,
             })?;
@@ -256,11 +283,11 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
             })
         }
         Command::Parity { first, second } => {
-            let result: Parity = parity(first, second, fixture.root()).map_err(failed)?;
+            let result: Parity = parity(first, second, root).map_err(failed)?;
             let equal: bool = result.equal;
             print(&ParityReport {
                 spec: &arguments.spec,
-                fixture: fixture.summary(),
+                fixture: fixture.as_ref().map(Fixture::summary),
                 parity: result,
             })?;
             Ok(if equal {

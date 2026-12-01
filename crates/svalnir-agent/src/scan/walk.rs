@@ -29,7 +29,7 @@ use super::model::{
     SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanRegion, ScanRequest,
     ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
 };
-use super::native::{self, DirStream, PrivateAttributes, RawMetadata};
+use super::native::{self, DirectoryListing, Listing, PrivateAttributes, RawMetadata};
 use super::private::{
     FilePart, MAX_CLONE_FAMILIES, PrivateTally, cause_of_error, file_part, is_unsupported_request,
 };
@@ -186,7 +186,7 @@ impl Subtree {
 
 /// One open directory of the traversal.
 struct Frame {
-    stream: DirStream,
+    stream: Listing,
     /// The length of the path of this directory in the path buffer.
     path_len: usize,
     depth: u32,
@@ -297,8 +297,14 @@ struct Walker<'a> {
     stack: Vec<Frame>,
     /// The path of the entry or directory that the traversal works on.
     path: Vec<u8>,
-    /// The name that `readdir` gave, with its NUL terminator.
+    /// The name that the listing gave, with its NUL terminator.
     name: Vec<u8>,
+    /// The metadata of the name from a bulk listing, when the listing
+    /// describes the entry exactly; else the scan measures it with
+    /// `fstatat`.
+    listed: Option<RawMetadata>,
+    /// How the scan reads the entries of a directory.
+    listing: DirectoryListing,
     examined: EntryCount,
     kinds: ScanTotals,
     shared: SharedStorageEvidence,
@@ -333,7 +339,7 @@ struct Walker<'a> {
 impl Walker<'_> {
     /// Opens the walk at the root: places the root, adds its object to the
     /// totals, and makes it the current directory.
-    fn push_root(&mut self, stream: DirStream, metadata: &RawMetadata, object: FileObjectEvidence) {
+    fn push_root(&mut self, stream: Listing, metadata: &RawMetadata, object: FileObjectEvidence) {
         self.observer.directory_opened(as_path(&self.path));
         let own_allocated: Option<Bytes> = allocated_from_blocks(metadata.blocks);
         let placement: Option<Placement> = self.classifier.as_ref().map(|classifier| {
@@ -422,6 +428,14 @@ impl Walker<'_> {
             .stack
             .last()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        // A record of another device is not used: an entry that is not a
+        // directory is on the device of its directory, and `fstatat` gives
+        // the device that the scan compares (`st_dev`).
+        if let Some(metadata) = self.listed
+            && metadata.device == Some(self.root_device)
+        {
+            return Ok(metadata);
+        }
         native::stat_child(frame.stream.descriptor(), self.current_name()?)
     }
 
@@ -430,7 +444,7 @@ impl Walker<'_> {
     fn open_current(
         &mut self,
         measured: &RawMetadata,
-    ) -> Result<DirStream, (RegionCause, Option<io::Error>)> {
+    ) -> Result<Listing, (RegionCause, Option<io::Error>)> {
         let failed = |error: io::Error| (cause_of(&error), Some(error));
         let frame: &Frame = self.stack.last().ok_or((RegionCause::ReadFailed, None))?;
         let name: &CStr = self.current_name().map_err(failed)?;
@@ -454,7 +468,7 @@ impl Walker<'_> {
             // The directory became a placeholder after the measurement.
             return Err((RegionCause::NotHydrated, None));
         }
-        DirStream::from_descriptor(descriptor).map_err(failed)
+        Listing::open(descriptor, self.listing).map_err(failed)
     }
 
     #[cfg(test)]
@@ -817,7 +831,7 @@ impl Walker<'_> {
             .as_ref()
             .and_then(|gate| gate.left_out_area(&self.path));
         let gated: Option<GuardedArea> = closed.or(left_out);
-        let opened: Result<DirStream, (RegionCause, Option<io::Error>)> = if closed.is_some() {
+        let opened: Result<Listing, (RegionCause, Option<io::Error>)> = if closed.is_some() {
             Err((RegionCause::ConsentRequired, None))
         } else if left_out.is_some() {
             Err((RegionCause::LeftOut, None))
@@ -840,7 +854,7 @@ impl Walker<'_> {
             })
         };
         let placement: Option<Placement> =
-            self.place_child(opened.as_ref().ok().map(DirStream::descriptor));
+            self.place_child(opened.as_ref().ok().map(Listing::descriptor));
         let recognized: Option<RuleId> = placement.as_ref().and_then(|placement| {
             let rule: RuleId = placement.matched()?;
             let parent: Option<RuleId> = self
@@ -858,7 +872,7 @@ impl Walker<'_> {
                 addition.entries,
             );
         }
-        let stream: DirStream = match opened {
+        let stream: Listing = match opened {
             Ok(stream) => stream,
             Err((cause, error)) => {
                 self.record_area(cause, error.as_ref(), gated);
@@ -995,7 +1009,7 @@ impl Walker<'_> {
             let Some(frame) = self.stack.last_mut() else {
                 return ScanCompletion::Finished;
             };
-            match frame.stream.next_name(&mut self.name) {
+            match frame.stream.next_entry(&mut self.name, &mut self.listed) {
                 Ok(true) => {
                     if let Some(completion) = self.entry() {
                         return completion;
@@ -1047,17 +1061,47 @@ pub fn run_scan(
     clock: &dyn ScanClock,
     observer: &mut dyn ScanObserver,
 ) -> Result<ScanResult, ScanError> {
-    scan_with(request, cancel, clock, observer, Injection::default())
+    run_scan_with_listing(
+        request,
+        DirectoryListing::default(),
+        cancel,
+        clock,
+        observer,
+    )
+}
+
+/// [`run_scan`] with a chosen [`DirectoryListing`]. The result does not
+/// depend on the listing: the parity tool of `svalnir-bench` compares the
+/// digests of the two listings (`docs/VALIDATION.md` section 10).
+///
+/// # Errors
+///
+/// The errors of [`run_scan`].
+pub fn run_scan_with_listing(
+    request: &ScanRequest,
+    listing: DirectoryListing,
+    cancel: &CancellationToken,
+    clock: &dyn ScanClock,
+    observer: &mut dyn ScanObserver,
+) -> Result<ScanResult, ScanError> {
+    scan_listing_with(
+        request,
+        listing,
+        cancel,
+        clock,
+        observer,
+        Injection::default(),
+    )
 }
 
 /// The open root with its metadata and its filesystem evidence.
 struct OpenRoot {
-    stream: DirStream,
+    stream: Listing,
     metadata: RawMetadata,
     volume: ScanVolumeEvidence,
 }
 
-fn open_root(request: &ScanRequest) -> Result<OpenRoot, ScanError> {
+fn open_root(request: &ScanRequest, listing: DirectoryListing) -> Result<OpenRoot, ScanError> {
     // A root in a closed gated area is not opened, so macOS shows no prompt.
     if let Some(area) = request
         .consent
@@ -1100,8 +1144,7 @@ fn open_root(request: &ScanRequest) -> Result<OpenRoot, ScanError> {
             .and_then(|evidence| LosslessPath::from_bytes(evidence.mount_point).ok()),
         identity: request.volume.clone(),
     };
-    let stream: DirStream =
-        DirStream::from_descriptor(descriptor).map_err(ScanError::RootUnavailable)?;
+    let stream: Listing = Listing::open(descriptor, listing).map_err(ScanError::RootUnavailable)?;
     Ok(OpenRoot {
         stream,
         metadata,
@@ -1181,8 +1224,28 @@ fn finish_categories(
     )
 }
 
+/// A scan with the default listing and the injection of a test.
+#[cfg(test)]
 pub(super) fn scan_with(
     request: &ScanRequest,
+    cancel: &CancellationToken,
+    clock: &dyn ScanClock,
+    observer: &mut dyn ScanObserver,
+    injection: Injection,
+) -> Result<ScanResult, ScanError> {
+    scan_listing_with(
+        request,
+        DirectoryListing::default(),
+        cancel,
+        clock,
+        observer,
+        injection,
+    )
+}
+
+pub(super) fn scan_listing_with(
+    request: &ScanRequest,
+    listing: DirectoryListing,
     cancel: &CancellationToken,
     clock: &dyn ScanClock,
     observer: &mut dyn ScanObserver,
@@ -1197,7 +1260,7 @@ pub(super) fn scan_with(
         stream,
         metadata,
         volume,
-    } = open_root(request)?;
+    } = open_root(request, listing)?;
 
     let family_limit: usize = clone_family_limit(&injection);
     let mut walker = Walker {
@@ -1216,6 +1279,8 @@ pub(super) fn scan_with(
         stack: Vec::new(),
         path: request.root.as_bytes().to_vec(),
         name: Vec::new(),
+        listed: None,
+        listing,
         examined: EntryCount::ZERO,
         kinds: ScanTotals::default(),
         shared: SharedStorageEvidence::default(),

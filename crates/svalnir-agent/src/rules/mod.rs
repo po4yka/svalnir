@@ -74,6 +74,8 @@ pub mod clear;
 mod eviction;
 #[cfg(unix)]
 mod expired_temporary;
+#[cfg(unix)]
+pub mod export;
 #[cfg(all(unix, any(test, all(feature = "test-support", debug_assertions))))]
 pub mod fixture;
 #[cfg(unix)]
@@ -110,6 +112,9 @@ mod xcode;
 #[cfg(test)]
 #[cfg(unix)]
 mod eviction_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod export_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;

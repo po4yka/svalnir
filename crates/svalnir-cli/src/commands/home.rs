@@ -48,9 +48,10 @@ fn changes_state(command: &Command) -> bool {
             PolicyCommand::Enable { .. }
             | PolicyCommand::Disable { .. }
             | PolicyCommand::Rearm { .. } => true,
-            PolicyCommand::List | PolicyCommand::Show { .. } | PolicyCommand::Simulate { .. } => {
-                false
-            }
+            PolicyCommand::List
+            | PolicyCommand::Show { .. }
+            | PolicyCommand::Rules
+            | PolicyCommand::Simulate { .. } => false,
         },
         Command::Agent { command } => match command {
             AgentCommand::Pause { .. }

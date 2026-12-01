@@ -607,7 +607,7 @@ Not in this build: `bun.cache`, because its prune command needs Bun 1.4.4 or lat
 
 ## 10. Proposed registry
 
-Every entry is currently **proposed**. The first two entries have a discovery in `svalnir-agent`. `project.dependency-directory` has a declaration with the inspection mode and the manual eviction, and no automatic mode, with an inspection and a discovery for a manual eviction in `svalnir-agent` (`rules::projects`, section 12), with the layout catalog of section 12 and the layouts of the configuration. Its layouts are `proposed`, so the `evict` mode refuses it in a released build; a test build with a fixture lifecycle state gives it at most `manual_action_validated`. `cargo.build-output` is retired: the layout `cargo-target` of `project.dependency-directory` takes its place, and its identity stays reserved. `simulator.devices`, `container.build-cache`, and `homebrew.cleanup` have the same status (`rules::owner_tools`): their inspection attributes the data from the documented on-disk layout and gives the command of the owner tool, and this build runs no command of `simctl` or of a container engine. Revision `r2` of `homebrew.cleanup` has the owner operation `brew cleanup --prune=all` (section 9, "Rules with an owner operation"). `git.linked-worktree` has a declaration with the inspection mode only and an inspection in `svalnir-agent` (`rules::worktrees`, section 12) that reports the work of each linked worktree; this build has no removal of a worktree. The six entries from `pnpm.content-store` to `cocoapods.cache` have a declaration with the inspection mode only and an inspection in `svalnir-agent` (`rules::caches`): it reports the resolved root (section 4), the measured size of each unit, and the owner workflow of section 12, and it gives no candidate. The reclaim figure of a unit is its private allocated bytes when the volume reports the private size of each counted file ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8). Otherwise, for `pnpm.content-store` and `uv.cache` the inspection gives no reclaim figure, and for the other four the figure is the allocated size, which is not exclusive storage. A layout of the units of these six rules stays `proposed` also in a test build with a fixture lifecycle state, so the `evict` mode refuses each of them. `pnpm.content-store`, `yarn.cache`, `go.build-cache`, and `uv.cache` have a revision `r2` with an owner operation, and `mise.cache`, `mise.installs`, `go.module-cache`, `npm.content-cache`, and `pip.cache` have only an owner operation (section 9). The other entries have no implementation. The “Initial development target” column is implementation priority, not present eligibility or a shipped default.
+Every entry is currently **proposed**. The first two entries have a discovery in `svalnir-agent`. `project.dependency-directory` has a declaration with the inspection mode and the manual eviction, and no automatic mode, with an inspection and a discovery for a manual eviction in `svalnir-agent` (`rules::projects`, section 12), with the layout catalog of section 12 and the layouts of the configuration. Its layouts are `proposed`, so the `evict` mode refuses it in a released build; a test build with a fixture lifecycle state gives it at most `manual_action_validated`. `cargo.build-output` is retired: the layout `cargo-target` of `project.dependency-directory` takes its place, and its identity stays reserved. `simulator.devices`, `container.build-cache`, and `homebrew.cleanup` have the same status (`rules::owner_tools`): their inspection attributes the data from the documented on-disk layout and gives the command of the owner tool, and this build runs no command of `simctl` or of a container engine. Revision `r2` of `homebrew.cleanup` has the owner operation `brew cleanup --prune=all` (section 9, "Rules with an owner operation"). `git.linked-worktree` has a declaration with the inspection mode and, in revision `r2`, the manual Trash mode, with an inspection in `svalnir-agent` (`rules::worktrees`, section 12) that reports the work of each linked worktree and a manual removal plan of one worktree through the Trash (section 12). The six entries from `pnpm.content-store` to `cocoapods.cache` have a declaration with the inspection mode only and an inspection in `svalnir-agent` (`rules::caches`): it reports the resolved root (section 4), the measured size of each unit, and the owner workflow of section 12, and it gives no candidate. The reclaim figure of a unit is its private allocated bytes when the volume reports the private size of each counted file ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8). Otherwise, for `pnpm.content-store` and `uv.cache` the inspection gives no reclaim figure, and for the other four the figure is the allocated size, which is not exclusive storage. A layout of the units of these six rules stays `proposed` also in a test build with a fixture lifecycle state, so the `evict` mode refuses each of them. `pnpm.content-store`, `yarn.cache`, `go.build-cache`, and `uv.cache` have a revision `r2` with an owner operation, and `mise.cache`, `mise.installs`, `go.module-cache`, `npm.content-cache`, and `pip.cache` have only an owner operation (section 9). The other entries have no implementation. The “Initial development target” column is implementation priority, not present eligibility or a shipped default.
 
 | Rule ID | Intended unit | Initial development target |
 | --- | --- | --- |
@@ -652,6 +652,50 @@ The six entries from `pnpm.content-store` to `cocoapods.cache` are package and b
 The fifteen entries from `cargo.registry-cache` to `yarn.berry-cache` are the clear rules of section 12 (owner decision of 2026-11-22). Each one has a declaration with the inspection mode and the manual eviction, and no automatic mode, with an inspection and a discovery for a manual eviction in `svalnir-agent` (`rules::clear`). A clear rule removes data that a project can use now, so a plan of it needs the explicit consent `--include-clear`. Its layout is `proposed`, so the `evict` mode refuses it in a released build; a test build with a fixture lifecycle state gives it at most `manual_action_validated`.
 
 The registry deliberately omits a universal “all application caches” rule. More adapters can be added when their ownership, lifecycle, and concurrency contracts are known.
+
+### Registry export
+
+The registry of this build has one revision of each rule identity below, with these layouts. Each layout is `proposed`. `cargo.build-output` (retired) and `gradle.cache-inventory` (no implementation) are not registered.
+
+| Rule ID | Revision | Layouts |
+| --- | --- | --- |
+| `svalnir.expired-temporary` | `r1` | `temporary-v1` |
+| `xcode.inactive-derived-data` | `r4` | `derived-data-project-v1`, `derived-data-orphan-v1` |
+| `pnpm.content-store` | `r2` | `pnpm-store-v10`, `pnpm-store-v3`, `pnpm-store-root` |
+| `yarn.cache` | `r2` | `yarn-classic-v6`, `yarn-berry-global-cache`, `yarn-classic-cache-root` |
+| `go.build-cache` | `r2` | `go-build-cache`, `go-build-cache-root` |
+| `uv.cache` | `r2` | `uv-cache`, `uv-cache-root` |
+| `homebrew.download-cache` | `r1` | `homebrew-downloads` |
+| `cocoapods.cache` | `r1` | `cocoapods-download-cache` |
+| `project.dependency-directory` | `r8` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
+| `simulator.devices` | `r1` | `coresimulator-device`, `coresimulator-runtime` |
+| `container.build-cache` | `r1` | `docker-desktop-disk`, `colima-disk` |
+| `homebrew.cleanup` | `r2` | `homebrew-cellar-keg`, `homebrew-cache-root` |
+| `git.linked-worktree` | `r2` | `git-linked-worktree` |
+| `mise.cache` | `r1` | `mise-cache-root` |
+| `mise.installs` | `r2` | `mise-installs-root` |
+| `go.module-cache` | `r1` | `go-module-cache-root` |
+| `npm.content-cache` | `r1` | `npm-cache-root` |
+| `pip.cache` | `r1` | `pip-cache-root` |
+| `cargo.registry-cache` | `r1` | `cargo-registry-v1` |
+| `gradle.caches` | `r1` | `gradle-user-caches-v1` |
+| `maven.repository` | `r2` | `maven-local-repository-v1` |
+| `rubygems.cache` | `r1` | `rubygems-gem-cache-v1` |
+| `deno.remote` | `r1` | `deno-remote-v1` |
+| `deno.npm` | `r1` | `deno-npm-v1` |
+| `deno.gen` | `r1` | `deno-gen-v1` |
+| `nuget.packages` | `r1` | `nuget-global-packages-v1` |
+| `nuget.http-cache` | `r1` | `nuget-http-cache-v1` |
+| `swiftpm.cache` | `r2` | `swiftpm-shared-cache-v1` |
+| `zig.global-cache` | `r1` | `zig-global-cache-v1` |
+| `hex.packages` | `r1` | `hex-packages-v1` |
+| `rebar3.hex` | `r1` | `rebar3-hex-v1` |
+| `bun.cache` | `r1` | `bun-install-cache-v1` |
+| `yarn.berry-cache` | `r1` | `yarn-berry-global-cache-v1` |
+
+`svalnir policy rules --format json` prints the declaration of each registered revision: the identity, the revision, the layouts with their lifecycle states and hard-link policies, the modes, the approved roots, the markers of the reviewed data, and the owner operation ([INTERFACES.md](INTERFACES.md) section 4). The command reads the constants of the build and changes nothing. In code (backlog task `RULE-01`), not validated on a host.
+
+The tests of `svalnir_agent::rules::export` read this document and compare it with the registry: the rule identities and revisions of the table above, the layout names (for `project.dependency-directory`, the table "Layouts" and the list "Unmarked directories" of section 12), the identities of the table of section 10, and the revisions and the arguments of the table of section 9, "Rules with an owner operation". A rule of the registry that is not in the table above, a row with no registered rule, a different revision, a different layout name, and a different owner command fail the tests. A change of the registry thus needs the change of this document in the same commit.
 
 ### Rule families after the first release
 

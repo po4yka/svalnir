@@ -411,6 +411,121 @@ pub(crate) fn show(
     Ok(ExitStatus::Success)
 }
 
+/// The statement of `policy rules`.
+#[cfg(unix)]
+const RULES_NOTE: &str = "The lifecycle state of each layout is a constant of this build. A promotion is a reviewed change of that constant with its validation record, in a new build. This command reads no configuration and no root, runs no producer tool, and changes nothing.";
+
+/// The result of `policy rules`: each rule declaration of the registry
+/// of this build (`docs/INTERFACES.md` section 4).
+#[cfg(unix)]
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RulesView {
+    schema_version: u32,
+    rules: Vec<svalnir_agent::rules::export::RuleExport>,
+    note: &'static str,
+}
+
+#[cfg(unix)]
+impl RulesView {
+    pub(crate) fn new(registry: &svalnir_agent::rules::ReviewedRules) -> Self {
+        Self {
+            schema_version: svalnir_agent::rules::export::RULE_EXPORT_SCHEMA_VERSION,
+            rules: svalnir_agent::rules::export::export_rules(registry),
+            note: RULES_NOTE,
+        }
+    }
+
+    /// One block for each rule revision: the family, the modes, the
+    /// layouts by lifecycle state, and the owner commands.
+    pub(crate) fn render(&self) -> String {
+        use std::collections::BTreeMap;
+        let wire = |value: serde_json::Value| -> String {
+            match value {
+                serde_json::Value::String(text) => text,
+                serde_json::Value::Object(fields) => fields
+                    .get("state")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                _ => "unknown".to_owned(),
+            }
+        };
+        let text = |value: &dyn erased::ToJson| wire(value.to_json());
+        let mut out = String::new();
+        crate::text::put_line!(
+            out,
+            "Rule declarations of this build ({} rule revisions)",
+            self.rules.len()
+        );
+        for rule in &self.rules {
+            out.push('\n');
+            crate::text::put_line!(
+                out,
+                "{} {} ({})",
+                rule.id,
+                rule.revision,
+                text(&rule.family)
+            );
+            let modes: Vec<String> = rule.modes.iter().map(|mode| text(mode)).collect();
+            crate::text::put_line!(out, "  modes: {}", modes.join(", "));
+            let mut by_state: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+            for layout in &rule.layouts {
+                by_state
+                    .entry(text(&layout.lifecycle))
+                    .or_default()
+                    .push(layout.layout.as_str());
+            }
+            for (state, layouts) in by_state {
+                crate::text::put_line!(out, "  {state}: {}", layouts.join(", "));
+            }
+            if let Some(operation) = &rule.owner_operation {
+                for command in &operation.commands {
+                    crate::text::put_line!(
+                        out,
+                        "  owner command ({}, {}): {}",
+                        text(&command.kind),
+                        text(&command.bound),
+                        command.command_line
+                    );
+                }
+            }
+        }
+        crate::text::put_line!(out, "\n{}", self.note);
+        out
+    }
+}
+
+/// A value that serializes to JSON, for the wire names of the text output.
+#[cfg(unix)]
+mod erased {
+    pub(super) trait ToJson {
+        fn to_json(&self) -> serde_json::Value;
+    }
+
+    impl<T: serde::Serialize> ToJson for T {
+        fn to_json(&self) -> serde_json::Value {
+            serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+        }
+    }
+}
+
+/// `policy rules`.
+#[cfg(unix)]
+pub(crate) fn rules(invocation: &mut Invocation<'_>) -> Result<ExitStatus, CommandFailure> {
+    let registry: svalnir_agent::rules::ReviewedRules =
+        invocation.environment.seams.rule_registry().map_err(|_| {
+            ErrorBody::new(
+                "rule_registry_unavailable",
+                ErrorFamily::Native,
+                ErrorStage::Dispatch,
+                "the rule registry of this build is not usable; the command made no change",
+            )
+        })?;
+    let view = RulesView::new(&registry);
+    invocation.emit(Kind::Report, &view, RulesView::render)?;
+    Ok(ExitStatus::Success)
+}
+
 pub(crate) fn simulate(
     arguments: &PolicySimulateArgs,
     invocation: &mut Invocation<'_>,

@@ -196,6 +196,7 @@ impl Command {
             Self::Policy { command } => match command {
                 PolicyCommand::List => "policy list",
                 PolicyCommand::Show(_) => "policy show",
+                PolicyCommand::Rules => "policy rules",
                 PolicyCommand::Enable(_) => "policy enable",
                 PolicyCommand::Disable(_) => "policy disable",
                 PolicyCommand::Simulate(_) => "policy simulate",
@@ -739,6 +740,8 @@ pub enum PolicyCommand {
     List,
     /// Show one policy.
     Show(PolicyRef),
+    /// Print the rule declarations of the registry of this build.
+    Rules,
     /// Enable a policy and record the accepted action classes.
     Enable(PolicyEnableArgs),
     /// Disable a policy.

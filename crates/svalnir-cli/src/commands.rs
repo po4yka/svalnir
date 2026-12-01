@@ -297,6 +297,10 @@ fn dispatch_read_only(
             command: PolicyCommand::Simulate(arguments),
         } => policy::simulate(arguments, invocation),
         #[cfg(unix)]
+        Command::Policy {
+            command: PolicyCommand::Rules,
+        } => policy::rules(invocation),
+        #[cfg(unix)]
         Command::Clean {
             command: CleanCommand::Explain(arguments),
         } => inspect::explain(arguments, invocation),

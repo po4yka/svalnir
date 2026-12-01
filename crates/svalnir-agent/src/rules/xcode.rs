@@ -210,7 +210,7 @@ const BUILD_DATABASES: [&str; 2] = [
 /// a transaction or while a connection is open.
 const DATABASE_SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
-const INFO_PLIST: &str = "info.plist";
+pub(super) const INFO_PLIST: &str = "info.plist";
 
 /// The largest size of `info.plist`, in bytes.
 const MAX_INFO_PLIST_BYTES: u64 = 64 * 1024;

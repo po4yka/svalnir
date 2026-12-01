@@ -558,6 +558,116 @@ fn license_in_json_is_a_report() {
     assert_eq!(envelope["error"], Value::Null);
 }
 
+/// The fields of one rule of `policy rules` (`docs/INTERFACES.md`
+/// section 4).
+const RULE_FIELDS: [&str; 11] = [
+    "deletion_method",
+    "executor",
+    "family",
+    "id",
+    "layouts",
+    "markers",
+    "modes",
+    "owner_operation",
+    "producer",
+    "revision",
+    "roots",
+];
+
+#[cfg(unix)]
+#[test]
+fn policy_rules_prints_each_rule_declaration_in_the_contract_form() {
+    let (environment, directory) = environment();
+    let outcome = run_with(&environment, &["policy", "rules", "--format", "json"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stderr);
+    let envelope: Value = outcome.envelope();
+    assert_eq!(envelope["kind"], "report");
+    assert_eq!(envelope["error"], Value::Null);
+    let result: &Value = &envelope["result"];
+    assert_eq!(result["schema_version"], 1);
+    let rules: &Vec<Value> = result["rules"].as_array().unwrap();
+    let registry = svalnir_agent::rules::ReviewedRules::new().unwrap();
+    assert_eq!(
+        rules.len(),
+        svalnir_core::rule::RuleRegistry::rules(&registry).len()
+    );
+    for rule in rules {
+        let mut fields: Vec<&str> = rule
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, RULE_FIELDS, "{}", rule["id"]);
+        for layout in rule["layouts"].as_array().unwrap() {
+            assert_eq!(layout["lifecycle"]["state"], "proposed", "{}", rule["id"]);
+            assert_eq!(layout["permitted_modes"], serde_json::json!([]));
+            assert!(layout["hard_links"].is_string(), "{layout}");
+        }
+    }
+    let uv: &Value = rules.iter().find(|rule| rule["id"] == "uv.cache").unwrap();
+    assert_eq!(uv["revision"], "r2");
+    assert_eq!(
+        uv["owner_operation"]["commands"][0]["command_line"],
+        "cache prune --no-config --cache-dir ROOT"
+    );
+    assert_eq!(uv["owner_operation"]["commands"][0]["kind"], "prune");
+    assert_eq!(
+        uv["owner_operation"]["commands"][0]["bound"],
+        "within_scope"
+    );
+    let root: &Value = &uv["roots"][0];
+    assert!(root["base"].is_string(), "{root}");
+    assert_eq!(root["relative"]["encoding"], "utf8", "{root}");
+    let marker: &Value = uv["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|marker| marker["place"] == "root")
+        .unwrap();
+    assert_eq!(marker["layout"], "uv-cache-root");
+    assert_eq!(marker["any_of"][0]["form"], "file_with_prefix");
+    let worktree: &Value = rules
+        .iter()
+        .find(|rule| rule["id"] == "git.linked-worktree")
+        .unwrap();
+    assert_eq!(worktree["owner_operation"], Value::Null);
+    assert_eq!(
+        worktree["modes"],
+        serde_json::json!(["inspection", "manual_trash"])
+    );
+    // The command reads no state: it makes no state directory.
+    assert!(!state_directory_exists(&directory));
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_rules_in_text_lists_each_rule_with_its_layouts_by_state() {
+    let outcome = svalnir(&["policy", "rules"]);
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stderr);
+    assert!(
+        outcome
+            .stdout
+            .starts_with("Rule declarations of this build (")
+    );
+    assert!(outcome.stdout.contains("\nuv.cache r2 (cache)\n"));
+    assert!(
+        outcome
+            .stdout
+            .contains("  proposed: uv-cache, uv-cache-root\n")
+    );
+    assert!(outcome.stdout.contains(
+        "  owner command (prune, within_scope): cache prune --no-config --cache-dir ROOT\n"
+    ));
+    assert!(
+        outcome
+            .stdout
+            .contains("\ngit.linked-worktree r2 (worktree)\n  modes: inspection, manual_trash\n")
+    );
+    assert!(outcome.stdout.trim_end().ends_with("changes nothing."));
+}
+
 #[test]
 fn exit_codes_follow_the_interface_contract() {
     let codes: Vec<u8> = [

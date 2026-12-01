@@ -864,7 +864,7 @@ Changes to cleanup rules should include provenance for the file layout, eligibil
 
 A new integration should explain which supported operation it uses and how it behaves when unavailable. Adding a powerful action without a bounded policy and observable result is incomplete.
 
-Contributions to Svalnir are intended to use the project's GPLv3 license. [CONTRIBUTING.md](CONTRIBUTING.md) gives the contribution workflow and the interim security-reporting guidance. The repository does not yet publish a maintainer security contact.
+Contributions to Svalnir are intended to use the project's GPLv3 license. [CONTRIBUTING.md](CONTRIBUTING.md) gives the contribution workflow. [SECURITY.md](SECURITY.md) gives the private report path for a vulnerability (the private vulnerability reporting of GitHub), the facts that a report needs, and the classes of vulnerabilities that the project wants reports for.
 
 ## Roadmap and release criteria
 

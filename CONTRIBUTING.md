@@ -331,11 +331,9 @@ For a behavior change, provide sufficient detail to review both the successful p
 
 ## Report security issues and protect diagnostic data
 
-Potential privilege escalation, authorization bypass, unintended deletion, cross-user disclosure, or uncontrolled process termination should be reported privately through a channel published by the repository maintainers.
+Report a potential privilege escalation, authorization bypass, unintended deletion, cross-user disclosure, or uncontrolled process termination privately, as [SECURITY.md](SECURITY.md) tells you: through the private vulnerability reporting of GitHub for this repository. If private reporting is not on, open a minimal issue that asks for a security contact, with no exploit details and no private data. GitHub documents this fallback in its [private reporting guidance][private-reporting]. The project has no security email address, no response deadline, and no bounty program.
 
-Follow a published security policy when available. On GitHub, use **Report a vulnerability** when private reporting is enabled. If no private channel is available, open a minimal issue asking for a security contact without exploit details or private data. GitHub documents this fallback in its [private reporting guidance][private-reporting]. This checkout does not establish a security email address, response deadline, or bounty program.
-
-Prepare a minimal disposable reproducer, affected revision, prerequisites, expected boundary, actual result, and impact. Share detailed evidence through the established private channel. Do not exercise a suspected flaw against another user's data or a system you are not authorized to test.
+[SECURITY.md](SECURITY.md#facts-that-a-report-needs) lists the facts that a report needs and the classes of vulnerabilities that the project wants reports for. Do not exercise a suspected flaw against another user's data or a system you are not authorized to test.
 
 Review diagnostics before attaching them to any issue, pull request, or external tool. Remove secrets, environment variables, raw process arguments, account names, private paths, document contents, and identifying application/workload details unless they are necessary and deliberately shared. Keep substitutions consistent when identity relationships matter to the reproducer. State what was redacted.
 

@@ -528,6 +528,9 @@ pub(crate) struct TestSeams {
     /// A change of the session report of `processes stop`. `None`: the
     /// reading of the host, unchanged.
     pub(crate) session_reading: Option<SessionReading>,
+    /// The home directory, the account names, and the host names that a
+    /// problem report redacts. `None`: the identity of the process.
+    pub(crate) host_identity: Option<svalnir_agent::client::report::HostIdentity>,
 }
 
 /// The discovery environment of a test.
@@ -734,6 +737,26 @@ impl Seams {
         }
         #[cfg(not(test))]
         let _ = report;
+    }
+
+    /// The identity that a problem report redacts: the home directory,
+    /// the account names, and the host names of this process, or the
+    /// fixture identity of a test.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the values of the test"
+        )
+    )]
+    pub(crate) fn host_identity(&self) -> svalnir_agent::client::report::HostIdentity {
+        #[cfg(test)]
+        {
+            if let Some(identity) = &self.test.host_identity {
+                return identity.clone();
+            }
+        }
+        svalnir_agent::client::report::HostIdentity::of_process()
     }
 
     /// The service host.

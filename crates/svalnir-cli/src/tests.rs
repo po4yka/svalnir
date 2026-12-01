@@ -1622,6 +1622,59 @@ mod host {
     }
 
     #[test]
+    fn the_report_of_doctor_has_no_home_account_or_host_name() {
+        use svalnir_agent::client::report::HostIdentity;
+
+        let (mut environment, directory) = environment();
+        let home = environment.home.clone().unwrap();
+        // The state directory is below the home directory, in a folder
+        // with the account name, so the raw text has each value.
+        let state = home.join("fixture-account").join("state");
+        environment.state_directory_override = Some(state.clone().into_os_string());
+        environment.seams.test.host_identity = Some(HostIdentity::new(
+            vec![home.clone()],
+            vec!["fixture-account".to_owned()],
+            vec!["Fixture-Host.local".to_owned()],
+        ));
+        let raw = run_with(&environment, &["doctor"]);
+        assert!(
+            raw.stdout.contains(&*home.to_string_lossy()),
+            "{}",
+            raw.stdout
+        );
+        for arguments in [
+            &["doctor", "--report"][..],
+            &["doctor", "--report", "--format", "json"],
+        ] {
+            let outcome = run_with(&environment, arguments);
+            assert_eq!(outcome.status, ExitStatus::Success, "{arguments:?}");
+            let text: String = if arguments.len() > 2 {
+                outcome.envelope()["result"]["report"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                outcome.stdout.clone()
+            };
+            let lower = text.to_lowercase();
+            assert!(!text.contains(&*home.to_string_lossy()), "{text}");
+            assert!(
+                !text.contains(&*directory.path().to_string_lossy()),
+                "{text}"
+            );
+            assert!(!lower.contains("fixture-account"), "{text}");
+            assert!(!lower.contains("fixture-host"), "{text}");
+            assert!(text.starts_with("Svalnir problem report\n"), "{text}");
+            assert!(text.contains("~/<account>/state"), "{text}");
+            assert!(
+                text.contains(&format!("svalnir {}", env!("CARGO_PKG_VERSION"))),
+                "{text}"
+            );
+            assert!(text.contains("no status record"), "{text}");
+        }
+    }
+
+    #[test]
     fn agent_status_and_doctor_show_the_start_failure_of_the_agent() {
         use svalnir_agent::runtime::start_failure::{
             StartFailure, StartFailureReason, write_start_failure,

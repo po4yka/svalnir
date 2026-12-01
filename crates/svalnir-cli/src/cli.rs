@@ -136,7 +136,7 @@ pub enum Command {
     /// Inspect actions and observed outcomes.
     History(HistoryArgs),
     /// Diagnose permissions, service identity, APIs, and degraded state.
-    Doctor,
+    Doctor(DoctorArgs),
     /// Generate a shell completion script.
     Completions(CompletionsArgs),
     /// Display the license of Svalnir.
@@ -213,7 +213,7 @@ impl Command {
                 },
             },
             Self::History(_) => "history",
-            Self::Doctor => "doctor",
+            Self::Doctor(_) => "doctor",
             Self::Completions(_) => "completions",
             Self::License => "license",
             Self::Mcp => "mcp",
@@ -916,6 +916,16 @@ pub enum OriginArg {
     /// A coding agent (`clean apply --coding-agent`, as `svalnir mcp`
     /// gives it).
     CodingAgent,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Print a redacted problem report: the versions, the capability
+    /// summary, and the agent state, with the home directory as `~` and the
+    /// account name and the host name as placeholders. Svalnir sends
+    /// nothing; review the text before you share it.
+    #[arg(long)]
+    pub report: bool,
 }
 
 #[derive(Debug, Args)]

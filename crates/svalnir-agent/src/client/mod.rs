@@ -22,6 +22,7 @@ pub mod cleanup;
 #[cfg(unix)]
 pub mod link;
 pub mod location;
+pub mod report;
 pub mod setup;
 pub mod storage;
 

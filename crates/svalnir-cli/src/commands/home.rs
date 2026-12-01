@@ -73,7 +73,7 @@ fn changes_state(command: &Command) -> bool {
         | Command::Disk { .. }
         | Command::Monitor { .. }
         | Command::History { .. }
-        | Command::Doctor
+        | Command::Doctor(_)
         | Command::Completions { .. }
         | Command::License
         // The server changes nothing itself. Each tool call is one

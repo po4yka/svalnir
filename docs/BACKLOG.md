@@ -1592,6 +1592,7 @@ P3 · S · M3 · merges 1
 - **Behavior**: `svalnir doctor --report` and a Diagnostics button "Copy report": the capability summary, the versions, and the agent state as text, with the home path replaced by `~` and the account name and host name replaced by placeholders. The user reviews the text before it leaves the host; Svalnir sends nothing.
 - **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`.
 - **Accept**: A test with a fixture account shows that the name, the host name, and the home path are not in the text.
+- **State**: In code (2026-12-01), not validated on a host. `svalnir_agent::client::report` has the redaction (home directory to `~`, account names to `<account>`, host names to `<host>`) and the text frame; `svalnir doctor --report` prints the report, and the Diagnostics button "Copy report" copies it to the pasteboard. Tests with a fixture account (agent library, CLI, and GPUI client) and with the identity of the test process show that none of the values is in the text. Svalnir sends nothing.
 
 ### GUI-09 — Command line of one process on request
 

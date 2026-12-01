@@ -4,16 +4,24 @@
 //!
 //! A denied or unknown capability is a successful diagnostic, so the exit
 //! status is 0 for each verdict (`docs/INTERFACES.md` section 8).
+//!
+//! `doctor --report` gives the same facts, the versions, and the agent state
+//! as one redacted text ([`svalnir_agent::client::report`]): the home
+//! directory is `~`, and the account name and the host name are
+//! placeholders. The command sends nothing.
 
 use serde::Serialize;
 use svalnir_agent::capability::{self, CapabilityReport, WorkerRole};
+use svalnir_agent::client::location::BuildProfile;
+use svalnir_agent::client::report;
 use svalnir_agent::notify::NotificationStatus;
-use svalnir_agent::observe::{self, AgentCapabilityReading, Freshness};
+use svalnir_agent::observe::{self, AgentCapabilityReading, Freshness, RecordReading};
 use svalnir_agent::runtime::invalidation::CatalogWatchStatus;
 use svalnir_core::time::WallTime;
 
 use super::start_failure::StartFailureView;
 use super::{CommandFailure, Invocation};
+use crate::cli::DoctorArgs;
 use crate::output::{ExitStatus, Kind};
 use crate::text::{escape, put_line, table};
 
@@ -344,7 +352,100 @@ fn render_view(view: &DoctorView) -> String {
     out
 }
 
-pub(crate) fn run(invocation: &mut Invocation<'_>) -> Result<ExitStatus, CommandFailure> {
+/// The result of `doctor --report`: the redacted text.
+#[derive(Debug, Serialize)]
+struct ReportView {
+    report: String,
+}
+
+/// The versions and the agent state from the status record, as the lines
+/// of the report.
+fn status_lines(invocation: &Invocation<'_>) -> (String, String) {
+    let mut versions: Vec<String> = vec![format!(
+        "svalnir {} ({} build)",
+        env!("CARGO_PKG_VERSION"),
+        BuildProfile::CURRENT.name()
+    )];
+    let mut agent: Vec<String> = Vec::new();
+    let reading = match super::session::open_existing_journal(invocation.environment) {
+        Ok(Some(journal)) => {
+            let now: WallTime =
+                WallTime::try_from(std::time::SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH);
+            observe::read_status(&journal, now)
+        }
+        Ok(None) => RecordReading::Absent,
+        Err(error) => RecordReading::Unreadable {
+            reason: error.message,
+        },
+    };
+    match reading {
+        RecordReading::Absent => {
+            versions.push(String::from("svalnir-agent: unknown (no status record)"));
+            agent.push(String::from(
+                "No status record: no agent wrote one in this state directory.",
+            ));
+        }
+        RecordReading::Unreadable { reason } => {
+            versions.push(String::from(
+                "svalnir-agent: unknown (the status record cannot be read)",
+            ));
+            agent.push(format!("The status record cannot be read: {reason}"));
+        }
+        RecordReading::Recorded(reading) => {
+            let status = &reading.status;
+            versions.push(format!("svalnir-agent {}", status.agent_version));
+            agent.push(format!(
+                "Run state: {:?}; {}",
+                status.state,
+                freshness_text(&reading.freshness)
+            ));
+            agent.push(format!(
+                "Policy revision: {}",
+                status
+                    .policy
+                    .revision
+                    .as_ref()
+                    .map_or_else(|| "none (observation only)".to_owned(), ToString::to_string)
+            ));
+            if let Some(problem) = &status.policy.problem {
+                agent.push(format!("Policy problem: {problem}"));
+            }
+            if let Some(summary) = &status.capabilities {
+                agent.push(format!("Capability verdict: {}", summary.verdict));
+                if !summary.required_not_available.is_empty() {
+                    agent.push(format!(
+                        "Required and not available: {}",
+                        summary.required_not_available.join(", ")
+                    ));
+                }
+            }
+            if !status.degraded.is_empty() {
+                agent.push(format!("Degraded: {}", status.degraded.join(", ")));
+            }
+            agent.push(format!(
+                "Unclean stops: {}; restart backoff: {}",
+                status.unclean_stops,
+                if status.restart_backoff { "yes" } else { "no" }
+            ));
+        }
+    }
+    // The strings of the status record can have terminal control
+    // characters; the text form escapes them, as the other lines of
+    // `doctor` do.
+    let escaped = |lines: Vec<String>| -> String {
+        lines
+            .iter()
+            .map(|line| escape(line))
+            .collect::<Vec<String>>()
+            .join("\n")
+    };
+    (escaped(versions), escaped(agent))
+}
+
+pub(crate) fn run(
+    arguments: &DoctorArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
     // The state-directory entry is for the directory that this invocation
     // uses. With no usable state directory, the entry is for the default
     // directory, and a warning says why: each other command refuses then.
@@ -368,6 +469,20 @@ pub(crate) fn run(invocation: &mut Invocation<'_>) -> Result<ExitStatus, Command
         agent_catalog_watch: AgentCatalogWatchView::of(&agent),
         agent_start_failure: StartFailureView::read(invocation.environment),
     };
+    if arguments.report {
+        let (versions, agent) = status_lines(invocation);
+        let text: String = report::render(
+            &[
+                ("Versions", versions),
+                ("Agent status", agent),
+                ("Doctor", render_view(&view)),
+            ],
+            &invocation.environment.seams.host_identity(),
+        );
+        let report_view = ReportView { report: text };
+        invocation.emit(Kind::Report, &report_view, |view| view.report.clone())?;
+        return Ok(ExitStatus::Success);
+    }
     invocation.emit(Kind::Report, &view, render_view)?;
     Ok(ExitStatus::Success)
 }

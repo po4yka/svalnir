@@ -36,6 +36,7 @@ use gpui_kit::{
     prelude::*,
 };
 use std::time::{Duration, SystemTime};
+use svalnir_agent::client::report::{self, HostIdentity};
 
 /// The capability summary of the agent from its status record, or the
 /// reason that it is not shown.
@@ -183,6 +184,100 @@ pub fn not_available_count(rows: &[CapabilityRow]) -> usize {
         .count()
 }
 
+/// The redacted problem report of `snapshot`: the versions, the capability
+/// summary of this window and of the agent, and the agent state, with the
+/// home directory, the account names, and the host names of `identity`
+/// replaced ([`report::render`]). The window sends nothing.
+#[must_use]
+pub fn report_text(snapshot: &DiagnosticsSnapshot, identity: &HostIdentity) -> String {
+    let mut versions: Vec<String> = vec![format!("svalnir-gui {}", snapshot.client_version)];
+    let mut agent: Vec<String> = Vec::new();
+    match &snapshot.agent {
+        Measured::Value(row) => {
+            versions.push(format!("svalnir-agent {}", row.agent_version));
+            agent.push(format!("Run state: {}", row.run_state));
+            agent.push(format!(
+                "Policy revision: {}",
+                row.revision.as_deref().unwrap_or("none (observation only)")
+            ));
+            if let Some(problem) = &row.policy_problem {
+                agent.push(format!("Policy problem: {problem}"));
+            }
+            if let Some(verdict) = &row.capability_verdict {
+                agent.push(format!("Capability verdict: {verdict}"));
+            }
+            if !row.required_not_available.is_empty() {
+                agent.push(format!(
+                    "Required and not available: {}",
+                    row.required_not_available.join(", ")
+                ));
+            }
+            if let Some(notifications) = &row.notifications {
+                agent.push(format!("Notifications: {notifications}"));
+            }
+            if !row.degraded.is_empty() {
+                agent.push(format!("Degraded: {}", row.degraded.join(", ")));
+            }
+            agent.push(format!(
+                "Unclean stops: {}; restart backoff: {}",
+                row.unclean_stops,
+                if row.restart_backoff { "yes" } else { "no" }
+            ));
+        }
+        Measured::Unavailable(reason) => {
+            versions.push(String::from("svalnir-agent: unknown (no status record)"));
+            agent.push(format!("No status record: {reason}"));
+        }
+    }
+    if let Some(failure) = &snapshot.start_failure {
+        agent.push(format!(
+            "Start failure of version {}: {} ({})",
+            failure.agent_version, failure.message, failure.code
+        ));
+    }
+    let mut window: Vec<String> = vec![format!(
+        "Subject: {}\nVerdict: {}",
+        snapshot.subject,
+        match snapshot.verdict {
+            Verdict::Ready => "ready",
+            Verdict::Unverified => "unverified",
+            Verdict::Blocked => "blocked",
+        }
+    )];
+    for row in &snapshot.capabilities {
+        window.push(format!(
+            "{}: {}. {}",
+            row.id,
+            level_pill(row.level).0,
+            row.detail
+        ));
+    }
+    window.push(format!(
+        "Journal: {} ({})",
+        snapshot
+            .journal
+            .path
+            .as_ref()
+            .map_or_else(|| "not known".to_owned(), |path| path.display().to_string()),
+        if snapshot.journal.present {
+            "exists"
+        } else {
+            "does not exist"
+        }
+    ));
+    for problem in &snapshot.problems {
+        window.push(format!("Problem: {problem}"));
+    }
+    report::render(
+        &[
+            ("Versions", versions.join("\n")),
+            ("Agent status", agent.join("\n")),
+            ("This window", window.join("\n")),
+        ],
+        identity,
+    )
+}
+
 /// The Diagnostics screen entity.
 #[derive(Debug)]
 pub struct DiagnosticsScreen {
@@ -191,6 +286,9 @@ pub struct DiagnosticsScreen {
     /// The reason that the last "Open System Settings" did not open the
     /// pane. `None` after a pane opened, and before the first press.
     settings_problem: Option<String>,
+    /// The line after the last press of "Copy report". `None` before the
+    /// first press.
+    report_line: Option<String>,
 }
 
 impl DiagnosticsScreen {
@@ -201,6 +299,7 @@ impl DiagnosticsScreen {
             model,
             activation: 1,
             settings_problem: None,
+            report_line: None,
         }
     }
 
@@ -232,6 +331,39 @@ fn settings_button(
             cx.notify();
         });
     })
+}
+
+/// The button that copies the redacted problem report of the latest
+/// diagnostics snapshot to the pasteboard. It writes nothing else.
+fn copy_report_button(screen: &Entity<DiagnosticsScreen>) -> ActionButton {
+    let screen: Entity<DiagnosticsScreen> = screen.clone();
+    ActionButton::new("diagnostics-copy-report", "Copy report")
+        .variant(ButtonVariant::Secondary)
+        .fit()
+        .on_click(move |_, _, cx| {
+            let snapshot: Option<std::sync::Arc<DiagnosticsSnapshot>> = screen
+                .read(cx)
+                .model
+                .read(cx)
+                .diagnostics
+                .value()
+                .cloned();
+            let line: String = match snapshot {
+                Some(snapshot) => {
+                    let text: String = report_text(&snapshot, &HostIdentity::of_process());
+                    let lines: usize = text.lines().count();
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                    format!(
+                        "Copied a report of {lines} lines. Paste it in a text editor and review it before you share it."
+                    )
+                }
+                None => "No report was copied: the diagnostics are not read yet.".to_owned(),
+            };
+            screen.update(cx, |screen, cx| {
+                screen.report_line = Some(line);
+                cx.notify();
+            });
+        })
 }
 
 fn capability_row(
@@ -695,6 +827,8 @@ fn agent_card(
 
 fn journal_card(
     diagnostics: &Shown<DiagnosticsSnapshot>,
+    screen: &Entity<DiagnosticsScreen>,
+    report_line: Option<&str>,
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
@@ -752,6 +886,20 @@ fn journal_card(
                 "The reads of the window open the journal for reading only and make no file. Only an action that you start on the Automation, History, or Applications screen writes to the journal, and it first reads the coordinator lock to find the agent.",
                 tokens,
             ));
+            body = body.child(
+                v_flex()
+                    .gap(tokens::SPACE_1)
+                    .items_start()
+                    .child(copy_report_button(screen))
+                    .child(caption(
+                        "diagnostics-report-note",
+                        "Copies a problem report: the versions, the capabilities, and the agent state, with the home folder as ~ and the account name and the host name replaced. Svalnir sends nothing.",
+                        tokens,
+                    )),
+            );
+            if let Some(line) = report_line {
+                body = body.child(caption("diagnostics-report-line", line.to_owned(), tokens));
+            }
             body.into_any_element()
         }
     };
@@ -783,7 +931,16 @@ impl Render for DiagnosticsScreen {
                 CardWidth::Share,
                 agent_card(&diagnostics, now, &mono, tokens),
             ),
-            (CardWidth::Share, journal_card(&diagnostics, &mono, tokens)),
+            (
+                CardWidth::Share,
+                journal_card(
+                    &diagnostics,
+                    &screen_entity,
+                    self.report_line.as_deref(),
+                    &mono,
+                    tokens,
+                ),
+            ),
         ];
         screen("Diagnostics", cards, self.activation, cx.reduce_motion())
     }
@@ -969,5 +1126,47 @@ mod tests {
             ("Not verified", Tone::Warning)
         );
         assert_eq!(verdict_pill(Verdict::Blocked), ("Blocked", Tone::Negative));
+    }
+
+    #[test]
+    fn the_report_has_no_home_account_or_host_name() {
+        use crate::data::records::JournalRow;
+        use std::path::PathBuf;
+
+        let home: PathBuf = PathBuf::from("/Users/fixture.account");
+        let snapshot = DiagnosticsSnapshot {
+            captured_at: SystemTime::UNIX_EPOCH,
+            subject: "window of fixture.account on Fixture-Host".to_owned(),
+            verdict: Verdict::Ready,
+            capabilities: vec![row(Need::Required, CapabilityLevel::Available, None)],
+            agent: Measured::Unavailable(
+                "No journal exists in /Users/fixture.account/Library.".to_owned(),
+            ),
+            start_failure: None,
+            journal: JournalRow {
+                path: Some(home.join("Library/Application Support/Svalnir/operations.sqlite")),
+                present: false,
+                size: Measured::Unavailable("absent".to_owned()),
+                limit: Measured::Unavailable("absent".to_owned()),
+            },
+            client_version: "1.2.3",
+            problems: vec!["fixture-host.local is FIXTURE.ACCOUNT".to_owned()],
+        };
+        let identity = HostIdentity::new(
+            vec![home],
+            vec!["fixture.account".to_owned()],
+            vec!["Fixture-Host.local".to_owned()],
+        );
+        let text: String = report_text(&snapshot, &identity);
+        let lower: String = text.to_lowercase();
+        assert!(!lower.contains("fixture.account"), "{text}");
+        assert!(!lower.contains("fixture-host"), "{text}");
+        assert!(!text.contains("/Users/"), "{text}");
+        assert!(
+            text.contains("Journal: ~/Library/Application Support/Svalnir/operations.sqlite"),
+            "{text}"
+        );
+        assert!(text.contains("svalnir-gui 1.2.3"), "{text}");
+        assert!(text.contains("svalnir-agent: unknown"), "{text}");
     }
 }

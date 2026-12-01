@@ -165,6 +165,45 @@ impl AccountSource for PasswordDatabase {
 fn lookup_home(initial: usize) -> std::io::Result<Option<PathBuf>> {
     use std::os::unix::ffi::OsStrExt as _;
 
+    Ok(lookup_field(initial, |record| record.pw_dir)?
+        .map(|bytes| PathBuf::from(OsStr::from_bytes(&bytes))))
+}
+
+/// The account name (the short name) of the effective user in the user
+/// database of the system, from `getpwuid_r(geteuid())`. `None`: no record,
+/// or a record with no name.
+///
+/// # Errors
+///
+/// Returns the error of the lookup.
+#[cfg(unix)]
+pub fn account_name() -> std::io::Result<Option<String>> {
+    Ok(
+        lookup_field(INITIAL_RECORD_BUFFER, |record| record.pw_name)?
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+    )
+}
+
+/// The account name of the effective user. This platform has no user
+/// database.
+///
+/// # Errors
+///
+/// Always [`std::io::ErrorKind::Unsupported`].
+#[cfg(not(unix))]
+pub fn account_name() -> std::io::Result<Option<String>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Reads one string field of the account record of the effective user with
+/// a first buffer of `initial` bytes. The buffer doubles after each
+/// `ERANGE` up to [`MAX_RECORD_BUFFER`]. `None`: no record, or an empty
+/// field.
+#[cfg(unix)]
+fn lookup_field(
+    initial: usize,
+    field: fn(&libc::passwd) -> *mut libc::c_char,
+) -> std::io::Result<Option<Vec<u8>>> {
     // SAFETY: `geteuid` has no argument, changes nothing, and does not
     // fail.
     let user: libc::uid_t = unsafe { libc::geteuid() };
@@ -200,18 +239,18 @@ fn lookup_home(initial: usize) -> std::io::Result<Option<PathBuf>> {
         }
         // SAFETY: the call returned 0 and a pointer that is not null, so
         // `result` points to `record`, which the call initialized.
-        let directory: *const libc::c_char = unsafe { (*result).pw_dir };
-        if directory.is_null() {
+        let text: *const libc::c_char = field(unsafe { &*result });
+        if text.is_null() {
             return Ok(None);
         }
-        // SAFETY: `pw_dir` points to a string with a terminating zero in
-        // `buffer`, which lives until the end of this iteration. The bytes
-        // are copied before `buffer` is dropped.
-        let bytes: &[u8] = unsafe { std::ffi::CStr::from_ptr(directory) }.to_bytes();
+        // SAFETY: a string field of the record points to a string with a
+        // terminating zero in `buffer`, which lives until the end of this
+        // iteration. The bytes are copied before `buffer` is dropped.
+        let bytes: &[u8] = unsafe { std::ffi::CStr::from_ptr(text) }.to_bytes();
         if bytes.is_empty() {
             return Ok(None);
         }
-        return Ok(Some(PathBuf::from(OsStr::from_bytes(bytes))));
+        return Ok(Some(bytes.to_vec()));
     }
 }
 

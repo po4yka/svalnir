@@ -281,7 +281,7 @@ fn dispatch_read_only(
         Command::Report(arguments) => scan::report(arguments, invocation),
         Command::Disk(arguments) => disk::run(arguments, invocation),
         Command::Mcp => crate::mcp::serve_process(invocation),
-        Command::Doctor => doctor::run(invocation),
+        Command::Doctor(arguments) => doctor::run(arguments, invocation),
         Command::Config {
             command: ConfigCommand::Validate(arguments),
         } => config::validate(arguments, invocation),

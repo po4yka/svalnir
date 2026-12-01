@@ -449,6 +449,7 @@ P2 · S · M3 · merges 2
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (row actions).
 - **Safety**: The action opens no file and follows no link in the path.
 - **Accept**: A model test with a fake platform port records the selected path for each row kind.
+- **State**: In code on 2026-12-01, not validated on a host. `svalnir_gui::ui::row_actions` gives the row menu with the path group "Show in Finder" (Option-Command-R) and "Copy path" (Option-Command-C) on the five row kinds (`DESIGN.md` §4, "Row menu"); a later group such as "Exclude" follows after a separator. The platform module has a desktop port (`DesktopPort`): the system port checks the path with `lstat` (absolute, no `.` or `..`, no link above the item, the item exists) and selects the item through `NSWorkspace`, and it writes the pasteboard through `NSPasteboard`. A History target gets its path from the file binding of the plan in the journal. Tests: a window test for each row kind with a port that records each path, the keys on the marked row of "Largest items", the toast reason of a refusing port, and the path check with a temporary directory. Not done: a host run that shows Finder and the pasteboard; the screenshots show the rows, not the open menu.
 
 ### STOR-12 — Quick Look preview of a listed file
 

@@ -793,6 +793,13 @@ fn with_detail(mut operation: OperationDetail) -> OperationDetail {
         .first()
         .cloned()
         .unwrap_or_default();
+    // A target of a file action has a path in the fixture home folder.
+    let file_class: bool = operation.action_classes.iter().any(|name| {
+        matches!(
+            name.as_str(),
+            "EvictRegenerableData" | "MoveToTrash" | "DeleteSelectedFiles"
+        )
+    });
     operation.step_details = operation
         .steps
         .iter()
@@ -839,6 +846,11 @@ fn with_detail(mut operation: OperationDetail) -> OperationDetail {
         .map(|effect| {
             number += 1;
             TargetDetail {
+                path: file_class.then(|| {
+                    PathBuf::from(format!(
+                        "/Users/fixture/Downloads/{suffix}/entry-{number}.zip"
+                    ))
+                }),
                 target_id: format!("target_{suffix}_{number}"),
                 member: None,
                 dispatch: if effect == "Refused" || effect == "Skipped" {

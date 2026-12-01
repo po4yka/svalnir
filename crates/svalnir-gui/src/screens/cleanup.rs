@@ -30,6 +30,7 @@ use crate::{
         palette::category_color,
         tokens::{self, Tokens, to_hsla},
     },
+    ui::row_actions::path_row,
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::{action_status, action_status_short},
@@ -55,7 +56,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use std::{sync::Arc, time::SystemTime};
+use std::{path::PathBuf, sync::Arc, time::SystemTime};
 use svalnir_agent::client::cleanup::exclusions::{ExclusionRow, ExclusionSize};
 use svalnir_core::config::ExclusionScope;
 
@@ -115,7 +116,7 @@ fn unit_line(
         Some(reason) => format!("{}: {size}. {reason}", unit.path),
         None => format!("{}: {size}", unit.path),
     };
-    v_flex()
+    let row = v_flex()
         .id(SharedString::from(format!("cleanup-unit-{rule}-{index}")))
         .role(Role::ListItem)
         .test_support()
@@ -147,8 +148,9 @@ fn unit_line(
                 model,
                 tokens,
             )
-        }))
-        .into_any_element()
+        }));
+    // Each unit is a focus stop with the row actions (§4, "Row menu").
+    path_row(row, PathBuf::from(&unit.path), tokens).into_any_element()
 }
 
 /// The "Exclude" control of a path, with the state line of its last change.
@@ -1135,32 +1137,31 @@ fn target_list(
                 |bytes| format!("about {}", bytes_label(bytes)),
             )
         };
-        list = list.child(
-            h_flex()
-                .id(SharedString::from(format!("confirm-target-{index}")))
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(format!("{}: {estimate}", target.path))
-                .px(tokens::SPACE_2)
-                .py(tokens::SPACE_1)
-                .gap(tokens::SPACE_2)
-                .justify_between()
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .child(target.path.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .text_color(to_hsla(tokens.muted_foreground))
-                        .child(estimate),
-                ),
-        );
+        let row = h_flex()
+            .id(SharedString::from(format!("confirm-target-{index}")))
+            .role(Role::ListItem)
+            .test_support()
+            .aria_label(format!("{}: {estimate}", target.path))
+            .px(tokens::SPACE_2)
+            .py(tokens::SPACE_1)
+            .gap(tokens::SPACE_2)
+            .justify_between()
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(mono.clone())
+                    .text_size(px(12.0))
+                    .child(target.path.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(mono.clone())
+                    .text_size(px(12.0))
+                    .text_color(to_hsla(tokens.muted_foreground))
+                    .child(estimate),
+            );
+        list = list.child(path_row(row, PathBuf::from(&target.path), tokens));
     }
     if proposal.target_count > proposal.targets.len() {
         list = list.child(

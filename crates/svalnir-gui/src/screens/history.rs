@@ -19,6 +19,7 @@ use crate::{
     theme::tokens::{self, Tokens, to_hsla},
     ui::action_button::{ActionButton, ButtonSize, ButtonVariant},
     ui::action_status::action_status_short,
+    ui::row_actions::path_row,
     ui::{
         data_state::format_bytes,
         pill::{StatusPill, Tone},
@@ -1155,12 +1156,20 @@ fn target_rows(
                     text.push_str(" · error ");
                     text.push_str(error);
                 }
-                div()
+                if let Some(path) = &target.path {
+                    text.push_str(" · ");
+                    text.push_str(&path.display().to_string());
+                }
+                let row = div()
                     .id(SharedString::from(format!("history-detail-target-{index}")))
                     .test_support()
                     .aria_label(format!("Target result: {text}"))
-                    .child(mono_text(text, mono, false, tokens))
-                    .into_any_element()
+                    .child(mono_text(text, mono, false, tokens));
+                // A file target has the row actions (§4, "Row menu").
+                match &target.path {
+                    Some(path) => path_row(row, path.clone(), tokens).into_any_element(),
+                    None => row.into_any_element(),
+                }
             })
             .collect()
     }

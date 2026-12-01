@@ -841,11 +841,14 @@ pub fn run() -> ExitCode {
         // Only the running client opens System Settings; a test sets a
         // port that records the request.
         crate::platform::install_settings_port(Arc::new(crate::platform::SystemSettings), cx);
+        // The same holds for Finder and the pasteboard.
+        crate::platform::install_desktop_port(Arc::new(crate::platform::SystemDesktop), cx);
         if options.reduce_motion {
             set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
         }
         fonts::register(cx);
         nav::bind_keys(cx);
+        crate::ui::row_actions::bind_keys(cx);
 
         let (width, height): (f32, f32) = options
             .size

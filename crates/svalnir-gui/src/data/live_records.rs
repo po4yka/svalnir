@@ -18,7 +18,7 @@ use super::{
 };
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -42,8 +42,9 @@ use svalnir_agent::{
     runtime::{AgentStatus, RunState, journal_path, start_failure::read_start_failure},
 };
 use svalnir_core::{
-    action::{Operation, ResourceEffect},
+    action::{Operation, Plan, ResourceEffect, TargetBinding},
     grant::{AuthorityState, GenerationBasis, PauseBasis, PauseStatus, Threshold, ThresholdValue},
+    id::TargetId,
     observation::{Observation, Reading},
     policy::{
         CooldownCause, CooldownStatus, HardProtectionEntry, HardProtectionExplanation, PolicyId,
@@ -848,8 +849,28 @@ fn effect_row(effect: &ResourceEffect) -> EffectRow {
     }
 }
 
+/// The path of the target `target_id` of `plan` when it is a file target:
+/// the root of the binding joined with its entry.
+fn target_path(plan: Option<&Plan>, target_id: &TargetId) -> Option<PathBuf> {
+    match &plan?.target(target_id)?.binding {
+        TargetBinding::File(file) => {
+            let root: PathBuf = file.root_path.to_path_buf();
+            let entry: PathBuf = file.relative_entry.to_path_buf();
+            Some(if entry.as_os_str().is_empty() {
+                root
+            } else {
+                root.join(entry)
+            })
+        }
+        TargetBinding::Application(_)
+        | TargetBinding::Process(_)
+        | TargetBinding::OwnerOperation(_) => None,
+    }
+}
+
 fn operation_detail(
     operation: &Operation,
+    plan: Option<&Plan>,
     resources: Vec<EffectRow>,
     origin: &OperationOrigin,
 ) -> OperationDetail {
@@ -889,6 +910,7 @@ fn operation_detail(
         .target_results()
         .iter()
         .map(|result| TargetDetail {
+            path: target_path(plan, &result.target_id),
             target_id: result.target_id.to_string(),
             member: result.member.as_ref().map(ToString::to_string),
             effect: result.effect.as_str().to_owned(),
@@ -952,7 +974,22 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
             }
         };
     let mut effects_failed: bool = false;
+    let mut plans_failed: bool = false;
     for (operation, origin) in &operations {
+        // The plan gives the path of each file target for the row actions
+        // of the detail view; a plan that cannot be read gives no path.
+        let plan: Option<Plan> = match journal.try_plan(operation.plan_id()) {
+            Ok(plan) => plan,
+            Err(error) => {
+                if !plans_failed {
+                    plans_failed = true;
+                    snapshot.problems.push(format!(
+                        "The plans of one or more operations cannot be read, so their targets have no path: {error}."
+                    ));
+                }
+                None
+            }
+        };
         let resources: Vec<EffectRow> = match journal.resource_effects(operation.operation_id()) {
             Ok(effects) => effects.iter().map(effect_row).collect(),
             Err(error) => {
@@ -965,9 +1002,12 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
                 Vec::new()
             }
         };
-        snapshot
-            .operations
-            .push(operation_detail(operation, resources, origin));
+        snapshot.operations.push(operation_detail(
+            operation,
+            plan.as_ref(),
+            resources,
+            origin,
+        ));
     }
     snapshot
 }

@@ -156,6 +156,7 @@ Each control has full keyboard behavior.
 | Tabs, disclosure | Sliding indicator; smooth height change |
 | Tooltip | 300 ms delay on the first hover, then immediate while one is warm |
 | Action menu, popover | A destructive group is separated and uses `negative` |
+| Row menu | A row with one path has a row menu, which a secondary click opens: a segment of the Storage chart and its legend row, a row of "Largest items", a unit of an inspection, a target of a plan, and a file target in History. The first group is the path group: "Show in Finder" (Option-Command-R) and "Copy path" (Option-Command-C), each with its key hint. A later group, for example "Exclude", follows after a separator. The keys act on the row that has the keyboard focus or a control in it, on the marked row of a list that has the focus, and on the segment that has the focus of a chart; a row with a path outside such a list is a focus stop with the focus ring of §9. "Show in Finder" selects the item in a Finder window through the platform module of the client: it opens no file and follows no link above the item, a link as the item is selected and not followed, and a relative path or a path with `.` or `..` is refused. "Copy path" writes the path to the pasteboard as plain text. A refusal shows an error toast with the reason, and a copy shows the toast "The path is on the pasteboard." |
 | Card menu | A `quiet` icon button in the shell header opens an action menu for the card. It holds commands that do not change the system: refresh the data, copy the value, export the data. A view mode stays in a segmented control, and an action that needs approval stays a button |
 | Detail card | A non-interactive card on `surface-raised`, anchored to a chart mark. It opens on hover and on keyboard focus of the mark and closes on Escape. It shows a mono title, the time or the scope, and at most six rows in an inset |
 | Dialog and sheet | Focus trap; Escape and backdrop close it, except during a confirmation that §7 makes explicit |
@@ -180,6 +181,7 @@ Use the `gpui_kit::component` module in the right column for a control. Write a 
 | Tabs, disclosure | `tab`, `collapsible`, `accordion` |
 | Tooltip | `tooltip` |
 | Action menu, popover | `menu`, `popover` |
+| Row menu | `menu` (`context_menu`); its toast is `notification` |
 | Card menu | `menu` on a `ghost` icon `button` |
 | Detail card | `hover_card` |
 | Dialog and sheet | `dialog`, `sheet` |
@@ -535,6 +537,7 @@ The first client in `crates/svalnir-gui` applies sections 2 to 6 and section 8 t
 | --- | --- |
 | Theme mapping (§2) | Applied at the start and when the system appearance changes. The theme holds solid colors; the action button of the client draws the silver gradient itself |
 | Fonts (§2) | Geist and Geist Mono are in the binary. Tabular figures and the tracking of the screen title are not applied; the rolling number gives each digit the same width |
+| Row menu (§4) | Built and not validated (backlog task `STOR-11`): the path group on each row kind of §4, with the keys and the toasts. The platform module has a desktop port; the window tests use a port that records each path. No host run showed Finder or the pasteboard |
 | Icons (§9) | The default icon bundle of `gpui-kit` has no clock or history glyph. History uses a document glyph and Diagnostics uses an inspector glyph |
 | Controls (§4) | The segmented control and the action button are custom. The segmented control estimates the width of an option from its text length |
 | LED matrix (§5) | Built for tiles, band, columns, and the volume strip. The glow turns off for Reduce Transparency, Increase Contrast, and a memory pressure state that is not normal; the client reads the two display settings when its window becomes active. The width of a tile label is an estimate |

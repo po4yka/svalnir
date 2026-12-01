@@ -19,6 +19,7 @@ use crate::{
         tokens::{self, Tokens, to_hsla},
     },
     ui::chart_tip::TipContent,
+    ui::row_actions::{PathSource, fixed, path_keys, path_menu},
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::action_status,
@@ -418,6 +419,18 @@ pub fn list_mark_after(key: &str, mark: usize, count: usize) -> Option<usize> {
         "end" => Some(last),
         _ => None,
     }
+}
+
+/// The path of the chart item at `index`: the child of the scan for a child
+/// segment. `None` for "Other", a category, and "Not scanned", which have
+/// no single path.
+#[must_use]
+pub fn segment_path(segments: &[Segment], summary: &ScanSummary, index: usize) -> Option<PathBuf> {
+    segments
+        .get(index)?
+        .source_index
+        .and_then(|i| summary.children.get(i))
+        .map(|child| child.path.clone())
 }
 
 /// The accessible label of a row of "Largest items".
@@ -1363,6 +1376,9 @@ impl StorageScreen {
                 }
             })
             .collect();
+        let segment_paths: Vec<Option<PathBuf>> = (0..items.len())
+            .map(|index| segment_path(&segments, summary, index))
+            .collect();
         let this: Entity<Self> = cx.entity();
         let ring_this: Entity<Self> = this.clone();
         let select_this: Entity<Self> = this.clone();
@@ -1392,6 +1408,7 @@ impl StorageScreen {
         let side_by_side: bool = self.layout == StorageLayout::Ring && width >= RING_SIDE_WIDTH;
         let legend_width: f32 = if side_by_side { 0.0 } else { width };
         let legend: Legend = Legend::new(rows, legend_width, "storage-legend")
+            .paths(segment_paths.clone())
             .highlight(self.focused)
             .on_select(move |index, _, app| legend_open(index, app))
             .on_hover(move |index, _, app| {
@@ -1546,6 +1563,24 @@ impl StorageScreen {
                 ))
                 .into_any_element()
         };
+        // The row actions of the chart act on the segment that the pointer
+        // or the keyboard has (§4, "Row menu").
+        let focus_this: Entity<Self> = cx.entity();
+        let focused_path: PathSource = Rc::new(move |cx| {
+            focus_this
+                .read(cx)
+                .focused
+                .and_then(|index| segment_paths.get(index).cloned().flatten())
+        });
+        let chart: AnyElement = path_menu(
+            path_keys(
+                v_flex().id("storage-chart-actions"),
+                Rc::clone(&focused_path),
+            ),
+            focused_path,
+        )
+        .child(chart)
+        .into_any_element();
         let has_density: bool = total_items > 0 && items.iter().any(|i| i.density.is_some());
         let chart: AnyElement = if has_density {
             let muted: Hsla = to_hsla(tokens.muted_foreground);
@@ -1927,18 +1962,26 @@ impl StorageScreen {
         let count: usize = rows.len();
         let this: Entity<Self> = cx.entity();
         let key_rows: Vec<PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
-        let mut list = v_flex()
+        // The row actions act on the marked row.
+        let mark_this: Entity<Self> = this.clone();
+        let mark_rows: Vec<PathBuf> = key_rows.clone();
+        let marked_path: PathSource = Rc::new(move |cx| {
+            mark_rows
+                .get(key_mark(&mark_this, which, count, cx))
+                .cloned()
+        });
+        let list = v_flex()
             .id(id)
             .role(Role::List)
             .test_support()
             .aria_label(if focused {
                 format!(
-                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them, and Space selects the marked item for a Trash plan.",
+                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them, Space selects the marked item for a Trash plan, Option-Command-R shows it in Finder, and Option-Command-C copies its path.",
                     rows[mark].name
                 )
             } else {
                 format!(
-                    "{count} items. The arrow keys, Home, and End move between them, and Space selects the marked item for a Trash plan."
+                    "{count} items. The arrow keys, Home, and End move between them, Space selects the marked item for a Trash plan, Option-Command-R shows it in Finder, and Option-Command-C copies its path."
                 )
             })
             .track_focus(&focus)
@@ -1966,6 +2009,7 @@ impl StorageScreen {
                 });
                 window.refresh();
             });
+        let mut list = path_keys(list, marked_path);
         for (index, item) in rows.iter().enumerate() {
             list = list.child(self.largest_row(
                 (which, id, index),
@@ -2036,7 +2080,10 @@ impl StorageScreen {
             row = row.bg(to_hsla(tokens.surface_raised));
         }
         large_row(
-            row.child(selection_mark(chosen, tokens)),
+            path_menu(
+                row.child(selection_mark(chosen, tokens)),
+                fixed(item.path.clone()),
+            ),
             item,
             &size,
             unit,

@@ -797,6 +797,10 @@ pub struct TargetDetail {
     /// The error of a target that was skipped, refused, or failed: the code
     /// and the stage, for example `target_protected at admission`.
     pub error: Option<String>,
+    /// The path of a file target, from the binding of the sealed plan.
+    /// `None` for a process or an application target, for an owner
+    /// command, and when the journal has no readable plan.
+    pub path: Option<PathBuf>,
 }
 
 /// One operation of the journal.

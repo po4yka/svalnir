@@ -1,6 +1,9 @@
 //! The legend of a segmented chart: one button row for each segment.
 
-use crate::theme::tokens::{self, Tokens, to_hsla};
+use crate::{
+    theme::tokens::{self, Tokens, to_hsla},
+    ui::row_actions::{fixed, path_keys, path_menu},
+};
 use gpui_kit::{
     App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
     TestSupportExt as _, Window,
@@ -13,7 +16,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 /// Width from which the legend has two columns.
 pub const TWO_COLUMN_WIDTH: f32 = 520.0;
@@ -54,6 +57,7 @@ pub struct Legend {
     on_select: Option<Select>,
     on_hover: Option<Hover>,
     highlight: Option<usize>,
+    paths: Vec<Option<PathBuf>>,
 }
 
 impl std::fmt::Debug for Legend {
@@ -74,6 +78,7 @@ impl Legend {
             on_select: None,
             on_hover: None,
             highlight: None,
+            paths: Vec::new(),
         }
     }
 
@@ -89,6 +94,15 @@ impl Legend {
     #[must_use]
     pub const fn highlight(mut self, index: Option<usize>) -> Self {
         self.highlight = index;
+        self
+    }
+
+    /// Sets the path of each row, by index. A row with a path gets the row
+    /// actions "Show in Finder" and "Copy path" (`DESIGN.md` §4); a row
+    /// with no path, such as "Other", gets none.
+    #[must_use]
+    pub fn paths(mut self, paths: Vec<Option<PathBuf>>) -> Self {
+        self.paths = paths;
         self
     }
 
@@ -139,7 +153,8 @@ impl RenderOnce for Legend {
                     label = format!("{label}, {text} since the earlier scan");
                 }
                 let foreground: Hsla = to_hsla(tokens.foreground);
-                h_flex()
+                let path: Option<PathBuf> = self.paths.get(index).cloned().flatten();
+                let row = h_flex()
                     .id(row_id)
                     .test_support()
                     .aria_label(label)
@@ -213,7 +228,12 @@ impl RenderOnce for Legend {
                             .text_size(px(12.0))
                             .text_color(muted)
                             .child(row.size.clone()),
-                    )
+                    );
+                match path {
+                    Some(path) => path_menu(path_keys(row, fixed(path.clone())), fixed(path))
+                        .into_any_element(),
+                    None => row.into_any_element(),
+                }
             })
             .collect();
         v_flex()

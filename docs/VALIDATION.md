@@ -473,6 +473,8 @@ The layout `derived-data-orphan-v1` has its own record (record identity `VAL-05/
 
 **Automatic eviction (`automatic_eviction_validated`)**
 
+Step 19 makes new units, so wait 14 days again before step 20 (D-22 of section 14). Step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have an eligible unit only when step 15 or an earlier plan left one; how these steps get a unit of their own is open (D-22).
+
 20. Read the available capacity of the data volume with `svalnir status --format json`. Write a configuration with the disk guard enabled, `volumes = ["startup-data"]`, `approved_rules = ["xcode.inactive-derived-data"]`, `warn_below` 10 GiB above the available capacity, `reclaim_below` 5 GiB below it, and the other thresholds in the relation that [POLICY_SPEC.md](POLICY_SPEC.md) section 3 gives. Apply it, and run `svalnir policy enable disk-guard --accept-permanent-eviction`.
 21. Start the agent in a terminal, with no service: `svalnir-agent --foreground --state-dir "$SVALNIR_STATE_DIR"`. Do not run `agent install`. Expected, from `svalnir agent status --format json`: the disk guard is in the advisory band, and nothing is removed. Wait for two sample intervals, so that the discovery ran.
 22. Without a stop of the agent, apply a second configuration whose `reclaim_below` is 5 GiB above the available capacity and whose `recover_above` is above it, and enable the disk guard again. Expected, after `sustain_for`: one automatic operation in `svalnir history --format json` with the disk trigger; the units are removed in the bounds of the batch; the capacity observation of the operation; a second batch only after a measurement.
@@ -855,7 +857,7 @@ Notes of the run:
 - R5-5: the budget trigger was `qualifying` from 09:10:07Z and the plan came at 09:11:33Z, 86 s later, with `over_limit_for` 20 s; the fixture was over the limit from 09:09:05Z. The run did not find the cause; the agent samples the applications at its sample interval.
 - R5-6: the manual plan of the fixture build (`clean plan --mode evict`, not applied) showed the same reasons as the guard.
 
-The run found four defects:
+The run found five defects:
 
 | ID | Defect |
 | --- | --- |
@@ -863,6 +865,7 @@ The run found four defects:
 | D-19 | The age of a unit of `xcode.inactive-derived-data` is the newest modification time and status change time (`ctime`) of its content, and `touch` sets the `ctime` to now. So the `touch` method of step 12 of the procedure of section 13 cannot make a unit old enough, and no fixture that a host run makes can be a candidate. This change corrects step 12 and the owner checklist: the age is a wait of 14 days |
 | D-20 | A process of the user whose executable file was removed or replaced (here two `rtk` processes and `watchman`; `proc_pidpath` gives `ENOENT`) makes the process inventory of the rule incomplete, so `xcode.inactive-derived-data` gives `activity_unknown` for each unit while such a process runs. This agrees with the text of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 6, and it blocks the rule on a developer host where a package manager replaced a running tool |
 | D-21 | The urgent dialog closed before the timeout of 60 s in five of seven observed shows (after 1 s, 1 s, 2 s, and 11 s, and one after at most 39 s), with no click of the run; one of the five was from the same debug agent started directly, so `launchd` is not the cause. One show stayed 60 s, and one closed within 63 s with no finer reading. The code calls `CFUserNotificationDisplayNotice` with 60 s and does not cancel it; the show that stayed 60 s had no input at the host. The cause is not established; input of the person at the host is possible. The shows of run 4 stayed 60 s |
+| D-22 | The procedure of section 13 for `xcode.inactive-derived-data` uses up its aged units: step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have no plan, and step 19 builds each project again, so no unit is 14 days old at steps 20 to 23. The independent review of the script of case R5-8 found it. The script stops after step 19 for a second wait of 14 days, and notes a step 17 or 18 with no plan; how the procedure gets a unit for steps 17 and 18 is open |
 
 ### What the records support
 

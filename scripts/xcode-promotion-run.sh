@@ -41,7 +41,9 @@
 #
 # The steps are 2 to 24. Step 1 (make the account) is manual and comes
 # first. Step 12 (the age) is a wait of 14 days: the script stops after
-# step 11, and the next run starts with --steps 13-24. The rule takes the
+# step 12, and the next run starts with --steps 13-24. Step 19 makes new
+# units, so the script also stops after step 19 for a second wait of 14
+# days before --steps 20-24 (host run 5, D-22). The rule takes the
 # age of a unit from the newest modification time and status change time
 # (ctime) of its content, and touch sets the ctime to now, so the touch
 # method of step 12 cannot make a unit old enough (host run 5, D-19). Run one Xcode version at a time: set DEVELOPER_DIR, and run steps 6
@@ -105,7 +107,8 @@ export SVALNIR_STATE_DIR="${SVALNIR_STATE_DIR:-$HOME/svalnir-validation-state}"
 
 check_account() {
     [ "$(id -u)" -ne 0 ] || fail "the superuser cannot run this script"
-    if dseditgroup -o checkmember -m "$(id -un)" admin >/dev/null 2>&1; then
+    if dseditgroup -o checkmember -m "$(id -un)" admin >/dev/null 2>&1 \
+        || id -Gn | tr ' ' '\n' | grep -Fxq admin; then
         fail "the user $(id -un) is in the group admin; use the standard user account of step 1"
     fi
     [ -f "$HOME/$MARKER_NAME" ] \
@@ -151,7 +154,7 @@ names_listed_project() {
     while IFS='|' read -r name path _; do
         case "$name" in '' | '#'*) continue ;; esac
         [ "$workspace" = "$path" ] && return 0
-    done <"$projects_file"
+    done < <(project_lines)
     return 1
 }
 
@@ -199,8 +202,9 @@ record() {
 }
 
 # The same, for a command that asks a question on the terminal: the
-# standard input and the question stay on the terminal, and the standard
-# output goes to the file.
+# standard input and the standard error (with the question) stay on the
+# terminal, and only the standard output goes to the file. `clean apply`
+# asks only when both are a terminal. NAME.err is not written.
 record_interactive() {
     local name="$1" extension="$2" status
     shift 2
@@ -210,7 +214,7 @@ record_interactive() {
         printf '\n# started at %s (interactive)\n' "$(utc)"
     } >"$out_dir/$name.cmd"
     set +e
-    "$@" >"$out_dir/$name.$extension" 2> >(tee "$out_dir/$name.err" >&2)
+    "$@" >"$out_dir/$name.$extension" </dev/tty 2>/dev/tty
     status=$?
     set -e
     printf '# ended at %s\n# exit status: %s\n' "$(utc)" "$status" >>"$out_dir/$name.cmd"
@@ -260,10 +264,10 @@ build_project() {
     local prefix="$1" line="$2" name path scheme destination before
     shift 2
     IFS='|' read -r name path scheme destination <<<"$line"
-    before="$(mktemp)"
+    before="$(mktemp "$out_dir/entries.XXXXXX")"
     root_entries >"$before"
     record "$prefix-$name" txt /usr/bin/time -p xcodebuild -project "$path" -scheme "$scheme" \
-        -destination "$destination" "$@" || true
+        -destination "$destination" "$@" </dev/null || true
     accept_new_entries "$before"
     rm -f "$before"
 }
@@ -291,10 +295,11 @@ long_build_pid=""
 start_long_build() {
     local prefix="$1" name path scheme destination waited=0
     IFS='|' read -r name path scheme destination <<<"$(first_project_line)"
-    printf '$ xcodebuild -project %q -scheme %q -destination %q clean build\n# started at %s\n' \
+    manual "Step ${prefix#step}: change one source file of the project $name, so that its next build takes more than one minute. Do not clean the project: a clean removes its units."
+    printf '$ xcodebuild -project %q -scheme %q -destination %q build\n# started at %s\n' \
         "$path" "$scheme" "$destination" "$(utc)" >"$out_dir/$prefix-build.cmd"
-    xcodebuild -project "$path" -scheme "$scheme" -destination "$destination" clean build \
-        >"$out_dir/$prefix-build.txt" 2>"$out_dir/$prefix-build.err" &
+    xcodebuild -project "$path" -scheme "$scheme" -destination "$destination" build \
+        </dev/null >"$out_dir/$prefix-build.txt" 2>"$out_dir/$prefix-build.err" &
     long_build_pid=$!
     while [ "$waited" -lt 120 ]; do
         if find "$derived_data" -path '*/XCBuildData/build.db' -newer "$out_dir/$prefix-build.cmd" \
@@ -304,6 +309,9 @@ start_long_build() {
         sleep 1
         waited=$((waited + 1))
     done
+    if [ "$waited" -ge 120 ]; then
+        note "Step ${prefix#step}: no build database changed in 120 s; the build may not be in progress. Write that in the record."
+    fi
 }
 
 finish_long_build() {
@@ -339,6 +347,9 @@ step4() {
 }
 
 step5() {
+    local before
+    before="$(mktemp "$out_dir/entries.XXXXXX")"
+    root_entries >"$before"
     manual "Step 5: make the disposable Xcode projects of the projects file outside the DerivedData root: an application for macOS and one for an iOS simulator, each with a unit test target and a Swift package dependency. Do not set a custom DerivedData location."
     local name path
     : >"$out_dir/step05-fixture-manifest.txt"
@@ -347,6 +358,8 @@ step5() {
         printf '%s %s\n' "$name" "$path" >>"$out_dir/step05-fixture-manifest.txt"
         find "$(dirname "$path")" -maxdepth 2 -print >>"$out_dir/step05-fixture-manifest.txt"
     done < <(project_lines)
+    accept_new_entries "$before"
+    rm -f "$before"
 }
 
 step6() {
@@ -354,7 +367,7 @@ step6() {
     each_project step06-release -configuration Release build
     each_project step06-test test
     local before
-    before="$(mktemp)"
+    before="$(mktemp "$out_dir/entries.XXXXXX")"
     root_entries >"$before"
     manual "Step 6: open each project in Xcode and wait until the indexing ends. Then quit Xcode."
     accept_new_entries "$before"
@@ -423,15 +436,15 @@ step14() {
 
 step15() {
     local directory unit
-    directory="$(project_directories | head -n 1)"
-    unit="$directory/Build/Products"
-    [ -d "$unit" ] || fail "step 15: $unit does not exist"
+    IFS= read -r directory < <(project_directories) || fail "step 15: no project directory"
+    unit="$directory/Build/Products/Debug"
+    [ -d "$unit" ] && [ ! -L "$unit" ] || fail "step 15: $unit is not a directory"
     mkdir -p "$unit/Fixture.app.dSYM" "$unit/Fixture.xcarchive"
     printf 'fixture\n' >"$unit/fixture.mobileprovision"
     ln -s /usr/bin/true "$unit/fixture-link"
     printf 'fixture\n' >"$unit/fixture-hard-link-source"
     ln "$unit/fixture-hard-link-source" "$unit/fixture-hard-link"
-    note "Step 15: exclusion fixtures in $unit: a .dSYM directory, an .xcarchive directory, a .mobileprovision file, a symbolic link, and a hard-linked file."
+    note "Step 15: exclusion fixtures below the accepted child $unit of the unit Build/Products: a .dSYM directory, an .xcarchive directory, a .mobileprovision file, a symbolic link, and a hard-linked file. The new entries also make the unit younger than 14 days; write each reason that the plan gives for the unit."
     record step15-fixtures txt find "$unit" -maxdepth 1 -print || true
     plan step15-plan
 }
@@ -442,6 +455,11 @@ step16() {
     plan_id="$(json_value "$out_dir/step16-plan.json" result.explanation.plan.plan_id)"
     target="$(json_value "$out_dir/step16-plan.json" result.explanation.targets.0.path.value)"
     [ "$plan_id" != absent ] && [ "$target" != absent ] || fail "step 16: the plan has no target"
+    case "$target" in
+        "$derived_data"/?*/?*) ;;
+        *) fail "step 16: the target $target is not below $derived_data" ;;
+    esac
+    [ -d "$target" ] && [ ! -L "$target" ] || fail "step 16: the target $target is not a directory"
     moved="$HOME/svalnir-validation-moved-unit"
     [ ! -e "$moved" ] || fail "step 16: $moved exists"
     mv "$target" "$moved"
@@ -456,7 +474,10 @@ step17() {
     local plan_id pid
     plan step17-plan
     plan_id="$(json_value "$out_dir/step17-plan.json" result.explanation.plan.plan_id)"
-    [ "$plan_id" != absent ] || fail "step 17: no plan"
+    if [ "$plan_id" = absent ]; then
+        note "Step 17: no plan: step 16 removed each eligible unit, so no aged unit is left (D-22). Step 17 did not run; write that in the record."
+        return 0
+    fi
     start_long_build step17
     pid="$long_build_pid"
     record_interactive step17-apply json "$svalnir" clean apply --plan "$plan_id" --format json || true
@@ -468,7 +489,11 @@ step18() {
     local plan_id
     plan step18-plan
     plan_id="$(json_value "$out_dir/step18-plan.json" result.explanation.plan.plan_id)"
-    [ "$plan_id" != absent ] || fail "step 18: no plan"
+    if [ "$plan_id" = absent ]; then
+        note "Step 18: no plan: no aged unit is left (D-22). Step 18 did not run; write that in the record."
+        record step18-history json "$svalnir" history --format json || true
+        return 0
+    fi
     record_interactive step18-apply json "$svalnir" clean apply --plan "$plan_id" --format json || true
     record step18-history json "$svalnir" history --format json || true
     record step18-find txt find "$derived_data" -mindepth 1 -maxdepth 3 -print || true
@@ -478,11 +503,15 @@ step19() {
     each_project step19-debug -configuration Debug build
     each_project step19-test test
     local before
-    before="$(mktemp)"
+    before="$(mktemp "$out_dir/entries.XXXXXX")"
     root_entries >"$before"
-    manual "Step 19: open each project in Xcode, write the time until the indexing ends, then quit Xcode. The times of the builds are in step19-*.txt (time -p)."
+    manual "Step 19: open each project in Xcode, write the time until the indexing ends, then quit Xcode. The times of the builds are in step19-*.err (time -p writes them to the standard error)."
     accept_new_entries "$before"
     rm -f "$before"
+    if [ "$last_step" -gt 19 ]; then
+        note "Step 19 made new units. Wait 14 days with no build and no Xcode, then run the script again with --steps 20-24 (D-22). The script stops here."
+        exit 0
+    fi
 }
 
 # The available capacity of the data volume in bytes, from status.
@@ -541,7 +570,9 @@ apply_config() {
 
 enable_disk_guard() {
     record "$1" json "$svalnir" policy enable disk-guard --accept-permanent-eviction \
-        --expected-revision "$(current_revision)" --format json || true
+        --expected-revision "$(current_revision)" --format json \
+        || fail "$1: policy enable failed; read $1.json and $1.err"
+    guard_enabled=1
 }
 
 step20() {
@@ -562,7 +593,10 @@ step21() {
     printf '$ %q --foreground --state-dir %q\n# started at %s\n' "$svalnir_agent" "$SVALNIR_STATE_DIR" "$(utc)" \
         >"$out_dir/step21-agent.cmd"
     "$svalnir_agent" --foreground --state-dir "$SVALNIR_STATE_DIR" 2>"$out_dir/step21-agent.err" &
-    printf '%s\n' "$!" >"$(agent_pid_file)"
+    agent_pid=$!
+    printf '%s\n' "$agent_pid" >"$(agent_pid_file)"
+    sleep 2
+    kill -0 "$agent_pid" 2>/dev/null || fail "step 21: the agent stopped at once; read step21-agent.err"
     note "Step 21: the agent runs with PID $(cat "$(agent_pid_file)"), with no service. Waiting 150 s for two sample intervals and the discovery."
     sleep 150
     record step21-agent-status json "$svalnir" agent status --format json || true
@@ -609,10 +643,13 @@ step23() {
 
 step24() {
     local pid status=0
-    [ -f "$(agent_pid_file)" ] || fail "step 24: no agent PID file; the agent of step 21 is not known"
-    pid="$(cat "$(agent_pid_file)")"
-    kill -INT "$pid"
+    [ -n "$agent_pid" ] || fail "step 24: this run of the script did not start the agent (step 21); stop that agent with Control-C"
+    pid="$agent_pid"
+    [ "$(ps -p "$pid" -o comm= 2>/dev/null | xargs basename 2>/dev/null)" = svalnir-agent ] \
+        || fail "step 24: the process $pid is not the agent of step 21"
+    kill -INT "$pid" || fail "step 24: SIGINT to $pid failed"
     wait "$pid" 2>/dev/null || status=$?
+    agent_pid=""
     printf '# ended at %s\n# exit status: %s\n' "$(utc)" "$status" >>"$out_dir/step21-agent.cmd"
     note "Step 24: the agent exited with status $status after SIGINT (the status is known only when this run of the script started the agent)."
     record step24-agent-status json "$svalnir" agent status --format json || true
@@ -625,8 +662,31 @@ orphan_note() {
 
 # --- Main -------------------------------------------------------------------
 
+agent_pid=""
+guard_enabled=0
+
+# At an early end (a failed step, Control-C), the script disables the disk
+# guard that it enabled, stops the agent that it started, and waits for its
+# background build, so that no automatic removal continues unattended.
+on_exit() {
+    local status=$?
+    if [ "$guard_enabled" -eq 1 ] && [ -n "$agent_pid" ]; then
+        "$svalnir" policy disable disk-guard >/dev/null 2>&1 || true
+    fi
+    if [ -n "$agent_pid" ] && kill -0 "$agent_pid" 2>/dev/null; then
+        kill -INT "$agent_pid" 2>/dev/null || true
+        wait "$agent_pid" 2>/dev/null || true
+    fi
+    if [ -n "$long_build_pid" ] && kill -0 "$long_build_pid" 2>/dev/null; then
+        wait "$long_build_pid" 2>/dev/null || true
+    fi
+    exit "$status"
+}
+trap on_exit EXIT
+
 check_account
 mkdir -p "$out_dir"
+out_dir="$(cd "$out_dir" && pwd -P)"
 check_derived_data
 [ -x "$svalnir" ] && [ -x "$svalnir_agent" ] || [ "$first_step" -le 3 ] \
     || fail "no svalnir and svalnir-agent in $bin_dir; build them in step 3"

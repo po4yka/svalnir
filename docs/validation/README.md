@@ -39,7 +39,7 @@ The script does not start, and changes nothing, when one of these is true:
 To run the procedure:
 
 1. Do step 1 of section 13, log in as the new user, clone the repository, and make the marker file.
-2. Do step 5 first: make the disposable projects. Write the projects file, one line for each project, with four fields: `NAME|PATH.xcodeproj|SCHEME|DESTINATION`. The first project is the long project of steps 9, 17, and 23: its clean build takes more than one minute.
+2. Write the projects file before the first run, one line for each project of step 5, with four fields: `NAME|PATH.xcodeproj|SCHEME|DESTINATION`. The first project is the long project of steps 9, 17, and 23: before each of these steps, the script asks you to change one of its source files, so that its build takes more than one minute. Make the projects themselves at the prompt of step 5, not before the first run: the `DerivedData` root must be empty when the script starts, and the script accepts the entries that Xcode makes during step 5.
 
    ```text
    macapp|/Users/val/Validation/MacApp/MacApp.xcodeproj|MacApp|platform=macOS
@@ -47,11 +47,12 @@ To run the procedure:
    ```
 
 3. Run the first part: `scripts/xcode-promotion-run.sh --projects ~/projects.txt --steps 2-12`. Step 12 records the times of each entry and stops the script.
-4. Wait 14 days with no build and no Xcode in the account. The age of a unit is the time since the newest modification time and status change time (`ctime`) of its content, and `touch` sets the `ctime` to now. So the `touch` method of section 13 step 12 cannot make a unit old enough (host run 5, defect D-19 in [VALIDATION.md](../VALIDATION.md#14-host-validation-records) section 14); the wait is the only method.
-5. Run the second part: `scripts/xcode-promotion-run.sh --projects ~/projects.txt --steps 13-24`. Steps 21 to 24 use the agent that step 21 starts, so run them in one invocation.
-6. For each further Xcode version, set `DEVELOPER_DIR` and run `--steps 6-8` with a new output directory (`--out DIR`).
-7. The script does not do the steps of the orphan layout; it shows them after step 19.
-8. Read each output, then fill in the record as "After the run" below says.
+4. Wait 14 days with no build and no Xcode in the account (the first wait). The age of a unit is the time since the newest modification time and status change time (`ctime`) of its content, and `touch` sets the `ctime` to now. So the `touch` method of section 13 step 12 cannot make a unit old enough (host run 5, defect D-19 in [VALIDATION.md](../VALIDATION.md#14-host-validation-records) section 14); the wait is the only method.
+5. Run the second part: `scripts/xcode-promotion-run.sh --projects ~/projects.txt --steps 13-19`. Step 16 removes each aged unit except the replaced one and those of step 15, so steps 17 and 18 usually have no plan; the script then writes a note and goes on (D-22). Step 19 makes new units and stops the script.
+6. Wait 14 days again (the second wait), then run the third part: `scripts/xcode-promotion-run.sh --projects ~/projects.txt --steps 20-24`. Steps 21 to 24 use the agent that step 21 starts, so run them in one invocation. When the script ends early, it disables the disk guard and stops the agent that it started.
+7. For each further Xcode version, set `DEVELOPER_DIR` and run `--steps 6-8` with a new output directory (`--out DIR`).
+8. The script does not do the steps of the orphan layout; it shows them after step 19.
+9. Read each output, then fill in the record as "After the run" below says.
 
 Before the run, make sure that no process of the account runs an executable whose file was removed or replaced, for example a tool that a package manager updated while it ran. Such a process makes the process inventory of the rule incomplete, and each unit is then blocked with `activity_unknown` (host run 5, D-20).
 
@@ -63,7 +64,7 @@ The script uses the binaries of step 3 in `target/release` (or `--bin DIR`) and 
 | --- | --- | --- |
 | 1 | Make a standard user account with no personal data, and log in as that user | `limitations`: the account name, not its password |
 | 2 | `sw_vers`; `xcodebuild -version`; `diskutil info /System/Volumes/Data`; `git rev-parse HEAD` | `step02-*.txt`; `host_versions`, `producer_versions`, `filesystems` |
-| 3 | On a branch, set the lifecycle state of the layout in `crates/svalnir-agent/src/rules/xcode.rs` to `automatic_eviction_validated`, with the `record_id` of the record as its reference. Then `scripts/check.sh`; `cargo build --release --locked --workspace --bins`; `shasum -a 256 target/release/svalnir target/release/svalnir-agent` | `step03-check.status`, `step03-shasum.txt`; `fixture_test_revision`, `artifact_digest`, `source_revision` |
+| 3 | On a branch, set the lifecycle state of the layout in `crates/svalnir-agent/src/rules/xcode.rs` to `automatic_eviction_validated`, with the `record_id` of the record as its reference. Then `scripts/check.sh`; `cargo build --release --locked --workspace --bins`; `shasum -a 256 target/release/svalnir target/release/svalnir-agent` | `step03-check.cmd` (with the exit status), `step03-shasum.txt`; `fixture_test_revision`, `artifact_digest`, `source_revision` |
 | 4 | `export SVALNIR_STATE_DIR="$HOME/svalnir-validation-state"` | Use the same value in each later command |
 | 5 | Make two or more disposable Xcode projects, as section 13 step 5 describes | `fixture_manifest` |
 
@@ -89,7 +90,7 @@ Use the `svalnir` and `svalnir-agent` binaries of step 3 in each later step, and
 | 16 | Make a plan, replace one unit as section 13 step 16 describes, then `svalnir clean apply --plan PLAN_ID` | The question names permanent removal and each target | `step16-*.json`, `step16-find.txt` |
 | 17 | Make a plan, start a build, then `svalnir clean apply --plan PLAN_ID` | Each target is skipped with `producer_active` | `step17-*.json` |
 | 18 | `svalnir clean apply --plan PLAN_ID`, then `svalnir history --format json` | In the record of the operation: `effects.permanently_removed` is the count of units, `effects.moved_to_trash` is `0` | `step18-apply.json`, `step18-history.json` |
-| 19 | Build and test each project again with each Xcode version | None. Record the time of the first build and of the indexing | `step19-*.txt` |
+| 19 | Build and test each project again with each Xcode version | None. Record the time of the first build and of the indexing | `step19-*.err` (the `time -p` lines) |
 
 ### Automatic stage (steps 20 to 23)
 

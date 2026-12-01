@@ -7,16 +7,16 @@ use svalnir_core::storage::StorageCategory;
 /// Number of ordered categorical colors; the neutral color is separate.
 pub const CATEGORY_COUNT: usize = 9;
 
-/// Colors 1 to 9 of the dark theme. Color 9 is the proposal of the owner
+/// Colors 1 to 9 of the dark theme. Color 9 is the bronze of the owner
 /// decision of 2026-11-30 (`DESIGN.md` section 2).
 const DARK: [u32; CATEGORY_COUNT] = [
     0x0a_84ff, 0x5e_5ce6, 0xbf_5af2, 0x40_c8e0, 0xff_375f, 0xff_d60a, 0x30_d158, 0xff_9f0a,
-    0xac_8e68,
+    0xa0_8850,
 ];
 /// Colors 1 to 9 of the light theme.
 const LIGHT: [u32; CATEGORY_COUNT] = [
     0x00_71e3, 0x4b_49c8, 0x9a_3fc9, 0x0a_7ea4, 0xd8_1e5b, 0x8f_6a00, 0x24_8a3d, 0xc9_3400,
-    0x7a_5236,
+    0x6b_4226,
 ];
 const NEUTRAL_DARK: u32 = 0x98_989d;
 const NEUTRAL_LIGHT: u32 = 0x6e_6e73;
@@ -66,8 +66,41 @@ mod tests {
 
     #[test]
     fn color_9_is_the_value_of_the_design_table() {
-        assert_eq!(category_color(8, true), hex(0x00ac_8e68));
-        assert_eq!(category_color(8, false), hex(0x007a_5236));
+        assert_eq!(category_color(8, true), hex(0x00a0_8850));
+        assert_eq!(category_color(8, false), hex(0x006b_4226));
+    }
+
+    /// The relative luminance of WCAG 2 for an opaque color.
+    fn luminance(color: Rgba) -> f32 {
+        let channel = |value: f32| -> f32 {
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    fn contrast(first: Rgba, second: Rgba) -> f32 {
+        let (a, b) = (luminance(first), luminance(second));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn each_palette_color_has_3_to_1_contrast_against_surface_and_inset() {
+        for dark in [true, false] {
+            let tokens = Tokens::for_dark(dark);
+            let colors = (0..CATEGORY_COUNT)
+                .map(|index| category_color(index, dark))
+                .chain([neutral_color(dark)]);
+            for color in colors {
+                for surface in [tokens.surface, tokens.surface_inset] {
+                    let ratio: f32 = contrast(color, surface);
+                    assert!(ratio >= 3.0, "{color:?} on {surface:?}: {ratio}");
+                }
+            }
+        }
     }
 
     #[test]

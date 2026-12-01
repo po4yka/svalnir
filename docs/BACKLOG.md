@@ -337,7 +337,7 @@ P3 · M · M4 · merges 1
 P1 · S · M3 · merges 3
 
 - **Decision (2026-11-30)**: A list of Svalnir with developer categories, in the first release, as `README.md` states.
-- **State**: The specification change is made on 2026-11-30: `docs/RESOURCE_MODEL.md` section 8 ("Storage categories", list version 1 with twelve categories), `DESIGN.md` sections 2, 10, and 12, `docs/INTERFACES.md` section 4, and `README.md`. Owner decision of the same day: the categorical palette gets a ninth color; its value is a proposal that a screenshot must confirm.
+- **State**: The specification change is made on 2026-11-30: `docs/RESOURCE_MODEL.md` section 8 ("Storage categories", list version 1 with twelve categories), `DESIGN.md` sections 2, 10, and 12, `docs/INTERFACES.md` section 4, and `README.md`. Owner decision of the same day: the categorical palette gets a ninth color. After the fixture screenshots of `STOR-04` and a check of the color difference, the owner chose the bronze `#a08850` (dark) and `#6b4226` (light) and refused a copper value that is close to color 8 (`DESIGN.md` section 2).
 - **Behavior**: A specification change. Define the storage categories as a closed, versioned list with stable identifiers, a display name, and a one-sentence definition (a proposal to review: applications, developer data, caches, build output, container storage, documents, pictures, media, cloud folders, Trash, system, other). Each counted byte belongs to exactly one category. `DESIGN.md` section 10 takes the categories from this list.
 - **Changes**: `docs/RESOURCE_MODEL.md` first, then `DESIGN.md` sections 2, 10, and 12, and `README.md`.
 - **Accept**: The consistency check of the specifications passes; the gap note in `DESIGN.md` section 12 is corrected.

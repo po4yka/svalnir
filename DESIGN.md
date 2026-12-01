@@ -70,12 +70,12 @@ Use this order for series and storage categories. Each value has a contrast of 3
 
 | Order | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | Neutral |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Dark | `#0a84ff` | `#5e5ce6` | `#bf5af2` | `#40c8e0` | `#ff375f` | `#ffd60a` | `#30d158` | `#ff9f0a` | `#ac8e68` | `#98989d` |
-| Light | `#0071e3` | `#4b49c8` | `#9a3fc9` | `#0a7ea4` | `#d81e5b` | `#8f6a00` | `#248a3d` | `#c93400` | `#7a5236` | `#6e6e73` |
+| Dark | `#0a84ff` | `#5e5ce6` | `#bf5af2` | `#40c8e0` | `#ff375f` | `#ffd60a` | `#30d158` | `#ff9f0a` | `#a08850` | `#98989d` |
+| Light | `#0071e3` | `#4b49c8` | `#9a3fc9` | `#0a7ea4` | `#d81e5b` | `#8f6a00` | `#248a3d` | `#c93400` | `#6b4226` | `#6e6e73` |
 
 Colors 1, 7, and 8 are equal to `brand`, `positive`, and `warning` in the two themes. Adjacent colors can be close in hue (1 and 2, 2 and 3), so a chart also separates adjacent segments with a gap and names each category in the legend.
 
-Color 9 is for the ninth storage category (owner decision of 2026-11-30). Its contrast is 5.71 against `surface` and 6.18 against `surface-inset` in the dark theme, and 5.82 and 6.80 in the light theme. It is a brown of low saturation, close in hue to colors 6 and 8, so the gap and the legend also apply to it. The value is a proposal that a screenshot in the two themes must confirm. The client has the value. The fixture screenshots of 2026-11-30 (backlog task `STOR-04`, not a recorded validation) show a small tile of color 9 close to the neutral color in the dark theme and close to color 6 in the light theme; the value stays a proposal until the owner decides.
+Color 9 is for the ninth storage category. It is a bronze (owner decision of 2026-11-30, which replaces a first proposal of `#ac8e68` and `#7a5236`). Its contrast is 5.13 against `surface` and 5.56 against `surface-inset` in the dark theme, and 7.38 and 8.63 in the light theme. The choice used the color difference CIEDE2000 to the other colors of its theme, the neutral color, and `negative`: the smallest difference is 21.3 (to color 8) in the dark theme and 20.1 (to color 6) in the light theme. The first proposal had 18.9 (to the neutral color) and 16.9 (to color 6), and a copper (`#c08552`, `#8a4b26`) had 15.8 and 13.7, both to color 8, which is also `warning`. The smallest difference of two of colors 1 to 8 is 16.8 (colors 1 and 2) in the dark theme and 13.7 (colors 1 and 4) in the light theme. Color 9 is close in hue to colors 6 and 8, so the gap and the legend also apply to it. A test of the client checks the contrast of 3:1 of each palette color. A screenshot of the value in the two themes is in the record of the change; it is not a recorded validation.
 
 The storage categories of [RESOURCE_MODEL.md](docs/RESOURCE_MODEL.md) section 8 take the colors in the order of their table: `applications` 1, `developer_data` 2, `build_output` 3, `caches` 4, `container_storage` 5, `documents` 6, `pictures` 7, `media` 8, and `cloud_folders` 9. The categories `trash`, `system`, and `other` take the neutral color, and the legend names each of them.
 

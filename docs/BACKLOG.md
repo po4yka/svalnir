@@ -1643,7 +1643,7 @@ P2 · S · M3 · merges 1
 - **Behavior**: A root `SECURITY.md`: a private report path, the facts that a report needs, and the classes that the project wants reports for (a deletion or a signal that no approved plan has, a path replacement, a bypass of a protection, a caller that the helper does not verify).
 - **Changes**: `SECURITY.md`, `README.md`, `CONTRIBUTING.md`.
 - **Accept**: The Markdown link check passes.
-- **State**: Done in the repository (2026-12-01): the root `SECURITY.md` names the private vulnerability reporting of GitHub as the channel, lists the facts that a report needs and the classes that the project wants reports for, and `README.md` and `CONTRIBUTING.md` link to it. The owner enables the private reporting in the settings of the repository; this change did not change a setting.
+- **State**: Done in the repository (2026-12-01): the root `SECURITY.md` names the private vulnerability reporting of GitHub as the channel, lists the facts that a report needs and the classes that the project wants reports for, and `README.md` and `CONTRIBUTING.md` link to it. The private reporting is on since 2026-12-01 (Decision line above); this change did not change a setting.
 
 ### DEV-05 — State directory of a debug build
 

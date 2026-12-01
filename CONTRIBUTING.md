@@ -333,7 +333,7 @@ For a behavior change, provide sufficient detail to review both the successful p
 
 ## Report security issues and protect diagnostic data
 
-Report a potential privilege escalation, authorization bypass, unintended deletion, cross-user disclosure, or uncontrolled process termination privately, as [SECURITY.md](SECURITY.md) tells you: through the private vulnerability reporting of GitHub for this repository. If private reporting is not on, open a minimal issue that asks for a security contact, with no exploit details and no private data. GitHub documents this fallback in its [private reporting guidance][private-reporting]. The project has no security email address, no response deadline, and no bounty program.
+Report a potential privilege escalation, authorization bypass, unintended deletion, cross-user disclosure, or uncontrolled process termination privately, as [SECURITY.md](SECURITY.md) tells you: through the private vulnerability reporting of GitHub for this repository. Private reporting is on for this repository. If its button is not shown, open a minimal issue that asks for a security contact, with no exploit details and no private data. GitHub documents this fallback in its [private reporting guidance][private-reporting]. The project has no security email address, no response deadline, and no bounty program.
 
 [SECURITY.md](SECURITY.md#facts-that-a-report-needs) lists the facts that a report needs and the classes of vulnerabilities that the project wants reports for. Do not exercise a suspected flaw against another user's data or a system you are not authorized to test.
 

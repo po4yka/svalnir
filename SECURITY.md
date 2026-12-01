@@ -14,7 +14,7 @@ Use the private vulnerability reporting of GitHub for this repository:
 2. Select **Report a vulnerability**.
 3. Write the report with the facts of the next section.
 
-Do not open a public issue, a pull request, or a discussion with the details of a vulnerability. If the **Report a vulnerability** button is not there, private reporting is not on yet: open a public issue that asks for a security contact, with no details, no reproducer, and no private data. GitHub describes the private reporting in its [guidance][private-reporting].
+Do not open a public issue, a pull request, or a discussion with the details of a vulnerability. Private reporting is on for this repository. If the **Report a vulnerability** button is not there, open a public issue that asks for a security contact, with no details, no reproducer, and no private data. GitHub describes the private reporting in its [guidance][private-reporting].
 
 The project has no security email address, no response deadline, and no bounty program.
 

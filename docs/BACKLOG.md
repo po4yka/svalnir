@@ -1623,6 +1623,7 @@ P3 · M · M3 · merges 2
 - **Behavior**: A script or an example target renders each of the seven screens for each named fixture, in the light and the dark theme and with Reduce Motion, to image files in a run directory that Git ignores. Check first if the pinned GPUI has a headless renderer; if not, the script starts the client with a fixture and captures the window.
 - **Changes**: `svalnir-gui` (example target), `scripts/`, `CONTRIBUTING.md`.
 - **Accept**: One run gives the full set of images; the images are not evidence for a validation family.
+- **State**: In code (2026-12-01). The pinned GPUI has an offscreen renderer for tests (`VisualTestAppContext::capture_screenshot` behind `test-support`), but the main window of the client is built in `app::run` with the real run loop, so `scripts/screenshots.sh` starts the client with each fixture and captures its window (6 fixtures, 7 screens, 4 variants: 168 images in `target/screenshots/RUN_ID/`). An example target with the offscreen renderer is not done; it needs the main window to be built outside `app::run`.
 
 ### DEV-03 — Render benchmarks of the client and a comparison of two builds in CI
 

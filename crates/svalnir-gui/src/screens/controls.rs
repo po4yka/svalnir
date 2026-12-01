@@ -10,7 +10,7 @@
 
 use crate::{
     actions::{Action, ActionState, Proposal, Slot, StopProposal, live::policy_label},
-    data::store::AppModel,
+    data::store::{AppModel, PruneDraft},
     screens::common::{body_line, caption, until},
     theme::tokens::{self, Tokens, to_hsla},
     ui::copy_value::{CopyButton, with_copy},
@@ -568,6 +568,115 @@ pub const fn is_final_refusal(state: &ActionState) -> bool {
         state,
         ActionState::Refused { .. } | ActionState::Unavailable(_)
     )
+}
+
+/// Opens the confirmation of a deletion of the history before `before`
+/// (`HIST-01`). The dialog shows the count of `history prune` and asks its
+/// question; nothing is deleted until the `danger` button is pressed. With
+/// nothing to delete, it has no delete button.
+pub fn open_prune(
+    model: &Entity<AppModel>,
+    before: svalnir_core::time::WallTime,
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    model.update(cx, |model, cx| model.prepare_prune(before, cx));
+    let model: Entity<AppModel> = model.clone();
+    window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
+        let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
+        let close_model: Entity<AppModel> = model.clone();
+        let cancel_model: Entity<AppModel> = model.clone();
+        let cancel: AnyElement = ActionButton::new("confirm-cancel", "Cancel")
+            .variant(ButtonVariant::Secondary)
+            .fit()
+            .on_click(move |_, window, cx| {
+                cancel_model.update(cx, AppModel::close_prune);
+                window.close_dialog(cx);
+            })
+            .into_any_element();
+        let dialog = dialog
+            .title(format!("Delete the history older than {label}"))
+            .overlay_closable(false)
+            .close_button(false)
+            .on_close(move |_, _, cx| {
+                close_model.update(cx, AppModel::close_prune);
+            });
+        let object: AnyElement = body_line(
+            "confirm-object",
+            format!("The settled records from before {before} are deleted from the journal and the catalog store of this user."),
+            false,
+            tokens,
+        );
+        let draft: Option<PruneDraft> = model
+            .read(cx)
+            .prune_dialog
+            .as_ref()
+            .filter(|(open, _)| *open == before)
+            .map(|(_, draft)| draft.clone());
+        match draft {
+            None | Some(PruneDraft::Counting) => dialog
+                .child(
+                    v_flex()
+                        .gap(tokens::SPACE_2)
+                        .child(object)
+                        .child(body_line("confirm-counting", "Counting the records…", true, tokens)),
+                )
+                .footer(footer(vec![cancel])),
+            Some(PruneDraft::Failed(state)) => dialog
+                .child(
+                    v_flex()
+                        .gap(tokens::SPACE_2)
+                        .child(object)
+                        .child(action_status("confirm-failed", &state, tokens)),
+                )
+                .footer(footer(vec![cancel])),
+            Some(PruneDraft::Ready(count)) if count.is_empty() => dialog
+                .child(
+                    v_flex().gap(tokens::SPACE_2).child(object).child(body_line(
+                        "confirm-empty",
+                        "Nothing to delete: no settled record is older than this time.",
+                        false,
+                        tokens,
+                    )),
+                )
+                .footer(footer(vec![cancel])),
+            Some(PruneDraft::Ready(count)) => {
+                let mut lines = v_flex().gap(tokens::SPACE_1);
+                for (index, line) in crate::actions::prune_lines(&count).into_iter().enumerate() {
+                    lines = lines.child(body_line(
+                        SharedString::from(format!("confirm-count-{index}")),
+                        line,
+                        false,
+                        tokens,
+                    ));
+                }
+                dialog
+                    .child(
+                        v_flex()
+                            .gap(tokens::SPACE_2)
+                            .child(object)
+                            .child(lines)
+                            .child(body_line(
+                                "confirm-consequence",
+                                crate::actions::PRUNE_QUESTION,
+                                false,
+                                tokens,
+                            )),
+                    )
+                    .footer(footer(vec![
+                        cancel,
+                        confirm_button(
+                            "confirm-ok",
+                            "Delete the records".to_owned(),
+                            ButtonVariant::Danger,
+                            model.clone(),
+                            Action::PruneHistory { before },
+                        ),
+                    ]))
+            }
+        }
+    });
 }
 
 #[cfg(test)]

@@ -117,7 +117,7 @@ fn free_bytes(seconds: i64) -> Observation<Bytes> {
     )
 }
 
-fn insert_series(store: &mut Store, seconds: std::ops::Range<i64>) {
+pub(crate) fn insert_series(store: &mut Store, seconds: std::ops::Range<i64>) {
     let batch: Vec<EncodedSample> = seconds
         .map(|second| EncodedSample::encode(&free_bytes(second)).unwrap())
         .collect();
@@ -1066,4 +1066,24 @@ fn recording_failed_is_true_for_every_failed_write_variant() {
     assert!(migration.recording_failed());
     let refused = StoreError::BatchTooLarge { size: 2, limit: 1 };
     assert!(!refused.recording_failed());
+}
+
+#[test]
+fn the_samples_before_a_time_are_counted_then_deleted_once() {
+    let mut store = memory();
+    insert_series(&mut store, 0..1200);
+    store.insert_scan(&scan_record("scan-old", 0)).unwrap();
+    let before = WallTime::from_unix(700, 0).unwrap();
+    // The count removes nothing.
+    assert_eq!(store.count_samples_before(before).unwrap(), 700);
+    assert_eq!(store.count_samples_before(before).unwrap(), 700);
+    // More than one batch of the deletion.
+    assert_eq!(store.delete_samples_before(before).unwrap(), 700);
+    let rows = store.samples(&all_samples()).unwrap();
+    assert_eq!(rows.len(), 500);
+    assert_eq!(rows[0].sample.captured_at(), at(700));
+    // The scan records stay, and a second deletion deletes nothing.
+    assert_eq!(store.scan_count().unwrap(), EntryCount::new(1));
+    assert_eq!(store.count_samples_before(before).unwrap(), 0);
+    assert_eq!(store.delete_samples_before(before).unwrap(), 0);
 }

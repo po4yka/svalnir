@@ -58,7 +58,7 @@ mod retention;
 mod sample;
 mod scan;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::path::Path;

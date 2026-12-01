@@ -19,7 +19,7 @@ const FIRST: Generation = Generation::new(1);
 
 /// An automatic eviction plan of the incident `incident_1` with `count`
 /// targets, of the first budget generation.
-fn disk_plan(plan: &str, count: u64) -> Plan {
+pub(super) fn disk_plan(plan: &str, count: u64) -> Plan {
     disk_plan_of(plan, count, FIRST)
 }
 
@@ -53,7 +53,7 @@ fn disk_plan_of(plan: &str, count: u64, generation: Generation) -> Plan {
 
 /// Dispatches and completes each step of a disk plan, and settles the
 /// operation.
-fn run_disk_plan(journal: &mut OperationJournal, plan: &Plan, id: &str) -> Operation {
+pub(super) fn run_disk_plan(journal: &mut OperationJournal, plan: &Plan, id: &str) -> Operation {
     let mut operation: Operation = admit(journal, plan, id, "epoch_1");
     for (index, planned) in plan.steps.clone().iter().enumerate() {
         dispatch(journal, plan, &mut operation, planned.step_id.as_str());

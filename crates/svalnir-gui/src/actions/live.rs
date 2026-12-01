@@ -441,6 +441,63 @@ impl LivePort {
     }
 }
 
+impl LivePort {
+    /// Deletes the settled history before `before` with the function of
+    /// `history prune`, after the HOME check of each write. The deletion
+    /// needs no agent: it writes the journal and the catalog store
+    /// directly, as the CLI does. It makes no file.
+    fn prune_history(&self, before: WallTime) -> Result<ActionState, ActionState> {
+        let directory: &Path = self
+            .state_directory
+            .as_deref()
+            .ok_or(ActionState::Unavailable(Unavailable::NoStateDirectory))?;
+        verify_process_home().map_err(|error| {
+            ActionState::Unavailable(Unavailable::Home(capitalized(&error.to_string())))
+        })?;
+        let (_, now) = clocks()?;
+        let deleted = client::history::prune(directory, before, now)
+            .map_err(|error| prune_refusal(&error))?;
+        Ok(ActionState::Accepted {
+            detail: super::prune_detail(&deleted),
+        })
+    }
+}
+
+/// The state of a count or a deletion of the history that failed. Nothing
+/// was deleted, except the journal part of a deletion whose store part
+/// failed.
+fn prune_refusal(error: &client::history::HistoryPruneError) -> ActionState {
+    use client::history::HistoryPruneError;
+    let (code, reason): (&str, String) = match error {
+        HistoryPruneError::TooRecent => (
+            "invalid_arguments",
+            "The time is less than one day before the present time. Nothing was deleted."
+                .to_owned(),
+        ),
+        HistoryPruneError::ControllerUnreadable(detail) => (
+            "controller_record_unreadable",
+            format!(
+                "The controller record of the agent cannot be read, so the open incidents are not known. Nothing was deleted ({detail})."
+            ),
+        ),
+        HistoryPruneError::Journal(error) => (
+            "journal_error",
+            format!("The journal gave an error: {error}. Nothing was deleted."),
+        ),
+        HistoryPruneError::Store { error, journal } => (
+            "catalog_store_error",
+            format!(
+                "The catalog store gave an error: {error}. No metric sample was deleted; before it, the journal part deleted {} settled operations.",
+                journal.operations
+            ),
+        ),
+    };
+    ActionState::Refused {
+        code: code.to_owned(),
+        reason,
+    }
+}
+
 impl ActionPort for LivePort {
     fn submit(&self, action: &Action) -> ActionState {
         let result = match action {
@@ -477,6 +534,7 @@ impl ActionPort for LivePort {
                         .map(|(state, written)| route.annotate(state, written))
                 })
             }
+            Action::PruneHistory { before } => self.prune_history(*before),
             _ => self.queued_action(action),
         };
         result.unwrap_or_else(|state| state)
@@ -651,6 +709,20 @@ impl ActionPort for LivePort {
             &self.environment,
             cancel,
         )
+    }
+
+    fn prune_count(&self, before: WallTime) -> Result<client::history::HistoryPrune, ActionState> {
+        let directory: &Path = self
+            .state_directory
+            .as_deref()
+            .ok_or(ActionState::Unavailable(Unavailable::NoStateDirectory))?;
+        // The count opens the journal and the catalog store, which can
+        // write their settings: the HOME check of each write applies.
+        verify_process_home().map_err(|error| {
+            ActionState::Unavailable(Unavailable::Home(capitalized(&error.to_string())))
+        })?;
+        let (_, now) = clocks()?;
+        client::history::count(directory, before, now).map_err(|error| prune_refusal(&error))
     }
 
     fn prepare_cleanup(&self, request: &CleanupRequest) -> Result<CleanupProposal, ActionState> {
@@ -1258,6 +1330,34 @@ mod tests {
             folder_choice_in_effect(directory.path()),
             Ok(FolderChoice::Chosen(Vec::new()))
         );
+    }
+
+    #[test]
+    fn a_deletion_of_the_history_needs_no_agent_and_uses_the_shared_count() {
+        // A journal with no operation: the count is empty, and the deletion
+        // deletes nothing and makes no catalog store.
+        let (directory, _path) = state_directory();
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        let (_, now) = clocks().unwrap();
+        let before = WallTime::from_unix(now.unix_seconds() - 2 * 86_400, 0).unwrap();
+        let count = port.prune_count(before).unwrap();
+        assert!(count.is_empty());
+        let state = port.submit(&Action::PruneHistory { before });
+        assert_eq!(
+            accepted_detail(&state),
+            "Deleted 0 settled operations, 0 plans, 0 requests, and 0 metric samples."
+        );
+        assert!(!directory.path().join("catalog.sqlite").exists());
+        // A time of less than one day before the present time is refused.
+        assert!(matches!(
+            port.prune_count(now),
+            Err(ActionState::Refused { code, .. }) if code == "invalid_arguments"
+        ));
+        // No state directory: unavailable.
+        assert!(matches!(
+            LivePort::new(None).prune_count(before),
+            Err(ActionState::Unavailable(Unavailable::NoStateDirectory))
+        ));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::{
 
 /// Admits a one-step plan, consumes its dispatch, and records the
 /// operation as `UnknownOutcome`.
-fn unknown_operation(journal: &mut OperationJournal, plan: &str, id: &str) -> Operation {
+pub(super) fn unknown_operation(journal: &mut OperationJournal, plan: &str, id: &str) -> Operation {
     let plan = file_plan(plan, 1);
     let mut operation = admit(journal, &plan, id, "epoch_1");
     dispatch(journal, &plan, &mut operation, "s0");

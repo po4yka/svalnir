@@ -531,6 +531,10 @@ pub(crate) struct TestSeams {
     /// The home directory, the account names, and the host names that a
     /// problem report redacts. `None`: the identity of the process.
     pub(crate) host_identity: Option<svalnir_agent::client::report::HostIdentity>,
+    /// A time that the wall clock of `history prune` adds to the time of the
+    /// system, so that a test can delete records of the same day. `None`:
+    /// the time of the system.
+    pub(crate) wall_offset: Option<std::time::Duration>,
 }
 
 /// The discovery environment of a test.
@@ -843,6 +847,26 @@ impl Seams {
                 svalnir_agent::platform::process::DarwinProcessSource::new(),
             ))
         }
+    }
+
+    /// The wall-clock time now, for `history prune`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the values of the test"
+        )
+    )]
+    pub(crate) fn wall_now(&self) -> svalnir_core::time::WallTime {
+        let now: std::time::SystemTime = std::time::SystemTime::now();
+        #[cfg(test)]
+        let now: std::time::SystemTime = self
+            .test
+            .wall_offset
+            .and_then(|offset| now.checked_add(offset))
+            .unwrap_or(now);
+        svalnir_core::time::WallTime::try_from(now)
+            .unwrap_or(svalnir_core::time::WallTime::UNIX_EPOCH)
     }
 
     /// The path of the executable of this process. `None` when the system

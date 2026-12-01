@@ -61,6 +61,8 @@ fn changes_state(command: &Command) -> bool {
             AgentCommand::Status => false,
         },
         Command::Cli { .. } | Command::Setup | Command::Uninstall(_) => true,
+        // A deletion of the history changes state; a read does not.
+        Command::History(arguments) => arguments.command.is_some(),
         Command::Memory { command } => match command {
             MemoryCommand::Status => false,
         },
@@ -72,7 +74,6 @@ fn changes_state(command: &Command) -> bool {
         | Command::Report { .. }
         | Command::Disk { .. }
         | Command::Monitor { .. }
-        | Command::History { .. }
         | Command::Doctor(_)
         | Command::Completions { .. }
         | Command::License

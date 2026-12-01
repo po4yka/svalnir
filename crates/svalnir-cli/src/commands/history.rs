@@ -9,8 +9,12 @@
 //! document in this state directory has none.
 
 use serde::Serialize;
+use std::path::PathBuf;
+
+use svalnir_agent::client::history::{self as history_prune, HistoryPrune, HistoryPruneError};
 use svalnir_agent::journal::OperationJournal;
 use svalnir_core::action::{ClientRole, Operation, OperationState, ResourceEffect, TriggerClass};
+use svalnir_core::duration::parse_duration;
 use svalnir_core::id::{OperationId, PlanId};
 use svalnir_core::plan::{PlanMode, mode_of};
 use svalnir_core::quantity::Bytes;
@@ -21,9 +25,10 @@ use super::plan_store::PlanDocument;
 use super::plan_view;
 use super::session::{self, journal_error};
 use super::{CommandFailure, Invocation};
-use crate::cli::{HistoryArgs, OriginArg};
+use crate::cli::{HistoryArgs, HistoryCommand, HistoryPruneArgs, OriginArg};
 use crate::environment::Environment;
-use crate::output::{ErrorBody, ExitStatus, Kind};
+use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind, NextAction};
+use crate::seams::Confirmation;
 use crate::text::{escape, human_byte_delta, human_bytes, put_line};
 
 /// The number of records when `--limit` is not given.
@@ -299,6 +304,17 @@ const fn origin_role(origin: OriginArg) -> ClientRole {
     }
 }
 
+/// `history` and its subcommand.
+pub(crate) fn run(
+    arguments: &HistoryArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    match &arguments.command {
+        Some(HistoryCommand::Prune(prune_arguments)) => prune(prune_arguments, invocation),
+        None => history(arguments, invocation),
+    }
+}
+
 pub(crate) fn history(
     arguments: &HistoryArgs,
     invocation: &mut Invocation<'_>,
@@ -318,5 +334,209 @@ pub(crate) fn history(
     let origin: Option<ClientRole> = arguments.origin.map(origin_role);
     let view: HistoryView = collect(invocation.environment, limit, origin.as_ref())?;
     invocation.emit(Kind::Report, &view, HistoryView::render)?;
+    Ok(ExitStatus::Success)
+}
+/// The question of `history prune`.
+pub(crate) const PRUNE_QUESTION: &str = "Delete these records? They cannot be restored.";
+
+/// How the deletion was approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PruneApproval {
+    /// Nothing to delete, so nothing was asked.
+    NotNeeded,
+    /// `--yes`.
+    Flag,
+    /// The user answered the question.
+    Answered,
+}
+
+/// The result of `history prune`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PruneView {
+    /// The time before which the records go.
+    before: WallTime,
+    /// What the deletion removes, counted first.
+    count: HistoryPrune,
+    /// What the deletion removed. `null` when nothing was deleted.
+    deleted: Option<HistoryPrune>,
+    approval: PruneApproval,
+}
+
+/// The lines of a count, for the text output and the question.
+pub(crate) fn prune_lines(count: &HistoryPrune) -> Vec<String> {
+    vec![
+        format!("  Settled operations          {}", count.operations),
+        format!("  Plans of rejections         {}", count.rejected_plans),
+        format!("  Plans that were not applied {}", count.unused_plans),
+        format!("  Completed requests          {}", count.requests),
+        format!("  Usage rows of closed incidents {}", count.incident_usage),
+        format!("  Metric samples              {}", count.metric_samples),
+        format!(
+            "  Kept: operations that are not settled, and the usage rows of {} open {}",
+            count.open_incidents,
+            if count.open_incidents == 1 {
+                "incident"
+            } else {
+                "incidents"
+            }
+        ),
+    ]
+}
+
+impl PruneView {
+    fn render(&self) -> String {
+        let mut out: String = String::new();
+        let Some(deleted) = &self.deleted else {
+            put_line!(out, "Nothing to delete before {}.", self.before);
+            return out;
+        };
+        put_line!(out, "Deleted the settled history before {}:", self.before);
+        for line in prune_lines(deleted) {
+            put_line!(out, "{line}");
+        }
+        out
+    }
+}
+
+/// The time of `--before`: an RFC 3339 UTC time, or a duration of the
+/// configuration grammar before `now`.
+fn before_time(text: &str, now: WallTime) -> Result<WallTime, ErrorBody> {
+    let invalid = |reason: String| {
+        ErrorBody::new(
+            "invalid_arguments",
+            ErrorFamily::Request,
+            ErrorStage::Arguments,
+            format!(
+                "the value `{}` of `--before` is not a time: {reason}",
+                escape(text)
+            ),
+        )
+        .with_fields(&["before"])
+    };
+    let time: WallTime = match text.parse::<WallTime>() {
+        Ok(time) => time,
+        Err(time_error) => {
+            let duration: std::time::Duration = parse_duration(text)
+                .map_err(|_| invalid(format!("{time_error}, and not a duration such as `30d`")))?;
+            let seconds: i64 = i64::try_from(duration.as_secs())
+                .map_err(|_| invalid("the duration is too long".to_owned()))?;
+            now.unix_seconds()
+                .checked_sub(seconds)
+                .and_then(|seconds| WallTime::from_unix(seconds, now.subsecond_nanoseconds()).ok())
+                .ok_or_else(|| invalid("the time is before the range of a timestamp".to_owned()))?
+        }
+    };
+    if time > now {
+        return Err(invalid("the time is after the present time".to_owned()));
+    }
+    Ok(time)
+}
+
+/// The error body of a failed count or deletion. Nothing was deleted,
+/// except the journal part of a deletion whose store part failed.
+fn prune_error(error: &HistoryPruneError) -> ErrorBody {
+    match error {
+        HistoryPruneError::TooRecent => ErrorBody::new(
+            "invalid_arguments",
+            ErrorFamily::Request,
+            ErrorStage::Arguments,
+            "the time of `--before` must be at least one day before the present time, so that no client still waits for a record that the deletion removes; nothing was deleted",
+        )
+        .with_fields(&["before"]),
+        HistoryPruneError::ControllerUnreadable(detail) => ErrorBody::new(
+            "controller_record_unreadable",
+            ErrorFamily::Evidence,
+            ErrorStage::Admission,
+            format!(
+                "the controller record of the agent cannot be read, so the open incidents are not known; nothing was deleted ({})",
+                escape(detail)
+            ),
+        ),
+        HistoryPruneError::Journal(error) => journal_error(error),
+        HistoryPruneError::Store { error, journal } => ErrorBody::new(
+            "catalog_store_error",
+            ErrorFamily::Recording,
+            ErrorStage::Execution,
+            format!(
+                "the catalog store gave an error: {}; the journal part deleted {} settled operations, {} plans, {} requests, and {} usage rows before it, and no metric sample was deleted",
+                escape(&error.to_string()),
+                journal.operations,
+                journal.rejected_plans.saturating_add(journal.unused_plans),
+                journal.requests,
+                journal.incident_usage,
+            ),
+        ),
+    }
+}
+
+/// `history prune --before TIME`.
+pub(crate) fn prune(
+    arguments: &HistoryPruneArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    let now: WallTime = invocation.environment.seams.wall_now();
+    let before: WallTime = before_time(&arguments.before, now)?;
+    let directory: PathBuf = invocation.environment.state_directory()?;
+    let count: HistoryPrune =
+        history_prune::count(&directory, before, now).map_err(|error| prune_error(&error))?;
+    if count.is_empty() {
+        let view = PruneView {
+            before,
+            count,
+            deleted: None,
+            approval: PruneApproval::NotNeeded,
+        };
+        invocation.emit(Kind::Report, &view, PruneView::render)?;
+        return Ok(ExitStatus::Success);
+    }
+    let approval: PruneApproval = if arguments.yes {
+        PruneApproval::Flag
+    } else {
+        // The count goes to stderr with the question, so that stdout
+        // keeps only the result.
+        let mut question: String = format!("The settled history before {before}:\n");
+        for line in prune_lines(&count) {
+            question.push_str(&line);
+            question.push('\n');
+        }
+        question.push_str(PRUNE_QUESTION);
+        match invocation
+            .environment
+            .seams
+            .confirm(invocation.stderr, &question)
+        {
+            Confirmation::Approved => PruneApproval::Answered,
+            Confirmation::Declined => {
+                return Err(ErrorBody::new(
+                    "approval_declined",
+                    ErrorFamily::Authority,
+                    ErrorStage::Admission,
+                    "the deletion of the history was not approved; nothing was deleted",
+                )
+                .with_next_action(NextAction::None)
+                .into());
+            }
+            Confirmation::NotInteractive => {
+                return Err(ErrorBody::new(
+                    "approval_required",
+                    ErrorFamily::Authority,
+                    ErrorStage::Admission,
+                    "the command deletes history records, and the session has no terminal for the approval question; give `--yes`; nothing was deleted",
+                )
+                .with_fields(&["yes"])
+                .into());
+            }
+        }
+    };
+    let deleted: HistoryPrune =
+        history_prune::prune(&directory, before, now).map_err(|error| prune_error(&error))?;
+    let view = PruneView {
+        before,
+        count,
+        deleted: Some(deleted),
+        approval,
+    };
+    invocation.emit(Kind::Report, &view, PruneView::render)?;
     Ok(ExitStatus::Success)
 }

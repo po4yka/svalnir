@@ -25,6 +25,7 @@ use crate::{
     ui::{
         data_state::format_bytes,
         pill::{StatusPill, Tone},
+        segmented::SegmentedControl,
         surface::ShellHeader,
     },
 };
@@ -452,6 +453,9 @@ pub struct HistoryScreen {
     model: Entity<AppModel>,
     activation: u64,
     view: HistoryView,
+    /// The index in [`PRUNE_AGES`] of the age of the deletion of the
+    /// history.
+    prune_age: usize,
 }
 
 impl HistoryScreen {
@@ -462,6 +466,7 @@ impl HistoryScreen {
             model,
             activation: 1,
             view: HistoryView::default(),
+            prune_age: 1,
         }
     }
 
@@ -1371,6 +1376,81 @@ fn detail_body(
         .into_any_element()
 }
 
+/// The ages that the deletion of the history offers: the element id, the
+/// days, and the label.
+pub const PRUNE_AGES: [(&str, u64, &str); 3] = [
+    ("prune-age-7", 7, "7 days"),
+    ("prune-age-30", 30, "30 days"),
+    ("prune-age-90", 90, "90 days"),
+];
+
+/// The time `days` days before `now`. `None` before the range of a
+/// timestamp.
+#[must_use]
+pub fn prune_before(now: SystemTime, days: u64) -> Option<svalnir_core::time::WallTime> {
+    let age = std::time::Duration::from_secs(days.checked_mul(86_400)?);
+    svalnir_core::time::WallTime::try_from(now.checked_sub(age)?).ok()
+}
+
+/// The card of the deletion of the local history (`HIST-01`): the age, the
+/// button that opens the confirmation with the count, and the state line
+/// of the last deletion.
+fn prune_card(
+    model: &AppModel,
+    entity: &Entity<AppModel>,
+    screen: &Entity<HistoryScreen>,
+    age: usize,
+    tokens: &Tokens,
+) -> AnyElement {
+    let header: ShellHeader = ShellHeader::new(IconName::Delete, "Local history")
+        .subtitle("Delete the settled records before a time");
+    let options: Vec<(SharedString, SharedString)> = PRUNE_AGES
+        .iter()
+        .map(|(id, _, label)| (SharedString::from(*id), SharedString::from(*label)))
+        .collect();
+    let switch: Entity<HistoryScreen> = screen.clone();
+    let open: Entity<AppModel> = entity.clone();
+    let (_, days, label) = PRUNE_AGES[age.min(PRUNE_AGES.len() - 1)];
+    let busy: bool = model.actions.is_busy(&Slot::HistoryPrune);
+    let body = v_flex()
+        .gap(tokens::SPACE_3)
+        .child(body_line(
+            "prune-text",
+            "The journal keeps the settled operations, and the catalog store keeps the metric samples. A deletion removes only the settled records before the time. Operations that are not settled and the usage rows of open incidents stay.",
+            true,
+            tokens,
+        ))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap(tokens::SPACE_3)
+                .child(body_line("prune-age-label", "Older than", false, tokens))
+                .child(
+                    SegmentedControl::new("prune-age", options, age)
+                        .track(to_hsla(tokens.surface_inset))
+                        .on_change(move |index, _, cx| {
+                            switch.update(cx, |screen, cx| {
+                                screen.prune_age = index;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    ActionButton::new("prune-open", "Delete history…")
+                        .variant(ButtonVariant::Secondary)
+                        .loading(busy)
+                        .on_click(move |_, window, cx| {
+                            if let Some(before) = prune_before(SystemTime::now(), days) {
+                                super::controls::open_prune(&open, before, label, window, cx);
+                            }
+                        }),
+                ),
+        )
+        .children(slot_status("prune-status", model, &Slot::HistoryPrune, tokens));
+    card(header, body)
+}
+
 impl Render for HistoryScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
@@ -1385,19 +1465,25 @@ impl Render for HistoryScreen {
             self.view.keep_values_of(&filter_values(&value.operations));
         }
         let screen_entity: Entity<HistoryScreen> = cx.entity();
-        let cards: Vec<(CardWidth, AnyElement)> = vec![(
-            CardWidth::Full,
-            operations_card(
-                &history,
-                &entity,
-                &screen_entity,
-                &self.view,
-                model,
-                now,
-                &mono,
-                tokens,
+        let cards: Vec<(CardWidth, AnyElement)> = vec![
+            (
+                CardWidth::Full,
+                operations_card(
+                    &history,
+                    &entity,
+                    &screen_entity,
+                    &self.view,
+                    model,
+                    now,
+                    &mono,
+                    tokens,
+                ),
             ),
-        )];
+            (
+                CardWidth::Full,
+                prune_card(model, &entity, &screen_entity, self.prune_age, tokens),
+            ),
+        ];
 
         screen("History", cards, self.activation, cx.reduce_motion())
     }
@@ -1409,6 +1495,39 @@ mod tests {
 
     fn steps(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_age_of_a_deletion_is_a_time_before_now() {
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(40 * 24);
+        let before = prune_before(now, 30).unwrap();
+        assert_eq!(before.unix_seconds(), 10 * 86_400);
+        // An age that does not fit gives no time, so no confirmation.
+        assert_eq!(prune_before(now, u64::MAX), None);
+    }
+
+    #[test]
+    fn the_count_and_the_state_line_name_each_kind_of_record() {
+        let count = svalnir_agent::client::history::HistoryPrune {
+            operations: 1,
+            rejected_plans: 1,
+            unused_plans: 2,
+            requests: 1,
+            incident_usage: 0,
+            metric_samples: 2,
+            open_incidents: 2,
+        };
+        let lines = crate::actions::prune_lines(&count);
+        assert_eq!(lines[0], "Settled operations: 1");
+        assert!(
+            lines[6].ends_with("the usage rows of 2 open incidents."),
+            "{}",
+            lines[6]
+        );
+        assert_eq!(
+            crate::actions::prune_detail(&count),
+            "Deleted 1 settled operation, 3 plans, 1 request, and 2 metric samples."
+        );
     }
 
     #[test]

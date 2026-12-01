@@ -1,0 +1,240 @@
+//! The deletion of the local history (`HIST-01`): the count with no
+//! removal, and the shared function of the CLI and the window on a journal
+//! file of a fixture state directory.
+
+use svalnir_core::action::Journal as _;
+use svalnir_core::authority::Generation;
+use svalnir_core::grant::{BudgetGenerationRecord, GenerationBasis, IncidentBudget};
+use svalnir_core::id::{ExecutorEpochId, OperationId};
+use svalnir_core::policy::PolicyId;
+
+use super::super::{AgentRecord, IncidentUsage, OperationJournal, PruneReport};
+use super::acknowledgment::unknown_operation;
+use super::incident::{disk_plan, run_disk_plan};
+use super::{Fixture, admit, incident, wall};
+use crate::client::history::{self, HistoryPrune, HistoryPruneError};
+use crate::controller::{ControllerState, MemoryIncidentRecord};
+use crate::store::tests::insert_series;
+use crate::store::{Store, StoreOptions};
+
+/// Whether the journal has the operation `id`.
+fn present(journal: &OperationJournal, id: &str) -> bool {
+    journal
+        .operation(&OperationId::new(id).unwrap())
+        .unwrap()
+        .is_some()
+}
+
+/// A controller record whose open incident is `incident_1`.
+fn controller_with_open_incident() -> ControllerState {
+    ControllerState {
+        memory_incident: Some(MemoryIncidentRecord {
+            incident_id: incident(),
+            budget: IncidentBudget {
+                incident_id: incident(),
+                policy: PolicyId::MemoryGuard,
+                generation: Generation::new(1),
+                history: vec![BudgetGenerationRecord {
+                    generation: Generation::new(1),
+                    basis: GenerationBasis::IncidentOpened,
+                    authorized_by: None,
+                    request_id: None,
+                    started_at: wall(0),
+                    final_usage: None,
+                }],
+                volatile_exception_at_open: false,
+            },
+            opened_in: ExecutorEpochId::new("epoch_1").unwrap(),
+            established: true,
+            unknown_outcome: false,
+            observe_until: None,
+            backoff: None,
+            last_refusal: None,
+            refusals: 0,
+        }),
+        ..ControllerState::default()
+    }
+}
+
+/// A journal with one settled operation of `incident_1` and one operation
+/// that is not settled.
+fn journal_with_history(fixture: &Fixture) -> OperationJournal {
+    let mut journal: OperationJournal = fixture.open();
+    run_disk_plan(&mut journal, &disk_plan("plan_1", 1), "operation_1");
+    admit(
+        &mut journal,
+        &disk_plan("plan_2", 1),
+        "operation_2",
+        "epoch_1",
+    );
+    // An `UnknownOutcome` operation, which keeps its leases until an
+    // acknowledgment.
+    unknown_operation(&mut journal, "plan_3", "operation_3");
+    journal
+}
+
+/// The present time of a deletion: two days after the fixture times, so
+/// that `wall(100)` is older than the youngest time of a deletion.
+fn now() -> svalnir_core::time::WallTime {
+    wall(2 * 86_400)
+}
+
+#[test]
+fn a_preview_counts_what_a_prune_removes_and_removes_nothing() {
+    let fixture = Fixture::new();
+    let mut journal = journal_with_history(&fixture);
+    let preview: PruneReport = journal.prune_preview(wall(100), 16, &[]).unwrap();
+    assert_eq!(preview.operations, 1);
+    // Nothing was removed.
+    assert!(present(&journal, "operation_1"));
+    assert_eq!(journal.prune_preview(wall(100), 16, &[]).unwrap(), preview);
+    let report: PruneReport = journal.prune(wall(100), 16, &[]).unwrap();
+    assert_eq!(report, preview);
+    assert!(!present(&journal, "operation_1"));
+    // The operation that is not settled stays.
+    assert!(present(&journal, "operation_2"));
+    // A second prune removes nothing.
+    assert_eq!(
+        journal.prune(wall(100), 16, &[]).unwrap(),
+        PruneReport {
+            operations: 0,
+            rejections: 0,
+            unused_plans: 0,
+            requests: 0,
+            incident_usage: 0,
+        }
+    );
+}
+
+#[test]
+fn the_shared_deletion_counts_first_keeps_the_open_incident_and_deletes_once() {
+    let fixture = Fixture::new();
+    let mut journal = journal_with_history(&fixture);
+    journal
+        .put_agent_record(
+            AgentRecord::Controller,
+            &controller_with_open_incident(),
+            None,
+            wall(0),
+        )
+        .unwrap();
+    drop(journal);
+    let directory = fixture.directory.path();
+    let now = now();
+
+    let count: HistoryPrune = history::count(directory, wall(100), now).unwrap();
+    assert_eq!(count.operations, 1);
+    assert_eq!(count.incident_usage, 0);
+    assert_eq!(count.open_incidents, 1);
+    // No catalog store: no sample, and no store is made.
+    assert_eq!(count.metric_samples, 0);
+    assert!(!directory.join("catalog.sqlite").exists());
+    // The count removed nothing.
+    assert_eq!(history::count(directory, wall(100), now).unwrap(), count);
+
+    let deleted: HistoryPrune = history::prune(directory, wall(100), now).unwrap();
+    assert_eq!(deleted, count);
+    let journal: OperationJournal = fixture.open();
+    assert!(!present(&journal, "operation_1"));
+    assert!(present(&journal, "operation_2"));
+    // The `UnknownOutcome` operation stays.
+    assert!(present(&journal, "operation_3"));
+    // The usage row of the open incident stays.
+    assert_eq!(
+        journal
+            .incident_usage(&incident(), Generation::new(1))
+            .unwrap(),
+        Some(IncidentUsage {
+            slots: 0,
+            work: super::charge(10, 1),
+        })
+    );
+    drop(journal);
+    // A second deletion deletes nothing.
+    assert!(
+        history::prune(directory, wall(100), now)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_unreadable_controller_record_or_a_later_time_deletes_nothing() {
+    let fixture = Fixture::new();
+    let mut journal = journal_with_history(&fixture);
+    // A controller record of a different schema version.
+    let mut state = controller_with_open_incident();
+    state.schema_version += 1;
+    journal
+        .put_agent_record(AgentRecord::Controller, &state, None, wall(0))
+        .unwrap();
+    drop(journal);
+    let directory = fixture.directory.path();
+    assert!(matches!(
+        history::prune(directory, wall(100), now()),
+        Err(HistoryPruneError::ControllerUnreadable(_))
+    ));
+    // A time of less than one day before the present time, or after it.
+    for before in [wall(86_401), wall(3 * 86_400)] {
+        assert!(matches!(
+            history::count(directory, before, now()),
+            Err(HistoryPruneError::TooRecent)
+        ));
+    }
+    let journal: OperationJournal = fixture.open();
+    assert!(present(&journal, "operation_1"));
+}
+
+#[test]
+fn a_state_directory_with_no_files_counts_zero_and_makes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let count = history::count(directory.path(), wall(100), now()).unwrap();
+    assert!(count.is_empty());
+    assert!(
+        history::prune(directory.path(), wall(100), now())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn with_no_controller_record_the_closed_incident_and_the_samples_go() {
+    let fixture = Fixture::new();
+    drop(journal_with_history(&fixture));
+    let directory = fixture.directory.path();
+    // A catalog store with samples at the Unix times 0 to 1199.
+    let mut store =
+        Store::open(&directory.join("catalog.sqlite"), &StoreOptions::default()).unwrap();
+    insert_series(&mut store, 0..1_200);
+    drop(store);
+    let before = svalnir_core::time::WallTime::from_unix(700, 0).unwrap();
+    let count: HistoryPrune = history::count(directory, before, now()).unwrap();
+    // No operation of the journal is older than the Unix time 700.
+    assert_eq!(count.operations, 0);
+    assert_eq!(count.metric_samples, 700);
+    let deleted: HistoryPrune = history::prune(directory, before, now()).unwrap();
+    assert_eq!(deleted, count);
+    // With the fixture time, the settled operation and the usage row of the
+    // incident, which no controller record names as open, go.
+    let deleted: HistoryPrune = history::prune(directory, wall(100), now()).unwrap();
+    assert_eq!(deleted.operations, 1);
+    assert_eq!(deleted.incident_usage, 1);
+    assert_eq!(deleted.open_incidents, 0);
+    assert_eq!(deleted.metric_samples, 500);
+    let journal: OperationJournal = fixture.open();
+    assert!(present(&journal, "operation_2"));
+    assert!(present(&journal, "operation_3"));
+    assert_eq!(
+        journal
+            .incident_usage(&incident(), Generation::new(1))
+            .unwrap(),
+        None
+    );
+    drop(journal);
+    assert!(
+        history::prune(directory, wall(100), now())
+            .unwrap()
+            .is_empty()
+    );
+}

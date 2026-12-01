@@ -893,7 +893,11 @@ pub struct ConfigApplyArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct HistoryArgs {
+    /// Delete history records.
+    #[command(subcommand)]
+    pub command: Option<HistoryCommand>,
     /// Maximum number of records.
     #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u32).range(1..))]
     pub limit: Option<u32>,
@@ -901,6 +905,24 @@ pub struct HistoryArgs {
     /// role. The filter applies before the limit.
     #[arg(long, value_enum, value_name = "ROLE")]
     pub origin: Option<OriginArg>,
+}
+
+/// A subcommand of `history`.
+#[derive(Debug, Subcommand)]
+pub enum HistoryCommand {
+    /// Delete the settled operation records and the metric samples before
+    /// a time. The command prints the count first and asks for approval.
+    Prune(HistoryPruneArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryPruneArgs {
+    /// An RFC 3339 UTC time, or a duration before now (for example `30d`).
+    #[arg(long, value_name = "TIME")]
+    pub before: String,
+    /// Approve the deletion with no question.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 /// The client role of the request that admitted an operation.

@@ -61,6 +61,8 @@ pub enum Slot {
     Exclusion(String),
     /// The choice of the guarded folders of a scan (`[scan].guarded_folders`).
     GuardedFolders,
+    /// The deletion of the local history of History.
+    HistoryPrune,
 }
 
 /// What the user asks for. Each value has the identities that the user
@@ -139,6 +141,12 @@ pub enum Action {
         /// The folders that a scan opens; each other one is left out.
         include: Vec<svalnir_core::config::GuardedFolder>,
     },
+    /// Delete the settled history before `before`, after the confirmation
+    /// of its count (`HIST-01`): the function of `history prune`.
+    PruneHistory {
+        /// The time before which the records go.
+        before: svalnir_core::time::WallTime,
+    },
 }
 
 impl Action {
@@ -156,6 +164,7 @@ impl Action {
             Self::Clean { proposal } => Slot::Cleanup(proposal.rule.clone()),
             Self::Exclude { path, .. } => Slot::Exclusion(path.clone()),
             Self::GuardedFolders { .. } => Slot::GuardedFolders,
+            Self::PruneHistory { .. } => Slot::HistoryPrune,
         }
     }
 
@@ -180,6 +189,7 @@ impl Action {
             Self::Exclude { add: true, .. } => "Exclude",
             Self::Exclude { add: false, .. } => "Remove exclusion",
             Self::GuardedFolders { .. } => "Save the choice of folders",
+            Self::PruneHistory { .. } => "Delete history",
         }
     }
 }
@@ -750,6 +760,73 @@ pub trait ActionPort: Send + Sync + Debug {
     ///
     /// Returns the state of a refusal or of an unavailable agent.
     fn prepare_cleanup(&self, request: &CleanupRequest) -> Result<CleanupProposal, ActionState>;
+
+    /// Counts what a deletion of the history before `before` removes, as
+    /// `history prune` does first. Nothing is deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the state of a refusal or of an unavailable state directory.
+    fn prune_count(
+        &self,
+        before: svalnir_core::time::WallTime,
+    ) -> Result<svalnir_agent::client::history::HistoryPrune, ActionState>;
+}
+
+/// The question of the deletion of the history, the same as the question
+/// of `history prune`.
+pub const PRUNE_QUESTION: &str = "Delete these records? They cannot be restored.";
+
+/// The lines of the count of a deletion of the history, for the
+/// confirmation: each kind of record that goes, and what stays.
+#[must_use]
+pub fn prune_lines(count: &svalnir_agent::client::history::HistoryPrune) -> Vec<String> {
+    vec![
+        format!("Settled operations: {}", count.operations),
+        format!("Plans of rejections: {}", count.rejected_plans),
+        format!("Plans that were not applied: {}", count.unused_plans),
+        format!("Completed requests: {}", count.requests),
+        format!("Usage rows of closed incidents: {}", count.incident_usage),
+        format!("Metric samples: {}", count.metric_samples),
+        format!(
+            "Kept: each operation that is not settled, and the usage rows of {} open {}.",
+            count.open_incidents,
+            if count.open_incidents == 1 {
+                "incident"
+            } else {
+                "incidents"
+            }
+        ),
+    ]
+}
+
+/// The state line of a deletion of the history.
+#[must_use]
+pub fn prune_detail(deleted: &svalnir_agent::client::history::HistoryPrune) -> String {
+    let plans: u64 = deleted.rejected_plans.saturating_add(deleted.unused_plans);
+    format!(
+        "Deleted {} settled {}, {} {}, {} {}, and {} metric {}.",
+        deleted.operations,
+        if deleted.operations == 1 {
+            "operation"
+        } else {
+            "operations"
+        },
+        plans,
+        if plans == 1 { "plan" } else { "plans" },
+        deleted.requests,
+        if deleted.requests == 1 {
+            "request"
+        } else {
+            "requests"
+        },
+        deleted.metric_samples,
+        if deleted.metric_samples == 1 {
+            "sample"
+        } else {
+            "samples"
+        },
+    )
 }
 
 /// The states of the controls, and the stop plans of the open dialog.

@@ -136,6 +136,19 @@ const fn is_authority(action: &Action) -> bool {
     )
 }
 
+/// The count of a deletion of the history in a fixture.
+fn fixture_prune() -> svalnir_agent::client::history::HistoryPrune {
+    svalnir_agent::client::history::HistoryPrune {
+        operations: 12,
+        rejected_plans: 1,
+        unused_plans: 3,
+        requests: 14,
+        incident_usage: 2,
+        metric_samples: 40_320,
+        open_incidents: 1,
+    }
+}
+
 fn accepted(action: &Action) -> ActionState {
     ActionState::Accepted {
         detail: format!("{} is accepted.", action.verb()),
@@ -144,6 +157,16 @@ fn accepted(action: &Action) -> ActionState {
 
 impl ActionPort for FixturePort {
     fn submit(&self, action: &Action) -> ActionState {
+        // A deletion of the history needs no agent, as in the live path.
+        if let Action::PruneHistory { .. } = action {
+            return match self.script {
+                ActionScript::Refuse => ActionState::refused("controller_record_unreadable"),
+                ActionScript::Pending => ActionState::Pending,
+                _ => ActionState::Accepted {
+                    detail: format!("{} {FIXTURE_NOTE}", super::prune_detail(&fixture_prune())),
+                },
+            };
+        }
         let state: ActionState = match self.script {
             ActionScript::Refuse => ActionState::refused("policy_revision_changed"),
             // With no agent, a change of the authority record is written
@@ -206,6 +229,16 @@ impl ActionPort for FixturePort {
                 detail: format!("{detail} {FIXTURE_NOTE}"),
             },
             other => other,
+        }
+    }
+
+    fn prune_count(
+        &self,
+        _before: svalnir_core::time::WallTime,
+    ) -> Result<svalnir_agent::client::history::HistoryPrune, ActionState> {
+        match self.script {
+            ActionScript::Refuse => Err(ActionState::refused("controller_record_unreadable")),
+            _ => Ok(fixture_prune()),
         }
     }
 

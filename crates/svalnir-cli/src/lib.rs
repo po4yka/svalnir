@@ -56,6 +56,9 @@ mod exclusion_tests;
 mod explain_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod history_prune_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod intervention_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

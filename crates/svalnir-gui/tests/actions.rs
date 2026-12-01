@@ -973,3 +973,76 @@ fn the_protection_reason_stays_inside_its_column(cx: &mut TestAppContext) {
         "no width wraps a reason that is not cut"
     );
 }
+
+/// Opens History in a window tall enough for the card of the deletion of
+/// the history below the operations of a fixture.
+fn open_history(
+    source: FixtureSource,
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<MainWindow>) {
+    cx.update(gpui_kit::init);
+    cx.update(nav::bind_keys);
+    let (handle, view) = cx.update(|cx| {
+        open_main_window(
+            Bounds::new(Point::default(), size(px(1280.0), px(4000.0))),
+            Arc::new(source),
+            None,
+            cx,
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    let key: String = format!("cmd-{}", Screen::History.index() + 1);
+    cx.update_window(handle, |_, window, cx| window.press(&key, cx))
+        .unwrap();
+    cx.run_until_parked();
+    (handle, view)
+}
+
+/// The deletion of the history (`HIST-01`): the count first, the question
+/// of `history prune`, and nothing sent before the confirmation.
+#[gpui_kit::test]
+fn a_deletion_of_the_history_shows_the_count_and_needs_the_confirmation(cx: &mut TestAppContext) {
+    let (handle, view) = open_history(FixtureSource::new(FixtureScenario::Healthy), cx);
+    click(handle, "prune-open", cx);
+    let object = label(handle, "confirm-object", cx).expect("object");
+    assert!(object.contains("settled records from before"), "{object}");
+    assert_eq!(
+        label(handle, "confirm-count-0", cx).as_deref(),
+        Some("Settled operations: 12")
+    );
+    assert_eq!(
+        label(handle, "confirm-count-5", cx).as_deref(),
+        Some("Metric samples: 40320")
+    );
+    let kept = label(handle, "confirm-count-6", cx).expect("kept line");
+    assert!(kept.contains("1 open incident"), "{kept}");
+    assert_eq!(
+        label(handle, "confirm-consequence", cx).as_deref(),
+        Some(svalnir_gui::actions::PRUNE_QUESTION)
+    );
+    // Cancel closes it and sends nothing.
+    click(handle, "confirm-cancel", cx);
+    assert_eq!(label(handle, "confirm-object", cx), None);
+    assert_eq!(state_of(&view, &Slot::HistoryPrune, cx), None);
+    // A confirmation sends the deletion.
+    click(handle, "prune-open", cx);
+    click(handle, "confirm-ok", cx);
+    let text = label(handle, "prune-status", cx).expect("state line");
+    assert!(text.contains("Deleted 12 settled operations"), "{text}");
+    assert!(text.ends_with("(Fixture: nothing was written.)"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_count_that_fails_has_no_delete_button(cx: &mut TestAppContext) {
+    let (handle, view) = open_history(
+        FixtureSource::new(FixtureScenario::Healthy).with_actions(ActionScript::Refuse),
+        cx,
+    );
+    click(handle, "prune-open", cx);
+    let failed = label(handle, "confirm-failed", cx).expect("failed line");
+    assert!(failed.contains("controller_record_unreadable"), "{failed}");
+    assert_eq!(label(handle, "confirm-ok", cx), None);
+    click(handle, "confirm-cancel", cx);
+    assert_eq!(state_of(&view, &Slot::HistoryPrune, cx), None);
+}

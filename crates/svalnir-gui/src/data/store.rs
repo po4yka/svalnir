@@ -145,6 +145,18 @@ pub enum Topic {
     Trash,
 }
 
+/// The count in the confirmation of a deletion of the history
+/// (`HIST-01`).
+#[derive(Debug, Clone)]
+pub enum PruneDraft {
+    /// The count runs on a background thread.
+    Counting,
+    /// What the deletion removes.
+    Ready(svalnir_agent::client::history::HistoryPrune),
+    /// No count was made; the state says why.
+    Failed(ActionState),
+}
+
 /// The shortest time between two Trash readings.
 pub const TRASH_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -298,6 +310,12 @@ pub struct AppModel {
     pub trash: Loadable<TrashSnapshot>,
     /// When the last Trash reading started.
     trash_read_at: Option<SystemTime>,
+    /// The confirmation of a deletion of the history that is open: the time
+    /// before which the records go, and its count.
+    pub prune_dialog: Option<(svalnir_core::time::WallTime, PruneDraft)>,
+    /// The number of the latest count: a result of an earlier one is not
+    /// kept.
+    prune_request: u64,
     /// The topics that the screen in front shows.
     topics: Vec<Topic>,
     /// The topics that a view outside the window, the menu bar item, reads
@@ -427,6 +445,8 @@ impl AppModel {
             saved_categories: Loadable::Loading,
             trash: Loadable::Loading,
             trash_read_at: None,
+            prune_dialog: None,
+            prune_request: 0,
             folder_choice: Loadable::Loading,
             trash_selection: None,
             default_root: None,
@@ -737,6 +757,11 @@ impl AppModel {
         if matches!(action, Action::Clean { .. }) {
             self.cleanup_book.close();
         }
+        // A deletion of the history comes from its confirmation, which
+        // closes with it.
+        if matches!(action, Action::PruneHistory { .. }) {
+            self.prune_dialog = None;
+        }
         if self.actions.is_busy(&slot) {
             return;
         }
@@ -1025,6 +1050,44 @@ impl AppModel {
     /// Closes the plan dialog. Its plan is not recorded.
     pub fn close_cleanup(&mut self, cx: &mut Context<Self>) {
         self.cleanup_book.close();
+        cx.notify();
+    }
+
+    /// Opens the confirmation of a deletion of the history before
+    /// `before` and counts the records on a background thread, as
+    /// `history prune` does first. Nothing is deleted.
+    pub fn prepare_prune(&mut self, before: svalnir_core::time::WallTime, cx: &mut Context<Self>) {
+        self.prune_request = self.prune_request.wrapping_add(1);
+        let request: u64 = self.prune_request;
+        self.prune_dialog = Some((before, PruneDraft::Counting));
+        cx.notify();
+        let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = cx
+                .background_spawn(async move { port.prune_count(before) })
+                .await;
+            if this
+                .update(cx, |model, cx| {
+                    if model.prune_request == request && model.prune_dialog.is_some() {
+                        let draft: PruneDraft = match result {
+                            Ok(count) => PruneDraft::Ready(count),
+                            Err(state) => PruneDraft::Failed(state),
+                        };
+                        model.prune_dialog = Some((before, draft));
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                tracing::debug!("the model closed before the count finished");
+            }
+        })
+        .detach();
+    }
+
+    /// Closes the confirmation of a deletion of the history.
+    pub fn close_prune(&mut self, cx: &mut Context<Self>) {
+        self.prune_dialog = None;
         cx.notify();
     }
 

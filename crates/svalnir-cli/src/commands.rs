@@ -380,7 +380,7 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         Command::Operations {
             command: OperationsCommand::Acknowledge(arguments),
         } => operations::acknowledge(arguments, invocation),
-        Command::History(arguments) => history::history(arguments, invocation),
+        Command::History(arguments) => history::run(arguments, invocation),
         #[cfg(unix)]
         Command::Setup => setup::run(invocation),
         #[cfg(unix)]

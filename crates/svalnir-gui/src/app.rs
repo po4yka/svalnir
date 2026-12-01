@@ -78,6 +78,8 @@ Options:
                        Full Disk Access
   --open-trash         With --fixture only: open the Trash plan of two scan
                        entries
+  --open-prune         With --fixture only: open the confirmation of the
+                       deletion of the history older than 30 days
   --section NAME       Scroll to a section of its screen at launch
                        (cleanup, largest-items)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
@@ -184,6 +186,9 @@ pub struct LaunchOptions {
     pub no_full_disk_access: bool,
     /// With a fixture: open the Trash plan of two entries at launch.
     pub open_trash: bool,
+    /// With a fixture: open the confirmation of the deletion of the history
+    /// older than 30 days at launch.
+    pub open_prune: bool,
 }
 
 /// Parses the launch arguments, without the program name.
@@ -388,6 +393,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             "--no-folder-choice" => options.no_folder_choice = true,
             "--no-full-disk-access" => options.no_full_disk_access = true,
             "--open-trash" => options.open_trash = true,
+            "--open-prune" => options.open_prune = true,
             "--help" | "-h" => options.help = true,
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -431,6 +437,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.open_trash && options.fixture.is_none() {
         return Err("`--open-trash` needs `--fixture`".to_owned());
+    }
+    if options.open_prune && options.fixture.is_none() {
+        return Err("`--open-prune` needs `--fixture`".to_owned());
     }
     if options.no_full_disk_access && options.fixture.is_none() {
         return Err("`--no-full-disk-access` needs `--fixture`".to_owned());
@@ -652,6 +661,26 @@ fn apply_launch_actions(
     }
     if let (true, Some(_)) = (options.open_trash, options.fixture) {
         open_fixture_trash(handle, view, cx);
+    }
+    if let (true, Some(_)) = (options.open_prune, options.fixture) {
+        open_fixture_prune(handle, view, cx);
+    }
+}
+
+/// Opens the confirmation of the deletion of the history older than 30
+/// days, for a screenshot of the dialog (`HIST-01`). The fixture path
+/// deletes nothing.
+fn open_fixture_prune(handle: AnyWindowHandle, view: &Entity<MainWindow>, cx: &mut App) {
+    let model: Entity<AppModel> = view.read(cx).model().clone();
+    let Some(before) = crate::screens::history::prune_before(std::time::SystemTime::now(), 30)
+    else {
+        return;
+    };
+    let opened = handle.update(cx, |_, window, cx| {
+        crate::screens::controls::open_prune(&model, before, "30 days", window, cx);
+    });
+    if let Err(error) = opened {
+        tracing::error!(%error, "cannot open the confirmation of the deletion");
     }
 }
 
@@ -997,6 +1026,11 @@ mod tests {
             parse(&["--fixture", "healthy", "--open-stop"]).map(|o| o.open_stop),
             Ok(true)
         );
+        assert!(parse(&["--open-prune"]).is_err());
+        assert_eq!(
+            parse(&["--fixture", "healthy", "--open-prune"]).map(|o| o.open_prune),
+            Ok(true)
+        );
     }
 
     #[test]
@@ -1063,6 +1097,7 @@ mod tests {
                 no_folder_choice: false,
                 no_full_disk_access: false,
                 open_trash: false,
+                open_prune: false,
                 readings: Some(40),
                 sidebar_narrow: Some(true),
                 focus: Some(FocusTarget::Dial),

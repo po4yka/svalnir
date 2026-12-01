@@ -6,6 +6,7 @@ mod acknowledgment;
 mod coordination;
 mod durable;
 mod failure;
+mod history;
 mod incident;
 mod origin;
 mod rearm;

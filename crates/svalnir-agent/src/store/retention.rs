@@ -204,6 +204,52 @@ impl Store {
     }
 }
 
+impl Store {
+    /// The number of metric samples taken before `before`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error.
+    pub fn count_samples_before(&self, before: WallTime) -> Result<u64, StoreError> {
+        let (seconds, nanoseconds) = wall_parts(before);
+        let count: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM metric_sample \
+             WHERE (captured_unix_s, captured_subsec_ns) < (?1, ?2)",
+            params![seconds, nanoseconds],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// Deletes each metric sample taken before `before`, in batches of one
+    /// transaction each, and returns the number of deleted samples. The
+    /// scan records stay. A second call with the same time deletes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error. The batches that were deleted before the
+    /// error stay deleted.
+    pub fn delete_samples_before(&mut self, before: WallTime) -> Result<u64, StoreError> {
+        let (seconds, nanoseconds) = wall_parts(before);
+        let mut deleted: u64 = 0;
+        loop {
+            let batch: usize = self
+                .connection
+                .prepare_cached(
+                    "DELETE FROM metric_sample WHERE id IN (\
+                     SELECT id FROM metric_sample \
+                     WHERE (captured_unix_s, captured_subsec_ns) < (?1, ?2) \
+                     ORDER BY captured_unix_s, captured_subsec_ns, id LIMIT ?3)",
+                )?
+                .execute(params![seconds, nanoseconds, SAMPLE_BATCH])?;
+            deleted = add(deleted, batch);
+            if batch < batch_len() {
+                return Ok(deleted);
+            }
+        }
+    }
+}
+
 fn batch_len() -> usize {
     usize::try_from(SAMPLE_BATCH).unwrap_or(usize::MAX)
 }

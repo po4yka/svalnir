@@ -19,6 +19,7 @@
 
 #[cfg(unix)]
 pub mod cleanup;
+pub mod history;
 #[cfg(unix)]
 pub mod link;
 pub mod location;

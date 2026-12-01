@@ -22,7 +22,7 @@ use svalnir_agent::platform::process::{
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::ProcessGenerationId;
 use svalnir_core::observation::Observation;
-use svalnir_core::process::Pid;
+use svalnir_core::process::{Pid, ProcessAssociation};
 use svalnir_core::quantity::Bytes;
 use svalnir_core::session::{
     AgentKind, AgentLiveness, AttributedProcess, ProcessKey, Session, SessionAttribution,
@@ -64,6 +64,10 @@ struct ProcessView {
     markers: SessionMarkers,
     attribution: SessionAttribution,
     leftover: bool,
+    /// The bundle identifier of the application that macOS attributes the
+    /// process to, for example through its responsible process. A stop of
+    /// leftovers does not stop such a process.
+    application: Option<String>,
     footprint: Option<Observation<Bytes>>,
     /// With `--context` only.
     context: Option<ContextView>,
@@ -188,6 +192,12 @@ impl SessionsView {
                 markers: attributed.markers.clone(),
                 attribution: attributed.attribution,
                 leftover: attributed.leftover,
+                application: record.and_then(|record| match &record.identity.association {
+                    ProcessAssociation::Application {
+                        bundle_identifier, ..
+                    } => Some(bundle_identifier.clone()),
+                    _ => None,
+                }),
                 footprint: record.map(|record| record.metrics.footprint.clone()),
                 context: contexts.map(|contexts| match contexts.get(&attributed.process) {
                     Some(Ok(context)) => ContextView {
@@ -338,6 +348,9 @@ impl SessionsView {
                 &[true, false, false, false, true, false],
                 &rows,
             ));
+            for process in session.processes.iter().filter(|process| process.leftover) {
+                render_not_stopped(&mut out, process);
+            }
             for process in &session.processes {
                 if let Some(context) = &process.context {
                     render_context(&mut out, process.pid, context);
@@ -356,6 +369,26 @@ impl SessionsView {
         put_line!(out, "{SESSION_NOTE}");
         out.push_str(&self.coverage.text_line());
         out
+    }
+}
+
+/// The line of a leftover that a stop of leftovers does not stop: one that
+/// macOS attributes to an application, and one that the inventory of this
+/// invocation does not have.
+fn render_not_stopped(out: &mut String, process: &ProcessView) {
+    if let Some(application) = &process.application {
+        put_line!(
+            out,
+            "  PID {}: attributed to application {}; a stop of leftovers does not stop it.",
+            process.pid.get(),
+            escape(application)
+        );
+    } else if process.target_id.is_none() {
+        put_line!(
+            out,
+            "  PID {}: not in the process inventory of this invocation; a stop of leftovers does not stop it.",
+            process.pid.get()
+        );
     }
 }
 
@@ -502,6 +535,95 @@ mod tests {
             ],
             complete: true,
         })
+    }
+
+    /// Process 300 is a leftover with no application, process 201 is a
+    /// leftover that the inventory attributes to the editor application,
+    /// and process 600 is a leftover that the inventory does not have.
+    fn report_with_attributed_leftovers() -> SessionReport {
+        attribute_sessions(&SessionSnapshot {
+            principal: Uid::new(501),
+            processes: vec![
+                process(
+                    300,
+                    1,
+                    START_MICROSECONDS,
+                    "/usr/local/bin/daemon",
+                    &["GEMINI_CLI"],
+                ),
+                process(
+                    201,
+                    1,
+                    START_MICROSECONDS,
+                    "/Applications/Editor.app/Contents/Helpers/helper",
+                    &["GEMINI_CLI"],
+                ),
+                process(
+                    600,
+                    1,
+                    START_MICROSECONDS,
+                    "/usr/bin/watcher",
+                    &["GEMINI_CLI"],
+                ),
+            ],
+            complete: true,
+        })
+    }
+
+    #[test]
+    fn a_leftover_of_an_application_or_not_in_the_inventory_is_named() {
+        use svalnir_agent::client::{LeftoverSelection, select_leftovers};
+
+        let snapshot = process_snapshot();
+        let report: SessionReport = report_with_attributed_leftovers();
+        let view = SessionsView::new(&snapshot, &report, SessionStateFilter::Closed, None);
+        let text: String = view.render();
+        assert!(text.contains("Leftovers: 3."), "{text}");
+        assert!(
+            text.contains(
+                "PID 201: attributed to application com.example.editor; a stop of leftovers does not stop it."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "PID 600: not in the process inventory of this invocation; a stop of leftovers does not stop it."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("PID 300:"), "{text}");
+        let json = serde_json::to_value(&view).unwrap();
+        let processes = json["sessions"][0]["processes"].as_array().unwrap();
+        let application = |pid: i64| {
+            processes
+                .iter()
+                .find(|process| process["pid"] == pid)
+                .map(|process| process["application"].clone())
+                .unwrap()
+        };
+        assert_eq!(application(201), "com.example.editor");
+        assert!(application(300).is_null());
+        assert!(application(600).is_null());
+
+        // The selection of a stop binds only the leftover with no
+        // application, and names the two others.
+        let selected = select_leftovers(&snapshot, &report, LeftoverSelection::AllClosed).unwrap();
+        let bound: Vec<i32> = selected
+            .leftovers
+            .iter()
+            .map(|leftover| leftover.record.identity.pid.get())
+            .collect();
+        assert_eq!(bound, vec![300]);
+        let lines: Vec<String> = crate::commands::stop::not_bound_lines(&selected, &[]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("PID 201 (helper): attributed to application com.example.editor"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("PID 600: not in the process inventory"),
+            "{lines:?}"
+        );
     }
 
     #[test]

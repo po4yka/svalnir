@@ -44,7 +44,7 @@ use svalnir_core::plan::{
 use svalnir_core::policy::{
     ApplicationCandidate, ContinuityGeneration, EvaluationClock, ProtectionContext,
 };
-use svalnir_core::process::VerifiedMembership;
+use svalnir_core::process::{ProcessAssociation, VerifiedMembership};
 use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::session::{ProcessKey, SessionFacts, SessionId, SessionReport, SessionState};
 use svalnir_core::time::WallTime;
@@ -665,14 +665,30 @@ pub struct SelectedLeftover<'a> {
     pub facts: SessionFacts,
 }
 
+/// One leftover that macOS attributes to a running application, for
+/// example to the terminal application that ran the coding agent, through
+/// the responsible process. A stop of leftovers shows it and does not stop
+/// it: such a process is a target only through its application instance.
+#[derive(Debug, Clone)]
+pub struct AttributedLeftover<'a> {
+    /// The record of the process in the inventory.
+    pub record: &'a ProcessRecord,
+    /// The bundle identifier of the application of the association.
+    pub bundle_identifier: &'a str,
+}
+
 /// The leftovers of a selection.
 #[derive(Debug, Clone)]
 pub struct LeftoverSelectionResult<'a> {
-    /// The leftovers that the inventory has, sorted by generation.
+    /// The leftovers that the inventory has with no application
+    /// association, sorted by generation. These are the targets of a plan.
     pub leftovers: Vec<SelectedLeftover<'a>>,
+    /// The leftovers that the inventory has with an application
+    /// association, sorted by generation. No plan binds them.
+    pub attributed: Vec<AttributedLeftover<'a>>,
     /// The leftovers of the report that the inventory does not have with the
-    /// same start time: they exited, or their identity changed, after the
-    /// reading.
+    /// same start time: they started or changed after the inventory, or the
+    /// inventory could not read them.
     pub not_in_inventory: Vec<ProcessKey>,
 }
 
@@ -707,6 +723,7 @@ pub fn select_leftovers<'a>(
             .collect(),
     };
     let mut leftovers: Vec<SelectedLeftover<'a>> = Vec::new();
+    let mut applications: Vec<AttributedLeftover<'a>> = Vec::new();
     let mut not_in_inventory: Vec<ProcessKey> = Vec::new();
     for key in keys {
         let Some(attributed) = report.process(&key).filter(|process| process.leftover) else {
@@ -716,14 +733,22 @@ pub fn select_leftovers<'a>(
             .find_pid(key.pid)
             .filter(|record| record.identity.start_time == key.start_time)
         {
-            Some(record) => leftovers.push(SelectedLeftover {
-                record,
-                facts: SessionFacts::of(attributed),
-            }),
+            Some(record) => match &record.identity.association {
+                ProcessAssociation::Application {
+                    bundle_identifier, ..
+                } => applications.push(AttributedLeftover {
+                    record,
+                    bundle_identifier,
+                }),
+                _ => leftovers.push(SelectedLeftover {
+                    record,
+                    facts: SessionFacts::of(attributed),
+                }),
+            },
             None => not_in_inventory.push(key),
         }
     }
-    if leftovers.is_empty() && not_in_inventory.is_empty() {
+    if leftovers.is_empty() && applications.is_empty() && not_in_inventory.is_empty() {
         return Err(LeftoverSelectionError::NoLeftover);
     }
     leftovers.sort_by(|left, right| {
@@ -732,8 +757,16 @@ pub fn select_leftovers<'a>(
             .generation_id
             .cmp(&right.record.identity.generation_id)
     });
+    applications.sort_by(|left, right| {
+        left.record
+            .identity
+            .generation_id
+            .cmp(&right.record.identity.generation_id)
+    });
+    not_in_inventory.sort();
     Ok(LeftoverSelectionResult {
         leftovers,
+        attributed: applications,
         not_in_inventory,
     })
 }

@@ -29,14 +29,14 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use svalnir_agent::client::{
-    self, LeftoverSelection, LeftoverSelectionError, LeftoverStopPlan, ManualStopError,
-    ManualStopPlan,
+    self, LeftoverSelection, LeftoverSelectionError, LeftoverSelectionResult, LeftoverStopPlan,
+    ManualStopError, ManualStopPlan,
 };
 use svalnir_agent::journal::OperationJournal;
 use svalnir_agent::platform::process::{
     ForegroundState, ProcessRecord, ProcessSnapshot, control_plane_of_this_process,
 };
-use svalnir_core::action::Plan;
+use svalnir_core::action::{Plan, TargetBinding};
 use svalnir_core::id::{ApplicationInstanceId, MembershipSnapshotId, PlanId};
 use svalnir_core::plan::{
     PlanBuildError, PlanOutcome, StopKind, StopLimits, StopStrategy, check_expiry, explain,
@@ -47,7 +47,7 @@ use svalnir_core::policy::{
 };
 use svalnir_core::process::ProcessIdentity;
 use svalnir_core::quantity::Nanoseconds;
-use svalnir_core::session::{SessionId, SessionReport};
+use svalnir_core::session::{ProcessKey, SessionId, SessionReport};
 
 use super::apply::{self, ApplyFlow};
 use super::clean::{StoredPlan, load_plan, outcome_of};
@@ -517,22 +517,34 @@ fn new_leftover_plan(
     requested: &Shape,
     now: &Now,
 ) -> Result<StoredPlan, ErrorBody> {
-    let StopKey::Sessions(selection) = key else {
-        return Err(session::identity_error());
-    };
-    let selection: LeftoverSelection = selection_of(selection)?;
-    let selected = client::select_leftovers(reading.snapshot, reading.report, selection)
-        .map_err(|error| match error {
-            LeftoverSelectionError::NotClosed => stop_error(
+    let selected: &LeftoverSelectionResult<'_> = match reading.selected {
+        Ok(selected) => selected,
+        Err(LeftoverSelectionError::NotClosed) => {
+            return Err(stop_error(
                 key,
                 "session_not_closed",
                 ErrorFamily::Eligibility,
                 "the session is open or its state is not known; only the leftovers of a closed session are stopped, and no timer or option ends an open session here",
-            ),
-            LeftoverSelectionError::NoLeftover => no_leftover(key),
-        })?;
+            ));
+        }
+        Err(LeftoverSelectionError::NoLeftover) => return Err(no_leftover(key, &[])),
+    };
     if selected.leftovers.is_empty() {
-        return Err(no_leftover(key));
+        let not_bound: Vec<String> = not_bound_lines(selected, &[]);
+        // Each leftover of the selection is attributed to an application:
+        // no plan binds it.
+        if !selected.attributed.is_empty() {
+            return Err(stop_error(
+                key,
+                "target_not_eligible",
+                ErrorFamily::Eligibility,
+                &format!(
+                    "no leftover of the selection is a permitted target: {}; such a process is a target only through its application instance",
+                    not_bound.join("; ")
+                ),
+            ));
+        }
+        return Err(no_leftover(key, &not_bound));
     }
     let authority = session::read_authority(journal)?;
     let ActiveConfig { active, config, .. } = session::active_config(journal, &authority.state)?;
@@ -567,34 +579,87 @@ fn new_leftover_plan(
         ManualStopError::Build(error) => plan_error(&error),
     })?;
     let Some(plan) = outcome.plan.clone() else {
+        let mut reasons: Vec<String> = omitted_reasons(&outcome);
+        reasons.extend(not_bound_lines(selected, &[]));
         return Err(stop_error(
             key,
             "target_not_eligible",
             ErrorFamily::Eligibility,
             &format!(
                 "no leftover of the selection is a permitted target: {}; `--force` does not change a protection",
-                omitted_reasons(&outcome).join("; ")
+                reasons.join("; ")
             ),
         ));
     };
     record_plan(journal, environment, key, plan_id, plan, outcome, requested)
 }
 
-/// The refusal of a selection with no leftover in the reading.
-fn no_leftover(key: &StopKey) -> ErrorBody {
+/// The refusal of a selection with no leftover in the reading. `not_bound`
+/// names the leftovers of the report that the inventory does not have.
+fn no_leftover(key: &StopKey, not_bound: &[String]) -> ErrorBody {
+    let named: String = if not_bound.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", not_bound.join("; "))
+    };
     stop_error(
         key,
         "no_leftover",
         ErrorFamily::Evidence,
-        "the reading of this invocation has no leftover of the selection in the inventory: the processes exited, a live agent of their kind makes them not leftovers, or a fact is not known; `svalnir processes sessions` gives the sessions",
+        &format!(
+            "the reading of this invocation has no leftover of the selection in the inventory{named}: the processes exited, a live agent of their kind makes them not leftovers, or a fact is not known; `svalnir processes sessions` gives the sessions"
+        ),
     )
     .with_next_action(NextAction::RefreshObservation)
 }
 
+/// One text for each leftover of a selection that no plan binds: a
+/// leftover that macOS attributes to an application, with its process ID
+/// and the bundle identifier of the application, and a leftover of the
+/// report that the inventory does not have, with its process ID. A process
+/// generation of `bound`, a target of the plan, is not named.
+pub(crate) fn not_bound_lines(
+    selected: &LeftoverSelectionResult<'_>,
+    bound: &[ProcessKey],
+) -> Vec<String> {
+    let attributed = selected
+        .attributed
+        .iter()
+        .filter(|leftover| {
+            !bound.contains(&ProcessKey {
+                pid: leftover.record.identity.pid,
+                start_time: leftover.record.identity.start_time,
+            })
+        })
+        .map(|leftover| {
+            let label: String = leftover
+                .record
+                .display_label()
+                .map_or_else(String::new, |label| {
+                    format!(" ({})", crate::text::escape(&label))
+                });
+            format!(
+                "PID {}{label}: attributed to application {}",
+                leftover.record.identity.pid.get(),
+                crate::text::escape(leftover.bundle_identifier)
+            )
+        });
+    let missing = selected
+        .not_in_inventory
+        .iter()
+        .filter(|key| !bound.contains(key))
+        .map(|key| {
+            format!(
+                "PID {}: not in the process inventory of this invocation with the same start time (it started or changed after the inventory, or the inventory could not read it)",
+                key.pid.get()
+            )
+        });
+    attributed.chain(missing).collect()
+}
+
 /// The readings of a stop of leftovers.
 struct LeftoverReading<'a> {
-    snapshot: &'a ProcessSnapshot,
-    report: &'a SessionReport,
+    selected: &'a Result<LeftoverSelectionResult<'a>, LeftoverSelectionError>,
     control_plane: Option<&'a [ControlPlaneProcess]>,
 }
 
@@ -628,13 +693,15 @@ fn kind_text(kind: StopKind) -> &'static str {
     }
 }
 
-/// The question of a stop: the plan with each bound process, and the
-/// consequence of the request.
+/// The question of a stop: the plan with each bound process, the
+/// consequence of the request, and, for a stop of leftovers, each leftover
+/// that the plan does not bind (`not_bound`).
 fn summary_of(
     key: &StopKey,
     stored: &StoredPlan,
     requested: &Shape,
     now: &Now,
+    not_bound: &[String],
 ) -> Result<String, ErrorBody> {
     let mut summary: String = String::new();
     plan_view::render_question(
@@ -670,9 +737,30 @@ fn summary_of(
                     omitted.join("; ")
                 );
             }
+            if !not_bound.is_empty() {
+                crate::text::put_line!(
+                    summary,
+                    "Not in the plan, with no signal: {}.",
+                    not_bound.join("; ")
+                );
+            }
         }
     }
     Ok(summary)
+}
+
+/// The process generations that the process targets of `plan` bind.
+fn bound_processes(plan: &Plan) -> Vec<ProcessKey> {
+    plan.targets
+        .iter()
+        .filter_map(|target| match &target.binding {
+            TargetBinding::Process(binding) => Some(ProcessKey {
+                pid: binding.process.pid,
+                start_time: binding.process.start_time,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn stop(
@@ -702,17 +790,30 @@ pub(crate) fn stop(
     let mut snapshot: ProcessSnapshot = processes::collect_snapshot()?;
     environment.seams.edit_process_reading(&mut snapshot);
     let control_plane: Option<Vec<ControlPlaneProcess>> = control_plane_of_this_process(&snapshot);
+    // A stop of leftovers reads the sessions also for an earlier plan, so
+    // that the question names each leftover that no plan binds.
+    let report: Option<SessionReport> = match &key {
+        StopKey::Sessions(_) => Some(session_report(environment)?),
+        _ => None,
+    };
+    let selected: Option<Result<LeftoverSelectionResult<'_>, LeftoverSelectionError>> =
+        match (&key, &report) {
+            (StopKey::Sessions(selection), Some(report)) => Some(client::select_leftovers(
+                &snapshot,
+                report,
+                selection_of(selection)?,
+            )),
+            _ => None,
+        };
     let stored: StoredPlan = if let Some(stored) = earlier {
         stored
-    } else if matches!(key, StopKey::Sessions(_)) {
-        let report: SessionReport = session_report(environment)?;
+    } else if let Some(selected) = &selected {
         new_leftover_plan(
             &mut journal,
             environment,
             &key,
             &LeftoverReading {
-                snapshot: &snapshot,
-                report: &report,
+                selected,
                 control_plane: control_plane.as_deref(),
             },
             &requested,
@@ -731,12 +832,28 @@ pub(crate) fn stop(
             &now,
         )?
     };
+    // The leftovers of this reading that the plan does not bind. A plan of
+    // an earlier request binds the processes of its own reading, so a
+    // process that it binds is not named.
+    let bound: Vec<ProcessKey> = bound_processes(&stored.plan);
+    let not_bound: Vec<String> = selected
+        .as_ref()
+        .and_then(|selected| selected.as_ref().ok())
+        .map_or_else(Vec::new, |selected| not_bound_lines(selected, &bound));
     let authority = session::read_authority(&journal)?.state;
     drop(journal);
     // The plan and its stop record exist: a later request finds them.
     drop(lock);
     let plan: &Plan = &stored.plan;
-    let summary: String = summary_of(&key, &stored, &requested, &now)?;
+    let summary: String = summary_of(&key, &stored, &requested, &now, &not_bound)?;
+    // A leftover that no plan binds is also a warning, so that a request
+    // with `--yes` or JSON output names it.
+    for line in &not_bound {
+        invocation.warnings.push(Warning {
+            code: "leftover_not_in_plan".into(),
+            message: line.clone(),
+        });
+    }
     apply::run(
         ApplyFlow {
             plan,

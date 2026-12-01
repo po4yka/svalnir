@@ -182,3 +182,57 @@ fn a_session_that_is_not_closed_or_not_valid_is_refused() {
     );
     assert!(none.stdout.contains("no_leftover"), "{}", none.stdout);
 }
+
+/// Gives `child` the application association that macOS gives a process
+/// whose responsible process is a terminal application.
+fn attributed_to_terminal(environment: &mut Environment, child: &ChildGuard) {
+    use svalnir_agent::platform::process::{ProcessSnapshot, ProcessSource as _};
+    use svalnir_core::id::ApplicationInstanceId;
+    use svalnir_core::process::{AttributionMethod, ProcessAssociation};
+
+    let pid = child.pid();
+    let start = svalnir_agent::platform::process::DarwinProcessSource::new()
+        .process_info(pid)
+        .unwrap()
+        .start_time;
+    environment.seams.test.process_reading = Some(crate::seams::ProcessReading(Arc::new(
+        move |snapshot: &mut ProcessSnapshot| {
+            for record in &mut snapshot.records {
+                if record.identity.pid == pid && record.identity.start_time == start {
+                    record.identity.association = ProcessAssociation::Application {
+                        instance_id: ApplicationInstanceId::new("app-1-2").unwrap(),
+                        bundle_identifier: "com.example.terminal".to_owned(),
+                        attribution: AttributionMethod::ResponsibleProcess,
+                    };
+                }
+            }
+        },
+    )));
+}
+
+#[test]
+fn a_leftover_that_an_application_has_is_named_and_not_stopped() {
+    let world: World = world_for_stop();
+    let mut child: ChildGuard = spawn_child(false);
+    let mut environment: Environment = with_reading(&world, leftover_report(&child));
+    attributed_to_terminal(&mut environment, &child);
+    let stop = json(
+        &environment,
+        &["processes", "stop", "--closed-sessions", "--yes"],
+    );
+    assert_eq!(stop.status, ExitStatus::Unavailable, "{}", stop.stdout);
+    let text: String = stop.stdout.clone();
+    assert!(text.contains("target_not_eligible"), "{text}");
+    assert!(
+        text.contains("attributed to application com.example.terminal"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("PID {} (", child.pid().get())),
+        "{text}"
+    );
+    assert!(!child.has_exited(), "the command signaled the child");
+    // No plan was made.
+    assert_eq!(stop.error_code(), "target_not_eligible");
+    assert!(text.contains("\"plan_id\":null"), "{text}");
+}

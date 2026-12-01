@@ -1,6 +1,6 @@
 # Svalnir Validation Plan
 
-**Status:** Design specification. The repository contains a Milestone 2 build that is not validated, with Milestone 3 in code in part, and the unit and fixture tests of their modules. Those tests are not recorded evidence for a validation family or a release gate, and no release is validated. Section 14 has the case records of four host runs with fixtures; they make no family and no gate pass. Every release gate below is initially **unverified**.  
+**Status:** Design specification. The repository contains a Milestone 2 build that is not validated, with Milestone 3 in code in part, and the unit and fixture tests of their modules. Those tests are not recorded evidence for a validation family or a release gate, and no release is validated. Section 14 has the case records of five host runs with fixtures; they make no family and no gate pass. Every release gate below is initially **unverified**.  
 **Last reviewed:** 2026-11-19
 
 This document defines the evidence required to implement, change, and release Svalnir. It connects the [resource model](RESOURCE_MODEL.md), [interfaces](INTERFACES.md), [policy specification](POLICY_SPEC.md), [action contracts](ACTION_CONTRACTS.md), and [cleanup rules](CLEANUP_RULES.md) to the boundaries in [ARCHITECTURE.md](ARCHITECTURE.md) and [THREAT_MODEL.md](THREAT_MODEL.md).
@@ -455,7 +455,7 @@ Only the project owner starts this procedure, on a host that the owner selects. 
 
 **Age**
 
-12. The rule needs 14 days with no change. Use one of these, and record which: wait 14 days with no build; or set the times of the disposable projects back with `find PROJECT_DIRECTORY -exec touch -h -t YYYYMMDDhhmm {} +` and `plutil -replace LastAccessedDate -date DATE PROJECT_DIRECTORY/info.plist`, with a date that is more than 14 days before now. The second way is a fixture change of disposable data; it does not show how Xcode updates `LastAccessedDate`, which step 8 and a wait of one day record.
+12. The rule needs 14 days with no change: wait 14 days with no build and no Xcode, and record the dates. The age of a unit is the time since the newest modification time and status change time (`ctime`) of its content, the times of the project directory and of `info.plist`, and `LastAccessedDate`. `touch` and `plutil -replace` set the times back but set the `ctime` of each entry to now, so they do not make a unit old enough (host run 5, defect D-19 of section 14); this procedure has no fixture method for the age. A wait of one day before the 14 days also records how Xcode updates `LastAccessedDate` (step 8).
 
 **Manual eviction (`manual_action_validated`)**
 
@@ -582,9 +582,9 @@ The procedure runs no automatic operation: no grant of `RunOwnerOperation` exist
 
 ## 14. Host validation records
 
-This section has the case records of four runs on one host of the project owner. Runs 1 to 3 were made under the owner authorization of 2026-11-19: fixtures only, the `LaunchAgent` of the build installed and removed, and only files that the run made moved to the Trash. That authorization excluded each grant, each enabled guard, and each other application. Run 4 was made under the owner decisions 21 to 24 of 2026-11-20: fixtures only, no service loaded, no host setting changed, and a guard enabled only on a fixture state directory where no agent ran. In each run, no automatic action was possible. The records follow section 12. The fields that each record of a run has are in the block of that run; a record of the table gives the fields that differ. A table also records each case of the run that did not run.
+This section has the case records of five runs on one host of the project owner. Runs 1 to 3 were made under the owner authorization of 2026-11-19: fixtures only, the `LaunchAgent` of the build installed and removed, and only files that the run made moved to the Trash. That authorization excluded each grant, each enabled guard, and each other application. Run 4 was made under the owner decisions 21 to 24 of 2026-11-20: fixtures only, no service loaded, no host setting changed, and a guard enabled only on a fixture state directory where no agent ran. In runs 1 to 4, no automatic action was possible. Run 5 was made under the owner decisions of 2026-12-01: fixtures in temporary directories and disposable test processes only, the `LaunchAgent` installed and removed, screenshots, and no system setting; its one automatic action stopped its own fixture application. The records follow section 12. The fields that each record of a run has are in the block of that run; a record of the table gives the fields that differ. A table also records each case of the run that did not run.
 
-The evidence files are command records: the command, the UTC time, the standard output, the exit status, and the standard error. They are on the host of the owner, in the directory `.omc/handoffs/` of the main checkout, which Git ignores. The repository does not keep them, so a contributor cannot read them; each record names this limit. No record has a reviewer.
+The evidence files are command records: the command, the UTC time, the standard output, the exit status, and the standard error, and the screenshots of the run. They are on the host of the owner, in the directory `.omc/handoffs/` of the main checkout, which Git ignores. The repository does not keep them, so a contributor cannot read them; each record names this limit. No record has a reviewer.
 
 ### Host run 1: build of `3d8d3bb`
 
@@ -786,25 +786,103 @@ The run shows the corrected behavior of D-8 to D-11 of commit `2e3e6f9`: D-8 (li
 
 Commits `23f9213` and `b7b5390` correct D-12 to D-17, each with a regression test, and no host run examined the corrections: the sidebar and the status line show "Agent has no journal" and "Agent has no status record", and the menu bar item keeps its "Agent: VALUE" line (D-12); the line of the last request of the item is named after the last command, for example "Resume request: Accepted" (D-13); the state of a stop is a short state line in a row below the group that spans the table, with a Details button that opens the full line (D-14); the window has at most one stop confirmation, and each stop control is off while one is open, with the reason in the row of the group (D-15); a settled stop names the operation state of the journal, for example `Incomplete` (D-16); and the tooltip of a cut state line has a maximum width of 320 px, and its text wraps (D-17).
 
+### Host run 5: release artifacts and a debug build of `1b7a031`
+
+The run was made under the owner decisions of 2026-12-01: fixtures in temporary directories, disposable test processes, install and removal of the `LaunchAgent` through `agent install` and `agent uninstall`, and screenshots; no real data of the user or of another application, no system setting, and no user account. The run of section 13 for `xcode.inactive-derived-data` needs a dedicated account and did not run (case R5-8). The run used three builds of `1b7a031`, the head of `main` at its start:
+
+- the release artifacts of `scripts/package.sh` for the installed workflow and the menu bar item (R5-1, R5-2, R5-4);
+- a debug build with the feature `test-support` for the urgent dialogs and the memory guard (R5-3, R5-5);
+- a fixture build for the disk guard (R5-6): the same debug build with one local change that was never committed, which gives the layout `derived-data-project-v1` the state `automatic_eviction_validated` with the reference `host-run-5-fixture-build-not-a-promotion`. The agent binary has no way to take a fixture lifecycle state at run time: only a test registry has `ReviewedRules::with_fixture_lifecycle`. Section 9 calls such a build a distinct artifact; it is not a promotion and is not evidence for the shipped build.
+
+DEV-05 (a separate label for a debug build) was not on `main`, and no service of the label `dev.po4yka.svalnir.agent` existed before the run (`launchctl print` 113), so each install used that label, one at a time, with a state directory in the scratchpad of the run. A memory guard and a disk guard were enabled only on fixture state directories with an agent that the run started directly; the disk guard had the temporary home directory of the run as its only root.
+
+```yaml
+source_revision: 1b7a031171ec0f3b5b75adcd1d491a32d7095fda
+artifact_digest:
+  svalnir-0.0.0-aarch64-apple-darwin.tar.gz: sha256:83808815a19c03eb2d593e7782d985f238ca98c62a91b01cb907c838bf67ae5d
+  svalnir-0.0.0-aarch64-apple-darwin-app.zip: sha256:c8c7388818cf57447c8b67fce58c8aaa1291279d0466df61e1199f3a18e610ac
+  svalnir: sha256:c6fee036de334a353fdbe10e2f8c3ce0f091cd2d2aaabe0a8bd644dc97276794
+  svalnir-agent: sha256:29b7693f8a2e05796b07f7f6acdc5e01e4f2ea702191b638de6c143e67356fd6
+  svalnir-agent (debug, test-support): sha256:ae716a867f8647022818f31c826f9997e0424e241a279a6ee8343eadbc37bbec
+  svalnir-agent (fixture build): sha256:786e987ac716538fdca14a1a246a26820e90627bf19b9515028f2e449e4ead2a
+adapter_revision: svalnir.process.darwin; macos.sysctl 1
+environment_record: macOS 27.2.1 (26B131), Mac16,7, Apple M4 Pro, 48 GiB, Aqua session, light appearance, System Integrity Protection enabled; rustc 1.100.0; release artifacts of scripts/package.sh with an ad-hoc signature and the hardened runtime, no Developer ID, not notarized; the debug and fixture builds with their linker signature; memory pressure warning for most of the run; 68 GiB to 104 GiB free on the startup volume; other sessions of the owner built at the same time
+fixture_manifest: SvalnirRun5Fixture.app (invalid.svalnir-run5.fixture, LSUIElement, ad-hoc signature, 320 MiB of its own memory, option refuse-quit, ends by itself after 900 s), started by the run; four DerivedData project directories with three units of 1 MiB each, their workspaces, and times 30 days back, below a temporary home directory; state directories in the scratchpad of the run
+effective_policy_and_grants: R5-2 to R5-4 no revision and no guard; R5-5 one revision with the memory guard (one application budget for the fixture, eligible_groups empty, max_applications_per_incident 1, grace_period 10s, allow_force_quit true) and its grant (RequestApplicationExit, ForceApplicationExit); R5-6 two revisions with the disk guard (approved_rules xcode.inactive-derived-data, item limits 1, 2, and 3) and their grant (EvictRegenerableData)
+seed_or_trace: SVALNIR_TEST_DIALOG_KIND in the EnvironmentVariables of the installed definition, one urgent kind for each load
+reviewer: null
+run_started_at: 2026-12-01T07:07:48Z
+evidence_paths: [.omc/handoffs/m3-host-run-5-evidence/]
+limitations: [one host, one run, ad-hoc signature, not installed through an installer, input through a computer-use tool, the definition of R5-3 changed by the run after agent install, the fixture build of R5-6, global pressure warning and not normal in R5-5, evidence not tracked]
+```
+
+| `validation_id` | `case_id` | Case of the run | Status | Observed results |
+| --- | --- | --- | --- | --- |
+| VAL-16 | `release_artifacts_layout_and_adhoc_signature` | R5-1 | `not_run` | `scripts/package.sh` exit 0 and `scripts/check-artifacts.sh` "agree with the layout contract". The family needs signed installed artifacts |
+| VAL-11 | `launch_agent_install_release_artifacts` | R5-2a | `passed` | `agent install --yes` of the binaries archive, exit 0: label `dev.po4yka.svalnir.agent`, program in `bin/` of the archive, mode observation; service running, `runs = 1`, the agent holds the coordinator lock |
+| VAL-11 | `agent_only_operation_clients_closed` | R5-2b | `passed` | After Quit Svalnir and with no CLI process, three readings in 3.5 minutes: the status record written again each time (08:02:19Z, 08:03:52Z, 08:05:21Z), the same PID, the lock held by the agent |
+| VAL-11 | `service_manager_restart_lifecycle_record` | R5-2c | `passed` | `launchctl kickstart -k`, exit 0: `runs = 2`, a new PID, last exit code 0; the lifecycle record has the clean stop (`last_stop` 08:05:54.94Z), the new start (08:05:57.11Z), and `unclean_stops` 0; the log has "stopped signal=Terminate" and "started" |
+| VAL-11 | `explicit_uninstall` | R5-2d | `passed` | `agent uninstall --yes` exit 0; `launchctl print` 113, no definition file, no agent process; the state directory (mode 0700) and the log stay; the lifecycle record has `stopped_cleanly` true |
+| VAL-13 | `agent_log_plain_text_under_launchd` | R5-2e | `passed` | 19 lines of the release agent, 0 with a terminal escape sequence, 0 `WARN` or `ERROR` |
+| VAL-13 | `installed_test_build_without_trigger_shows_no_dialog` | R5-3a | `passed` | The installed debug agent with no `SVALNIR_TEST_DIALOG_KIND`: `doctor` `agent_notifications` `unsupported`, with the test-build detail |
+| VAL-13 | `urgent_dialog_installed_memory_pressure_critical` | R5-3b | `passed` | The agent under `launchd` shows the dialog 2 s after the load: "Svalnir: Memory pressure is critical" and the sentence of run 4; `doctor` `available`, 1 posted, 0 failed |
+| VAL-13 | `urgent_dialog_installed_incident_budget_exhausted` | R5-3c | `passed` | The dialog within 1 s of the fixture notice, with the text of run 4; 1 posted, 0 failed |
+| VAL-13 | `urgent_dialog_installed_automatic_operation_not_completed` | R5-3d | `passed` | Third load: the dialog within 1 s of the fixture notice, with the text of run 4; 1 posted, 0 failed. The fixture notice came 44 s after the load; at the two earlier loads it came within 1 s |
+| VAL-13 | `urgent_dialog_installed_closes_after_timeout` | R5-3e | `passed` | With no input at the host (idle time from 12 s to 71 s), the dialog shown at 09:07:01Z closed at 09:08:01Z |
+| VAL-13 | `urgent_dialog_stays_until_timeout_or_ok` | R5-3f | `failed` | Defect D-21: five of seven observed shows closed 1 s to at most 39 s after they showed, with no click of the run and no cancel in the code |
+| VAL-10 | `status_item_release_build_with_installed_agent` | R5-4a | `passed` | `Svalnir.app` of the release artifacts with the installed release agent, light menu bar: the inline grid, the dot and "Warning" for the memory pressure; menu "Disk: … used of 994.7 GB, 90%", "Memory pressure: Warning", "Agent: reporting", "Automation: Not paused", the two pause controls, Open Svalnir, Quit Svalnir |
+| VAL-10 | `status_item_pause_resume_release` | R5-4b | `passed` | "Pause automation for 1 hour": the item shows "Automation: Paused" and "Pause request: Accepted"; `agent status` paused until 09:00:20Z. "Resume automation": "Resume request: Accepted" (the correction of D-13), `agent status` not paused |
+| VAL-10 | `status_item_without_window_release` | R5-4c | `passed` | After the close button: the client runs on with the type `UIElement`; the item menu has the same lines; "Pause until resumed" gives an indefinite pause in `agent status`, and the resume ends it; Open Svalnir opens the window, and Automation shows "Not paused" and the path "the agent holds the coordinator lock" |
+| VAL-10 | `status_item_quit` | R5-4d | `passed` | Quit Svalnir: no `svalnir-gui` process, and the item leaves the menu bar |
+| VAL-10 | `status_item_dark_menu_bar` | R5-4e | `not_run` | Needs a system setting |
+| VAL-10 | `status_item_increase_contrast` | R5-4f | `not_run` | Needs a system setting |
+| VAL-10 | `status_item_voiceover` | R5-4g | `not_run` | Needs a system setting |
+| VAL-06 | `memory_budget_graceful_then_force_fixture` | R5-5a | `passed` | Fixture PID 7280 (child of the run), footprint 330 MB, budget stop 192 MiB. The agent admits an automatic plan of the trigger class `application_budget` at 09:11:33.7Z; the quit request at 09:11:35Z is refused by the fixture; `StillRunning` at 09:11:45.3Z, after the grace period of 10 s; the force step and `ExitVerified` at 09:11:45.8Z; operation `Completed`, origin agent; defect D-18 |
+| VAL-03 | `memory_budget_incident_budget` | R5-5b | `passed` | One incident, `slots_used` 1, `slots_remaining` 0, one usage row; the guard is `recovering` after the exit |
+| VAL-10 | `memory_budget_history_entry` | R5-5c | `passed` | `history`: one record, "Completed  stop: force_after_grace", origin agent, with the memory pressure before and after |
+| VAL-06 | `memory_budget_signals_only_the_fixture` | R5-5d | `passed` | The journal has one operation with one target, the fixture instance; no other process was a candidate (no eligible group) |
+| VAL-05 | `disk_guard_automatic_eviction_fixture` | R5-6a | `blocked` | Defects D-19 and D-20: each of the 12 fixture units is skipped with `retention_not_elapsed` and `activity_unknown`, so no unit is a candidate on this host |
+| VAL-05 | `disk_guard_incident_with_no_eligible_target_removes_nothing` | R5-6b | `passed` | Warning band: phase `warning`, no incident. Below `reclaim_below`: an incident, phase `blocked` with `candidates_not_prepared` and `no_eligible_target`, no operation, `history` "No operation is recorded", and the 24 fixture files stay |
+| VAL-05 | `xcode_promotion_script_refuses_owner_account` | R5-8 | `passed` | `scripts/xcode-promotion-run.sh` in this account stops at its first check ("in the group admin"), exit 1, and makes no directory |
+
+The count is 20 `passed`, 1 `failed`, 1 `blocked`, and 4 `not_run`. No automatic action other than R5-5a occurred, and the only process that a Svalnir component signaled was the fixture of R5-5. No file of the user was removed or moved: the disk guard had no candidate, and no manual plan was applied. The record makes no family and no gate pass: VAL-06 has no identity replacement case, VAL-13 has no signed installed agent and no incident of the controller, VAL-05 has no eviction, and VAL-10 has no keyboard, focus, or accessible-label case.
+
+Notes of the run:
+
+- R5-2 and R5-4 ran together: the window and the item of the release client were the clients that the run closed in R5-2b.
+- The window started from `Contents/MacOS` had no registration with Launch Services, so the computer-use tool refused input to it. The run started it again with `open -n --env SVALNIR_STATE_DIR=…` on the bundle.
+- R5-3 changed the definition that `agent install` wrote: it added `EnvironmentVariables` with `SVALNIR_TEST_DIALOG_KIND`, unloaded the service, and loaded it again with `launchctl`, once for each kind, because the definition has no key for an environment variable.
+- R5-5: the budget trigger was `qualifying` from 09:10:07Z and the plan came at 09:11:33Z, 86 s later, with `over_limit_for` 20 s; the fixture was over the limit from 09:09:05Z. The run did not find the cause; the agent samples the applications at its sample interval.
+- R5-6: the manual plan of the fixture build (`clean plan --mode evict`, not applied) showed the same reasons as the guard.
+
+The run found four defects:
+
+| ID | Defect |
+| --- | --- |
+| D-18 | The result of an application stop counts one target two times: the target result of the graceful step (`StillRunning`) and that of the force step (`ExitVerified`). `effects.still_running` is 1 and `effects.exit_verified` is 1, and `history` and `operations show` say "1 exit observed, 1 still running", for one application whose exit is verified |
+| D-19 | The age of a unit of `xcode.inactive-derived-data` is the newest modification time and status change time (`ctime`) of its content, and `touch` sets the `ctime` to now. So the `touch` method of step 12 of the procedure of section 13 cannot make a unit old enough, and no fixture that a host run makes can be a candidate. This change corrects step 12 and the owner checklist: the age is a wait of 14 days |
+| D-20 | A process of the user whose executable file was removed or replaced (here two `rtk` processes and `watchman`; `proc_pidpath` gives `ENOENT`) makes the process inventory of the rule incomplete, so `xcode.inactive-derived-data` gives `activity_unknown` for each unit while such a process runs. This agrees with the text of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 6, and it blocks the rule on a developer host where a package manager replaced a running tool |
+| D-21 | The urgent dialog closed before the timeout of 60 s in five of seven observed shows (after 1 s, 1 s, 2 s, and 11 s, and one after at most 39 s), with no click of the run; one of the five was from the same debug agent started directly, so `launchd` is not the cause. One show stayed 60 s, and one closed within 63 s with no finer reading. The code calls `CFUserNotificationDisplayNotice` with 60 s and does not cancel it; the show that stayed 60 s had no input at the host. The cause is not established; input of the person at the host is possible. The shows of run 4 stayed 60 s |
+
 ### What the records support
 
 Each gate of section 9 stays unverified. A record with `passed` is evidence for its case only, on one host, one macOS version, and one build. The cases are partial evidence for:
 
 - G-02 through VAL-04 and VAL-05: the manual Trash path of the two executors, with no permanent removal and no eviction.
-- G-03 through VAL-03, VAL-04, and VAL-06: the stop of a fixture child, the stop and the cancel of a fixture application from the window (also live with the agent running, run 4), and one refused rearm.
-- G-05 and G-09 through VAL-11: install, agent-only operation, pause and resume, a permanent start error, the log location, and uninstall.
-- G-06 through VAL-10 and VAL-13: the read-only commands, the result views, the log of the agent, and the agreement of the window and the CLI on the authority record and the operations of runs 3 and 4; the menu bar item with no window, its pause and resume, and Quit Svalnir (light menu bar, debug build); the enable and disable of a guard from the window with no agent; a stop that waits for admission; the light theme, and the dark theme by the launch option `--appearance`; the corrections of D-8 to D-11; and the three urgent dialogs of the agent and the close by OK (VAL-13, in part: the ad-hoc signed debug agent with the fixture trigger, started directly).
+- G-03 through VAL-03, VAL-04, and VAL-06: the stop of a fixture child, the stop and the cancel of a fixture application from the window (also live with the agent running, run 4), one refused rearm, and one automatic stop of a fixture application by its budget, with the graceful request, the force step after the grace period, the verified exit, and the incident budget (run 5, a debug agent started directly, under warning global pressure).
+- G-05 and G-09 through VAL-11: install, agent-only operation, pause and resume, a permanent start error, the log location, uninstall, and a restart through the service manager with its lifecycle record (run 5).
+- G-06 through VAL-10 and VAL-13: the read-only commands, the result views, the log of the agent, and the agreement of the window and the CLI on the authority record and the operations of runs 3 and 4; the menu bar item with no window, its pause and resume, and Quit Svalnir (light menu bar; debug build in run 4, release artifacts with the installed release agent in run 5); the enable and disable of a guard from the window with no agent; a stop that waits for admission; the light theme, and the dark theme by the launch option `--appearance`; the corrections of D-8 to D-11; and the three urgent dialogs of the agent and the close by OK (VAL-13, in part: the ad-hoc signed debug agent with the fixture trigger, started directly in run 4 and under `launchd` in run 5, with defect D-21).
 - G-07 through VAL-14: the reading of the lock only. No fuzzing ran.
 
 They are not evidence for:
 
-- G-01: no policy decision ran against a host incident.
+- G-01: no policy decision ran against native critical pressure or a disk incident with a candidate; the decisions of run 5 had a fixture application budget and a disk incident with no candidate.
 - G-04 (VAL-08, VAL-09, VAL-12): no signed peer, no grant, and one user.
 - G-08 and VAL-15: no budget is approved, so the measurements are characterization.
 - VAL-07: no crash at a journal or action boundary.
 - VAL-16: no signed installed artifact.
-- Automatic eviction or automatic application control: no grant existed and each rule is `proposed`.
-- The keyboard operation, the focus, the accessible labels, Increase Contrast, VoiceOver, and Reduce Motion as a system setting of the GPUI client; the menu bar item in the dark menu bar and with Increase Contrast; the urgent dialog of a release build, of an installed agent, or of an incident of the controller; and the corrections of D-12 to D-17.
+- Automatic eviction: each rule is `proposed`, and the fixture build of run 5 found no candidate on the host (D-19, D-20). Automatic application control of an installed agent: the stop of run 5 was from an agent started directly.
+- The keyboard operation, the focus, the accessible labels, Increase Contrast, VoiceOver, and Reduce Motion as a system setting of the GPUI client; the menu bar item in the dark menu bar and with Increase Contrast; the urgent dialog of a release build, of a signed installed agent, or of an incident of the controller; and the corrections of D-12 and D-14 to D-17 (run 5 saw the correction of D-13).
 - Sleep and wake, a crash and restart, a disabled login item, and a non-local root.
 
 The evidence files are not tracked. Whether a record with untracked evidence meets section 12 ("Evidence references must resolve to retained logs") is a decision of the project owner.

@@ -2,7 +2,7 @@
 
 use crate::{
     theme::tokens::{self, Tokens, to_hsla},
-    ui::row_actions::{fixed, path_keys, path_menu},
+    ui::row_actions::{ExcludeHandler, fixed, path_keys, path_menu, path_menu_with_exclude},
 };
 use gpui_kit::{
     App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
@@ -58,6 +58,7 @@ pub struct Legend {
     on_hover: Option<Hover>,
     highlight: Option<usize>,
     paths: Vec<Option<PathBuf>>,
+    exclude: Option<ExcludeHandler>,
 }
 
 impl std::fmt::Debug for Legend {
@@ -79,6 +80,7 @@ impl Legend {
             on_hover: None,
             highlight: None,
             paths: Vec::new(),
+            exclude: None,
         }
     }
 
@@ -103,6 +105,14 @@ impl Legend {
     #[must_use]
     pub fn paths(mut self, paths: Vec<Option<PathBuf>>) -> Self {
         self.paths = paths;
+        self
+    }
+
+    /// Sets the handler of "Exclude", which the row menu of a row with a
+    /// path then has after the path group (`DESIGN.md` §4, "Row menu").
+    #[must_use]
+    pub fn on_exclude(mut self, handler: ExcludeHandler) -> Self {
+        self.exclude = Some(handler);
         self
     }
 
@@ -136,6 +146,7 @@ impl RenderOnce for Legend {
                 let row_id: SharedString = format!("{}-row-{index}", self.id).into();
                 let on_select = self.on_select.clone();
                 let on_hover = self.on_hover.clone();
+                let exclude: Option<ExcludeHandler> = self.exclude.clone();
                 let name_button = Button::new(SharedString::from(format!("{row_id}-button")))
                     .ghost()
                     .label(row.name.clone())
@@ -232,10 +243,18 @@ impl RenderOnce for Legend {
                             .text_color(muted)
                             .child(row.size.clone()),
                     );
-                match path {
-                    Some(path) => path_menu(path_keys(row, fixed(path.clone())), fixed(path))
-                        .into_any_element(),
-                    None => row.into_any_element(),
+                match (path, &exclude) {
+                    (Some(path), Some(handler)) => path_menu_with_exclude(
+                        path_keys(row, fixed(path.clone())),
+                        fixed(path),
+                        Rc::clone(handler),
+                    )
+                    .into_any_element(),
+                    (Some(path), None) => {
+                        path_menu(path_keys(row, fixed(path.clone())), fixed(path))
+                            .into_any_element()
+                    }
+                    (None, _) => row.into_any_element(),
                 }
             })
             .collect();

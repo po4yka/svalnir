@@ -185,6 +185,51 @@ pub fn path_group(mut menu: PopupMenu, path: Option<&Path>) -> PopupMenu {
     menu
 }
 
+/// The handler of the "Exclude" entry of a row menu: it adds the path to
+/// the exclusions of the configuration (`DESIGN.md` §4, "Row menu").
+pub type ExcludeHandler = Rc<dyn Fn(&Path, &mut Window, &mut App)>;
+
+/// The label of the entry that adds the path of a row to the exclusions.
+pub const EXCLUDE_LABEL: &str = "Exclude";
+
+/// Whether the configuration can name `path` exactly: an absolute path of
+/// valid UTF-8 text. Another path has a disabled "Exclude" entry.
+#[must_use]
+pub fn excludable(path: &Path) -> bool {
+    path.is_absolute() && path.to_str().is_some()
+}
+
+/// Adds the exclusion group to `menu` after a separator: "Exclude", which
+/// runs `handler` on the path. With no path, or with a path that the
+/// configuration cannot name exactly ([`excludable`]), the entry is
+/// disabled.
+#[must_use]
+pub fn exclude_group(menu: PopupMenu, path: Option<&Path>, handler: &ExcludeHandler) -> PopupMenu {
+    let path: Option<PathBuf> = path.filter(|path| excludable(path)).map(Path::to_path_buf);
+    let mut item: PopupMenuItem = PopupMenuItem::new(EXCLUDE_LABEL).disabled(path.is_none());
+    if let Some(path) = path {
+        let handler: ExcludeHandler = Rc::clone(handler);
+        item = item.on_click(move |_, window, cx| handler(&path, window, cx));
+    }
+    menu.separator().item(item)
+}
+
+/// Adds the row menu with the path group and the exclusion group to
+/// `element`. The menu reads the path from `source` when it opens.
+pub fn path_menu_with_exclude<E>(
+    element: E,
+    source: PathSource,
+    handler: ExcludeHandler,
+) -> ContextMenu<E>
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    element.context_menu(move |menu, _, cx| {
+        let path: Option<PathBuf> = source(cx);
+        exclude_group(path_group(menu, path.as_deref()), path.as_deref(), &handler)
+    })
+}
+
 /// Adds the key context and the handlers of the two actions to `element`.
 /// When `source` gives no path, the action goes on to the next handler
 /// above the element.
@@ -237,6 +282,16 @@ mod tests {
             assert!(action.keys().starts_with("alt-cmd-"), "{}", action.keys());
         }
         assert_ne!(SHOW_IN_FINDER_KEYS, COPY_PATH_KEYS);
+    }
+
+    #[test]
+    fn only_an_absolute_path_of_text_can_be_excluded() {
+        use std::os::unix::ffi::OsStrExt as _;
+        assert!(excludable(Path::new("/Users/u/Developer/big")));
+        assert!(!excludable(Path::new("Developer/big")));
+        assert!(!excludable(Path::new(std::ffi::OsStr::from_bytes(
+            b"/Users/u/\xff"
+        ))));
     }
 
     #[test]

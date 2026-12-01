@@ -19,7 +19,9 @@ use crate::{
         tokens::{self, Tokens, to_hsla},
     },
     ui::chart_tip::TipContent,
-    ui::row_actions::{PathSource, fixed, path_keys, path_menu},
+    ui::row_actions::{
+        ExcludeHandler, PathSource, fixed, path_keys, path_menu, path_menu_with_exclude,
+    },
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::action_status,
@@ -75,7 +77,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use svalnir_agent::client::storage::FolderChoice;
-use svalnir_core::config::GuardedFolder;
+use svalnir_core::config::{ExclusionScope, GuardedFolder};
 
 /// The time source of the animations; a test replaces it.
 #[derive(Clone)]
@@ -198,6 +200,9 @@ pub struct StorageScreen {
     /// The reason that the last "Open System Settings" of a scan did not
     /// open the pane. `None` after a pane opened, and before a press.
     settings_problem: Option<String>,
+    /// The path of the last "Exclude" of the row menu of the chart or of
+    /// its legend, whose state line shows below the chart.
+    chart_exclusion: Option<String>,
     focused: Option<usize>,
     /// The folder that the user chose with "Choose folder…": the base of
     /// the path stack in place of the default root. `None`: the default
@@ -245,6 +250,7 @@ impl StorageScreen {
             folder_picks: Vec::new(),
             folders_open: false,
             settings_problem: None,
+            chart_exclusion: None,
             selected: (None, BTreeSet::new()),
             focused: None,
             chosen_root: None,
@@ -1649,8 +1655,31 @@ impl StorageScreen {
         // From 640 px of content the ring has its legend at the right.
         let side_by_side: bool = self.layout == StorageLayout::Ring && width >= RING_SIDE_WIDTH;
         let legend_width: f32 = if side_by_side { 0.0 } else { width };
+        // "Exclude" of the row menu of a segment and of its legend row: the
+        // same configuration path as the "Exclude" control of a unit of an
+        // inspection (`DESIGN.md` §4, "Row menu").
+        let exclude: ExcludeHandler = {
+            let model: Entity<AppModel> = self.model.clone();
+            let screen: Entity<Self> = cx.entity();
+            Rc::new(move |path: &Path, _, cx: &mut gpui_kit::App| {
+                let Some(text) = path.to_str().map(str::to_owned) else {
+                    return;
+                };
+                screen.update(cx, |screen, cx| {
+                    screen.chart_exclusion = Some(text.clone());
+                    cx.notify();
+                });
+                let action = Action::Exclude {
+                    path: text,
+                    scope: ExclusionScope::ManualAndAutomatic,
+                    add: true,
+                };
+                model.update(cx, |model, cx| model.run_action(action, cx));
+            })
+        };
         let legend: Legend = Legend::new(rows, legend_width, "storage-legend")
             .paths(segment_paths.clone())
+            .on_exclude(Rc::clone(&exclude))
             .highlight(self.focused)
             .on_select(move |index, _, app| legend_open(index, app))
             .on_hover(move |index, _, app| {
@@ -1814,15 +1843,32 @@ impl StorageScreen {
                 .focused
                 .and_then(|index| segment_paths.get(index).cloned().flatten())
         });
-        let chart: AnyElement = path_menu(
+        let chart: AnyElement = path_menu_with_exclude(
             path_keys(
                 v_flex().id("storage-chart-actions"),
                 Rc::clone(&focused_path),
             ),
             focused_path,
+            exclude,
         )
         .child(chart)
         .into_any_element();
+        // The state line of the last "Exclude" of the chart (§7).
+        let exclusion_state: Option<ActionState> = self.chart_exclusion.as_ref().and_then(|path| {
+            self.model
+                .read(cx)
+                .actions
+                .state(&Slot::Exclusion(path.clone()))
+                .cloned()
+        });
+        let chart: AnyElement = match exclusion_state {
+            Some(state) => v_flex()
+                .gap(tokens::SPACE_2)
+                .child(chart)
+                .child(action_status("storage-exclusion-state", &state, tokens))
+                .into_any_element(),
+            None => chart,
+        };
         let has_density: bool = total_items > 0 && items.iter().any(|i| i.density.is_some());
         let chart: AnyElement = if has_density {
             let muted: Hsla = to_hsla(tokens.muted_foreground);

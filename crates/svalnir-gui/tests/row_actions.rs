@@ -239,3 +239,58 @@ fn a_refused_action_shows_the_reason_in_a_toast(cx: &mut TestAppContext) {
         .expect_err("a refusal");
     assert!(toast.starts_with("The path was not copied:"), "{toast}");
 }
+
+/// `CLN-14`: "Exclude" in the row menu of a segment of the Storage chart
+/// adds the path of the segment to the exclusions, through the action of
+/// the "Exclude" control of a unit of an inspection.
+#[gpui_kit::test]
+fn exclude_in_the_row_menu_of_a_segment_adds_its_path(cx: &mut TestAppContext) {
+    use svalnir_gui::actions::{ActionState, Slot};
+
+    let port: Arc<RecordingDesktop> = Arc::new(RecordingDesktop::default());
+    cx.update(gpui_kit::init);
+    cx.update(nav::bind_keys);
+    cx.update(row_actions::bind_keys);
+    cx.update(|cx| install_desktop_port(port.clone(), cx));
+    let (handle, view) = cx.update(|cx| {
+        open_main_window(
+            Bounds::new(Point::default(), size(px(1280.0), px(3200.0))),
+            Arc::new(FixtureSource::new(FixtureScenario::Healthy)),
+            None,
+            cx,
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    press(handle, &format!("cmd-{}", Screen::Storage.index() + 1), cx);
+    scan_storage(handle, cx);
+    // The path of the row, from "Copy path".
+    menu_entry(handle, "storage-legend-row-0", 1, cx);
+    let copied: Vec<Request> = requests(&port);
+    let [Request::Copy(path)] = copied.as_slice() else {
+        panic!("one copy request: {copied:?}");
+    };
+    let path: String = path.clone();
+    // The entry after the separator.
+    menu_entry(handle, "storage-legend-row-0", 2, cx);
+    assert!(
+        requests(&port).is_empty(),
+        "Exclude is not a desktop action"
+    );
+    let state: Option<ActionState> = cx.update(|cx| {
+        view.read(cx)
+            .model()
+            .read(cx)
+            .actions
+            .state(&Slot::Exclusion(path.clone()))
+            .cloned()
+    });
+    assert!(
+        matches!(state, Some(ActionState::Accepted { .. })),
+        "{state:?}"
+    );
+    assert!(
+        label(handle, "storage-exclusion-state", cx).is_some(),
+        "the state line of the exclusion is below the chart"
+    );
+}

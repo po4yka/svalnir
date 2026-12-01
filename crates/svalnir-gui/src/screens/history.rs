@@ -5,7 +5,8 @@
 
 use super::common::{
     CELL_MIN_WIDTH, CardWidth, Shown, ago, body_line, bytes_text, caption, card, cell, fact,
-    failed_body, head, inset, mono_text, problem_lines, screen, shown, skeleton_rows, stale_line,
+    fact_with_copy, failed_body, head, inset, mono_text, problem_lines, screen, shown,
+    skeleton_rows, stale_line,
 };
 use super::controls::{action_button, slot_status};
 use crate::{
@@ -19,6 +20,7 @@ use crate::{
     theme::tokens::{self, Tokens, to_hsla},
     ui::action_button::{ActionButton, ButtonSize, ButtonVariant},
     ui::action_status::action_status_short,
+    ui::copy_value::{CopyButton, with_copy},
     ui::row_actions::path_row,
     ui::{
         data_state::format_bytes,
@@ -739,7 +741,14 @@ fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Ve
                             .id(SharedString::from(format!("history-operation-{id}")))
                             .test_support()
                             .aria_label(operation_label(operation, now))
-                            .child(mono_text(id.to_owned(), mono, stale, tokens))
+                            .child(with_copy(
+                                mono_text(id.to_owned(), mono, stale, tokens),
+                                CopyButton::new(
+                                    SharedString::from(format!("history-copy-operation-{id}")),
+                                    "operation ID",
+                                    id.to_owned(),
+                                ),
+                            ))
                             .into_any_element(),
                         ago(operation.admitted_at, now),
                         tokens,
@@ -1167,7 +1176,14 @@ fn target_rows(
                     .id(SharedString::from(format!("history-detail-target-{index}")))
                     .test_support()
                     .aria_label(format!("Target result: {text}"))
-                    .child(mono_text(text, mono, false, tokens));
+                    .child(with_copy(
+                        mono_text(text, mono, false, tokens),
+                        CopyButton::new(
+                            SharedString::from(format!("history-detail-target-{index}-copy")),
+                            "target ID",
+                            target.target_id.clone(),
+                        ),
+                    ));
                 // A file target has the row actions (§4, "Row menu").
                 match &target.path {
                     Some(path) => path_row(row, path.clone(), tokens).into_any_element(),
@@ -1231,6 +1247,11 @@ fn detail_summary(
                 ),
                 tokens,
             ))
+            .child(CopyButton::new(
+                "history-detail-copy-operation",
+                "operation ID",
+                operation.operation_id.clone(),
+            ))
             .child(div().flex_1())
             .child(close)
             .into_any_element(),
@@ -1242,12 +1263,12 @@ fn detail_summary(
             false,
             tokens,
         ),
-        fact(
+        fact_with_copy(
             "history-detail-plan",
             "Plan",
             operation.plan_id.clone(),
+            "plan ID",
             mono,
-            false,
             tokens,
         ),
         fact(

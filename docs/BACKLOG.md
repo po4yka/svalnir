@@ -1540,6 +1540,7 @@ P3 · S · M3 · merges 1
 - **Behavior**: A copy control on the mono values that a person uses in a terminal: a target ID, a PID, an executable path, a working directory, a port, an operation ID, and a plan digest.
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (a component).
 - **Accept**: A model test with a fake pasteboard port; accessible label for each control.
+- **State**: In code on 2026-12-01, not validated on a host. `svalnir_gui::ui::copy_value::CopyButton` is the copy control (`DESIGN.md` §4, "Copy control"): on the operation ID of a History row and of its detail, the plan ID and each target ID of the detail, the PID of a process row of Memory, the PID and the executable path of each process of the stop dialog, and the plan ID and the plan digest of the plan dialog of a cleanup rule (the proposal now carries the digest of the sealed plan). It writes plain text through the desktop port of the platform module. Tests: window tests with a pasteboard port that records each text check the accessible label "Copy the {name} {value}" and the copied text of each kind. Not done: the working directory and the port, because the window does not show them in this build; a host run that writes the pasteboard.
 
 ### GUI-03 — About view of the window
 

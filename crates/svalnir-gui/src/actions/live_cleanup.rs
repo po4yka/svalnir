@@ -1196,6 +1196,7 @@ fn proposal_of(
         rule: request.rule.clone(),
         kind: request.kind,
         plan_id: plan.as_ref().map(|plan| plan.plan_id.to_string()),
+        digest: plan.as_ref().map(|plan| plan.digest().to_string()),
         target_count: explanation.totals.targets,
         estimate: explanation
             .totals

@@ -23,6 +23,11 @@ use svalnir_agent::rules::{
     projects::PROJECT_RULE_REVISION, worktrees::WORKTREE_RULE_REVISION,
 };
 
+/// The plan digest of a fixture plan: the form of a SHA-256 content digest,
+/// of no real plan.
+const FIXTURE_DIGEST: &str =
+    "sha256:5f1c0e9a3b7d2c4e6f8a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e";
+
 /// The lifetime of a fixture plan.
 const PLAN_LIFETIME: Duration = Duration::from_secs(300);
 
@@ -351,6 +356,7 @@ fn trash_proposal(
         rule: TRASH_PLAN.to_owned(),
         kind: PlanKind::Trash,
         plan_id: Some("plan-fixture-trash".to_owned()),
+        digest: Some(FIXTURE_DIGEST.to_owned()),
         target_count: targets.len(),
         estimate: None,
         estimate_statement: TRASH_STATEMENT.to_owned(),
@@ -428,6 +434,7 @@ pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProp
         rule: rule.rule.clone(),
         kind: request.kind,
         plan_id: (count > 0).then(|| "plan-fixture-cleanup".to_owned()),
+        digest: (count > 0).then(|| FIXTURE_DIGEST.to_owned()),
         target_count: count,
         estimate,
         estimate_statement: "The estimate is the private allocated size at the discovery. It is not a measured result: the agent measures the volume again after the plan.".to_owned(),

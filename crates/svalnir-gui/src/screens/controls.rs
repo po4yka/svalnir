@@ -13,6 +13,7 @@ use crate::{
     data::store::AppModel,
     screens::common::{body_line, caption, until},
     theme::tokens::{self, Tokens, to_hsla},
+    ui::copy_value::{CopyButton, with_copy},
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::action_status,
@@ -327,19 +328,37 @@ fn target_list(
                 .aria_label(format!("PID {}, {}: {evidence}", target.pid, target.name))
                 .px(tokens::SPACE_2)
                 .py(tokens::SPACE_1)
-                .child(
+                .child(with_copy(
                     div()
                         .font_family(mono.clone())
                         .text_size(tokens::TEXT_CAPTION)
                         .child(format!("PID {}  {}", target.pid, target.name)),
-                )
+                    CopyButton::new(
+                        SharedString::from(format!("confirm-copy-pid-{}", target.pid)),
+                        "PID",
+                        target.pid.to_string(),
+                    ),
+                ))
                 .child(
                     div()
                         .font_family(mono.clone())
                         .text_size(tokens::TEXT_OVERLINE)
                         .text_color(to_hsla(tokens.muted_foreground))
                         .child(evidence),
-                ),
+                )
+                .children(target.executable.clone().map(|path| {
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .text_size(tokens::TEXT_OVERLINE)
+                        .text_color(to_hsla(tokens.muted_foreground))
+                        .child("Executable path")
+                        .child(CopyButton::new(
+                            SharedString::from(format!("confirm-copy-executable-{}", target.pid)),
+                            "executable path",
+                            path,
+                        ))
+                })),
         );
     }
     list.into_any_element()

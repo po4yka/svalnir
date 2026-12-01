@@ -3,6 +3,7 @@
 pub mod action_button;
 pub mod action_status;
 pub mod chart_tip;
+pub mod copy_value;
 pub mod data_state;
 pub mod entry;
 pub mod legend;

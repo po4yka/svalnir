@@ -372,6 +372,10 @@ pub struct CleanupProposal {
     pub kind: PlanKind,
     /// The plan identity, when a plan was made.
     pub plan_id: Option<String>,
+    /// The content digest of the sealed plan, when a plan was made: the
+    /// value that `clean apply --digest` and the `apply` tool of
+    /// `svalnir mcp` take.
+    pub digest: Option<String>,
     /// The targets, at most [`TARGET_LIMIT`].
     pub targets: Vec<CleanupTarget>,
     /// The number of targets of the plan.

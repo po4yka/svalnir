@@ -21,6 +21,7 @@ use crate::{
     },
     screens::overview::pressure_pill,
     theme::tokens::{self, Tokens, to_hsla},
+    ui::copy_value::{CopyButton, with_copy},
     ui::{
         data_state::UNAVAILABLE_TEXT, pill::StatusPill, provenance::ProvenanceLine,
         surface::ShellHeader,
@@ -337,7 +338,14 @@ fn process_table(
                 false,
             ))
             .child(cell(
-                mono_text(row.pid.to_string(), mono, true, tokens),
+                with_copy(
+                    mono_text(row.pid.to_string(), mono, true, tokens),
+                    CopyButton::new(
+                        SharedString::from(format!("memory-copy-pid-{}", row.pid)),
+                        "PID",
+                        row.pid.to_string(),
+                    ),
+                ),
                 1,
                 true,
             ))

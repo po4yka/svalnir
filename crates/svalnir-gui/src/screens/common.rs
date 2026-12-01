@@ -320,6 +320,47 @@ pub fn fact(
         .into_any_element()
 }
 
+/// [`fact`] with the copy control of §4 after the value; `noun` says what
+/// the value is, for example "plan ID".
+pub fn fact_with_copy(
+    id: &str,
+    label: &str,
+    value: impl Into<SharedString>,
+    noun: &'static str,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    let value: SharedString = value.into();
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .aria_label(format!("{label}: {value}"))
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(tokens::SPACE_4)
+        .text_size(tokens::TEXT_DATA)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(label.to_owned()),
+        )
+        .child(crate::ui::copy_value::with_copy(
+            div()
+                .min_w_0()
+                .font_family(mono.clone())
+                .text_color(to_hsla(tokens.foreground))
+                .child(value.clone()),
+            crate::ui::copy_value::CopyButton::new(
+                SharedString::from(format!("{id}-copy")),
+                noun,
+                value,
+            ),
+        ))
+        .into_any_element()
+}
+
 /// The problem lines of a snapshot, in the `warning` tone with the word
 /// "Problem" so that the tone is not the only signal.
 pub fn problem_lines(prefix: &str, problems: &[String], tokens: &Tokens) -> Vec<AnyElement> {

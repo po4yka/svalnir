@@ -22,7 +22,8 @@ use crate::{
     },
     screens::{
         common::{
-            ago, body_line, caption, failed_body, inset, problem_lines, skeleton_rows, until,
+            ago, body_line, caption, fact_with_copy, failed_body, inset, problem_lines,
+            skeleton_rows, until,
         },
         controls::{TARGET_LIST_HEIGHT, focus_ring, footer, list_scroll, open_state_detail},
     },
@@ -1319,6 +1320,26 @@ fn plan_body(
         ))
         .child(target_list(proposal, scroll, focus, mono, tokens))
         .child(caption("confirm-estimate", estimate, tokens))
+        .children(proposal.plan_id.as_ref().map(|plan_id| {
+            fact_with_copy(
+                "confirm-plan-id",
+                "Plan",
+                plan_id.clone(),
+                "plan ID",
+                mono,
+                tokens,
+            )
+        }))
+        .children(proposal.digest.as_ref().map(|digest| {
+            fact_with_copy(
+                "confirm-plan-digest",
+                "Plan digest",
+                digest.clone(),
+                "plan digest",
+                mono,
+                tokens,
+            )
+        }))
         .children(owner_lines(proposal, mono, tokens));
     for (index, warning) in proposal.warnings.iter().enumerate() {
         body = body.child(

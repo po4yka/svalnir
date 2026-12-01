@@ -25,6 +25,38 @@ Section 13 of [VALIDATION.md](../VALIDATION.md#13-rule-promotion-record-and-host
 - Before you commit an evidence file, read it. The account of the run has no personal data, but each path names its home directory.
 - Write the result of each step in `observed_results` of the record, and each file in `evidence_paths`.
 
+### Run the steps with the script
+
+`scripts/xcode-promotion-run.sh` runs each step of the tables below that a script can run, in the dedicated account. It shows each manual step and waits for Enter, and it writes each output into one directory, by default `docs/validation/xcode.inactive-derived-data-r4/`. For each command, the script writes `NAME.cmd` (the command, the start and end time in UTC, and the exit status), the standard output in `NAME.json` or `NAME.txt`, and the standard error in `NAME.err`. `manual-steps.txt` has each manual step and each note with its time, and `derived-data-manifest.txt` has each entry of the `DerivedData` root that the builds of the run made.
+
+The script does not start, and changes nothing, when one of these is true:
+
+- The user is the superuser or a member of the group `admin`. The account of step 1 is a standard account.
+- The file `~/.svalnir-xcode-validation-account` does not exist. Make it in the new account only, after step 1: `touch ~/.svalnir-xcode-validation-account`.
+- Xcode has a custom `DerivedData` location.
+- The `DerivedData` root has an entry that is not in `derived-data-manifest.txt`. Before the first run, the root must be absent or empty. The script adds an entry only when it appears after a build or a manual step of the run and its `info.plist` names a project of the projects file, or when its name ends with `.noindex`. The script does this check again before each step.
+
+To run the procedure:
+
+1. Do step 1 of section 13, log in as the new user, clone the repository, and make the marker file.
+2. Do step 5 first: make the disposable projects. Write the projects file, one line for each project, with four fields: `NAME|PATH.xcodeproj|SCHEME|DESTINATION`. The first project is the long project of steps 9, 17, and 23: its clean build takes more than one minute.
+
+   ```text
+   macapp|/Users/val/Validation/MacApp/MacApp.xcodeproj|MacApp|platform=macOS
+   iosapp|/Users/val/Validation/IOSApp/IOSApp.xcodeproj|IOSApp|platform=iOS Simulator,name=iPhone 17
+   ```
+
+3. Run the first part: `scripts/xcode-promotion-run.sh --projects ~/projects.txt --steps 2-12`. Step 12 records the times of each entry and stops the script.
+4. Wait 14 days with no build and no Xcode in the account. The age of a unit is the time since the newest modification time and status change time (`ctime`) of its content, and `touch` sets the `ctime` to now. So the `touch` method of section 13 step 12 cannot make a unit old enough (host run 5, defect D-19 in [VALIDATION.md](../VALIDATION.md#14-host-validation-records) section 14); the wait is the only method.
+5. Run the second part: `scripts/xcode-promotion-run.sh --projects ~/projects.txt --steps 13-24`. Steps 21 to 24 use the agent that step 21 starts, so run them in one invocation.
+6. For each further Xcode version, set `DEVELOPER_DIR` and run `--steps 6-8` with a new output directory (`--out DIR`).
+7. The script does not do the steps of the orphan layout; it shows them after step 19.
+8. Read each output, then fill in the record as "After the run" below says.
+
+Before the run, make sure that no process of the account runs an executable whose file was removed or replaced, for example a tool that a package manager updated while it ran. Such a process makes the process inventory of the rule incomplete, and each unit is then blocked with `activity_unknown` (host run 5, D-20).
+
+The script uses the binaries of step 3 in `target/release` (or `--bin DIR`) and `SVALNIR_STATE_DIR` (default `~/svalnir-validation-state`). It never installs a service. It is not evidence by itself: the record is the evidence. In the account of the project owner, the script stops at its first check (host run 5 of [VALIDATION.md](../VALIDATION.md#14-host-validation-records) section 14).
+
 ### Preparation (steps 1 to 5)
 
 | Step | Command | Output |
@@ -45,7 +77,7 @@ Use the `svalnir` and `svalnir-agent` binaries of step 3 in each later step, and
 | 7 | `find "$HOME/Library/Developer/Xcode/DerivedData" -mindepth 2 -maxdepth 4 -print` | None. Compare with the allow-list of [CLEANUP_RULES.md](../CLEANUP_RULES.md#11-initial-automatic-targets) section 11 | `step07-find.txt`; `allow_list_observations` |
 | 8 | `plutil -p PROJECT_DIRECTORY/info.plist` for each project directory | None | `step08-*.txt` |
 | 9 to 11 | `svalnir clean plan --mode evict --rule xcode.inactive-derived-data --format json` | No plan: `explanation.targets` is empty. The reason of each unit is in `discovery.blocked[].reasons` or in `discovery.roots[].skipped[].reasons`: `active_producer` in steps 9 and 10, `retention_not_elapsed` in step 11 | `step09-plan.json`, `step10-plan.json`, `step11-plan.json` |
-| 12 | The wait of 14 days, or the `touch` and `plutil -replace` commands of section 13 step 12 | None. Record which way you used | `limitations` |
+| 12 | The wait of 14 days. The `touch` and `plutil -replace` commands of section 13 step 12 do not change the `ctime` of the content, so they do not make a unit old enough (D-19) | None. Record the dates of the wait | `limitations` |
 
 ### Manual stage (steps 13 to 19)
 

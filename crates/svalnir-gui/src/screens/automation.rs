@@ -141,6 +141,23 @@ pub fn expiry_text(grant: &GrantRow, now: SystemTime) -> String {
     }
 }
 
+/// The note below the fact of `[coding_agents].allow_changes`, for a state
+/// that refuses or that the window did not read. Each state has its own
+/// note: a key that the window did not read can be `true` for the command,
+/// which reads the revision in effect at each apply.
+#[must_use]
+pub const fn coding_agents_note(row: CodingAgentsRow) -> Option<&'static str> {
+    match row {
+        CodingAgentsRow::Permitted | CodingAgentsRow::PermittedWithNoRevision => None,
+        CodingAgentsRow::Refused => Some(
+            "The configuration key [coding_agents].allow_changes of the revision in effect is false, so svalnir mcp cannot apply a plan. Only the user changes it, with svalnir config apply. The read-only tools and plan preparation still work.",
+        ),
+        CodingAgentsRow::NotKnown => Some(
+            "This window could not read the configuration key [coding_agents].allow_changes. The command reads it from the revision in effect at each apply, and a key that it cannot read refuses the apply of svalnir mcp.",
+        ),
+    }
+}
+
 /// The value of the fact of `[coding_agents].allow_changes` and whether
 /// the value is muted (not read).
 #[must_use]
@@ -312,16 +329,10 @@ fn state_card(
                 stale || muted,
                 tokens,
             ));
-            // The note is for a state that refuses: the usual state needs
-            // no line of its own.
-            if value.coding_agents != CodingAgentsRow::Permitted
-                && value.coding_agents != CodingAgentsRow::PermittedWithNoRevision
-            {
-                body = body.child(caption(
-                    "automation-coding-agents-note",
-                    "The configuration key [coding_agents].allow_changes is false, or this window could not read it. With false, or with a key that the command cannot read, svalnir mcp cannot apply a plan. Only the user changes it, with svalnir config apply. The read-only tools and plan preparation still work.",
-                    tokens,
-                ));
+            // The note is for a state that refuses or that was not read: the
+            // usual state needs no line of its own.
+            if let Some(note) = coding_agents_note(value.coding_agents) {
+                body = body.child(caption("automation-coding-agents-note", note, tokens));
             }
             body = body.children(problem_lines("automation", &value.problems, tokens));
             if let Some(age) = stale_age {
@@ -935,6 +946,21 @@ mod tests {
             coding_agents_text(CodingAgentsRow::NotKnown),
             ("Not read", true)
         );
+    }
+
+    #[test]
+    fn a_refused_and_an_unread_switch_have_different_notes() {
+        assert_eq!(coding_agents_note(CodingAgentsRow::Permitted), None);
+        assert_eq!(
+            coding_agents_note(CodingAgentsRow::PermittedWithNoRevision),
+            None
+        );
+        let refused: &str = coding_agents_note(CodingAgentsRow::Refused).unwrap();
+        assert!(refused.contains("is false"), "{refused}");
+        assert!(!refused.contains("could not read"), "{refused}");
+        let unread: &str = coding_agents_note(CodingAgentsRow::NotKnown).unwrap();
+        assert!(unread.contains("could not read"), "{unread}");
+        assert!(!unread.contains("is false"), "{unread}");
     }
 
     #[test]

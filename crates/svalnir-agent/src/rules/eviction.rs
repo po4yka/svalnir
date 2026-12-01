@@ -66,7 +66,8 @@ use super::xcode::{
 };
 use crate::executor::fs::{ApprovedRoot, ApprovedRoots};
 use crate::platform::process::{
-    PathInventory, ProcessSource, QueryFailure, refused_process_passes_platform_gate,
+    NO_CURRENT_NAME, PathInventory, ProcessSource, QueryFailure, RawVnode,
+    refused_process_passes_platform_gate,
 };
 use crate::platform::volume::volume_at;
 use crate::protection::ProtectedLocations;
@@ -392,8 +393,10 @@ pub fn automatic_roots(
 /// the inventory.
 ///
 /// The inventory reads the process table one time. It is complete only
-/// when each process of the user gave its executable path. A process that
-/// exited during the reading is not a process of the inventory. A query
+/// when each process of the user gave its executable path, or, for an
+/// executable with no current name (`ENOENT`), the path of its text image.
+/// A process that exited during the reading is not a process of the
+/// inventory. A query
 /// that failed for a different cause makes the inventory not complete, and
 /// the evidence is then [`ProducerProcesses::Unknown`]: a process whose
 /// executable is not known can be a process of the producer.
@@ -490,18 +493,30 @@ fn executable_names<S: ProcessSource>(
         if info.zombie || (info.effective_uid != principal && info.real_uid != principal) {
             continue;
         }
-        match source.executable_path(pid) {
-            Ok(path) => {
-                let name: &[u8] = path
-                    .as_bytes()
-                    .rsplit(|byte| *byte == b'/')
-                    .next()
-                    .unwrap_or_default();
-                names.push(String::from_utf8_lossy(name).into_owned());
-            }
-            Err(QueryFailure::Gone) => {}
+        let path: LosslessPath = match source.executable_path(pid) {
+            Ok(path) => path,
+            Err(QueryFailure::Gone) => continue,
+            // The file of the executable was removed or replaced after the
+            // process started. Its name is the last component of the path
+            // that the kernel gives for the text image of the process; a
+            // text image with no path, or that cannot be read, makes the
+            // inventory not complete (owner decision of 2026-12-01,
+            // `docs/CLEANUP_RULES.md` sections 6 and 11).
+            Err(NO_CURRENT_NAME) => match source.text_image(pid) {
+                Ok(RawVnode {
+                    path: Some(path), ..
+                }) => path,
+                Err(QueryFailure::Gone) => continue,
+                Ok(_) | Err(_) => return unknown(observed_at),
+            },
             Err(_) => return unknown(observed_at),
-        }
+        };
+        let name: &[u8] = path
+            .as_bytes()
+            .rsplit(|byte| *byte == b'/')
+            .next()
+            .unwrap_or_default();
+        names.push(String::from_utf8_lossy(name).into_owned());
     }
     (observed_at, Some(names))
 }

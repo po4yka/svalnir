@@ -739,9 +739,37 @@ impl Findings {
     }
 }
 
+impl Findings {
+    /// Adds the executable use of a text image whose file has no current
+    /// name, or notes that the image cannot be placed. A path in the scope
+    /// is a use. An image with no link is in no unit. An image with a link
+    /// is placed only when it has one link and the file at its path now has
+    /// its identity with no resolution of a symbolic link (`lstat`): the path
+    /// that the kernel gives can be the removed name, so its length is no
+    /// evidence here, and a symbolic link at the path is not the name of
+    /// the object.
+    fn text_image<S: ProcessSource + ?Sized>(
+        &mut self,
+        source: &S,
+        keep: &dyn Fn(&Path) -> bool,
+        image: &RawVnode,
+    ) {
+        let names_image =
+            |path: &LosslessPath| source.link_evidence(path) == Ok(image.vnode.object);
+        match &image.path {
+            Some(path) if keep(&path.to_path_buf()) => {
+                self.add(keep, PathUseKind::Executable, path.to_path_buf());
+            }
+            _ if image.vnode.links == 0 => {}
+            Some(path) if image.vnode.links == 1 && names_image(path) => {}
+            _ => self.gap(InventoryGap::PathNotVerified),
+        }
+    }
+}
+
 /// `ENOENT`: `proc_pidpath` gives it for an executable with no current
 /// name.
-const NO_CURRENT_NAME: QueryFailure = QueryFailure::Failed(libc::ENOENT);
+pub const NO_CURRENT_NAME: QueryFailure = QueryFailure::Failed(libc::ENOENT);
 
 /// The uses of one process of the user.
 fn examine<S: ProcessSource + ?Sized>(
@@ -756,14 +784,36 @@ fn examine<S: ProcessSource + ?Sized>(
         only_refused: true,
         uses: Vec::new(),
     };
+    // The name of the executable: its path, or for an executable with no
+    // current name, the path that the kernel gives for its text image.
+    let mut name: String = String::new();
     let executable: Option<PathBuf> = match source.executable_path(pid) {
-        Ok(path) => Some(path.to_path_buf()),
+        Ok(path) => {
+            let path: PathBuf = path.to_path_buf();
+            name = short_name(&path);
+            found.add(keep, PathUseKind::Executable, path.clone());
+            Some(path)
+        }
         Err(QueryFailure::Gone) => return Examined::Exited,
-        // The file was removed or replaced after the process started. The
-        // process is known when each other query answers and each path is
-        // verified (`docs/CLEANUP_RULES.md` section 6).
+        // The file was removed or replaced after the process started, and
+        // the kernel knows no other name of it. The executable is compared
+        // by identity: the vnode of the text image, with a stricter check of
+        // its path than the other vnodes ([`Findings::text_image`]). A text
+        // image that cannot be read makes the process unknown (owner
+        // decision of 2026-12-01, `docs/CLEANUP_RULES.md` section 6). The
+        // other queries below are read as usual.
         Err(NO_CURRENT_NAME) => {
             found.only_refused = false;
+            match source.text_image(pid) {
+                Ok(image) => {
+                    if let Some(path) = &image.path {
+                        name = short_name(&path.to_path_buf());
+                    }
+                    found.text_image(source, keep, &image);
+                }
+                Err(QueryFailure::Gone) => return Examined::Exited,
+                Err(failure) => found.fail(failure),
+            }
             None
         }
         Err(failure) => {
@@ -771,10 +821,6 @@ fn examine<S: ProcessSource + ?Sized>(
             None
         }
     };
-    let name: String = executable.as_deref().map_or_else(String::new, short_name);
-    if let Some(path) = &executable {
-        found.add(keep, PathUseKind::Executable, path.clone());
-    }
     let working_directory: Option<PathBuf> = match source.working_directory_vnode(pid) {
         Ok(vnode) => {
             found.vnode(keep, verifier, PathUseKind::WorkingDirectory, &vnode);

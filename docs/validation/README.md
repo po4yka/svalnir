@@ -54,7 +54,7 @@ To run the procedure:
 8. The script does not do the steps of the orphan layout; it shows them after step 19.
 9. Read each output, then fill in the record as "After the run" below says.
 
-Before the run, make sure that no process of the account runs an executable whose file was removed or replaced, for example a tool that a package manager updated while it ran. Such a process makes the process inventory of the rule incomplete, and each unit is then blocked with `activity_unknown` (host run 5, D-20).
+Before the run, make sure that no process of the account runs an executable whose file was removed or replaced, for example a tool that a package manager updated while it ran. Such a process made the process inventory of the rule incomplete, and each unit was then blocked with `activity_unknown` (host run 5, D-20). The build corrects this: the inventory reads the text image of such a process, and is incomplete only when that image cannot be read or has no path ([CLEANUP_RULES.md](../CLEANUP_RULES.md) section 11). The correction is not validated on a host, so the precaution stays.
 
 The script uses the binaries of step 3 in `target/release` (or `--bin DIR`) and `SVALNIR_STATE_DIR` (default `~/svalnir-validation-state`). It never installs a service. It is not evidence by itself: the record is the evidence. In the account of the project owner, the script stops at its first check (host run 5 of [VALIDATION.md](../VALIDATION.md#14-host-validation-records) section 14).
 

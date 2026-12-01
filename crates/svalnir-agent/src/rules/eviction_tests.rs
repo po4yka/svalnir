@@ -22,7 +22,7 @@ use tempfile::TempDir;
 
 use super::eviction::{
     DiscoveryEnvironment as _, DiscoveryHost, EvictionDiscovery, EvictionRequest, ProducerActivity,
-    RootProblem, RootResult, automatic_roots, resolve_roots, xcode_evidence,
+    RootProblem, RootResult, automatic_roots, producer_processes, resolve_roots, xcode_evidence,
 };
 use super::fixture::{
     FixtureEnvironment, automatic_eviction_validated, derived_data_root, manual_action_validated,
@@ -32,7 +32,8 @@ use super::model::{DiscoveredCandidate, DiscoveryCompletion, DiscoveryLimits, Sk
 use super::registry::ReviewedRules;
 use super::xcode::{ProducerProcesses, XCODE_DERIVED_DATA_RULE_ID};
 use crate::platform::process::{
-    ProcessSource, QueryFailure, RawProcessInfo, RawUsage, RunningApplication, Timebase,
+    ProcessSource, QueryFailure, RawProcessInfo, RawUsage, RawVnode, RunningApplication, Timebase,
+    VnodeObject,
 };
 use crate::protection::ProtectedLocations;
 use crate::scan::CancellationToken;
@@ -746,6 +747,9 @@ struct Table {
     owners: BTreeMap<i32, Uid>,
     /// The PIDs whose code is Apple platform code.
     platform: Vec<i32>,
+    /// The answer of the text image query of each PID; no entry is a
+    /// failure.
+    text_images: BTreeMap<i32, Result<RawVnode, QueryFailure>>,
 }
 
 impl Table {
@@ -806,6 +810,13 @@ impl ProcessSource for Table {
 
     fn apple_platform_code(&self, pid: Pid) -> Result<bool, QueryFailure> {
         Ok(self.platform.contains(&pid.get()))
+    }
+
+    fn text_image(&self, pid: Pid) -> Result<RawVnode, QueryFailure> {
+        self.text_images
+            .get(&pid.get())
+            .cloned()
+            .unwrap_or(Err(QueryFailure::Unsupported))
     }
 
     fn file_evidence(&self, _path: &LosslessPath) -> Result<FileObjectEvidence, QueryFailure> {
@@ -883,6 +894,91 @@ fn a_producer_process_of_the_user_is_found_by_its_executable_name() {
     assert_eq!(
         xcode_evidence(&table, USER).producer_processes,
         ProducerProcesses::NotRunning
+    );
+}
+
+/// A process of the user whose executable file has no current name
+/// (`ENOENT`), with the text image `image`.
+fn replaced(table: Table, image: Result<RawVnode, QueryFailure>) -> Table {
+    let mut table: Table =
+        table.with_answers(300, Ok(USER), Err(QueryFailure::Failed(libc::ENOENT)));
+    table.text_images.insert(300, image);
+    table
+}
+
+/// A text image with no link, at the path that the kernel gives.
+fn removed_image(path: Option<&str>) -> RawVnode {
+    RawVnode {
+        path: path.map(|text| LosslessPath::from_bytes(text).unwrap()),
+        vnode: VnodeObject {
+            object: FileObjectEvidence {
+                device: svalnir_core::file::DeviceNumber::new(1),
+                inode: svalnir_core::file::InodeNumber::new(77),
+            },
+            links: 0,
+        },
+    }
+}
+
+#[test]
+fn a_process_whose_executable_was_replaced_is_named_by_its_text_image() {
+    // Defect D-20 of host run 5: a tool that a package manager replaced
+    // while it ran made each unit `activity_unknown`. Its name is now the
+    // last component of the path of its text image.
+    let table = replaced(
+        shell_and(Table::default()),
+        Ok(removed_image(Some("/opt/homebrew/Cellar/rtk/1.0/bin/rtk"))),
+    );
+    assert_eq!(
+        xcode_evidence(&table, USER).producer_processes,
+        ProducerProcesses::NotRunning
+    );
+    // A producer that an update replaced while it ran is still a producer:
+    // the check is not weaker than with a name.
+    let table = replaced(
+        shell_and(Table::default()),
+        Ok(removed_image(Some(
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild",
+        ))),
+    );
+    assert_eq!(
+        xcode_evidence(&table, USER).producer_processes,
+        ProducerProcesses::Running
+    );
+    assert_eq!(
+        producer_processes(&table, USER, &["xcodebuild"]),
+        ProducerProcesses::Running
+    );
+    // A text image with no path, or that cannot be read, keeps the
+    // inventory not complete.
+    for image in [
+        Ok(removed_image(None)),
+        Err(QueryFailure::Unsupported),
+        Err(QueryFailure::PermissionDenied),
+    ] {
+        let table = replaced(shell_and(Table::default()), image.clone());
+        assert_eq!(
+            xcode_evidence(&table, USER).producer_processes,
+            ProducerProcesses::Unknown,
+            "{image:?}"
+        );
+    }
+    // A process that exits during the query is not in the inventory.
+    let table = replaced(shell_and(Table::default()), Err(QueryFailure::Gone));
+    assert_eq!(
+        xcode_evidence(&table, USER).producer_processes,
+        ProducerProcesses::NotRunning
+    );
+    // Each other failure of `proc_pidpath` keeps the inventory not
+    // complete, as before.
+    let table = shell_and(Table::default()).with_answers(
+        300,
+        Ok(USER),
+        Err(QueryFailure::Failed(libc::ENOSPC)),
+    );
+    assert_eq!(
+        xcode_evidence(&table, USER).producer_processes,
+        ProducerProcesses::Unknown
     );
 }
 

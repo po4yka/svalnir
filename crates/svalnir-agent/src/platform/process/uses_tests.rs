@@ -70,6 +70,9 @@ struct Entry {
     working_directory: &'static str,
     executable: &'static str,
     executable_failure: Option<QueryFailure>,
+    /// The text image, which the check reads for an executable with no
+    /// current name.
+    text_image: Result<RawVnode, QueryFailure>,
     platform: Result<bool, QueryFailure>,
     /// The start times of successive identity queries; the last repeats.
     starts: Vec<u64>,
@@ -87,6 +90,7 @@ impl Entry {
             working_directory: "/Users/u",
             executable: "/usr/bin/true",
             executable_failure: None,
+            text_image: Err(QueryFailure::Unsupported),
             platform: Err(QueryFailure::Unsupported),
             starts: vec![1_000],
         }
@@ -172,6 +176,10 @@ impl ProcessSource for Table {
 
     fn working_directory_vnode(&self, pid: Pid) -> Result<RawVnode, QueryFailure> {
         Ok(vn(self.entry(pid)?.working_directory))
+    }
+
+    fn text_image(&self, pid: Pid) -> Result<RawVnode, QueryFailure> {
+        self.entry(pid)?.text_image.clone()
     }
 
     fn open_file_paths(&self, pid: Pid, _max: usize) -> Result<RawPaths, QueryFailure> {
@@ -578,13 +586,31 @@ fn a_path_of_the_cut_length_is_verified_by_its_first_component_and_its_identity(
     assert_eq!((inventory.gap, inventory.unknown.len()), (None, 0));
 }
 
+/// The text image of an executable whose file was removed: the kernel
+/// gives the old path, and the object has `links` names.
+fn image(text: &str, links: u16) -> RawVnode {
+    RawVnode {
+        path: Some(path(text)),
+        vnode: VnodeObject {
+            object: object_of(b"the old executable"),
+            links,
+        },
+    }
+}
+
 #[test]
-fn an_executable_with_no_current_name_is_known_only_when_the_rest_is_verified() {
+fn an_executable_with_no_current_name_is_compared_by_its_text_image() {
+    // Defect D-20 of host run 5 and the owner decision of 2026-12-01: the
+    // executable of the process was removed or replaced (`ENOENT`). Its
+    // text image has no link, so it is in no unit, and each other query
+    // answered: the process is known and has no use.
     let mut replaced: Entry = Entry::plain(10);
     replaced.executable_failure = Some(QueryFailure::Failed(libc::ENOENT));
+    replaced.text_image = Ok(image("/Users/u/.local/bin/tool", 0));
     replaced.mapped = Ok(vns(&["/Applications/A.app/Contents/Frameworks/F"]));
     let inventory = collect(&Table::new(vec![replaced.clone()]));
     assert_eq!((inventory.gap, inventory.unknown.len()), (None, 0));
+    assert_eq!(inventory.processes.len(), 0);
     // Its working directory stays evidence.
     let mut working: Entry = replaced.clone();
     working.working_directory = "/Users/u/app/node_modules";
@@ -594,7 +620,7 @@ fn an_executable_with_no_current_name_is_known_only_when_the_rest_is_verified() 
     failed.open = Err(QueryFailure::Failed(5));
     assert_eq!(collect(&Table::new(vec![failed])).unknown.len(), 1);
     // A path that is not verified keeps it unknown.
-    let mut moved: Entry = replaced;
+    let mut moved: Entry = replaced.clone();
     let long: String = format!("/Applications/A.app/{}", "d/".repeat(260));
     let mut vnode: RawVnode = vn(&long);
     vnode.vnode.object = object_of(b"the old executable");
@@ -603,6 +629,68 @@ fn an_executable_with_no_current_name_is_known_only_when_the_rest_is_verified() 
         truncated: false,
     });
     assert_eq!(collect(&Table::new(vec![moved])).unknown.len(), 1);
+    // A text image that cannot be read makes the process unknown, with
+    // its name not known.
+    let mut no_image: Entry = replaced.clone();
+    no_image.text_image = Err(QueryFailure::Unsupported);
+    let inventory = collect(&Table::new(vec![no_image]));
+    assert_eq!(inventory.unknown.len(), 1, "{inventory:?}");
+    // A text image whose path from the kernel is in the unit is a use, also
+    // with no link: the check can report a use that does not exist, and
+    // must not miss one.
+    let mut in_unit: Entry = replaced.clone();
+    in_unit.text_image = Ok(image("/Users/u/app/node_modules/.bin/tool", 0));
+    let inventory = collect(&Table::new(vec![in_unit]));
+    assert_eq!(inventory.processes.len(), 1);
+    assert_eq!(inventory.processes[0].name, "tool");
+    assert_eq!(inventory.processes[0].uses[0].kind, PathUseKind::Executable);
+    // The object still has a name (another hard link) and the path from the
+    // kernel is not that name: the check cannot verify where the object
+    // is, so the process is unknown. The check is not weaker than with a
+    // name.
+    let mut linked: Entry = replaced.clone();
+    let long: String = format!("/Users/u/{}tool", "d/".repeat(140));
+    linked.text_image = Ok(image(&long, 1));
+    assert_eq!(collect(&Table::new(vec![linked])).unknown.len(), 1);
+    // The same with a short path: the path can be the removed name, so its
+    // length is no evidence.
+    let mut stale: Entry = replaced.clone();
+    stale.text_image = Ok(image("/Users/u/.local/bin/tool", 1));
+    assert_eq!(collect(&Table::new(vec![stale])).unknown.len(), 1);
+    // An object with more than one name: a name that the check does not
+    // know can be in the unit.
+    let mut two_names: Entry = replaced.clone();
+    two_names.text_image = Ok(RawVnode {
+        path: Some(path("/Users/u/.local/bin/tool")),
+        vnode: VnodeObject {
+            object: object_of(b"/Users/u/.local/bin/tool"),
+            links: 2,
+        },
+    });
+    assert_eq!(collect(&Table::new(vec![two_names])).unknown.len(), 1);
+    // A symbolic link at the path to the object is not its name: `stat`
+    // gives the identity of the image, and `lstat` does not.
+    let mut symbolic: Entry = replaced.clone();
+    symbolic.text_image = Ok(RawVnode {
+        path: Some(path("/Users/u/.local/bin/tool")),
+        vnode: VnodeObject {
+            object: object_of(b"/Users/u/.local/bin/tool"),
+            links: 1,
+        },
+    });
+    assert_eq!(collect(&Table::new(vec![symbolic])).unknown.len(), 1);
+    // An object with one name, at the path that the check verifies by its
+    // identity with `lstat`, outside the unit, is no use.
+    let mut verified: Entry = replaced;
+    verified.text_image = Ok(RawVnode {
+        path: Some(path("/Users/u/.local/bin/tool")),
+        vnode: VnodeObject {
+            object: object_of(b"lstat:/Users/u/.local/bin/tool"),
+            links: 1,
+        },
+    });
+    let inventory = collect(&Table::new(vec![verified]));
+    assert_eq!((inventory.unknown.len(), inventory.processes.len()), (0, 0));
     // Each other failure of `proc_pidpath` keeps it unknown.
     let mut other: Entry = Entry::plain(10);
     other.executable_failure = Some(QueryFailure::Failed(libc::ENOSPC));

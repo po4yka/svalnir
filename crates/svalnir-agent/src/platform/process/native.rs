@@ -22,6 +22,7 @@
 //! | Socket of a descriptor | `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` |
 //! | File of a descriptor | `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` |
 //! | Mapped files | `proc_pidinfo(PROC_PIDREGIONPATHINFO2)`, confirmed with `PROC_PIDREGIONPATHINFO`, one region per call |
+//! | Text image | `proc_pidinfo(PROC_PIDREGIONPATHINFO)` from address 0, the first region that maps a file with the execute permission |
 //! | Arguments | `sysctl(CTL_KERN, KERN_PROCARGS2)`; the environment is not read |
 //! | Session marker names | `sysctl(CTL_KERN, KERN_PROCARGS2)` with a buffer of `kern.argmax` bytes; only the names of the environment strings are compared, and no string or value is kept |
 //! | Apple platform code | `SecCodeCopyGuestWithAttributes(kSecGuestAttributePid)`, `SecCodeCheckValidity` with `anchor apple`, `kSecCodeInfoPlatformIdentifier` |
@@ -689,6 +690,15 @@ const REGION_ADDRESS: usize = 80;
 /// `offsetof(struct proc_regionwithpathinfo, prp_prinfo.pri_size)`, a
 /// `uint64_t`.
 const REGION_SIZE: usize = 88;
+/// `offsetof(struct proc_regionwithpathinfo, prp_prinfo.pri_protection)`,
+/// a `uint32_t`.
+const REGION_PROTECTION: usize = 0;
+/// `VM_PROT_EXECUTE` in `<mach/vm_prot.h>`.
+const VM_PROT_EXECUTE: u32 = 4;
+/// The largest number of regions that the query of the text image reads.
+/// On the measured host the text image was the first region that maps a
+/// file, after one region with no file (`__PAGEZERO`).
+const TEXT_IMAGE_MAX_REGIONS: usize = 64;
 /// `offsetof(struct proc_regionwithpathinfo, prp_vip.vip_path)`.
 const REGIONWITHPATHINFO_PATH: usize = 248;
 /// `offsetof(struct proc_regionwithpathinfo, prp_vip.vip_vi.vi_stat)`.
@@ -700,6 +710,7 @@ const REGIONWITHPATHINFO_INFO: usize = 96;
 const _: () = assert!(VNODE_FDINFOWITHPATH_PATH + VNODE_PATH_CAPACITY <= VNODE_FDINFOWITHPATH_SIZE);
 const _: () = assert!(REGIONWITHPATHINFO_PATH + VNODE_PATH_CAPACITY <= REGIONWITHPATHINFO_SIZE);
 const _: () = assert!(REGION_SIZE + 8 <= REGIONWITHPATHINFO_INFO);
+const _: () = assert!(REGION_PROTECTION + 4 <= REGION_ADDRESS);
 const _: () = assert!(REGIONWITHPATHINFO_INFO + VST_INO + 8 <= REGIONWITHPATHINFO_PATH);
 const _: () = assert!(VNODE_FDINFOWITHPATH_INFO + VST_INO + 8 <= VNODE_FDINFOWITHPATH_PATH);
 // `libc::vinfo_stat` has the field offsets that the byte reads use.
@@ -913,6 +924,58 @@ fn mapped_file_paths_flavor(
         paths,
         truncated: true,
     })
+}
+
+/// The text image of `pid`: the vnode of the first region that maps a file
+/// and has the execute permission, with the public flavor
+/// [`PROC_PIDREGIONPATHINFO`] from address 0, at most
+/// [`TEXT_IMAGE_MAX_REGIONS`] regions (`docs/CLEANUP_RULES.md` section 6).
+fn text_image(pid: Pid) -> Result<RawVnode, QueryFailure> {
+    let size: c_int =
+        c_int::try_from(REGIONWITHPATHINFO_SIZE).map_err(|_| QueryFailure::Overflow)?;
+    let mut address: u64 = 0;
+    for _ in 0..TEXT_IMAGE_MAX_REGIONS {
+        let mut info: RegionBytes = RegionBytes([0; REGIONWITHPATHINFO_SIZE]);
+        // SAFETY: `info` is a live, writable buffer of `size` bytes with the
+        // alignment of `struct proc_regionwithpathinfo`. The kernel writes at
+        // most `size` bytes for `PROC_PIDREGIONPATHINFO`. The argument is the
+        // address from which the kernel looks for the next region.
+        let written: c_int = unsafe {
+            libc::proc_pidinfo(
+                pid.get(),
+                PROC_PIDREGIONPATHINFO,
+                address,
+                info.0.as_mut_ptr().cast::<c_void>(),
+                size,
+            )
+        };
+        if written <= 0 {
+            return match std::io::Error::last_os_error().raw_os_error() {
+                // No region is at or after the address: no region maps a
+                // file with the execute permission.
+                Some(libc::EINVAL) => Err(QueryFailure::Unsupported),
+                _ => Err(last_failure()),
+            };
+        }
+        if written != size {
+            return Err(QueryFailure::Inconsistent);
+        }
+        let protection: u32 = read_u32(&info.0, REGION_PROTECTION)?;
+        if protection & VM_PROT_EXECUTE != 0
+            && let Some(vnode) =
+                vnode_at(&info.0, REGIONWITHPATHINFO_INFO, REGIONWITHPATHINFO_PATH)?
+        {
+            return Ok(vnode);
+        }
+        let start: u64 = read_u64(&info.0, REGION_ADDRESS)?;
+        let length: u64 = read_u64(&info.0, REGION_SIZE)?;
+        let next: u64 = start.checked_add(length).ok_or(QueryFailure::Unsupported)?;
+        if next <= address {
+            return Err(QueryFailure::Inconsistent);
+        }
+        address = next;
+    }
+    Err(QueryFailure::Unsupported)
 }
 
 /// The arguments in a `KERN_PROCARGS2` buffer: an `int` count, the
@@ -1460,6 +1523,10 @@ impl ProcessSource for DarwinProcessSource {
 
     fn mapped_file_paths(&self, pid: Pid, max_regions: usize) -> Result<RawPaths, QueryFailure> {
         mapped_file_paths(pid, max_regions)
+    }
+
+    fn text_image(&self, pid: Pid) -> Result<RawVnode, QueryFailure> {
+        text_image(pid)
     }
 
     fn arguments(&self, pid: Pid, max_bytes: usize) -> Result<RawArguments, QueryFailure> {

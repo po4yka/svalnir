@@ -459,6 +459,28 @@ pub trait ProcessSource {
         Err(QueryFailure::Unsupported)
     }
 
+    /// The text image of the process: the vnode of the first memory region
+    /// that maps a file and has the execute permission, from the lowest
+    /// address. The kernel maps the main executable before the dynamic
+    /// linker and the libraries, so this is the main executable on the
+    /// measured host; that order is not a documented contract.
+    ///
+    /// The use check and the producer evidence read it for a process whose
+    /// executable has no current name (`proc_pidpath` fails with `ENOENT`,
+    /// `docs/CLEANUP_RULES.md` section 6).
+    ///
+    /// The default implementation is for a source with no such query.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`QueryFailure`] as [`open_file_paths`](Self::open_file_paths)
+    /// does, and [`QueryFailure::Unsupported`] when no region of the bound
+    /// maps a file with the execute permission.
+    fn text_image(&self, pid: Pid) -> Result<RawVnode, QueryFailure> {
+        let _ = pid;
+        Err(QueryFailure::Unsupported)
+    }
+
     /// The arguments of the command line of the process, from at most
     /// `max_bytes` bytes of the argument area. The environment of the
     /// process is not read.

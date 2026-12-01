@@ -1576,6 +1576,11 @@ impl Driver {
         // is not known, the release is not asked. In each of these cases
         // the registration stays, so that the next start reconciles.
         let mut released: bool = false;
+        // Each after-sample of this lifetime is recorded as not settled
+        // before the stop, also when the coordinator is not released.
+        if let Some(coordinator) = self.coordinator.as_mut() {
+            coordinator.end_after_samples();
+        }
         if self.state.outstanding.is_none()
             && let Some(coordinator) = self.coordinator.take()
         {

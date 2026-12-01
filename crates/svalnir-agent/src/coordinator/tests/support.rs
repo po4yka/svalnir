@@ -1988,6 +1988,37 @@ pub(super) fn refusal(coordinator: &mut TestCoordinator, request: ApplyRequest) 
     }
 }
 
+/// Steps a coordinator, with the clock moved to each wake time, until the
+/// after-sample of `operation_id` is no longer `pending`. Returns the view.
+pub(super) fn settle_samples(
+    coordinator: &mut TestCoordinator,
+    clock: &TestClock,
+    operation_id: &OperationId,
+) -> OperationView {
+    for _ in 0..10_000 {
+        let view: OperationView = coordinator.operation(operation_id).unwrap().unwrap();
+        let pending: bool = view.resource_effects.iter().any(|effect| {
+            matches!(
+                effect,
+                svalnir_core::action::ResourceEffect::Capacity(capacity)
+                    if capacity.after_sample().state
+                        == svalnir_core::action::AfterSampleState::Pending
+            )
+        });
+        if view.phase == Phase::Finished && !pending {
+            return view;
+        }
+        let progress = coordinator.step();
+        if !progress.worked {
+            match progress.wake_at {
+                Some(wake_at) if wake_at.get() > clock.now() => clock.set(wake_at.get()),
+                _ => clock.advance(SECOND / 10),
+            }
+        }
+    }
+    panic!("the after-sample did not end");
+}
+
 /// Calls `step` until the operation is finished. The clock moves to each
 /// wake time.
 pub(super) fn run(

@@ -19,6 +19,7 @@ mod queue;
 mod rearm;
 mod recording;
 mod review;
+mod settle;
 mod stop;
 mod support;
 mod user_protections;

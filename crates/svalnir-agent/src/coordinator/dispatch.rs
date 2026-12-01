@@ -2063,7 +2063,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if possibly_called(&active.operation) {
             self.measure(&mut active);
         }
+        // The after-sample of a filesystem operation is taken again after
+        // the settlement, with no lease held (`docs/ACTION_CONTRACTS.md`
+        // section 9, "Settled after-sample").
+        let now: Option<MonotonicNanos> = time.map(|time| time.clock.now);
+        let again: bool = self.prepare_after_sample(&mut active, now);
         if active.operation.settle().is_err() {
+            if again {
+                Self::abandon_after_sample(&mut active);
+            }
             self.park(active);
             return;
         }
@@ -2074,6 +2082,11 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         } else {
             self.record_result(&mut active)
         };
+        match (again, recorded, now) {
+            (true, true, Some(now)) => self.start_after_sample(&active, now),
+            (true, _, _) => Self::abandon_after_sample(&mut active),
+            (false, _, _) => {}
+        }
         let unknown: bool = matches!(active.operation.state(), OperationState::UnknownOutcome);
         if let Some(stop) = &mut active.stop
             && !unknown

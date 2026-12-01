@@ -842,6 +842,7 @@ P2 · S · M3 · merges 1
 - **Changes**: `svalnir-agent` (`coordinator`, `journal`). Specification first: `docs/ACTION_CONTRACTS.md` (resource observations). The journal version changes, with no migration.
 - **Safety**: The wait does not hold a lease that blocks another operation longer than the present bound.
 - **Accept**: With injected samples and a controlled clock: a settled case, a not-settled case at the limit.
+- **State**: In code on 2026-12-01, not validated on a host. `svalnir-core` has `AfterSample` and `AfterSampleState` on each `CapacityEffect`; the coordinator (`coordinator::settle`) takes the after-sample again every 2 s after the record of a filesystem operation, until two samples of each volume differ by less than 16 MiB or 5 samples, and rewrites the record of the observations with `settled` or `not_settled` (`docs/ACTION_CONTRACTS.md` section 9, "Settled after-sample"). The leases are released at the settlement as before, and each sample is one call in a step that never sleeps. A coordinator that stops records each open sample as `not_settled`. The journal version is 8, with no migration. `operations show` prints the state. Tests with injected samples and the controlled clock: a settled case after two samples, one interval later; a not-settled case at the limit with exactly the limit of samples; a sample with no value; a plan on the same root admitted while the sample waits; a stop of the coordinator; a limit of one sample.
 
 ### CLN-13 — Explanation when the observed capacity did not grow
 

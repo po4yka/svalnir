@@ -1046,7 +1046,6 @@ impl Running {
         while !self.is_finished() && !ended(&mut self) {
             self.advance();
         }
-        let report: Option<OperationReport> = self.report();
         // A step also serves the request queue, so this coordinator can
         // have admitted the request of a different client. It executes
         // that work before it stops: an operation that it leaves is never
@@ -1064,6 +1063,10 @@ impl Running {
                 ThreadIdle::new(Arc::clone(&self.clock)).idle(progress.wake_at);
             }
         }
+        // The report comes after these steps, which also take the
+        // after-sample of the operation (`docs/ACTION_CONTRACTS.md` section
+        // 9, "Settled after-sample"), so it has the final observations.
+        let report: Option<OperationReport> = self.report();
         release(self.coordinator);
         report
     }

@@ -517,6 +517,7 @@ pub struct CapacityEffect {
     before: Observation<Bytes>,
     after: Observation<Bytes>,
     delta: Option<ByteDelta>,
+    after_sample: AfterSample,
 }
 
 #[derive(Deserialize)]
@@ -525,6 +526,46 @@ struct CapacityEffectWire {
     before: Observation<Bytes>,
     after: Observation<Bytes>,
     delta: Option<ByteDelta>,
+    after_sample: AfterSample,
+}
+
+/// Whether the after-sample of a capacity effect settled
+/// (`docs/ACTION_CONTRACTS.md` section 9, "Settled after-sample").
+///
+/// After the last step of a filesystem operation the coordinator takes the
+/// after-sample again at an interval, until two samples in sequence differ
+/// by less than a bound or until a limit of samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterSampleState {
+    /// The coordinator takes more samples; the after value can change. A
+    /// record that stays in this state after its coordinator stopped is not
+    /// settled.
+    Pending,
+    /// Two samples in sequence differed by less than the bound.
+    Settled,
+    /// The limit of samples came first, a sample had no value, or the
+    /// coordinator took no further sample.
+    NotSettled,
+}
+
+/// The after-sample state of a capacity effect and the number of samples
+/// that the after value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AfterSample {
+    /// The state.
+    pub state: AfterSampleState,
+    /// The number of after-samples taken, the first one included.
+    pub samples: u32,
+}
+
+impl AfterSample {
+    /// The state of a first after-sample.
+    pub const FIRST: Self = Self {
+        state: AfterSampleState::Pending,
+        samples: 1,
+    };
 }
 
 /// The reason a capacity effect was rejected.
@@ -536,7 +577,7 @@ impl TryFrom<CapacityEffectWire> for CapacityEffect {
     type Error = CapacityEffectError;
 
     fn try_from(wire: CapacityEffectWire) -> Result<Self, Self::Error> {
-        let effect = Self::new(wire.before, wire.after);
+        let effect = Self::new(wire.before, wire.after).with_after_sample(wire.after_sample);
         if effect.delta == wire.delta {
             Ok(effect)
         } else {
@@ -562,7 +603,20 @@ impl CapacityEffect {
             before,
             after,
             delta,
+            after_sample: AfterSample::FIRST,
         }
+    }
+
+    /// The same effect with the after-sample state `after_sample`.
+    #[must_use]
+    pub const fn with_after_sample(mut self, after_sample: AfterSample) -> Self {
+        self.after_sample = after_sample;
+        self
+    }
+
+    /// The after-sample state.
+    pub const fn after_sample(&self) -> AfterSample {
+        self.after_sample
     }
 
     /// The observation before the operation.

@@ -7,7 +7,9 @@ use svalnir_core::action::{
 use svalnir_core::quantity::{ByteDelta, EntryCount};
 
 use super::super::{OperationView, Phase};
-use super::support::{Bench, TrashMode, admitted, cleanup_plan, open_journal, run, stored_request};
+use super::support::{
+    Bench, TrashMode, admitted, cleanup_plan, open_journal, run, settle_samples, stored_request,
+};
 
 fn capacity_delta(view: &OperationView) -> Option<ByteDelta> {
     match view.resource_effects.as_slice() {
@@ -455,7 +457,9 @@ fn the_capacity_observations_of_an_operation_are_in_the_journal_for_each_client(
     bench.store(&plan);
     let mut coordinator = bench.start();
     let operation_id = admitted(&mut coordinator, stored_request(&plan));
-    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    run(&mut coordinator, &bench.clock, &operation_id);
+    // The record of the observations is final when the after-sample ends.
+    let view = settle_samples(&mut coordinator, &bench.clock, &operation_id);
     assert_eq!(capacity_delta(&view), ByteDelta::new(400).ok());
     assert!(!view.degraded_recording);
     // A different process reads the same observations from the journal.

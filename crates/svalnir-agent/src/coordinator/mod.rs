@@ -103,6 +103,7 @@ mod ledger;
 mod ports;
 mod rearm;
 mod recovery;
+mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -124,3 +125,4 @@ pub use self::ports::{
 };
 pub use self::rearm::PendingRearm;
 pub use self::recovery::{HELD_RECONCILIATION_INTERVAL, MAX_RECONCILED_OPERATIONS};
+pub use self::settle::{AfterSampleLimits, MAX_SETTLING_OPERATIONS};

@@ -58,9 +58,9 @@ pub use journal::{
 };
 pub use operation::{Operation, OperationError, Step};
 pub use outcome::{
-    Attribution, CapacityEffect, CapacityEffectError, EffectEvidence, NativeResult, OutcomeError,
-    ResourceEffect, StopReason, TargetEffect, TargetResult, TargetResultRecord, aggregate,
-    aggregate_step,
+    AfterSample, AfterSampleState, Attribution, CapacityEffect, CapacityEffectError,
+    EffectEvidence, NativeResult, OutcomeError, ResourceEffect, StopReason, TargetEffect,
+    TargetResult, TargetResultRecord, aggregate, aggregate_step,
 };
 pub use owner::{
     DENIED_ENVIRONMENT_NAMES, DENIED_ENVIRONMENT_PREFIXES, EnvironmentEntry, ExecutableBinding,

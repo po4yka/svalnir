@@ -383,6 +383,11 @@ pub struct Coordinator<J: CoordinatorJournal> {
     /// ([`Coordinator::take_rearm`]). No further request is claimed while
     /// it waits.
     pub(super) pending_rearm: Option<ClaimedRequest>,
+    /// The bounds of the repeated after-sample of a filesystem operation.
+    pub(super) after_sample_limits: super::settle::AfterSampleLimits,
+    /// The settled operations whose after-sample is taken again, at most
+    /// [`super::settle::MAX_SETTLING_OPERATIONS`].
+    pub(super) settling: Vec<super::settle::Settling>,
 }
 
 fn refused(error: ActionError) -> ApplyOutcome {
@@ -645,6 +650,8 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             claims_stopped: false,
             held_reconciliation_at: None,
             pending_rearm: None,
+            after_sample_limits: super::settle::AfterSampleLimits::default(),
+            settling: Vec::new(),
         })))
     }
 
@@ -1750,6 +1757,11 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if self.active.is_none() && !self.waiting.is_empty() {
             worked = true;
         }
+        let (sampled, next_sample) = self.sample_after(time.clock.now);
+        worked |= sampled;
+        if let Some(at) = next_sample {
+            wake_at = Some(wake_at.map_or(at, |wake| wake.min(at)));
+        }
         if let Some(at) = self.held_reconciliation_at {
             wake_at = Some(wake_at.map_or(at, |wake| wake.min(at)));
         }
@@ -2046,6 +2058,10 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// [`CoordinatorError::Journal`] when the journal does not record the
     /// release.
     pub fn shutdown(mut self) -> Result<J, (Box<Self>, CoordinatorError)> {
+        // An after-sample that is not settled yet is recorded as not
+        // settled, also when the stop is not clean: no later lifetime can
+        // write the record of an operation of this one.
+        self.end_after_samples();
         if self.reconciliation_pending {
             self.reconcile();
         }

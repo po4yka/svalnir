@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use svalnir_agent::coordinator::{OperationView, Phase, WorkTotals};
 use svalnir_agent::journal::{OperationJournal, OperationOrigin};
 use svalnir_core::action::{
-    ClientName, ClientRole, DispatchState, Durability, Operation, OperationState, ResourceEffect,
-    TargetEffect, TargetResult, TriggerClass,
+    AfterSample, AfterSampleState, ClientName, ClientRole, DispatchState, Durability, Operation,
+    OperationState, ResourceEffect, TargetEffect, TargetResult, TriggerClass,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{ExecutorEpochId, OperationId, PlanId, TargetId};
@@ -535,6 +535,24 @@ fn render_effect(effect: &ResourceEffect, out: &mut String) {
                     "  Observed capacity change of {scope}: no value (a measurement was not available)"
                 );
             }
+            let sample: AfterSample = capacity.after_sample();
+            let state: &str = match sample.state {
+                AfterSampleState::Settled => "settled",
+                AfterSampleState::NotSettled => "not settled",
+                AfterSampleState::Pending => {
+                    "pending (not settled when its coordinator stopped before the end)"
+                }
+            };
+            put_line!(
+                out,
+                "  After-sample of {scope}: {state}, {} {}",
+                sample.samples,
+                if sample.samples == 1 {
+                    "sample"
+                } else {
+                    "samples"
+                }
+            );
         }
         ResourceEffect::MemoryPressure { before, after } => {
             let state = |observation: &svalnir_core::observation::Observation<

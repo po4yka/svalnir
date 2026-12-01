@@ -17,7 +17,7 @@ use super::error::OperationJournalError;
 ///
 /// It is independent of the configuration, CLI, IPC, and state-store
 /// versions.
-pub const JOURNAL_VERSION: u32 = 7;
+pub const JOURNAL_VERSION: u32 = 8;
 
 /// The `application_id` of a Svalnir operation journal: the ASCII text
 /// `SVLJ`. The catalog store has a different value, so that one file is
@@ -70,7 +70,9 @@ pub(super) const APPLICATION_ID: i64 = 0x5356_4C4A;
 ///   available capacity and the memory pressure before and after it), as
 ///   the JSON list of the `ResourceEffect` values of `svalnir-core`. One
 ///   row for each operation that has a record; a write replaces the row.
-///   The row goes with its operation (`ON DELETE CASCADE`).
+///   The row goes with its operation (`ON DELETE CASCADE`). Version 8
+///   added the after-sample state of each capacity value (`CLN-12`), with
+///   no change of the table.
 /// - `owner_process`: the process ID, the start time in microseconds, and
 ///   the process group of the command of an owner step, which the
 ///   coordinator records before the command runs, and whether its set of

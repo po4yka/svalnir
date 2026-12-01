@@ -2632,7 +2632,7 @@ fn a_plan_document_of_a_different_version_is_refused() {
     // number refuses the document.
     let text: String = std::fs::read_to_string(&document).unwrap();
     let mut value: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(value["schema_version"], 3);
+    assert_eq!(value["schema_version"], 4);
     value["schema_version"] = serde_json::json!(1);
     value.as_object_mut().unwrap().remove("roots");
     std::fs::write(&document, serde_json::to_string(&value).unwrap()).unwrap();
@@ -2787,7 +2787,17 @@ fn a_client_with_no_plan_document_reads_the_observations_from_the_journal() {
     );
     assert_eq!(show.status, ExitStatus::Success, "{}", show.stdout);
     let shown = &show.result()["operation"];
-    assert_eq!(shown["resource_effects"], executed["resource_effects"]);
+    // The response of the apply has the observations at the settlement;
+    // the process then took the after-sample again and the journal has the
+    // final record (`docs/ACTION_CONTRACTS.md` section 9, "Settled
+    // after-sample"). The before-observation is the same.
+    let printed = executed["resource_effects"].as_array().unwrap();
+    let stored = shown["resource_effects"].as_array().unwrap();
+    assert_eq!(stored.len(), printed.len());
+    assert_eq!(stored[0]["before"], printed[0]["before"]);
+    assert_eq!(printed[0]["after_sample"]["state"], "pending");
+    let state = stored[0]["after_sample"]["state"].as_str().unwrap();
+    assert!(state == "settled" || state == "not_settled", "{state}");
     // The journal has the observations and not the work totals.
     assert_eq!(shown["work"], Value::Null);
     let notes: String = shown["notes"].to_string();
@@ -2798,7 +2808,8 @@ fn a_client_with_no_plan_document_reads_the_observations_from_the_journal() {
     assert_eq!(history.status, ExitStatus::Success, "{}", history.stdout);
     let record = &history.result()["records"][0];
     assert_eq!(record["operation_id"], operation_id.as_str());
-    assert_eq!(record["resource_effects"], executed["resource_effects"]);
+    // `history` reads the same final record as `operations show`.
+    assert_eq!(record["resource_effects"], shown["resource_effects"]);
     let text = run(&world.environment, &["history"]);
     assert!(
         !text

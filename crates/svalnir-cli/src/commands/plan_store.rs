@@ -29,8 +29,9 @@ use crate::output::{ErrorBody, ErrorFamily, ErrorStage, NextAction};
 
 /// The version of the document format. A development build has one
 /// format: a document of a different version is refused, with no
-/// migration.
-const DOCUMENT_VERSION: u32 = 3;
+/// migration. Version 4 has the after-sample state of each capacity
+/// observation (`CLN-12`).
+const DOCUMENT_VERSION: u32 = 4;
 
 /// The code of a stored plan or plan document of a different schema
 /// version.

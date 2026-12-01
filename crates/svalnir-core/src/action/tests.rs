@@ -3,16 +3,16 @@
 use serde_json::{Value, json};
 
 use super::{
-    ActionClass, ActionError, ActionStage, AdmittedRepository, ApplicationBinding, Attribution,
-    CandidateBindingError, CapacityEffect, Check, Checked, ClientRole, Correlation, DispatchState,
-    Durability, EffectEvidence, EnvelopeContent, EnvelopeError, ErrorCode, ErrorFamily, Escalation,
-    EvidenceBinding, ExecutorRole, FileBinding, FileObjectType, LeaseResource, NativeResult,
-    Operation, OperationError, OperationState, OutcomeError, PLAN_SCHEMA_VERSION, Plan,
-    PlanApproval, PlanContent, PlanError, PlanLimits, PlanState, PlanTarget, PlannedStep,
-    Principal, RecordingMode, RepositoryKind, RequestEnvelope, Reservation, ResourceEffect,
-    ResourceLease, StepLimits, StepState, StopReason, TargetBinding, TargetEffect, TargetResult,
-    TargetResultRecord, TransitionError, Trigger, TriggerClass, Validity, WorkCharge, aggregate,
-    aggregate_step,
+    ActionClass, ActionError, ActionStage, AdmittedRepository, AfterSample, AfterSampleState,
+    ApplicationBinding, Attribution, CandidateBindingError, CapacityEffect, Check, Checked,
+    ClientRole, Correlation, DispatchState, Durability, EffectEvidence, EnvelopeContent,
+    EnvelopeError, ErrorCode, ErrorFamily, Escalation, EvidenceBinding, ExecutorRole, FileBinding,
+    FileObjectType, LeaseResource, NativeResult, Operation, OperationError, OperationState,
+    OutcomeError, PLAN_SCHEMA_VERSION, Plan, PlanApproval, PlanContent, PlanError, PlanLimits,
+    PlanState, PlanTarget, PlannedStep, Principal, RecordingMode, RepositoryKind, RequestEnvelope,
+    Reservation, ResourceEffect, ResourceLease, StepLimits, StepState, StopReason, TargetBinding,
+    TargetEffect, TargetResult, TargetResultRecord, TransitionError, Trigger, TriggerClass,
+    Validity, WorkCharge, aggregate, aggregate_step,
 };
 use crate::authority::{ActionGrantRef, AuthorityBinding, Generation, PrivilegeGrantRef};
 use crate::digest::ContentDigest;
@@ -2756,6 +2756,34 @@ fn a_resource_effect_round_trips_and_an_unknown_resource_stays_unknown() {
     let newer: ResourceEffect =
         serde_json::from_value(json!({ "resource": "thermal_state", "before": 1 })).unwrap();
     assert_eq!(newer, ResourceEffect::Unrecognized);
+}
+
+#[test]
+fn a_capacity_effect_records_whether_its_after_sample_settled() {
+    let observed = |bytes: &str| capacity_observation("volume_1", &json!(bytes));
+    let first = CapacityEffect::new(observed("1000"), observed("1500"));
+    assert_eq!(first.after_sample(), AfterSample::FIRST);
+    let settled = first.clone().with_after_sample(AfterSample {
+        state: AfterSampleState::Settled,
+        samples: 3,
+    });
+    let value = serde_json::to_value(ResourceEffect::Capacity(settled.clone())).unwrap();
+    assert_eq!(
+        value["after_sample"],
+        json!({ "state": "settled", "samples": 3 })
+    );
+    assert_eq!(
+        serde_json::from_value::<ResourceEffect>(value.clone()).unwrap(),
+        ResourceEffect::Capacity(settled)
+    );
+    let mut not_settled = value.clone();
+    not_settled["after_sample"]["state"] = json!("not_settled");
+    assert!(serde_json::from_value::<ResourceEffect>(not_settled).is_ok());
+    // A record of an earlier journal with no after-sample state is refused:
+    // the journal has no migration.
+    let mut earlier = value;
+    earlier.as_object_mut().unwrap().remove("after_sample");
+    assert!(serde_json::from_value::<ResourceEffect>(earlier).is_err());
 }
 
 // Regression tests of the review of Milestone 2.

@@ -979,3 +979,104 @@ fn a_transient_coordinator_asks_paseo_again_before_the_step() {
     );
     assert!(app.join("node_modules/left-pad/index.js").exists());
 }
+
+impl World {
+    /// A Cargo project at `Code/NAME` whose `target` directory has a file
+    /// with a second name in the same tree, as Cargo makes for a binary
+    /// (`target/debug/app` and `target/debug/deps/app-0123`). Returns the
+    /// project directory.
+    fn cargo_project_with_links(&self, name: &str) -> PathBuf {
+        let project: String = format!("Code/{name}");
+        self.write(&format!("{project}/Cargo.toml"), b"[package]\n");
+        self.write(&format!("{project}/.gitignore"), b"/target/\n");
+        self.repository(&project);
+        self.write(
+            &format!("{project}/target/CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55",
+        );
+        self.write(&format!("{project}/target/debug/app"), &[7_u8; 16_384]);
+        let directory: PathBuf = self.home.join(&project);
+        std::fs::create_dir_all(directory.join("target/debug/deps")).unwrap();
+        std::fs::hard_link(
+            directory.join("target/debug/app"),
+            directory.join("target/debug/deps/app-0123"),
+        )
+        .unwrap();
+        directory
+    }
+}
+
+fn link_count(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::symlink_metadata(path).unwrap().nlink()
+}
+
+/// `EXE-02`: a unit of the layout `cargo-target`, whose hard-link policy is
+/// `confined`, with each name of its hard-linked file in the unit, is
+/// planned, admitted, and removed by the coordinator.
+#[test]
+fn a_confined_unit_with_its_links_in_the_tree_is_removed_through_the_coordinator() {
+    let world = World::manual();
+    let project: PathBuf = world.cargo_project_with_links("linked");
+    assert_eq!(link_count(&project.join("target/debug/app")), 2);
+    let (plan_id, result) = world.planned();
+    assert_eq!(
+        target_paths(&result),
+        [text(&project.join("target"))],
+        "{result}"
+    );
+    let applied = world.apply(&plan_id);
+    assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+    assert!(!project.join("target").exists());
+    assert!(project.join("Cargo.toml").exists());
+}
+
+/// `EXE-02`: a name of the hard-linked file that appears outside the unit
+/// after admission refuses the step with `target_hard_linked`, and nothing
+/// of the unit is removed. The fixture adds the name at the use check
+/// before the step, which runs after admission.
+#[test]
+fn a_name_outside_a_confined_unit_after_admission_refuses_the_step_and_removes_nothing() {
+    let world = World::manual();
+    let project: PathBuf = world.cargo_project_with_links("linked");
+    let (plan_id, result) = world.planned();
+    assert_eq!(
+        target_paths(&result),
+        [text(&project.join("target"))],
+        "{result}"
+    );
+    let source: PathBuf = project.join("target/debug/app");
+    let outside: PathBuf = project.join("kept-app");
+    {
+        let (source, outside) = (source.clone(), outside.clone());
+        world
+            .evidence
+            .before_next_use_check(move || std::fs::hard_link(&source, &outside).unwrap());
+    }
+    let applied = world.apply(&plan_id);
+    assert!(
+        outside.exists(),
+        "the fixture added no name after admission"
+    );
+    assert_eq!(link_count(&source), 3);
+    // The step is skipped before the first removal call: the operation
+    // has no effect, and no entry is removed.
+    let operation: Value = applied.result()["operation"].clone();
+    assert_eq!(operation["state"], "NoAction", "{operation}");
+    let target: &Value = &operation["target_results"][0];
+    assert_eq!(target["effect"], "Skipped", "{operation}");
+    assert_eq!(
+        target["failure"]["code"], "target_hard_linked",
+        "{operation}"
+    );
+    assert_eq!(target["dispatch"], "not_submitted", "{operation}");
+    assert_eq!(operation["work"]["removed_entries"], "0", "{operation}");
+    // Nothing of the unit is removed.
+    for name in [
+        "target/CACHEDIR.TAG",
+        "target/debug/app",
+        "target/debug/deps/app-0123",
+    ] {
+        assert!(project.join(name).exists(), "{name} was removed");
+    }
+}

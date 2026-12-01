@@ -55,7 +55,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 /// A fixture has the modification times of the moment of its creation, so
 /// a clock that is 30 days later makes each unit older than the minimum
 /// age of `xcode.inactive-derived-data`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FixtureEnvironment {
     started: Instant,
     days_later: i64,
@@ -64,6 +64,21 @@ pub struct FixtureEnvironment {
     /// The working directory of a synthetic build process, for
     /// `project.dependency-directory`.
     build: Arc<Mutex<Option<PathBuf>>>,
+    /// A change of the fixture that the next use check makes before it
+    /// answers ([`FixtureEnvironment::before_next_use_check`]).
+    before_use_check: Arc<Mutex<Option<UseCheckHook>>>,
+}
+
+/// A change of a fixture that a test makes at a use check.
+type UseCheckHook = Box<dyn FnOnce() + Send>;
+
+impl std::fmt::Debug for FixtureEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FixtureEnvironment")
+            .field("days_later", &self.days_later)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The use state of the units of a fixture test, for the use check of
@@ -93,7 +108,22 @@ impl FixtureEnvironment {
             producer: Arc::new(AtomicU8::new(NOT_RUNNING)),
             in_use: Arc::new(AtomicU8::new(NOT_RUNNING)),
             build: Arc::new(Mutex::new(None)),
+            before_use_check: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Makes the next use check run `change` before it answers, one time.
+    /// A use check runs at discovery (also of `clean inspect` and of a
+    /// worktree plan) and in the check before each step of an eviction,
+    /// after admission: a test that sets the change after the plan and runs
+    /// no other command before the apply changes the fixture between the
+    /// admission and the step. Each copy of the environment has the same
+    /// change.
+    pub fn before_next_use_check(&self, change: impl FnOnce() + Send + 'static) {
+        *self
+            .before_use_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(change));
     }
 
     /// Sets the working directory of a synthetic build process (`cargo`)
@@ -182,6 +212,14 @@ impl DiscoveryEnvironment for FixtureEnvironment {
         };
         use svalnir_core::process::Pid;
 
+        let change: Option<UseCheckHook> = self
+            .before_use_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(change) = change {
+            change();
+        }
         let mut inventory: PathInventory = PathInventory {
             observed_at: Some(self.monotonic()),
             ..PathInventory::default()

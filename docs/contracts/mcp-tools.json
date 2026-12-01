@@ -1,0 +1,361 @@
+{
+  "contract_version": 1,
+  "description": "The contract of the tools of `svalnir mcp` (docs/INTERFACES.md section 17). A test of svalnir-cli compares this file with the live server.",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Disk space"
+      },
+      "description": "Read the free and available space of the volume of the home directory. This tool changes nothing. With `warn_below`, the result has `below_threshold` and a warning text.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "warn_below": {
+            "description": "A size such as `20GiB` (units B, KiB, MiB, GiB, TiB). The result tells whether the available capacity is below it.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "disk",
+      "title": "Disk space"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Scan a directory"
+      },
+      "description": "Measure a directory and report where the space goes. This tool changes no user file. With `save`, Svalnir keeps the scan record, and a `trash` plan can use its scan ID.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "The absolute path of the directory to scan.",
+            "type": "string"
+          },
+          "save": {
+            "description": "Keep the scan record for a later report or plan.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "scan",
+      "title": "Scan a directory"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Capacity report"
+      },
+      "description": "Report a saved scan, and the capacity history of the startup data volume with an estimate of the time to a threshold. This tool changes nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "scan": {
+            "description": "The ID of a saved scan. Default: the newest saved scan.",
+            "type": "string"
+          },
+          "threshold": {
+            "description": "The available capacity of the estimate, for example `20GiB`.",
+            "type": "string"
+          },
+          "window": {
+            "description": "The window of the capacity history, for example `24h`; at most `30d`.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "report",
+      "title": "Capacity report"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Inspect a cleanup rule"
+      },
+      "description": "Report what one reviewed cleanup rule finds, the sizes, and why, or, with `all`, one summary row for each rule with the sums by mode class. This tool changes no file. Use it before `plan`, and show the sizes to the user: each sum is an estimate.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "Inspect each rule of the registry and give one summary row for each rule. It takes no other argument.",
+            "type": "boolean"
+          },
+          "allow_unmarked": {
+            "description": "Also select a distinctive directory with no project marker of a layout that permits it, such as `.venv` with `pyvenv.cfg`, as a unit of its unmarked layout name (layout name with `+unmarked`). Each other check applies. Rule `project.dependency-directory` only, for a manual plan only; ask the user before you use it.",
+            "type": "boolean"
+          },
+          "no_mise": {
+            "description": "Do not add the project roots that mise records.",
+            "type": "boolean"
+          },
+          "roots": {
+            "description": "A search root of the project rules: an absolute path below the home directory. It adds to `[cleanup.projects].search_roots`.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "rule": {
+            "description": "The ID of a reviewed rule with the inspection mode, for example `project.dependency-directory` or `go.build-cache`. Required when `all` is not true.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "inspect",
+      "title": "Inspect a cleanup rule"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Prepare a cleanup plan"
+      },
+      "description": "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash. `apply` refuses a `trash` plan with a target in a location that holds credentials, application data, or installed applications, or with a target that holds a Git repository. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_unmarked": {
+            "description": "Also select a distinctive directory with no project marker of a layout that permits it, such as `.venv` with `pyvenv.cfg`, as a unit of its unmarked layout name (layout name with `+unmarked`). Each other check applies. Rule `project.dependency-directory` only, for a manual plan only; ask the user before you use it.",
+            "type": "boolean"
+          },
+          "entries": {
+            "description": "The exact paths of the entries of the saved scan for mode `trash`. With none, the result lists the candidates and has no plan.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "include_active": {
+            "description": "Also select the projects whose activity state is `active` (rule `project.dependency-directory` only).",
+            "type": "boolean"
+          },
+          "min_size": {
+            "description": "Leave out each candidate smaller than this size, for example `100MiB` (rule `project.dependency-directory` only).",
+            "type": "string"
+          },
+          "mode": {
+            "description": "`evict` for one reviewed rule, or `trash` for named entries of a saved scan.",
+            "enum": [
+              "evict",
+              "trash"
+            ],
+            "type": "string"
+          },
+          "no_mise": {
+            "description": "Do not add the project roots that mise records.",
+            "type": "boolean"
+          },
+          "profile": {
+            "description": "A selection preset, for example `developer`. It grants no authority.",
+            "type": "string"
+          },
+          "roots": {
+            "description": "A search root of the project rules: an absolute path below the home directory. It adds to `[cleanup.projects].search_roots`.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "rule": {
+            "description": "The reviewed rule of mode `evict`.",
+            "type": "string"
+          },
+          "scan": {
+            "description": "The ID of the saved scan of mode `trash`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
+      "name": "plan",
+      "title": "Prepare a cleanup plan"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Show a cleanup plan"
+      },
+      "description": "Explain a prepared plan: the targets, the estimates, the exclusions, the expiry, and the digest. This tool changes nothing. Use it to show a plan to the user again before `apply`.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "description": "The ID of a prepared plan.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object"
+      },
+      "name": "show",
+      "title": "Show a cleanup plan"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Apply a cleanup plan"
+      },
+      "description": "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`): the user can apply such a plan in a terminal.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "description": "The digest of the approved plan, from `plan` or `show`.",
+            "type": "string"
+          },
+          "no_wait": {
+            "description": "Return the admission and do not wait for the result.",
+            "type": "boolean"
+          },
+          "plan_id": {
+            "description": "The ID of the approved plan.",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "The longest client wait, for example `2m`; at most `30m`, default `5m`. The end of the wait cancels nothing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "name": "apply",
+      "title": "Apply a cleanup plan"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Show an operation"
+      },
+      "description": "Show the recorded state of an operation that `apply` admitted, or wait for its result. This tool changes nothing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "`show` reads the state; `wait` waits for the result.",
+            "enum": [
+              "show",
+              "wait"
+            ],
+            "type": "string"
+          },
+          "operation_id": {
+            "description": "The ID of the operation.",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "The longest client wait, for example `2m`; at most `30m`, default `5m`. The end of the wait cancels nothing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "operation_id"
+        ],
+        "type": "object"
+      },
+      "name": "operations",
+      "title": "Show an operation"
+    }
+  ],
+  "protocol_errors": [
+    {
+      "code": -32700,
+      "name": "parse_error",
+      "when": "A line that is not JSON."
+    },
+    {
+      "code": -32600,
+      "name": "invalid_request",
+      "when": "A batch, an identity that is not a string or an integer, a `jsonrpc` value that is not `2.0`, or a line longer than 1 MiB."
+    },
+    {
+      "code": -32601,
+      "name": "method_not_found",
+      "when": "A method other than `initialize`, `server/discover`, `ping`, `tools/list`, and `tools/call`, and `ping` with the version in `_meta`."
+    },
+    {
+      "code": -32602,
+      "name": "invalid_params",
+      "when": "An unknown tool, a call with no tool name, or the version `2026-07-28` with no client capabilities."
+    },
+    {
+      "code": -32603,
+      "name": "internal_error",
+      "when": "A response larger than 8 MiB plus 64 KiB."
+    },
+    {
+      "code": -32022,
+      "name": "unsupported_protocol_version",
+      "when": "A request whose version is not supported, or no version and no `initialize`; `data` has `supported` and `requested`."
+    }
+  ],
+  "tool_error_codes": [
+    {
+      "code": "agent_not_running",
+      "tools": [
+        "apply"
+      ],
+      "meaning": "No Svalnir agent holds the coordinator lock, so nothing executes the plan. Nothing is written to the queue."
+    },
+    {
+      "code": "coding_agent_location_protected",
+      "tools": [
+        "apply"
+      ],
+      "meaning": "A target of a `trash` plan is, is in, or holds a usual location of credentials, of application data, or of installed applications."
+    },
+    {
+      "code": "coding_agent_repository_target",
+      "tools": [
+        "apply"
+      ],
+      "meaning": "A target of a `trash` plan is in a Git directory or holds a Git repository."
+    }
+  ]
+}

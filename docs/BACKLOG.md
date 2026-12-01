@@ -1328,6 +1328,7 @@ P2 · S · M3 · merges 1
 - **Behavior**: A tracked file holds each MCP tool name, its input schema, its annotations, and the error codes. A test compares it with the live tool list. A removed or renamed tool or field fails the test; an addition needs an update of the file.
 - **Changes**: `svalnir-cli` (`mcp`, tests). Specification first: `docs/INTERFACES.md` section 17.
 - **Accept**: A renamed field fails the test.
+- **State**: In code, not validated on a host. The contract file is `docs/contracts/mcp-tools.json` (`contract_version` 1; `docs/INTERFACES.md` section 17, "Contract file"): the eight tools of `tools/list` as the server gives them (name, title, description, input schema, annotations), the six JSON-RPC error codes, and the refusal codes that the tool descriptions name, with their meaning. `mcp_contract_tests` of `svalnir-cli` compares each field of each tool with the live `tools/list` at each depth, the protocol codes with `mcp::ERROR_CODES` and with the codes that crafted requests get (all except `-32603`, which needs a response of more than 8 MiB), and each refusal code with the descriptions of its tools. A test on an altered copy shows that a renamed input field, a removed tool, and a changed annotation are each a difference. The file has no output schema (`AGT-05`).
 
 ### AGT-04 — Complete the skill and the MCP tool descriptions
 

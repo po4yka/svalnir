@@ -800,6 +800,16 @@ Each tool call is one invocation of a CLI command in the server process, with `-
 - `apply` requires the `digest` that `plan` or `show` returned. `--yes` takes the place of the question of the terminal, and `--digest` makes the command refuse a stored plan with a different digest (`plan_digest_mismatch`), so the approval binds the plan that the agent read.
 - The description of `plan` and of `apply` tells the agent to show the plan to the user, with the targets, the size estimate, and the warnings, and to call `apply` only after the user approved that plan. The server cannot verify that approval.
 
+### Contract file
+
+The tracked file [contracts/mcp-tools.json](contracts/mcp-tools.json) is the contract of the tools of the server (backlog task `AGT-03`; in code, not validated on a host). It has `contract_version` `1`, a `description` of the file, and:
+
+- `tools`: each tool of `tools/list`, in its sequence, with `name`, `title`, `description`, `inputSchema`, and `annotations`, as the server gives them.
+- `protocol_errors`: each JSON-RPC error code of the server (`-32700`, `-32600`, `-32601`, `-32602`, `-32603`, and `-32022`), each with `name` and `when`.
+- `tool_error_codes`: refusal codes of the commands of the tools, each with `tools` (the tools whose description names the code) and `meaning`.
+
+A test of `svalnir-cli` (`mcp_contract_tests`) compares the file with the live server: the tool names and their sequence, each field of each tool at each depth (a removed, renamed, or added tool, property, or annotation, and a changed text or value, is a difference), the protocol error codes with the codes of the server and with the codes that crafted requests get, and the presence of each refusal code in the descriptions of its tools. A change of the tools thus needs the change of the file in the same commit.
+
 ### Tool results
 
 A tool result has `content` with one text block and `isError`. The text block is the serialized `structuredContent` when that is at most 64 KiB, and else a summary with `exit_status`, `approval`, `plan_summary`, and `error`, so the response has a large result one time. For a `plan` or a `show` result with a plan explanation, `plan_summary` has the mode, the consequence statement, the sums, the expiry, the number of targets with the first twenty paths, the number of omitted entries and of stale entries, and the number of repository warnings with the first twenty; else it is null. Thus a client that gives the model only the text does not get the approval with no content of the plan. `structuredContent` has `exit_status`, the exit status of the command, and `response`, the JSON envelope of section 7. `isError` is true when the envelope has an `error`. The result of `plan` with a plan also has `approval`, with `plan_id`, `digest`, and a note that tells the agent to ask the user for approval. A command that gives no envelope, for example `disk --warn-below` with an error, gives `isError` true and the text of its stderr. The server keeps at most 8 MiB of the stdout and 16 KiB of the stderr of a command; a result that is larger than 8 MiB gives `isError` true.

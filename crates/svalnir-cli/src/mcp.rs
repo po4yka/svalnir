@@ -133,6 +133,18 @@ const INVALID_PARAMS: i64 = -32_602;
 const INTERNAL_ERROR: i64 = -32_603;
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32_022;
 
+/// Each JSON-RPC error code of the server, in the sequence of the contract
+/// file `docs/contracts/mcp-tools.json`.
+#[cfg(test)]
+pub(crate) const ERROR_CODES: [i64; 6] = [
+    PARSE_ERROR,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    INVALID_PARAMS,
+    INTERNAL_ERROR,
+    UNSUPPORTED_PROTOCOL_VERSION,
+];
+
 const INSTRUCTIONS: &str = "Svalnir reads the disk capacity of this Mac and prepares bounded cleanup plans for regenerable data. Run `disk`, `inspect`, and `plan` first. Show each plan to the user: the targets, the size estimate, and the warnings. Call `apply` only after the user approved that plan. This server cannot verify the approval of the user.";
 
 const APPROVAL_NOTE: &str = "Show this plan to the user and ask for approval. Give `plan_id` and `digest` to `apply` only after the user approved this plan. The server cannot verify the approval.";

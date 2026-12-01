@@ -62,6 +62,9 @@ mod intervention_tests;
 mod leftover_stop_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod mcp_contract_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod mcp_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

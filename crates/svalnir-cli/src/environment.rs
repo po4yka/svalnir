@@ -8,6 +8,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use svalnir_agent::client::location::{self, BuildProfile, StateLocationError};
 use svalnir_agent::client::{self, StateDirectoryError};
 
 use crate::interrupt::Interrupt;
@@ -15,10 +16,7 @@ use crate::output::{ErrorBody, ErrorFamily, ErrorStage, NextAction};
 use crate::seams::Seams;
 
 /// The environment variable that replaces the state directory.
-pub(crate) const STATE_DIRECTORY_VARIABLE: &str = "SVALNIR_STATE_DIR";
-
-/// The state directory below the home directory of the user.
-const DEFAULT_STATE_DIRECTORY: &str = "Library/Application Support/Svalnir";
+pub(crate) const STATE_DIRECTORY_VARIABLE: &str = location::STATE_DIRECTORY_VARIABLE;
 
 /// The file name of the configuration proposal in the state directory.
 const CONFIG_FILE_NAME: &str = "config.toml";
@@ -81,19 +79,17 @@ impl Environment {
     /// Returns an error when the override is not an absolute path, or when
     /// there is no override and no home directory.
     pub(crate) fn state_directory(&self) -> Result<PathBuf, ErrorBody> {
-        if let Some(text) = &self.state_directory_override {
-            let path: &Path = Path::new(text);
-            if !path.is_absolute() {
-                return Err(request_error(
-                    "invalid_state_directory",
-                    format!("`{STATE_DIRECTORY_VARIABLE}` must be an absolute path"),
-                ));
-            }
-            return Ok(path.to_path_buf());
-        }
-        match &self.home {
-            Some(home) if home.is_absolute() => Ok(home.join(DEFAULT_STATE_DIRECTORY)),
-            _ => Err(ErrorBody {
+        location::resolve_state_directory(
+            self.state_directory_override.as_deref(),
+            self.home.as_deref(),
+            BuildProfile::CURRENT,
+        )
+        .map_err(|error| match error {
+            StateLocationError::OverrideNotAbsolute => request_error(
+                "invalid_state_directory",
+                format!("`{STATE_DIRECTORY_VARIABLE}` must be an absolute path"),
+            ),
+            StateLocationError::HomeUnknown => ErrorBody {
                 code: "state_directory_unavailable".into(),
                 family: ErrorFamily::Native,
                 stage: ErrorStage::Dispatch,
@@ -104,8 +100,8 @@ impl Environment {
                 operation_id: None,
                 plan_id: None,
                 next_action: NextAction::None,
-            }),
-        }
+            },
+        })
     }
 
     /// The path of the configuration proposal of the user.
@@ -130,9 +126,10 @@ impl Environment {
         Ok(self.state_directory()?.join(PLAN_DIRECTORY_NAME))
     }
 
-    /// The path of the log of the agent: `~/Library/Logs/Svalnir/agent.log`
-    /// below [`Environment::home`]. `None` when the home directory is not
-    /// known.
+    /// The path of the log of the agent below [`Environment::home`]:
+    /// `~/Library/Logs/Svalnir/agent.log` for a release build and
+    /// `~/Library/Logs/Svalnir Development/agent.log` for a debug build.
+    /// `None` when the home directory is not known.
     ///
     /// The log does not follow the state-directory override. A command that
     /// writes a path of this value into a service definition changes state,

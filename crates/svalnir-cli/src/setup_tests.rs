@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use svalnir_agent::capability::host::LOG_DIRECTORY;
+use svalnir_agent::runtime::launch_agent::{LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_LABEL};
+
 use crate::environment::Environment;
 use crate::output::ExitStatus;
 use crate::run_in;
@@ -432,7 +435,9 @@ fn installed(host: FakeHost) -> (Environment, TempDirectory, std::sync::Arc<Fake
     let (mut environment, directory) = environment();
     with_bundle(&mut environment, &directory);
     let home: PathBuf = environment.home.clone().unwrap();
-    let definition = home.join("Library/LaunchAgents/dev.po4yka.svalnir.agent.plist");
+    let definition = home
+        .join("Library/LaunchAgents")
+        .join(LAUNCH_AGENT_FILE_NAME);
     std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
     std::fs::write(&definition, b"<plist/>").unwrap();
     *host.loaded.lock().unwrap() = true;
@@ -447,8 +452,8 @@ fn installed(host: FakeHost) -> (Environment, TempDirectory, std::sync::Arc<Fake
     std::fs::create_dir_all(&state).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(state.join("config.toml"), b"schema_version = 1\n").unwrap();
-    std::fs::create_dir_all(home.join("Library/Logs/Svalnir")).unwrap();
-    std::fs::write(home.join("Library/Logs/Svalnir/agent.log"), b"log").unwrap();
+    std::fs::create_dir_all(home.join(LOG_DIRECTORY)).unwrap();
+    std::fs::write(home.join(LOG_DIRECTORY).join("agent.log"), b"log").unwrap();
     (environment, directory, host)
 }
 
@@ -492,11 +497,14 @@ fn uninstall_removes_each_part_and_keeps_the_state_by_default() {
     );
     assert_eq!(
         *host.calls.lock().unwrap(),
-        ["unload dev.po4yka.svalnir.agent", "remove_definition"]
+        [
+            format!("unload {LAUNCH_AGENT_LABEL}").as_str(),
+            "remove_definition"
+        ]
     );
     assert!(link_of(&home).symlink_metadata().is_err());
     assert!(directory.path().join("state/config.toml").exists());
-    assert!(home.join("Library/Logs/Svalnir/agent.log").exists());
+    assert!(home.join(LOG_DIRECTORY).join("agent.log").exists());
 
     // A second run is idempotent: nothing to remove, no question, no call.
     host.calls.lock().unwrap().clear();
@@ -594,7 +602,7 @@ fn the_state_directory_needs_the_option_and_an_answer_on_a_terminal() {
     assert_eq!(part(&result, "log_directory")["after"], "absent");
     assert_eq!(result["remaining"], serde_json::json!([]));
     assert!(!directory.path().join("state").exists());
-    assert!(!home.join("Library/Logs/Svalnir").exists());
+    assert!(!home.join(LOG_DIRECTORY).exists());
     assert!(
         host.calls
             .lock()

@@ -18,6 +18,9 @@ use svalnir_agent::journal::CoordinatorLock;
 use svalnir_agent::platform::process::{DarwinProcessSource, ProcessSource, generation_id};
 use svalnir_core::process::Pid;
 
+use svalnir_agent::capability::host::LOG_DIRECTORY;
+use svalnir_agent::runtime::launch_agent::{LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_LABEL};
+
 use crate::environment::Environment;
 use crate::output::ExitStatus;
 use crate::run_in;
@@ -1478,7 +1481,8 @@ fn an_install_registers_an_observation_agent_through_the_service_host() {
     });
     let definition: PathBuf = world
         .path("home")
-        .join("Library/LaunchAgents/dev.po4yka.svalnir.agent.plist");
+        .join("Library/LaunchAgents")
+        .join(LAUNCH_AGENT_FILE_NAME);
     // No terminal and no `--yes`: no host effect.
     let refused = json(&world.environment, &["agent", "install"]);
     assert_eq!(refused.status, ExitStatus::Unavailable);
@@ -1499,12 +1503,7 @@ fn an_install_registers_an_observation_agent_through_the_service_host() {
     assert_eq!(result["service_manager"], "loaded");
     assert_eq!(
         *host.calls.lock().unwrap(),
-        [
-            "log_directory",
-            "write",
-            "unload dev.po4yka.svalnir.agent",
-            "load"
-        ]
+        ["log_directory", "write", unload_call().as_str(), "load"]
     );
     let text: String = std::fs::read_to_string(&definition).unwrap();
     assert!(
@@ -1517,7 +1516,7 @@ fn an_install_registers_an_observation_agent_through_the_service_host() {
     assert!(!text.contains("--config"), "{text}");
     // The log is in the log directory of the home directory, not in the
     // state directory, and the directory exists before the service loads.
-    let log: PathBuf = world.path("home").join("Library/Logs/Svalnir/agent.log");
+    let log: PathBuf = world.path("home").join(LOG_DIRECTORY).join("agent.log");
     let log_text: String = format!(
         "<key>StandardErrorPath</key>\n\t<string>{}</string>",
         log.display()
@@ -1750,7 +1749,8 @@ fn an_uninstall_unloads_the_service_and_removes_the_definition() {
     });
     let definition: PathBuf = world
         .path("home")
-        .join("Library/LaunchAgents/dev.po4yka.svalnir.agent.plist");
+        .join("Library/LaunchAgents")
+        .join(LAUNCH_AGENT_FILE_NAME);
     let installed = json(&world.environment, &["agent", "install", "--yes"]);
     assert_eq!(
         installed.status,
@@ -1770,13 +1770,13 @@ fn an_uninstall_unloads_the_service_and_removes_the_definition() {
     );
     assert_eq!(
         host.calls.lock().unwrap()[4..],
-        ["unload dev.po4yka.svalnir.agent", "remove"]
+        [unload_call().as_str(), "remove"]
     );
     assert!(!definition.exists());
     // The records of the state directory stay, and so does the log.
     assert!(world.path("state").exists());
     assert!(
-        world.path("home").join("Library/Logs/Svalnir").is_dir(),
+        world.path("home").join(LOG_DIRECTORY).is_dir(),
         "the uninstall removed the log directory"
     );
     assert!(
@@ -1784,7 +1784,11 @@ fn an_uninstall_unloads_the_service_and_removes_the_definition() {
         "{}",
         removed.stdout
     );
-    assert!(removed.stdout.contains("Library/Logs/Svalnir/agent.log"));
+    assert!(
+        removed
+            .stdout
+            .contains(&format!("{LOG_DIRECTORY}/agent.log"))
+    );
 }
 
 #[test]
@@ -1796,7 +1800,8 @@ fn an_install_with_a_log_directory_that_is_not_writable_changes_no_registration(
     });
     let definition: PathBuf = world
         .path("home")
-        .join("Library/LaunchAgents/dev.po4yka.svalnir.agent.plist");
+        .join("Library/LaunchAgents")
+        .join(LAUNCH_AGENT_FILE_NAME);
     let refused = json(&world.environment, &["agent", "install", "--yes"]);
     assert_eq!(
         refused.status,
@@ -1854,12 +1859,7 @@ fn an_install_reports_a_missing_program_and_a_refused_load() {
     );
     assert_eq!(
         *host.calls.lock().unwrap(),
-        [
-            "log_directory",
-            "write",
-            "unload dev.po4yka.svalnir.agent",
-            "load"
-        ]
+        ["log_directory", "write", unload_call().as_str(), "load"]
     );
 }
 
@@ -1885,7 +1885,7 @@ fn a_reinstall_waits_until_the_service_manager_removed_the_service() {
         [
             "log_directory",
             "write",
-            "unload dev.po4yka.svalnir.agent",
+            unload_call().as_str(),
             "pause",
             "pause",
             "pause",
@@ -3648,4 +3648,9 @@ fn doctor_shows_the_notification_capability_of_the_agent() {
     assert!(text.stdout.contains("State: denied"), "{}", text.stdout);
     assert!(text.stdout.contains("3 not authorized"), "{}", text.stdout);
     assert_catalog_watch_row(&outcome.result()["agent_catalog_watch"], &text.stdout);
+}
+
+/// The call of the fake service host that unloads the job of this build.
+fn unload_call() -> String {
+    format!("unload {LAUNCH_AGENT_LABEL}")
 }

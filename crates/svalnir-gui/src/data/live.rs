@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use svalnir_agent::{
+    client::location::{self, BuildProfile},
     client::storage::{
         FolderChoice, SavedScan, classifier_context, folder_choice_in_effect, newest_saved_scan,
     },
@@ -43,11 +44,6 @@ use svalnir_core::{
     observation::Coverage, time::WallTime,
 };
 use svalnir_core::{observation::Observation, quantity::Bytes, state::PressureState};
-
-/// The state directory override variable; the same as the CLI reads.
-const STATE_DIRECTORY_VARIABLE: &str = "SVALNIR_STATE_DIR";
-/// The default state directory under `$HOME`; the same as the CLI uses.
-const DEFAULT_STATE_DIRECTORY: &str = "Library/Application Support/Svalnir";
 
 /// Reads the host in this process. It never creates the state directory or
 /// the journal.
@@ -230,16 +226,17 @@ fn category_state(breakdown: &CategoryBreakdown) -> CategoryState {
     }
 }
 
-/// The state directory by the rule of the CLI: an absolute override, else
-/// `$HOME` plus the default path.
+/// The state directory by the rule of the CLI
+/// ([`location::resolve_state_directory`]): an absolute override, else the
+/// default directory of this build below `$HOME`.
 fn default_state_directory() -> Option<PathBuf> {
-    if let Some(text) = std::env::var_os(STATE_DIRECTORY_VARIABLE) {
-        let path: PathBuf = PathBuf::from(text);
-        return path.is_absolute().then_some(path);
-    }
-    let home: PathBuf = PathBuf::from(std::env::var_os("HOME")?);
-    home.is_absolute()
-        .then(|| home.join(DEFAULT_STATE_DIRECTORY))
+    let home: Option<PathBuf> = std::env::var_os("HOME").map(PathBuf::from);
+    location::resolve_state_directory(
+        std::env::var_os(location::STATE_DIRECTORY_VARIABLE).as_deref(),
+        home.as_deref(),
+        BuildProfile::CURRENT,
+    )
+    .ok()
 }
 
 fn pressure(observation: &Observation<PressureState>) -> Measured<PressureLevel> {

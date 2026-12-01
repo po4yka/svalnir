@@ -13,13 +13,15 @@
 //! [`cleanup`] has the rule checks, the discoveries, the inspections, and
 //! the plan builder calls of the manual cleanup plans that the clients
 //! share. [`link`] makes and removes the link of the CLI in
-//! `~/.local/bin`, and [`setup`] has the steps of the first run and the
-//! activation of a configuration revision.
+//! `~/.local/bin`, [`location`] selects the default state directory, log
+//! directory, and `LaunchAgent` label of a build, and [`setup`] has the
+//! steps of the first run and the activation of a configuration revision.
 
 #[cfg(unix)]
 pub mod cleanup;
 #[cfg(unix)]
 pub mod link;
+pub mod location;
 pub mod setup;
 pub mod storage;
 

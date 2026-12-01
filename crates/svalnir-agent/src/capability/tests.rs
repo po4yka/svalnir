@@ -9,6 +9,7 @@ use svalnir_core::state::CapabilityState;
 use svalnir_core::time::WallTime;
 
 use super::diagnose;
+use super::host::{LOG_DIRECTORY, STATE_DIRECTORY};
 use super::probe::{
     CapabilityProbes, DirectoryFinding, MetricSource, PlatformFinding, Probed, ProtectedAttempt,
     ProtectedLocationsFinding, ProtectedReadOutcome, ServiceFinding, ServiceKind, ServiceLocation,
@@ -54,8 +55,8 @@ impl InjectedProbes {
                 readable: true,
                 writable: true,
             },
-            state: absent("/Users/test/Library/Application Support/Svalnir", true),
-            logs: absent("/Users/test/Library/Logs/Svalnir", true),
+            state: absent(&format!("/Users/test/{STATE_DIRECTORY}"), true),
+            logs: absent(&format!("/Users/test/{LOG_DIRECTORY}"), true),
             protected: vec![ProtectedReadOutcome::NotPermitted],
             protected_home_differs: None,
             protected_lookup_error: None,
@@ -444,7 +445,7 @@ fn an_absent_directory_is_reported_as_absent() {
     assert_eq!(fact("ancestor_writable"), Some("true"));
     assert_eq!(
         fact("path"),
-        Some("/Users/test/Library/Application Support/Svalnir")
+        Some(format!("/Users/test/{STATE_DIRECTORY}").as_str())
     );
     assert!(entry.detail.contains("did not create"));
 }

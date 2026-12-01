@@ -1643,6 +1643,7 @@ P3 · S · M3 · merges 1
 - **Behavior**: A debug build of the three executables uses a separate default state directory and a separate `LaunchAgent` label, unless an environment variable names a directory. A development run thus never reads or writes the journal of an installed release.
 - **Changes**: `svalnir-agent` (`client`, `runtime`). Specification first: `docs/INTERFACES.md` section 4, `CONTRIBUTING.md`.
 - **Accept**: A debug build resolves the development directory; a release build resolves the present one.
+- **State**: In code (2026-12-01), not validated on a host. `svalnir_agent::client::location` has the build profile (`debug_assertions` selects the development profile), the state directory `Svalnir Development`, the log directory `Library/Logs/Svalnir Development`, and the label `dev.po4yka.svalnir.development.agent` of a debug build, and the one resolution of the state directory with `SVALNIR_STATE_DIR`, which the CLI and the GPUI client call. Unit tests resolve both profiles. No service was installed or removed to test it.
 
 ### DEV-06 — Installer package artifact
 

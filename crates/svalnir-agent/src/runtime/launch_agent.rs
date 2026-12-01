@@ -9,12 +9,15 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::record::RESTART_BACKOFF_BASE;
+use crate::client::location::BuildProfile;
 
-/// The label of the agent job.
-pub const LAUNCH_AGENT_LABEL: &str = "dev.po4yka.svalnir.agent";
+/// The label of the agent job of this build
+/// ([`BuildProfile::launch_agent_label`]): a debug build has a label of its
+/// own, so it never replaces the service of an installed release.
+pub const LAUNCH_AGENT_LABEL: &str = BuildProfile::CURRENT.launch_agent_label();
 
 /// The file name of the definition in a `LaunchAgents` directory.
-pub const LAUNCH_AGENT_FILE_NAME: &str = "dev.po4yka.svalnir.agent.plist";
+pub const LAUNCH_AGENT_FILE_NAME: &str = BuildProfile::CURRENT.launch_agent_file_name();
 
 /// The file name of the log of the agent in [`agent_log_directory`].
 pub const AGENT_LOG_FILE_NAME: &str = "agent.log";
@@ -33,7 +36,13 @@ pub fn agent_log_directory(home: &Path) -> PathBuf {
 /// The log file of the agent in [`agent_log_directory`].
 #[must_use]
 pub fn agent_log_path(home: &Path) -> PathBuf {
-    agent_log_directory(home).join(AGENT_LOG_FILE_NAME)
+    agent_log_path_of(home, BuildProfile::CURRENT)
+}
+
+/// The log file of the agent of `profile` below `home`.
+#[must_use]
+pub fn agent_log_path_of(home: &Path, profile: BuildProfile) -> PathBuf {
+    home.join(profile.log_directory()).join(AGENT_LOG_FILE_NAME)
 }
 
 /// The inputs of the definition.
@@ -112,6 +121,19 @@ pub const fn throttle_interval_seconds() -> u64 {
 /// Returns a [`LaunchAgentError`] when a path is not absolute or is not
 /// text that a property list can have.
 pub fn render(definition: &LaunchAgentDefinition) -> Result<String, LaunchAgentError> {
+    render_for(definition, BuildProfile::CURRENT)
+}
+
+/// Renders the property list with the label of `profile`. [`render`] uses
+/// the profile of this build.
+///
+/// # Errors
+///
+/// As [`render`].
+pub fn render_for(
+    definition: &LaunchAgentDefinition,
+    profile: BuildProfile,
+) -> Result<String, LaunchAgentError> {
     let mut arguments: Vec<String> = vec![
         xml_text(&definition.program)?,
         "--foreground".to_owned(),
@@ -138,7 +160,7 @@ pub fn render(definition: &LaunchAgentDefinition) -> Result<String, LaunchAgentE
     line(&["<plist version=\"1.0\">"]);
     line(&["<dict>"]);
     line(&["\t<key>Label</key>"]);
-    line(&["\t<string>", LAUNCH_AGENT_LABEL, "</string>"]);
+    line(&["\t<string>", profile.launch_agent_label(), "</string>"]);
     line(&["\t<key>ProgramArguments</key>"]);
     line(&["\t<array>"]);
     for argument in &arguments {
@@ -172,15 +194,25 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        LAUNCH_AGENT_LABEL, LaunchAgentDefinition, LaunchAgentError, agent_log_path, render,
-        throttle_interval_seconds,
+        LAUNCH_AGENT_LABEL, LaunchAgentDefinition, LaunchAgentError, agent_log_path,
+        agent_log_path_of, render, render_for, throttle_interval_seconds,
     };
+    use crate::client::location::BuildProfile;
 
     #[test]
     fn the_log_is_in_the_log_directory_of_the_home_directory() {
+        let home = std::path::Path::new("/Users/example");
         assert_eq!(
-            agent_log_path(std::path::Path::new("/Users/example")),
+            agent_log_path_of(home, BuildProfile::Release),
             PathBuf::from("/Users/example/Library/Logs/Svalnir/agent.log")
+        );
+        assert_eq!(
+            agent_log_path_of(home, BuildProfile::Development),
+            PathBuf::from("/Users/example/Library/Logs/Svalnir Development/agent.log")
+        );
+        assert_eq!(
+            agent_log_path(home),
+            agent_log_path_of(home, BuildProfile::CURRENT)
         );
     }
 
@@ -189,13 +221,31 @@ mod tests {
             program: PathBuf::from("/opt/svalnir/bin/svalnir-agent"),
             state_directory: PathBuf::from("/Users/example/Library/Application Support/Svalnir"),
             config: Some(PathBuf::from("/Users/example/.config/svalnir/config.toml")),
-            log: agent_log_path(std::path::Path::new("/Users/example")),
+            log: agent_log_path_of(
+                std::path::Path::new("/Users/example"),
+                BuildProfile::Release,
+            ),
         }
     }
 
     #[test]
+    fn a_debug_build_renders_the_label_of_the_development_profile() {
+        let text: String = render_for(&definition(), BuildProfile::Development).unwrap();
+        assert!(text.contains("\t<string>dev.po4yka.svalnir.development.agent</string>\n"));
+        assert!(!text.contains("<string>dev.po4yka.svalnir.agent</string>"));
+        assert_eq!(
+            render(&definition()).unwrap(),
+            render_for(&definition(), BuildProfile::CURRENT).unwrap()
+        );
+        assert_eq!(
+            LAUNCH_AGENT_LABEL,
+            BuildProfile::CURRENT.launch_agent_label()
+        );
+    }
+
+    #[test]
     fn the_definition_has_the_label_the_arguments_and_the_restart_settings() {
-        let text: String = render(&definition()).unwrap();
+        let text: String = render_for(&definition(), BuildProfile::Release).unwrap();
         let expected: &str = concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" ",
@@ -230,7 +280,6 @@ mod tests {
             "</plist>\n",
         );
         assert_eq!(text, expected);
-        assert_eq!(LAUNCH_AGENT_LABEL, "dev.po4yka.svalnir.agent");
         assert_eq!(throttle_interval_seconds(), 10);
     }
 

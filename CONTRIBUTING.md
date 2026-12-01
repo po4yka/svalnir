@@ -83,6 +83,8 @@ To look at a GUI change, run the client with fixed data: `cargo run -p svalnir-g
 
 Portable domain logic, parsing, documentation, and appropriate fixture tests may be developed on another host once their targets exist. A portable pass does not establish that a macOS collector, signed IPC endpoint, helper, or GPUI application works. Report the native checks that remain unverified.
 
+A debug build of the CLI, the GPUI client, and the agent library uses a state directory, a log directory, and a `LaunchAgent` label of its own: `~/Library/Application Support/Svalnir Development/`, `~/Library/Logs/Svalnir Development/`, and `dev.po4yka.svalnir.development.agent`. A development run thus never reads or writes the journal of an installed release, and `agent install` of a debug build never replaces the service of a release. `SVALNIR_STATE_DIR` replaces the state directory of each build ([docs/INTERFACES.md](docs/INTERFACES.md) section 4); a test gives it a temporary directory.
+
 Ordinary development should use unprivileged, disposable fixtures. Installation, background-service registration, permission changes, signing identities, and privileged integration require an explicitly controlled environment. Permission granted to a terminal is not evidence of access for a separately installed worker. Record which component and identity were tested.
 
 ### Command menu

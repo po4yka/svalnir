@@ -26,16 +26,19 @@ use super::probe::{
 use super::report::{ProbeSubject, WorkerRole};
 #[cfg(target_os = "macos")]
 use super::{native, sip};
+use crate::client::location::BuildProfile;
 
 /// The prefix of each Svalnir service name. It is the bundle identifier
 /// that `scripts/package.sh` gives to the application.
 pub const SERVICE_IDENTIFIER_PREFIX: &str = "dev.po4yka.svalnir";
 
-/// The state directory, relative to the home directory.
-pub const STATE_DIRECTORY: &str = "Library/Application Support/Svalnir";
+/// The default state directory of this build, relative to the home
+/// directory ([`BuildProfile::state_directory`]).
+pub const STATE_DIRECTORY: &str = BuildProfile::CURRENT.state_directory();
 
-/// The log directory, relative to the home directory.
-pub const LOG_DIRECTORY: &str = "Library/Logs/Svalnir";
+/// The log directory of this build, relative to the home directory
+/// ([`BuildProfile::log_directory`]).
+pub const LOG_DIRECTORY: &str = BuildProfile::CURRENT.log_directory();
 
 /// Locations of the Full Disk Access class, relative to the home directory.
 /// Apple documents that Full Disk Access covers the data of Mail, Messages,

@@ -111,6 +111,16 @@ impl Home {
     }
 
     fn inspect_with(&self, git: Result<&GitTool, GitToolProblem>) -> WorktreeInspection {
+        self.inspect_with_branches(git, &[])
+    }
+
+    /// The inspection with the fallback names `branches` of the default
+    /// branch.
+    fn inspect_with_branches(
+        &self,
+        git: Result<&GitTool, GitToolProblem>,
+        branches: &[String],
+    ) -> WorktreeInspection {
         let registry: ReviewedRules = ReviewedRules::new().unwrap();
         registry.worktrees().inspect(
             WorktreeHost {
@@ -118,6 +128,7 @@ impl Home {
                 locations: &self.locations,
                 user_exclusions: &[],
                 git,
+                default_branches: branches,
             },
             &SearchRoots::new(vec![PathBuf::from("Code")]).unwrap(),
             WorktreeLimits::default(),
@@ -420,6 +431,7 @@ fn a_worktree_in_a_user_exclusion_is_not_read() {
             locations: &home.locations,
             user_exclusions: &exclusions,
             git: Ok(&home.git),
+            default_branches: &[],
         },
         &SearchRoots::new(vec![PathBuf::from("Code")]).unwrap(),
         WorktreeLimits::default(),
@@ -567,6 +579,73 @@ fn the_fact_landed_compares_head_with_the_default_branch_of_the_repository() {
 }
 
 #[test]
+fn a_repository_with_no_remote_head_compares_with_the_first_local_branch_of_the_list() {
+    let home = Home::new();
+    home.repository();
+    home.worktree("merged");
+    home.worktree("ahead");
+    home.write("Code/ahead/new.txt", b"new\n");
+    home.git("Code/ahead", &["add", "new.txt"]);
+    home.git("Code/ahead", &["commit", "-q", "-m", "not in main"]);
+    let list =
+        |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+
+    // The default list: `main` exists, so it is the comparison.
+    let inspection = home.inspect_with_branches(Ok(&home.git), &list(&["main", "master"]));
+    assert_eq!(
+        worktree(&inspection, "merged").landed,
+        Evidence::Known(Landed::Yes)
+    );
+    assert_eq!(
+        worktree(&inspection, "ahead").landed,
+        Evidence::Known(Landed::No)
+    );
+
+    // The first name of the list that exists: `trunk` does not, `ahead`
+    // does, and the commit of `ahead` is then landed.
+    let inspection = home.inspect_with_branches(Ok(&home.git), &list(&["trunk", "ahead", "main"]));
+    assert_eq!(
+        worktree(&inspection, "ahead").landed,
+        Evidence::Known(Landed::Yes)
+    );
+
+    // No name of the list exists, and an empty list turns the fallback off.
+    for names in [list(&["trunk", "master"]), Vec::new()] {
+        let inspection = home.inspect_with_branches(Ok(&home.git), &names);
+        assert_eq!(
+            worktree(&inspection, "merged").landed,
+            Evidence::Unknown("default_branch_not_known")
+        );
+    }
+
+    // A name that is not a branch name is skipped, never passed to Git.
+    let inspection = home.inspect_with_branches(Ok(&home.git), &list(&["--all", "main"]));
+    assert_eq!(
+        worktree(&inspection, "merged").landed,
+        Evidence::Known(Landed::Yes)
+    );
+
+    // `refs/remotes/origin/HEAD` comes first: with it, the list is not read.
+    home.git(
+        "Code/repo",
+        &["update-ref", "refs/remotes/origin/main", "refs/heads/ahead"],
+    );
+    home.git(
+        "Code/repo",
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let inspection = home.inspect_with_branches(Ok(&home.git), &list(&["main"]));
+    assert_eq!(
+        worktree(&inspection, "ahead").landed,
+        Evidence::Known(Landed::Yes)
+    );
+}
+
+#[test]
 fn the_default_branch_is_one_remote_tracking_reference() {
     use super::inspect::default_branch;
     assert_eq!(
@@ -596,6 +675,7 @@ impl Home {
                 locations: &self.locations,
                 user_exclusions: &[],
                 git: Ok(&self.git),
+                default_branches: &[],
             },
             roots,
             WorktreeLimits::default(),

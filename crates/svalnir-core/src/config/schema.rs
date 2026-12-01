@@ -391,6 +391,15 @@ pub struct ProjectCleanup {
     /// section 4). The template has `true`. A folder of the catalog is a
     /// search root only; it gives no authority.
     pub worktree_tool_folders: bool,
+    /// The fallback names of the default branch of a repository for the
+    /// fact "landed" of `git.linked-worktree` (`docs/CLEANUP_RULES.md`
+    /// section 12): with no `refs/remotes/origin/HEAD`, the first name whose
+    /// local branch exists is the comparison. The template has `main`, then
+    /// `master`. The validation makes sure that each one is a branch name
+    /// ([`is_branch_name`]), that no two are the same, and that the list has
+    /// at most [`MAX_DEFAULT_BRANCHES`] names. An empty list turns the
+    /// fallback off.
+    pub worktree_default_branches: Vec<String>,
     /// The `[[cleanup.projects.layouts]]` tables, in the sequence of the
     /// document. The template has none.
     pub layouts: Vec<UserLayout>,
@@ -401,6 +410,47 @@ pub const MAX_SEARCH_ROOTS: usize = 16;
 
 /// The largest number of `[cleanup.projects].claude_config_dirs`.
 pub const MAX_CLAUDE_CONFIG_DIRS: usize = 8;
+
+/// The largest number of `[cleanup.projects].worktree_default_branches`.
+pub const MAX_DEFAULT_BRANCHES: usize = 8;
+
+/// The longest branch name of `[cleanup.projects].worktree_default_branches`,
+/// in bytes.
+pub const MAX_BRANCH_NAME_BYTES: usize = 255;
+
+/// Whether `name` is a branch name that `[cleanup.projects]
+/// .worktree_default_branches` accepts: 1 to [`MAX_BRANCH_NAME_BYTES`]
+/// bytes of printable ASCII with no space and none of `~ ^ : ? * [ \`; no
+/// `..`, `@{`, or `//`; not `@` alone; not starting with `-` or `/`; not
+/// ending with `/` or `.`; and no component that starts with `.` or ends
+/// with `.lock` in any case. A name that passes is safe as the last part of
+/// `refs/heads/NAME` in an argument of a Git query: it cannot be an option
+/// or a revision expression.
+#[must_use]
+pub fn is_branch_name(name: &str) -> bool {
+    let bytes: &[u8] = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_BRANCH_NAME_BYTES || name == "@" {
+        return false;
+    }
+    let printable: bool = bytes.iter().all(|byte| {
+        byte.is_ascii_graphic() && !matches!(byte, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+    });
+    if !printable || name.contains("..") || name.contains("@{") || name.contains("//") {
+        return false;
+    }
+    if name.starts_with('-') || name.starts_with('/') || name.ends_with('/') || name.ends_with('.')
+    {
+        return false;
+    }
+    // The ending `.lock` is compared with no case: a reference directory on
+    // a case-insensitive volume has the same name for `.LOCK`.
+    name.split('/').all(|component| {
+        let bytes: &[u8] = component.as_bytes();
+        let lock: bool =
+            bytes.len() >= 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".lock");
+        !component.starts_with('.') && !lock
+    })
+}
 
 /// The largest number of `[[cleanup.projects.layouts]]` tables.
 pub const MAX_USER_LAYOUTS: usize = 16;

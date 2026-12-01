@@ -752,12 +752,18 @@ impl Driver {
         let protections: Option<svalnir_core::config::Protections> = effective
             .as_ref()
             .map(|config| config.protections().clone());
+        // The fallback names of the default branch, for the check of a
+        // worktree step.
+        let branches: Vec<String> = effective.as_ref().map_or_else(Vec::new, |config| {
+            config.cleanup().projects.worktree_default_branches.clone()
+        });
         self.effective = effective;
         let mut records = self.authority.records();
         records.state = state;
         records.project_layouts = layouts;
         records.protections = protections;
         records.project_agents = agents;
+        records.worktree_default_branches = branches;
         true
     }
 

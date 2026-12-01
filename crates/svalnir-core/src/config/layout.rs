@@ -541,6 +541,53 @@ pub(super) fn read_claude_config_dirs(
     complete.then_some(dirs)
 }
 
+/// Reads `[cleanup.projects].worktree_default_branches`: branch names
+/// ([`super::schema::is_branch_name`]), each once, at most
+/// [`super::schema::MAX_DEFAULT_BRANCHES`]. `None` when the key is absent or
+/// has a finding.
+pub(super) fn read_default_branches(
+    context: &mut Context,
+    table: &mut TableReader<'_>,
+) -> Option<Vec<String>> {
+    use super::schema::{MAX_DEFAULT_BRANCHES, is_branch_name};
+    const KEY: &str = "worktree_default_branches";
+    let Read::Valid(items) = table.text_list(context, KEY) else {
+        return None;
+    };
+    if items.len() > MAX_DEFAULT_BRANCHES {
+        context.report(
+            FindingCode::TooManyEntries,
+            &table.key_path(KEY),
+            format!("must have no more than {MAX_DEFAULT_BRANCHES} entries"),
+        );
+        return None;
+    }
+    let mut names: Vec<String> = Vec::with_capacity(items.len());
+    let mut complete: bool = true;
+    for (item_path, text) in items {
+        if !is_branch_name(text) {
+            context.report(
+                FindingCode::InvalidIdentifier,
+                &item_path,
+                "must be a branch name: printable ASCII with no space, no `~ ^ : ? * [ \\`, no `..`, `@{`, or `//`, and no component that starts with `.` or ends with `.lock`",
+            );
+            complete = false;
+            continue;
+        }
+        if names.iter().any(|name| name == text) {
+            context.report(
+                FindingCode::DuplicateIdentifier,
+                &item_path,
+                "an earlier entry has the same name",
+            );
+            complete = false;
+            continue;
+        }
+        names.push(text.to_owned());
+    }
+    complete.then_some(names)
+}
+
 /// Reads the `layouts` array of tables of `[cleanup.projects]`, at most
 /// [`MAX_USER_LAYOUTS`] tables.
 pub(super) fn read_layouts(context: &mut Context, table: &mut TableReader<'_>) -> Vec<UserLayout> {

@@ -1358,6 +1358,7 @@ fn config_show_has_the_project_cleanup_table() {
                 "search_roots": [],
                 "claude_config_dirs": [],
                 "worktree_tool_folders": true,
+                "worktree_default_branches": ["main", "master"],
                 "layouts": []
             },
             "cache_locations": []
@@ -1365,7 +1366,7 @@ fn config_show_has_the_project_cleanup_table() {
     );
     std::fs::write(
         state.join("config.toml"),
-        "schema_version = 1\n[cleanup.projects]\nquiet_period = \"2d\"\npaseo_agents = true\npaseo_executable = \"~/.local/bin/paseo\"\nsearch_roots = [\"Developer\", \"GitHub/work\"]\nclaude_config_dirs = [\"/Volumes/Work/claude\"]\n\n[[cleanup.projects.layouts]]\ndirectory = \"builddir\"\nmarkers = [\"meson.build\", \"*.meson\"]\nprotected = [\"keep\"]\nquiet_period = \"2h\"\n",
+        "schema_version = 1\n[cleanup.projects]\nquiet_period = \"2d\"\npaseo_agents = true\npaseo_executable = \"~/.local/bin/paseo\"\nsearch_roots = [\"Developer\", \"GitHub/work\"]\nclaude_config_dirs = [\"/Volumes/Work/claude\"]\nworktree_default_branches = [\"trunk\"]\n\n[[cleanup.projects.layouts]]\ndirectory = \"builddir\"\nmarkers = [\"meson.build\", \"*.meson\"]\nprotected = [\"keep\"]\nquiet_period = \"2h\"\n",
     )
     .unwrap();
     let shown = run_with(&environment, &["config", "show", "--format", "json"]);
@@ -1379,6 +1380,7 @@ fn config_show_has_the_project_cleanup_table() {
             "search_roots": ["Developer", "GitHub/work"],
             "claude_config_dirs": ["/Volumes/Work/claude"],
             "worktree_tool_folders": true,
+            "worktree_default_branches": ["trunk"],
             "layouts": [{
                 "directory": "builddir",
                 "markers": ["meson.build", "*.meson"],
@@ -1433,7 +1435,7 @@ fn without_a_file_the_proposal_is_the_built_in_template() {
             "{policy}"
         );
     }
-    assert_eq!(envelope["result"]["template_revision"], 5);
+    assert_eq!(envelope["result"]["template_revision"], 6);
 
     let text = svalnir(&["policy", "show", "memory-guard"]);
     assert_eq!(text.status, ExitStatus::Success);

@@ -90,6 +90,7 @@ fn subject(path: &Path) -> WorktreeSubject {
                 locations: &locations,
                 user_exclusions: &[],
                 git: Ok(&git),
+                default_branches: &[],
             },
             path,
             WorktreeLimits::default(),

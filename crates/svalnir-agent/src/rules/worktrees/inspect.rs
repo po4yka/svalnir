@@ -53,6 +53,10 @@ pub struct WorktreeHost<'a> {
     pub user_exclusions: &'a [PathBuf],
     /// The Git executable, or why none was accepted.
     pub git: Result<&'a GitTool, GitToolProblem>,
+    /// The fallback names of the default branch, from
+    /// `[cleanup.projects].worktree_default_branches`, for a repository with
+    /// no `refs/remotes/origin/HEAD`. An empty list turns the fallback off.
+    pub default_branches: &'a [String],
 }
 
 /// The bounds of an inspection.
@@ -770,7 +774,7 @@ impl Walker<'_> {
             // The commits need no work tree, so a worktree whose
             // directory is absent has these facts too.
             report.unique_commits = unique_commits(git, record);
-            report.landed = landed(git, record);
+            report.landed = landed(git, record, self.host.default_branches);
             if let (WorktreePresence::Present, Some(path)) = (presence, &path) {
                 report.staged_changes = staged_changes(git, record, path);
                 (report.untracked_files, items.untracked) = other_files(
@@ -987,11 +991,12 @@ fn unique_commits(git: &GitTool, record: &Path) -> Evidence<u64> {
 const MAX_REFERENCE_OUTPUT: usize = 1024;
 
 /// Whether the commit of the `HEAD` of `record` is in the default branch:
-/// the remote-tracking reference that `refs/remotes/origin/HEAD` names.
-/// The two queries read references and commits only; neither fetches. A
-/// repository with no such reference, a reference of another form, and a
-/// failed query give an unknown fact.
-fn landed(git: &GitTool, record: &Path) -> Evidence<Landed> {
+/// the remote-tracking reference that `refs/remotes/origin/HEAD` names, or,
+/// for a repository with no such reference, the local branch of the first
+/// name of `fallback` that exists. The queries read references and commits
+/// only; none fetches. A repository with no default branch, a reference of
+/// another form, and a failed query give an unknown fact.
+fn landed(git: &GitTool, record: &Path, fallback: &[String]) -> Evidence<Landed> {
     let target: String = match query(
         git,
         record,
@@ -1007,7 +1012,11 @@ fn landed(git: &GitTool, record: &Path) -> Evidence<Landed> {
         }
         // With `-q`, an absent reference and a reference that is not
         // symbolic both end with the status 1.
-        Ok(output) if output.code == 1 => return Evidence::Unknown("default_branch_not_known"),
+        Ok(output) if output.code == 1 => match local_default_branch(git, record, fallback) {
+            Ok(Some(target)) => target,
+            Ok(None) => return Evidence::Unknown("default_branch_not_known"),
+            Err(reason) => return Evidence::Unknown(reason),
+        },
         Ok(_) => return Evidence::Unknown("git_query_failed"),
         Err(reason) => return Evidence::Unknown(reason),
     };
@@ -1023,6 +1032,36 @@ fn landed(git: &GitTool, record: &Path) -> Evidence<Landed> {
         Ok(_) => Evidence::Unknown("git_query_failed"),
         Err(reason) => Evidence::Unknown(reason),
     }
+}
+
+/// The reference `refs/heads/NAME` of the first name of `fallback` whose
+/// local branch exists in the repository of `record`, or `None` when no
+/// name of the list has one. Each query reads one reference and fetches
+/// nothing. A name that is not a branch name is skipped: the validation of
+/// the configuration refuses it, so this is a second check only.
+fn local_default_branch(
+    git: &GitTool,
+    record: &Path,
+    fallback: &[String],
+) -> Result<Option<String>, &'static str> {
+    for name in fallback {
+        if !svalnir_core::config::is_branch_name(name) {
+            continue;
+        }
+        let reference: String = format!("refs/heads/{name}");
+        match query(
+            git,
+            record,
+            None,
+            &["show-ref", "--verify", "--quiet", &reference],
+            0,
+        )? {
+            output if output.code == 0 => return Ok(Some(reference)),
+            output if output.code == 1 => {}
+            _ => return Err("git_query_failed"),
+        }
+    }
+    Ok(None)
 }
 
 /// The reference that the output of `symbolic-ref` names: one line, a

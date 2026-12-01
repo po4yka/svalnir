@@ -749,6 +749,7 @@ impl InspectContext<'_> {
         }
         Ok(cleanup::inspect_worktrees(
             self.registry,
+            self.config,
             self.host,
             &roots,
             self.cancel,

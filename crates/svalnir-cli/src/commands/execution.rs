@@ -323,6 +323,16 @@ fn coordinator_dependencies(
     records.protections = active
         .as_ref()
         .map(|active| active.config.protections().clone());
+    // The fallback names of the default branch of the same configuration,
+    // for the check of a worktree step.
+    records.worktree_default_branches = active.as_ref().map_or_else(Vec::new, |active| {
+        active
+            .config
+            .cleanup()
+            .projects
+            .worktree_default_branches
+            .clone()
+    });
     records.project_agents = active.as_ref().map_or_else(
         || PaseoAgents::new(false, None),
         |active| {

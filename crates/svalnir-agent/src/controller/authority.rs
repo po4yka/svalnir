@@ -89,6 +89,12 @@ pub struct AuthorityRecords {
     /// unit of `project.dependency-directory` asks again before its step.
     /// The default source is off.
     pub project_agents: PaseoAgents,
+    /// The fallback names of the default branch of the configuration in
+    /// effect (`[cleanup.projects].worktree_default_branches`), for the
+    /// check of a worktree step: the fact "landed" of the sealed binding is
+    /// read again with the same list. With none, a repository with no
+    /// `refs/remotes/origin/HEAD` has no default branch.
+    pub worktree_default_branches: Vec<String>,
 }
 
 impl fmt::Debug for AuthorityRecords {
@@ -121,6 +127,7 @@ impl AuthorityRecords {
             environment: None,
             project_layouts: Vec::new(),
             project_agents: PaseoAgents::new(false, None),
+            worktree_default_branches: Vec::new(),
         }
     }
 
@@ -317,9 +324,13 @@ impl AuthoritySource for SharedAuthority {
     ) -> UnitRecheck {
         // The reading of the filesystem and the Git queries are outside
         // the critical section.
-        let (principal, locations) = {
+        let (principal, locations, default_branches) = {
             let records = self.records();
-            (records.principal, records.locations.clone())
+            (
+                records.principal,
+                records.locations.clone(),
+                records.worktree_default_branches.clone(),
+            )
         };
         // The check reads no lifecycle state, so the declaration of this
         // build serves.
@@ -333,6 +344,7 @@ impl AuthoritySource for SharedAuthority {
                 locations: &locations,
                 user_exclusions: &[],
                 git: git.as_ref().map_err(|problem| *problem),
+                default_branches: &default_branches,
             },
             worktree,
             stage,

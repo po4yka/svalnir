@@ -23,7 +23,7 @@ use super::schema::{
 use crate::quantity::{Bytes, EntryCount};
 
 /// The revision of the template. Increase it when a value changes.
-pub const TEMPLATE_REVISION: u32 = 5;
+pub const TEMPLATE_REVISION: u32 = 6;
 
 /// The personal folders of the home directory: the default of
 /// `[protections].excluded_paths` (`docs/POLICY_SPEC.md` section 12). Each
@@ -137,6 +137,7 @@ impl Template {
                     search_roots: Vec::new(),
                     claude_config_dirs: Vec::new(),
                     worktree_tool_folders: true,
+                    worktree_default_branches: vec!["main".to_owned(), "master".to_owned()],
                     layouts: Vec::new(),
                 },
                 caches: CacheCleanup::default(),

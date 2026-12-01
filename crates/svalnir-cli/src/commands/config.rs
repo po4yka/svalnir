@@ -328,6 +328,9 @@ struct ProjectCleanupView {
     /// Whether the inspection of `git.linked-worktree` reads the worktree
     /// folders of coding tools that exist.
     worktree_tool_folders: bool,
+    /// The fallback names of the default branch for the fact "landed" of
+    /// `git.linked-worktree`.
+    worktree_default_branches: Vec<String>,
     /// The `[[cleanup.projects.layouts]]` tables. Each one has the layout
     /// name `user-configured`, which never permits an automatic action.
     layouts: Vec<UserLayoutView>,
@@ -437,6 +440,7 @@ impl ShowView {
                         .map(ToString::to_string)
                         .collect(),
                     worktree_tool_folders: projects.worktree_tool_folders,
+                    worktree_default_branches: projects.worktree_default_branches.clone(),
                     layouts: projects
                         .layouts
                         .iter()

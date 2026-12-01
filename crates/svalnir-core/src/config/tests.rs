@@ -1280,6 +1280,72 @@ fn the_worktree_folders_of_coding_tools_are_on_by_default_and_a_key_turns_them_o
 }
 
 #[test]
+fn the_fallback_names_of_the_default_branch_are_branch_names() {
+    let spec: ValidatedConfig = valid(example(POLICY_SPEC));
+    assert_eq!(
+        spec.cleanup().projects.worktree_default_branches,
+        vec!["main".to_owned(), "master".to_owned()]
+    );
+    let base: &str = "paseo_agents = false";
+    let with = |list: &str| spec_with(base, &format!("{base}\nworktree_default_branches = {list}"));
+    let set: ValidatedConfig = valid(&with(r#"["trunk", "release/2026"]"#));
+    assert_eq!(
+        set.cleanup().projects.worktree_default_branches,
+        vec!["trunk".to_owned(), "release/2026".to_owned()]
+    );
+    assert!(set.is_explicit("cleanup.projects.worktree_default_branches"));
+    // An empty list turns the fallback off.
+    let off: ValidatedConfig = valid(&with("[]"));
+    assert_eq!(
+        off.cleanup().projects.worktree_default_branches,
+        Vec::<String>::new()
+    );
+    for refused in [
+        "--output=x",
+        "a..b",
+        "main^",
+        "ma in",
+        "@",
+        "a@{1}",
+        ".hidden",
+        "x.lock",
+        "x.LOCK",
+        "/main",
+        "main/",
+        "main.",
+        "a//b",
+        "a:b",
+        "a~1",
+        "a?",
+        "a*",
+        "a[",
+        "a\\\\b",
+        "",
+    ] {
+        assert_one(
+            &with(&format!("[{}]", toml_string(refused))),
+            FindingCode::InvalidIdentifier,
+            "cleanup.projects.worktree_default_branches[0]",
+        );
+    }
+    assert_one(
+        &with(r#"["main", "main"]"#),
+        FindingCode::DuplicateIdentifier,
+        "cleanup.projects.worktree_default_branches[1]",
+    );
+    assert_one(
+        &with(r#"["a", "b", "c", "d", "e", "f", "g", "h", "i"]"#),
+        FindingCode::TooManyEntries,
+        "cleanup.projects.worktree_default_branches",
+    );
+}
+
+/// `text` as a TOML basic string.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[test]
 fn the_coding_agent_switch_is_on_by_default_and_is_a_boolean() {
     // The README example omits the table; the template value is `true`.
     let readme: ValidatedConfig = valid(example(README));

@@ -627,7 +627,8 @@ fn inspect_rule(
     }
     if id == registry.worktrees().rule().reference.id.as_str() {
         let roots: ProjectRoots = inputs.project_roots(false)?;
-        let inspection = super::inspect_worktrees(registry, inputs.host, &roots.roots, cancel);
+        let inspection =
+            super::inspect_worktrees(registry, inputs.config, inputs.host, &roots.roots, cancel);
         record.roots = inspection
             .roots
             .iter()

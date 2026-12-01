@@ -613,10 +613,12 @@ pub fn worktree_roots(
     }
 }
 
-/// The inspection of `git.linked-worktree` below `roots`.
+/// The inspection of `git.linked-worktree` below `roots`, with the fallback
+/// names of the default branch of `config`.
 #[must_use]
 pub fn inspect_worktrees(
     registry: &ReviewedRules,
+    config: &ValidatedConfig,
     host: &DiscoveryHost,
     roots: &SearchRoots,
     cancel: &CancellationToken,
@@ -628,6 +630,7 @@ pub fn inspect_worktrees(
             locations: &host.locations,
             user_exclusions: &host.user_exclusions,
             git: git.as_ref().map_err(|problem| *problem),
+            default_branches: &config.cleanup().projects.worktree_default_branches,
         },
         roots,
         WorktreeLimits::default(),
@@ -760,6 +763,7 @@ pub fn plan_worktree(
         locations: &host.locations,
         user_exclusions: &host.user_exclusions,
         git: git.as_ref().map_err(|problem| *problem),
+        default_branches: &inputs.config.cleanup().projects.worktree_default_branches,
     };
     let mut subject: WorktreeSubject = registry
         .worktrees()

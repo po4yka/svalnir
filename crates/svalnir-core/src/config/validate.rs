@@ -948,6 +948,11 @@ fn read_cleanup(context: &mut Context, mut table: TableReader<'_>, defaults: &Cl
             projects_table.boolean(context, "worktree_tool_folders"),
             defaults.projects.worktree_tool_folders,
         ),
+        worktree_default_branches: super::layout::read_default_branches(
+            context,
+            &mut projects_table,
+        )
+        .unwrap_or_else(|| defaults.projects.worktree_default_branches.clone()),
         layouts: super::layout::read_layouts(context, &mut projects_table),
     };
     projects_table.finish(context);

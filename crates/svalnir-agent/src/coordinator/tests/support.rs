@@ -548,6 +548,7 @@ impl AuthoritySource for TestAuthority {
                     locations: &locations,
                     user_exclusions: &[],
                     git: git.as_ref().map_err(|problem| *problem),
+                    default_branches: &[],
                 },
                 worktree,
                 stage,

@@ -203,6 +203,7 @@ mod tests {
             largest_directories: Vec::new(),
             scan_id: None,
             save_problem: None,
+            saved: false,
         }
     }
 

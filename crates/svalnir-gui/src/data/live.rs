@@ -168,6 +168,28 @@ impl LiveSource {
     /// The configuration of the revision in effect, from the journal, which
     /// the window opens read-only. `None` with no journal, no revision, or a
     /// text that does not agree with the revision.
+    /// The newest saved scan of `root` in the catalog store, of the schema
+    /// version of this build. `None` with no state directory, no store, or no
+    /// saved scan of the root. The window never creates the store.
+    fn newest_saved(&self, root: &Path) -> Result<Option<SavedScan>, String> {
+        let Some(directory) = &self.state_directory else {
+            return Ok(None);
+        };
+        let path: PathBuf = directory.join(CATALOG_FILE);
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("the catalog store cannot be inspected: {error}")),
+        }
+        let store: Store = Store::open(&path, &StoreOptions::default())
+            .map_err(|error| format!("the catalog store cannot be opened: {error}"))?;
+        let root: LosslessPath = LosslessPath::from_path(root)
+            .map_err(|error| format!("the root is not valid: {error}"))?;
+        newest_saved_scan(&store, Some(&root))
+            .map_err(|error| format!("the saved scans cannot be read: {error}"))
+    }
+
     fn active_config(&self) -> Option<ValidatedConfig> {
         let directory: &Path = self.state_directory.as_deref()?;
         let journal = observe::open_existing_journal_read_only(&journal_path(directory)).ok()??;
@@ -480,23 +502,7 @@ impl DataSource for LiveSource {
     }
 
     fn newest_saved_categories(&self, root: &Path) -> Result<Option<CategoryView>, String> {
-        let Some(directory) = &self.state_directory else {
-            return Ok(None);
-        };
-        let path: PathBuf = directory.join(CATALOG_FILE);
-        // The window never creates the catalog store.
-        match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("the catalog store cannot be inspected: {error}")),
-        }
-        let store: Store = Store::open(&path, &StoreOptions::default())
-            .map_err(|error| format!("the catalog store cannot be opened: {error}"))?;
-        let root: LosslessPath = LosslessPath::from_path(root)
-            .map_err(|error| format!("the root is not valid: {error}"))?;
-        let newest: Option<SavedScan> = newest_saved_scan(&store, Some(&root))
-            .map_err(|error| format!("the saved scans cannot be read: {error}"))?;
+        let newest: Option<SavedScan> = self.newest_saved(root)?;
         Ok(newest.and_then(|saved| {
             let CategoryState::Available(rows) = category_state(&saved.result.categories) else {
                 return None;
@@ -512,6 +518,11 @@ impl DataSource for LiveSource {
                     && saved.result.completion == ScanCompletion::Finished,
             })
         }))
+    }
+
+    fn newest_saved_scan(&self, root: &Path) -> Result<Option<ScanSummary>, String> {
+        let newest: Option<SavedScan> = self.newest_saved(root)?;
+        Ok(newest.map(|saved| saved_summary(root, &saved)))
     }
 
     fn default_scan_root(&self) -> Option<PathBuf> {
@@ -702,6 +713,51 @@ const fn cause_text(cause: RegionCause) -> &'static str {
     }
 }
 
+/// The summary of the saved scan `saved` of `root` as the result of the
+/// folder chart. The saved record has no list of the direct children of the
+/// root: the children are the directories and the files of its lists of the
+/// largest items whose parent is the root.
+fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
+    let child_of_root = |path: &LosslessPath| -> Option<PathBuf> {
+        let path: PathBuf = path.to_path_buf();
+        (path.parent() == Some(root)).then_some(path)
+    };
+    let name_of = |path: &Path| -> String {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    let directories = saved
+        .result
+        .largest_directories
+        .iter()
+        .filter_map(|directory| {
+            let path: PathBuf = child_of_root(&directory.path)?;
+            Some(ChildSize {
+                name: name_of(&path),
+                path,
+                is_directory: true,
+                logical: directory.logical_bytes.get(),
+                allocated: directory.allocated_bytes.get(),
+            })
+        });
+    let files = saved.result.largest_files.iter().filter_map(|file| {
+        let path: PathBuf = child_of_root(&file.path)?;
+        Some(ChildSize {
+            name: name_of(&path),
+            path,
+            is_directory: false,
+            logical: file.logical_bytes.get(),
+            allocated: file.allocated_bytes.get(),
+        })
+    });
+    let children: Vec<ChildSize> = directories.chain(files).collect();
+    let mut summary: ScanSummary = summarize(root, &saved.result, children, 0);
+    summary.finished_at = system_time(saved.finished_at);
+    summary.scan_id = Some(saved.scan_id.to_string());
+    summary.saved = true;
+    summary
+}
+
 fn summarize(
     root: &Path,
     result: &ScanResult,
@@ -786,6 +842,7 @@ fn summarize(
             .collect(),
         scan_id: None,
         save_problem: None,
+        saved: false,
     }
 }
 
@@ -942,5 +999,110 @@ mod tests {
         assert_eq!(unsized_children, 1);
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].name, "file");
+    }
+}
+
+#[cfg(test)]
+mod saved_scan_tests {
+    //! `SCAN-09`: the newest saved scan of a root as the result of the
+    //! folder chart, from a catalog store in a temporary state directory.
+
+    use super::*;
+    use svalnir_agent::scan::{
+        CancellationToken, NoObserver, SCAN_RESULT_SCHEMA_VERSION, ScanLimits, ScanRequest,
+    };
+    use svalnir_agent::store::ScanRecord;
+    use svalnir_core::id::ScanId;
+
+    fn save(state: &Path, root: &Path, id: &str, finished: i64, version: u32) {
+        let request = ScanRequest {
+            scan_id: ScanId::new(id).unwrap(),
+            root: LosslessPath::from_path(root).unwrap(),
+            limits: ScanLimits::default(),
+            volume: None,
+            categories: None,
+            consent: None,
+        };
+        let mut result: ScanResult = run_scan(
+            &request,
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoObserver,
+        )
+        .unwrap();
+        result.schema_version = version;
+        let finished_at: WallTime = WallTime::from_unix(finished, 0).unwrap();
+        let mut record: ScanRecord =
+            svalnir_agent::client::storage::scan_record(&result, finished_at).unwrap();
+        record.started_at = WallTime::from_unix(finished - 1, 0).unwrap();
+        record.finished_at = finished_at;
+        let mut store: Store =
+            Store::open(&state.join(CATALOG_FILE), &StoreOptions::default()).unwrap();
+        store.insert_scan(&record).unwrap();
+    }
+
+    #[test]
+    fn the_newest_saved_scan_of_the_root_gives_its_named_children() {
+        let state = tempfile::tempdir().unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let root: PathBuf = std::fs::canonicalize(tree.path()).unwrap();
+        std::fs::create_dir_all(root.join("big/inner")).unwrap();
+        std::fs::write(root.join("big/inner/data.bin"), vec![1_u8; 300_000]).unwrap();
+        std::fs::create_dir(root.join("small")).unwrap();
+        std::fs::write(root.join("small/note.txt"), b"note").unwrap();
+        std::fs::write(root.join("file.bin"), vec![2_u8; 200_000]).unwrap();
+        let source = LiveSource::new(Some(state.path().to_path_buf()));
+
+        // No store: no saved scan, and the source makes no store.
+        assert_eq!(source.newest_saved_scan(&root).unwrap(), None);
+        assert!(!state.path().join(CATALOG_FILE).exists());
+
+        save(
+            state.path(),
+            &root,
+            "scan_kept",
+            1_800_000_000,
+            SCAN_RESULT_SCHEMA_VERSION,
+        );
+        // A newer record of another schema version is not read.
+        save(
+            state.path(),
+            &root,
+            "scan_other_version",
+            1_800_000_100,
+            SCAN_RESULT_SCHEMA_VERSION - 1,
+        );
+        let summary: ScanSummary = source.newest_saved_scan(&root).unwrap().unwrap();
+        assert!(summary.saved);
+        assert_eq!(summary.scan_id.as_deref(), Some("scan_kept"));
+        assert_eq!(
+            summary.finished_at,
+            SystemTime::UNIX_EPOCH + Duration::from_hours(500_000)
+        );
+        let mut names: Vec<(&str, bool)> = summary
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child.is_directory))
+            .collect();
+        names.sort_unstable();
+        // `big/inner` is not a direct child, so it is not a segment.
+        assert_eq!(
+            names,
+            vec![("big", true), ("file.bin", false), ("small", true)]
+        );
+        let big = summary
+            .children
+            .iter()
+            .find(|child| child.name == "big")
+            .unwrap();
+        assert!(big.allocated >= 300_000, "{big:?}");
+        assert!(
+            summary
+                .children
+                .iter()
+                .map(|child| child.allocated)
+                .sum::<u64>()
+                <= summary.total_allocated
+        );
     }
 }

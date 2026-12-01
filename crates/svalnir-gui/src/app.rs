@@ -76,6 +76,8 @@ Options:
   --no-full-disk-access
                        With --fixture only: each scan has regions that need
                        Full Disk Access
+  --saved-scan         With --fixture only: the default root has a saved scan
+                       of 50 hours ago, which Storage shows as its result
   --open-trash         With --fixture only: open the Trash plan of two scan
                        entries
   --open-prune         With --fixture only: open the confirmation of the
@@ -184,6 +186,8 @@ pub struct LaunchOptions {
     pub no_folder_choice: bool,
     /// With a fixture: each scan has regions that need Full Disk Access.
     pub no_full_disk_access: bool,
+    /// With a fixture: the default root has a saved scan of 50 hours ago.
+    pub saved_scan: bool,
     /// With a fixture: open the Trash plan of two entries at launch.
     pub open_trash: bool,
     /// With a fixture: open the confirmation of the deletion of the history
@@ -392,6 +396,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             "--no-status-item" => options.no_status_item = true,
             "--no-folder-choice" => options.no_folder_choice = true,
             "--no-full-disk-access" => options.no_full_disk_access = true,
+            "--saved-scan" => options.saved_scan = true,
             "--open-trash" => options.open_trash = true,
             "--open-prune" => options.open_prune = true,
             "--help" | "-h" => options.help = true,
@@ -443,6 +448,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.no_full_disk_access && options.fixture.is_none() {
         return Err("`--no-full-disk-access` needs `--fixture`".to_owned());
+    }
+    if options.saved_scan && options.fixture.is_none() {
+        return Err("`--saved-scan` needs `--fixture`".to_owned());
     }
     if options.first_run.is_some() && options.fixture.is_none() {
         return Err("`--first-run` is valid only with `--fixture`".to_owned());
@@ -874,7 +882,9 @@ fn launch_source(options: &LaunchOptions) -> Arc<dyn DataSource> {
                 } else {
                     svalnir_agent::client::storage::FolderChoice::Chosen(Vec::new())
                 })
-                .with_consent_denied(options.no_full_disk_access),
+                .with_consent_denied(options.no_full_disk_access)
+                // design-lint: allow(the age of a fixture record, not motion)
+                .with_saved_scan(options.saved_scan.then_some(std::time::Duration::from_hours(50))),
         ),
         None => Arc::new(LiveSource::from_environment()),
     }
@@ -1096,6 +1106,7 @@ mod tests {
                 grouping: None,
                 no_folder_choice: false,
                 no_full_disk_access: false,
+                saved_scan: false,
                 open_trash: false,
                 open_prune: false,
                 readings: Some(40),

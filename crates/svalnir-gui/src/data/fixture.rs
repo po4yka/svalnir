@@ -224,6 +224,9 @@ pub struct FixtureSource {
     folders: Arc<Mutex<FolderChoice>>,
     /// Whether a scan has regions that need Full Disk Access.
     consent_denied: bool,
+    /// The age of the newest saved scan of the default root, when the
+    /// fixture has one (`SCAN-09`).
+    saved_scan_age: Option<Duration>,
 }
 
 /// The time between two readings of the `drift` sequence.
@@ -299,6 +302,7 @@ impl FixtureSource {
             )),
             folders: Arc::new(Mutex::new(FolderChoice::Chosen(Vec::new()))),
             consent_denied: false,
+            saved_scan_age: None,
         }
     }
 
@@ -323,6 +327,15 @@ impl FixtureSource {
     #[must_use]
     pub const fn with_consent_denied(mut self, denied: bool) -> Self {
         self.consent_denied = denied;
+        self
+    }
+
+    /// Gives the default root a newest saved scan of the age `age`, which
+    /// the Storage screen shows until the window scans (`SCAN-09`). `None`
+    /// gives no saved scan, as by default.
+    #[must_use]
+    pub const fn with_saved_scan(mut self, age: Option<Duration>) -> Self {
+        self.saved_scan_age = age;
         self
     }
 
@@ -685,7 +698,58 @@ impl DataSource for FixtureSource {
                 self.scans.load(Ordering::Relaxed)
             )),
             save_problem: None,
+            saved: false,
         })
+    }
+
+    fn newest_saved_scan(&self, root: &Path) -> Result<Option<ScanSummary>, String> {
+        let Some(age) = self.saved_scan_age else {
+            return Ok(None);
+        };
+        // The folders that the lists of the largest items name directly
+        // below the root: the top-level folders of the fixture scan, which
+        // are larger than each folder below them. The rest of the total is
+        // in no named item.
+        let children: Vec<ChildSize> = FOLDERS
+            .iter()
+            .map(|(name, tenth_gb, percent)| {
+                let allocated: u64 = tenth_gb * GB / 10 + GB / 100;
+                ChildSize {
+                    name: (*name).to_owned(),
+                    path: root.join(name),
+                    is_directory: true,
+                    logical: allocated * 100 / percent,
+                    allocated,
+                }
+            })
+            .collect();
+        let named_logical: u64 = children.iter().map(|child| child.logical).sum();
+        let named_allocated: u64 = children.iter().map(|child| child.allocated).sum();
+        let total_logical: u64 = named_logical + 6 * GB;
+        let total_allocated: u64 = named_allocated + 7 * GB;
+        Ok(Some(ScanSummary {
+            root: root.to_path_buf(),
+            children,
+            total_logical,
+            total_allocated,
+            entries_examined: 118_000,
+            complete: true,
+            ended: ScanEnd::Finished,
+            gaps: Vec::new(),
+            elapsed: Some(Duration::from_secs(39)),
+            finished_at: SystemTime::now()
+                .checked_sub(age)
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+            categories: CategoryState::Available(fixture_categories(
+                total_allocated,
+                total_logical,
+            )),
+            largest_files: fixture_large_files(root),
+            largest_directories: fixture_large_directories(root),
+            scan_id: Some("scan_fixture_saved".to_owned()),
+            save_problem: None,
+            saved: true,
+        }))
     }
 
     fn newest_saved_categories(&self, root: &Path) -> Result<Option<CategoryView>, String> {

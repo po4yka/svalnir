@@ -547,6 +547,12 @@ pub struct ScanSummary {
     pub scan_id: Option<String>,
     /// Why the window did not save the scan, when it did not.
     pub save_problem: Option<String>,
+    /// `true` for the newest saved scan of the root that the window read
+    /// from the catalog store at its start, not a scan of this window. The
+    /// saved record has no list of the direct children of the root, so
+    /// `children` are only the directories and files that its lists of the
+    /// largest items name directly below the root.
+    pub saved: bool,
 }
 
 /// One entry of a list of the largest items of a scan.

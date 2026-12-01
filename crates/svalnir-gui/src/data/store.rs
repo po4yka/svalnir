@@ -474,16 +474,19 @@ impl AppModel {
         }
         let probe: Arc<dyn DataSource> = Arc::clone(&model.source);
         cx.spawn(async move |this, cx: &mut AsyncApp| {
-            // The default root, then the categories of its newest saved scan;
-            // both reads are on a background thread.
-            let (root, saved, choice) = cx
+            // The default root, then the categories and the folder sizes of its
+            // newest saved scan; the reads are on a background thread.
+            let (root, saved, saved_scan, choice) = cx
                 .background_executor()
                 .spawn(async move {
                     let root: Option<PathBuf> = probe.default_scan_root();
                     let saved: Result<Option<CategoryView>, String> = root
                         .as_deref()
                         .map_or(Ok(None), |root| probe.newest_saved_categories(root));
-                    (root, saved, probe.folder_choice())
+                    let saved_scan: Result<Option<ScanSummary>, String> = root
+                        .as_deref()
+                        .map_or(Ok(None), |root| probe.newest_saved_scan(root));
+                    (root, saved, saved_scan, probe.folder_choice())
                 })
                 .await;
             // The model can be gone before the probe ends; nothing to do then.
@@ -495,6 +498,13 @@ impl AppModel {
                         Err(reason) => Loadable::Unavailable(reason),
                     };
                     model.folder_choice = loadable(choice);
+                    // The newest saved scan is the result of the folder chart
+                    // until the window scans: a scan that started meanwhile
+                    // keeps its state. A store that cannot be read gives no
+                    // saved result; the categories report the reason.
+                    if let (ScanState::Idle, Ok(Some(summary))) = (&model.scan, saved_scan) {
+                        model.scan = ScanState::Done(Arc::new(summary));
+                    }
                     cx.notify();
                 })
                 .is_ok();
@@ -1410,6 +1420,7 @@ mod tests {
             largest_directories: Vec::new(),
             scan_id: None,
             save_problem: None,
+            saved: false,
         })
     }
 

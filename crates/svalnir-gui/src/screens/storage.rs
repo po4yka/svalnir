@@ -861,16 +861,42 @@ fn size_value(bytes: u64, id: &'static str, roll: &Entity<RollingNumber>) -> Dis
     DisplayValue::new(text, unit).id(id).rolling(roll.clone())
 }
 
+/// The caption of the newest saved scan as the result of the folder chart
+/// (`SCAN-09`): its identity and age, the limit of its folder list, and the
+/// bytes of the total in no item that the list names.
+fn saved_scan_text(summary: &ScanSummary, metric: SizeMetric, now: SystemTime) -> String {
+    let age: String = crate::viz::categories::age_text(
+        now.duration_since(summary.finished_at).unwrap_or_default(),
+    );
+    let named: u64 = summary
+        .children
+        .iter()
+        .map(|child| child.size(metric))
+        .fold(0_u64, u64::saturating_add);
+    let (other, unit) = format_bytes(summary.total(metric).saturating_sub(named));
+    let id: String = summary
+        .scan_id
+        .as_deref()
+        .map_or_else(String::new, |id| format!(" {id}"));
+    format!(
+        "Saved scan{id}, {age}. The files can be different now. The chart shows the folders and files that the lists of the largest items of the saved scan name directly below this folder; {other} {unit} of the total is in no named item. Rescan measures the folder again."
+    )
+}
+
 fn done_footer(summary: &ScanSummary) -> String {
     let elapsed: String = summary.elapsed.map_or_else(
         || "an unknown time".to_owned(),
         |e| format!("{:.1} s", e.as_secs_f64()),
     );
-    let age: String = format_age(
-        SystemTime::now()
-            .duration_since(summary.finished_at)
-            .unwrap_or_default(),
-    );
+    let since: Duration = SystemTime::now()
+        .duration_since(summary.finished_at)
+        .unwrap_or_default();
+    // A saved scan can be days old: its age has the unit of days.
+    let age: String = if summary.saved {
+        crate::viz::categories::age_text(since)
+    } else {
+        format_age(since)
+    };
     format!(
         "Scanned {} entries in {elapsed} · {age}",
         summary.entries_examined
@@ -1949,6 +1975,13 @@ impl StorageScreen {
             .child(notes);
         let mut col = v_flex().gap(tokens::SPACE_3).child(head);
         col = col.children(self.breadcrumb(cx));
+        if summary.saved {
+            col = col.child(caption(
+                "storage-saved-scan",
+                saved_scan_text(summary, self.metric, SystemTime::now()),
+                tokens,
+            ));
+        }
         if let Some(reason) = category_problem {
             // An unavailable breakdown is not zero: no chart, the reason.
             return col

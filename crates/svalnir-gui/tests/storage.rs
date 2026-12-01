@@ -1129,3 +1129,72 @@ fn with_no_agent_the_trash_plan_is_unavailable(cx: &mut TestAppContext) {
     assert!(failed.starts_with("Unavailable: "), "{failed}");
     assert!(label_of(handle, "confirm-ok", cx).is_none());
 }
+
+/// `SCAN-09`: at the start, the newest saved scan of the default root is
+/// the result of the folder chart, with its age and the control for a new
+/// scan; a fixture with no saved scan stays idle.
+#[gpui_kit::test]
+fn the_newest_saved_scan_is_the_result_until_a_new_scan(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    cx.update(gpui_kit::init);
+    cx.update(nav::bind_keys);
+    let source = FixtureSource::new(FixtureScenario::Healthy)
+        .with_saved_scan(Some(Duration::from_hours(50)));
+    let model = model_for(Arc::new(source), cx);
+    let state = cx.read(|cx| model.read(cx).scan.clone());
+    let ScanState::Done(summary) = state else {
+        panic!("expected the saved scan, got {state:?}")
+    };
+    assert!(summary.saved);
+    assert_eq!(summary.scan_id.as_deref(), Some("scan_fixture_saved"));
+
+    let (handle, _view) = cx.update(|cx| {
+        open_main_window(
+            Bounds::new(Point::default(), size(px(1280.0), px(2400.0))),
+            Arc::new(
+                FixtureSource::new(FixtureScenario::Healthy)
+                    .with_saved_scan(Some(Duration::from_hours(50))),
+            ),
+            None,
+            cx,
+        )
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.press("cmd-2", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let caption = |cx: &mut TestAppContext| {
+        let mut found: Option<String> = None;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            found = window
+                .try_find("storage-saved-scan".to_owned())
+                .and_then(|node| node.label().map(str::to_owned));
+        })
+        .unwrap();
+        found
+    };
+    let text: String = caption(cx).expect("the caption of the saved scan");
+    assert!(
+        text.starts_with("Saved scan scan_fixture_saved, 2 d ago."),
+        "{text}"
+    );
+    assert!(text.contains("in no named item"), "{text}");
+    // "Rescan" measures the folder again; the result is then a scan of
+    // this window, with no caption of a saved scan.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("scan-rescan".to_owned(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(caption(cx), None);
+
+    // With no saved scan, the screen stays idle.
+    let idle = model_for(Arc::new(FixtureSource::new(FixtureScenario::Healthy)), cx);
+    assert!(matches!(
+        cx.read(|cx| idle.read(cx).scan.clone()),
+        ScanState::Idle
+    ));
+}

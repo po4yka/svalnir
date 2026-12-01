@@ -126,6 +126,18 @@ pub trait DataSource: Send + Sync + Debug {
         Ok(None)
     }
 
+    /// The newest saved scan of `root` in the catalog store, as the result
+    /// of the folder chart ([`ScanSummary::saved`]). A saved scan of another
+    /// schema version is not read. `None` when the store has no saved scan
+    /// of the root. The source never creates the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the store exists and cannot be read.
+    fn newest_saved_scan(&self, _root: &Path) -> Result<Option<ScanSummary>, String> {
+        Ok(None)
+    }
+
     /// The label of the source for the status line.
     fn label(&self) -> &'static str;
 

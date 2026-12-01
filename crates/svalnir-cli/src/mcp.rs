@@ -1206,7 +1206,7 @@ static TOOLS: [Tool; 8] = [
     Tool {
         name: "inspect",
         title: "Inspect a cleanup rule",
-        description: "Report what one reviewed cleanup rule finds, the sizes, and why, or, with `all`, one summary row for each rule with the sums by mode class. This tool changes no file. Use it before `plan`, and show the sizes to the user: each sum is an estimate.",
+        description: "Report what one reviewed cleanup rule finds, the sizes, and why, or, with `all`, one summary row for each rule with the sums by mode class. This tool changes no file. Call it first with `all`, then with `rule` for the rules with the largest sums, before `plan`, and show the sizes to the user: each sum is an estimate. Rule `project.dependency-directory` gives each project an activity state: `quiet` (nobody worked in it for the quiet period; a plan selects its units), `active` (a recent activity, or an activity that Svalnir cannot read; a plan leaves it out unless the user chooses `include_active`), or `busy` (a Paseo agent runs in it, or the Paseo source failed; a plan never selects it).",
         properties: || {
             json!({
                 "rule": text_property("The ID of a reviewed rule with the inspection mode, for example `project.dependency-directory` or `go.build-cache`. Required when `all` is not true."),
@@ -1235,9 +1235,9 @@ static TOOLS: [Tool; 8] = [
                 "profile": text_property("A selection preset, for example `developer`. It grants no authority."),
                 "roots": list_property(ROOT_DESCRIPTION),
                 "no_mise": flag_property("Do not add the project roots that mise records."),
-                "include_active": flag_property("Also select the projects whose activity state is `active` (rule `project.dependency-directory` only)."),
+                "include_active": flag_property("Also select the projects whose activity state is `active` (rule `project.dependency-directory` only). The minimum age stays, and a `busy` project stays out. A choice of the user: give it only when the user asked for it."),
                 "allow_unmarked": flag_property(UNMARKED_DESCRIPTION),
-                "min_size": text_property("Leave out each candidate smaller than this size, for example `100MiB` (rule `project.dependency-directory` only)."),
+                "min_size": text_property("Leave out each candidate smaller than this size, for example `100MiB` (rule `project.dependency-directory` only). The result names the paths that it left out. A choice of the user: give it only when the user asked for it."),
             })
         },
         required: &["mode"],
@@ -1260,7 +1260,7 @@ static TOOLS: [Tool; 8] = [
     Tool {
         name: "apply",
         title: "Apply a cleanup plan",
-        description: "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`): the user can apply such a plan in a terminal.",
+        description: "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`, also for each plan that removes a Git worktree), or when a check of a target cannot be made (`coding_agent_check_incomplete`): the user can apply such a plan in a terminal. A plan of another mode is refused (`mode_not_permitted`), and so is a stored plan with a different digest (`plan_digest_mismatch`). When the user turned off changes from coding agents (`[coding_agents].allow_changes = false`), each call is refused (`coding_agent_changes_disabled`); do not change the configuration. Tell the user the code of each refusal.",
         properties: || {
             json!({
                 "plan_id": text_property("The ID of the approved plan."),

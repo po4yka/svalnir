@@ -1337,6 +1337,7 @@ P2 · S · M3 · merges 1
 - **Behavior**: `skills/svalnir/SKILL.md` and the tool descriptions get: the summary inspection of `CLN-01` as a step; the three project states (`quiet`, `active`, `busy`) and what each means for a plan; the options `include_active` and `min_size` as choices that the user makes; and the meaning of each refusal reason.
 - **Changes**: `skills/svalnir/SKILL.md`, `svalnir-cli` (`mcp`). Specification first: `docs/INTERFACES.md` section 17.
 - **Accept**: The skill pin check passes; the contract test of `AGT-03` is updated.
+- **State**: Done for the behavior that is in code. `skills/svalnir/SKILL.md` has the summary inspection (`clean inspect --all`) as the first inspection step, the three project states and what each means for a plan, `--include-active` and `--min-size` as choices of the user, the refusal of a worktree plan for a coding agent, a table "Refusals" with the meaning of each refusal code and the action to take, and the skip reasons of a candidate. The descriptions of the MCP tools `inspect`, `plan` (`include_active`, `min_size`), and `apply` say the same (`docs/INTERFACES.md` section 17), and `docs/contracts/mcp-tools.json` has the new descriptions and four more refusal codes. Not in it: the worktree plan through the MCP `plan` tool and its exception for a coding agent (`WT-03`, decision of 2026-12-01), which are not in code.
 - **Depends**: `CLN-01` for the summary step.
 
 ### AGT-05 — MCP output schemas and cursors

@@ -34,7 +34,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
-    div, fill, hsla, point, px, size,
+    div, fill, point, px, size,
 };
 use std::{
     cell::Cell,
@@ -71,7 +71,7 @@ pub const RING_DOTS: [usize; 3] = [96, 80, 64];
 /// The diameter of one dot, in pixels.
 pub const DOT_PX: f32 = 4.0;
 /// The delay between the entry of two rings.
-pub const RING_STAGGER: Duration = Duration::from_millis(80);
+pub const RING_STAGGER: Duration = motion::RING_STAGGER;
 /// The share of full strength that a ring without the pick shows.
 const UNPICKED_ALPHA: f32 = 0.55;
 
@@ -1077,7 +1077,7 @@ struct DialPaint {
 #[expect(clippy::too_many_lines, reason = "one pass in paint order")]
 fn paint_dial(paint: &DialPaint, bounds: Bounds<Pixels>, window: &mut Window) {
     let origin: Point<Pixels> = bounds.origin;
-    let white: Hsla = hsla(0.0, 0.0, 1.0, 1.0);
+    let white: Hsla = tokens::white(1.0);
     let rest: f32 = if paint.muted { 0.6 } else { 1.0 };
     let rings: usize = paint.model.rings.len();
     let kinds: Vec<(usize, Vec<Dot>)> = paint
@@ -1113,6 +1113,7 @@ fn paint_dial(paint: &DialPaint, bounds: Bounds<Pixels>, window: &mut Window) {
                 origin.x + px(DIAL_SIZE / 2.0 - 0.5),
                 origin.y + px(DIAL_SIZE / 2.0 - START_OUTER),
             ),
+            // design-lint: allow(chart geometry: the 1 px start tick of a dial)
             size(px(1.0), px(START_OUTER - START_INNER)),
         ),
         paint.colors.muted.opacity(rest),
@@ -1122,6 +1123,7 @@ fn paint_dial(paint: &DialPaint, bounds: Bounds<Pixels>, window: &mut Window) {
             dot_bounds(origin, (0.0, -START_OUTER), 4.0),
             paint.colors.muted.opacity(rest),
         )
+        // design-lint: allow(chart geometry: the corner of a dial mark)
         .corner_radii(Corners::all(px(2.0))),
     );
     // The glow of the heads first: the dots cover it.
@@ -1132,7 +1134,7 @@ fn paint_dial(paint: &DialPaint, bounds: Bounds<Pixels>, window: &mut Window) {
             for (dot, kind) in dots.iter().enumerate() {
                 if *kind == Dot::Head {
                     let shadow: BoxShadow = BoxShadow {
-                        color: hsla(0.0, 0.0, 1.0, 0.5),
+                        color: tokens::white(0.5),
                         offset: Point::default(),
                         blur_radius: px(8.0),
                         spread_radius: px(0.0),
@@ -1194,6 +1196,7 @@ fn paint_dial(paint: &DialPaint, bounds: Bounds<Pixels>, window: &mut Window) {
                     dot_bounds(origin, dot_center(dot, ring.dots, RING_RADII[0]), 2.0),
                     paint.colors.disk.opacity(strength),
                 )
+                // design-lint: allow(chart geometry: the corner of a dial mark)
                 .corner_radii(Corners::all(px(1.0))),
             );
         }
@@ -1212,6 +1215,7 @@ fn paint_dial(paint: &DialPaint, bounds: Bounds<Pixels>, window: &mut Window) {
                     dot_bounds(origin, (x, y), 1.5),
                     paint.colors.marker.opacity(rest),
                 )
+                // design-lint: allow(chart geometry: the corner of a dial mark)
                 .corner_radii(Corners::all(px(0.5))),
             );
         }
@@ -1349,6 +1353,7 @@ impl RenderOnce for HeadroomDial {
                     .flex()
                     .justify_center()
                     .font_family(mono.clone())
+                    // design-lint: allow(the 10 px scale label of a dense chart)
                     .text_size(px(10.0))
                     .line_height(px(LABEL_LINE))
                     .text_color(colors.muted)
@@ -1384,6 +1389,7 @@ impl RenderOnce for HeadroomDial {
                     .flex()
                     .justify_end()
                     .font_family(mono.clone())
+                    // design-lint: allow(the 10 px scale label of a dense chart)
                     .text_size(px(10.0))
                     .line_height(px(LABEL_LINE))
                     .text_color(color)
@@ -1653,7 +1659,7 @@ impl RenderOnce for DialLegend {
                 h_flex()
                     .items_baseline()
                     .gap(tokens::SPACE_1)
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .child(
                         div()
                             .font_family(mono.clone())
@@ -1676,14 +1682,14 @@ impl RenderOnce for DialLegend {
             } else if ring.value == UNAVAILABLE_TEXT {
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(value_color)
                     .child(ring.value.clone())
                     .into_any_element()
             } else {
                 div()
                     .font_family(sans.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(value_color)
                     .child(ring.value.clone())
                     .into_any_element()
@@ -1716,7 +1722,7 @@ impl RenderOnce for DialLegend {
                                     .ml(tokens::SPACE_2)
                                     .w(px(name_width))
                                     .flex_shrink_0()
-                                    .text_size(px(13.0))
+                                    .text_size(tokens::TEXT_DATA)
                                     .whitespace_nowrap()
                                     .child(ring.kind.name()),
                             )
@@ -1725,7 +1731,7 @@ impl RenderOnce for DialLegend {
                     .children(detail.map(|text| {
                         div()
                             .ml(px(COLOR_DOT) + tokens::SPACE_2)
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(muted)
                             .child(text)
                     }))
@@ -1787,11 +1793,16 @@ impl RenderOnce for DialDetail {
                 h_flex()
                     .justify_between()
                     .gap(tokens::SPACE_2)
-                    .child(div().text_size(px(12.0)).text_color(muted).child(*name))
+                    .child(
+                        div()
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(muted)
+                            .child(*name),
+                    )
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(value_color)
                             .child(value.clone()),
                     ),
@@ -1813,14 +1824,14 @@ impl RenderOnce for DialDetail {
                                 .gap(tokens::SPACE_2)
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(tokens::TEXT_DATA)
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(self.ring.kind.name()),
                                 )
                                 .child(
                                     div()
                                         .font_family(mono.clone())
-                                        .text_size(px(12.0))
+                                        .text_size(tokens::TEXT_CAPTION)
                                         .text_color(value_color)
                                         .child(self.ring.detail_headline()),
                                 ),
@@ -1828,7 +1839,7 @@ impl RenderOnce for DialDetail {
                         .child(rows)
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(tokens::TEXT_CAPTION)
                                 .text_color(muted)
                                 .child(self.ring.note.clone()),
                         ),
@@ -1851,7 +1862,7 @@ impl RenderOnce for DialKey {
             .aria_label("Key: Used, Reclaimable, Empty")
             .gap(tokens::SPACE_3)
             .items_center()
-            .text_size(px(11.0))
+            .text_size(tokens::TEXT_OVERLINE)
             .text_color(colors.muted);
         let marks: [(&str, Hsla); 3] = [
             ("Used", lit_color(colors.disk)),

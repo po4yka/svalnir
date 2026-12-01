@@ -330,13 +330,13 @@ fn target_list(
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .child(format!("PID {}  {}", target.pid, target.name)),
                 )
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(11.0))
+                        .text_size(tokens::TEXT_OVERLINE)
                         .text_color(to_hsla(tokens.muted_foreground))
                         .child(evidence),
                 ),
@@ -353,6 +353,7 @@ pub(crate) fn focus_ring(tokens: &Tokens) -> Vec<BoxShadow> {
             color: to_hsla(tokens.surface),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(0.0),
+            // design-lint: allow(the 2 px spread of the focus ring)
             spread_radius: px(2.0),
             inset: false,
         },

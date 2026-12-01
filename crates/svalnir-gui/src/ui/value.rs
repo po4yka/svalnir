@@ -168,7 +168,7 @@ impl RenderOnce for DisplayValue {
                     .id(SharedString::from(format!("{}-reason", self.id)))
                     .test_support()
                     .aria_label(reason.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(muted)
                     .child(reason)
             }))

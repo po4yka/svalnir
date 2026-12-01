@@ -185,6 +185,7 @@ const TABLE_SPAN: usize = 20;
 /// widest state: in the `loading` state the control has a spinner before
 /// its label, and a narrower column cut the label to "Stop.." at the right
 /// edge of the table (host run 4). The other columns shrink first.
+// design-lint: allow(the minimum width of the stop column, not a layout gap)
 pub const STOP_COLUMN_MIN_WIDTH: Pixels = px(112.0);
 
 /// The state row of the last stop of a group, below the row of the group:

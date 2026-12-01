@@ -151,7 +151,7 @@ impl RenderOnce for ShellHeader {
             .flex()
             .items_center()
             .gap(tokens::SPACE_3)
-            // The inner padding of a control, not a layout gap.
+            // design-lint: allow(The inner padding of a control, not a layout gap)
             .px(px(10.0))
             .py(tokens::SPACE_2)
             .child(
@@ -173,12 +173,12 @@ impl RenderOnce for ShellHeader {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(tokens::TEXT_CARD_TITLE)
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.title),
                     )
                     .children(self.subtitle.map(|subtitle| {
-                        div().text_size(px(12.0)).text_color(muted).child(subtitle)
+                        div().text_size(tokens::TEXT_CAPTION).text_color(muted).child(subtitle)
                     })),
             )
             .children(self.aside)

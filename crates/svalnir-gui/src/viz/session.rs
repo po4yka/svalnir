@@ -29,7 +29,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     canvas,
     component::{ActiveTheme as _, h_flex, v_flex},
-    div, fill, hsla, point, px, quad, size,
+    div, fill, point, px, quad, size,
 };
 use std::{
     cell::Cell,
@@ -1231,7 +1231,8 @@ fn paint_session(paint: &SessionPaint, bounds: Bounds<Pixels>, window: &mut Wind
         window.paint_quad(quad(
             dot_at(origin, slot_x(slot), row_y(row), DOT),
             round,
-            hsla(0.0, 0.0, 0.0, 0.0),
+            Hsla::transparent_black(),
+            // design-lint: allow(the 1 px edge of a mark)
             Edges::all(px(1.0)),
             paint.muted_ink.opacity(0.7),
             BorderStyle::Solid,
@@ -1332,6 +1333,7 @@ fn paint_session(paint: &SessionPaint, bounds: Bounds<Pixels>, window: &mut Wind
                     ),
                     paint.trend_ink.opacity(0.8 * rest),
                 )
+                // design-lint: allow(chart geometry: the corner of a dot of the session chart)
                 .corner_radii(Corners::all(px(1.25))),
             );
         }
@@ -1416,14 +1418,14 @@ fn paint_session(paint: &SessionPaint, bounds: Bounds<Pixels>, window: &mut Wind
             .map(|value| (slot, CURVE_ROWS - 1 - value))
     });
     if let Some((slot, row)) = head {
-        let white: Hsla = hsla(0.0, 0.0, 1.0, 1.0);
+        let white: Hsla = tokens::white(1.0);
         let spot: Bounds<Pixels> = dot_at(origin, slot_x(slot), row_y(row), DOT);
         if paint.glow {
             window.paint_drop_shadows(
                 spot,
                 round,
                 &[BoxShadow {
-                    color: hsla(0.0, 0.0, 1.0, 0.5),
+                    color: tokens::white(0.5),
                     offset: Point::default(),
                     blur_radius: px(8.0),
                     spread_radius: px(0.0),
@@ -1437,7 +1439,8 @@ fn paint_session(paint: &SessionPaint, bounds: Bounds<Pixels>, window: &mut Wind
             window.paint_quad(quad(
                 dot_at(origin, slot_x(slot), row_y(row), side),
                 Corners::all(px(side / 2.0)),
-                hsla(0.0, 0.0, 0.0, 0.0),
+                Hsla::transparent_black(),
+                // design-lint: allow(the 1 px edge of a mark)
                 Edges::all(px(1.0)),
                 white.opacity((1.0 - t) * 0.8),
                 BorderStyle::Solid,
@@ -1560,6 +1563,7 @@ fn small_text(
         .h(px(LABEL_LINE))
         .flex()
         .font_family(mono.clone())
+        // design-lint: allow(the 10 px scale label of a dense chart)
         .text_size(px(10.0))
         .line_height(px(LABEL_LINE))
         .text_color(color)
@@ -1682,6 +1686,7 @@ impl RenderOnce for SessionChart {
                     .flex_col()
                     .items_center()
                     .font_family(mono.clone())
+                    // design-lint: allow(the 10 px scale label of a dense chart)
                     .text_size(px(10.0))
                     .line_height(px(LABEL_LINE))
                     .whitespace_nowrap()
@@ -1710,9 +1715,11 @@ impl RenderOnce for SessionChart {
                     .w(px(chip.width))
                     .px(tokens::SPACE_2)
                     .py(tokens::SPACE_1)
+                    // design-lint: allow(the corner of a label plate)
                     .rounded(px(6.0))
                     .bg(to_hsla(tokens.surface_raised))
                     .font_family(mono.clone())
+                    // design-lint: allow(the 10 px scale label of a dense chart)
                     .text_size(px(10.0))
                     .line_height(px(LABEL_LINE))
                     .whitespace_nowrap()
@@ -1926,7 +1933,7 @@ impl RenderOnce for SessionChart {
                 .id(id)
                 .test_support()
                 .aria_label(text.clone())
-                .text_size(px(11.0))
+                .text_size(tokens::TEXT_OVERLINE)
                 .text_color(muted_ink)
                 .child(text)
         };
@@ -1953,7 +1960,7 @@ impl RenderOnce for SessionChart {
                         .items_center()
                         .gap_x(tokens::SPACE_4)
                         .gap_y(tokens::SPACE_1)
-                        .text_size(px(11.0))
+                        .text_size(tokens::TEXT_OVERLINE)
                         .text_color(muted_ink)
                         .child(caption("session-scale", SCALE_CAPTION.into()))
                         .child(

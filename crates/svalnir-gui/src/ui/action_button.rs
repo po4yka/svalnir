@@ -1,7 +1,7 @@
 //! The action button of `DESIGN.md` section 4: a full pill with a silver
 //! or a dark gradient, or no fill.
 
-use crate::theme::tokens::{self, Tokens, hex_alpha, to_hsla};
+use crate::theme::tokens::{self, Tokens, to_hsla};
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
@@ -157,6 +157,7 @@ fn focus_ring(tokens: &Tokens) -> Vec<BoxShadow> {
             color: to_hsla(tokens.surface),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(0.0),
+            // design-lint: allow(the 2 px spread of the focus ring)
             spread_radius: px(2.0),
             inset: false,
         },
@@ -179,7 +180,7 @@ struct Colors {
     edge: Hsla,
 }
 
-fn colors(variant: ButtonVariant, tokens: &Tokens, dark: bool) -> Colors {
+fn colors(variant: ButtonVariant, tokens: &Tokens) -> Colors {
     let (top, bottom): (Hsla, Hsla) = match variant {
         ButtonVariant::Primary => (to_hsla(tokens.primary_bottom), to_hsla(tokens.primary_top)),
         // DESIGN.md section 2: the tone at 15% over the surface.
@@ -198,8 +199,7 @@ fn colors(variant: ButtonVariant, tokens: &Tokens, dark: bool) -> Colors {
         ButtonVariant::Secondary | ButtonVariant::Quiet => to_hsla(tokens.foreground),
     };
     let edge: Hsla = match variant {
-        ButtonVariant::Primary if dark => to_hsla(hex_alpha(0xff_ffff, 0.5)),
-        ButtonVariant::Primary => to_hsla(hex_alpha(0x00_0000, 0.1)),
+        ButtonVariant::Primary => to_hsla(tokens.primary_edge),
         _ => Hsla::transparent_black(),
     };
     Colors {
@@ -227,7 +227,7 @@ impl RenderOnce for ActionButton {
             bottom,
             text,
             edge,
-        } = colors(self.variant, tokens, dark);
+        } = colors(self.variant, tokens);
         let gradient = |from: Hsla, to: Hsla| {
             linear_gradient(
                 0.0,
@@ -256,7 +256,7 @@ impl RenderOnce for ActionButton {
             .aria_label(self.label.clone())
             .track_focus(&focus)
             .h(px(self.size.height()))
-            // The inner padding of a control, not a layout gap.
+            // design-lint: allow(The inner padding of a control, not a layout gap)
             .px(px(14.0))
             .gap(tokens::SPACE_2)
             .items_center()
@@ -265,7 +265,7 @@ impl RenderOnce for ActionButton {
             .border_1()
             .border_color(edge)
             .text_color(text)
-            .text_size(px(13.0))
+            .text_size(tokens::TEXT_DATA)
             .font_weight(FontWeight::MEDIUM)
             .focus_visible(move |s| s.shadow(ring));
         base = match self.variant {

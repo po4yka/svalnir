@@ -1608,6 +1608,7 @@ P3 · S · M3 · merges 2
 - **Behavior**: A new step of `scripts/check.sh` fails on a literal color, a literal font or pixel size outside the spacing scale, a literal corner radius, or a literal duration in `crates/svalnir-gui/src` outside the theme and motion modules. A marker comment permits one line with a reason.
 - **Changes**: `scripts/`, `CONTRIBUTING.md` (static checks).
 - **Accept**: A fixture file with each literal fails; the present code passes or each exception has a reason.
+- **State**: In code (2026-12-01). `scripts/design-lint.sh` is the step `design` of `scripts/check.sh` and runs in the text-lint job of CI; its self-test checks `scripts/fixtures/design-lint/` (each rule fires, and the allowed forms pass). The present code passes: the font sizes use the new `TEXT_*` tokens, the white of the charts uses `tokens::white`, the edge of the primary button is the token `primary_edge`, three motion delays moved to `theme::motion`, and each other exception has a `design-lint: allow` marker with its reason. The view of the edits was not checked in a screenshot: the values do not change.
 
 ### DEV-02 — Snapshot renderer of the screens
 

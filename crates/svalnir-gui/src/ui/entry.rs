@@ -8,7 +8,7 @@ use gpui_kit::{
 use std::time::Duration;
 
 /// The delay between two cards.
-pub const CARD_STAGGER: Duration = Duration::from_millis(40);
+pub const CARD_STAGGER: Duration = motion::CARD_STAGGER;
 
 /// The opacity and the rise in pixels of card `index` at `progress` of the
 /// whole entry (`0.0..=1.0` over `total`).

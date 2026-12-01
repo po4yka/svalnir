@@ -3,7 +3,7 @@
 
 use crate::theme::{
     motion::{self, Gate},
-    tokens::{Tokens, to_hsla},
+    tokens::{self, Tokens, to_hsla},
 };
 use gpui_kit::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -18,7 +18,7 @@ use std::{
 };
 
 /// Duration of the slide of the pill.
-pub const SLIDE: Duration = Duration::from_millis(200);
+pub const SLIDE: Duration = motion::SEGMENT_SLIDE;
 /// Height of the track.
 const TRACK_HEIGHT: f32 = 32.0;
 /// Space between the track edge and the pill.
@@ -202,7 +202,7 @@ impl RenderOnce for SegmentedControl {
                     .justify_center()
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(13.0))
+                    .text_size(tokens::TEXT_DATA)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(to_hsla(if is_active {
                         tokens.foreground
@@ -252,7 +252,7 @@ impl RenderOnce for SegmentedControl {
             .track_focus(&focus)
             .on_key_down(keys)
             .flex_shrink_0()
-            // The track padding of a control, not a layout gap.
+            // design-lint: allow(The track padding of a control, not a layout gap)
             .p(px(2.0))
             .rounded_full()
             .border_2()

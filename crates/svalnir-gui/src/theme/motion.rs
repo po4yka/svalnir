@@ -49,6 +49,12 @@ pub const SLOW: Duration = Duration::from_millis(600);
 pub const DIGIT_STAGGER: Duration = Duration::from_millis(24);
 /// Delay between adjacent cells or ticks (the 10 ms middle of 8 to 12 ms).
 pub const CELL_STAGGER: Duration = Duration::from_millis(10);
+/// Delay between the entry of two cards.
+pub const CARD_STAGGER: Duration = Duration::from_millis(40);
+/// Delay between the entry of two rings of a dial.
+pub const RING_STAGGER: Duration = Duration::from_millis(80);
+/// The slide of the pill of a segmented control: the low end of `base`.
+pub const SEGMENT_SLIDE: Duration = Duration::from_millis(200);
 /// Distance of the entry move, in pixels.
 pub const ENTER_DISTANCE_PX: f32 = 6.0;
 /// Opacity-only change that replaces movement with Reduce Motion on.

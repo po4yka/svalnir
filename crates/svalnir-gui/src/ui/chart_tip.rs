@@ -300,7 +300,7 @@ impl RenderOnce for ChartTip {
                     .h(px(LINE))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(foreground)
                             .whitespace_nowrap()
@@ -311,7 +311,7 @@ impl RenderOnce for ChartTip {
                     .children(self.content.aside.clone().map(|aside| {
                         div()
                             .font_family(mono.clone())
-                            .text_size(px(11.0))
+                            .text_size(tokens::TEXT_OVERLINE)
                             .text_color(muted)
                             .whitespace_nowrap()
                             .child(aside)
@@ -326,7 +326,7 @@ impl RenderOnce for ChartTip {
                     .h(px(LINE))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(tokens::TEXT_OVERLINE)
                             .text_color(muted)
                             .whitespace_nowrap()
                             .child(row.label.clone()),
@@ -334,7 +334,7 @@ impl RenderOnce for ChartTip {
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(px(11.0))
+                            .text_size(tokens::TEXT_OVERLINE)
                             .text_color(foreground)
                             .whitespace_nowrap()
                             .child(row.value.clone()),
@@ -345,7 +345,7 @@ impl RenderOnce for ChartTip {
             body = body.child(
                 div()
                     .h(px(LINE))
-                    .text_size(px(11.0))
+                    .text_size(tokens::TEXT_OVERLINE)
                     .text_color(muted)
                     .whitespace_nowrap()
                     .overflow_hidden()

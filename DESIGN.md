@@ -35,9 +35,9 @@ The interface reads as an instrument, not as a marketing page. These rules decid
 | `negative` | `#ff453a` | `#d70015` | Failure, destructive action |
 | `warning` | `#ff9f0a` | `#c93400` | Threshold near, partial or unknown outcome |
 
-A tinted fill for a pill or a danger button is the tone at 15% over its surface, with the tone as the text color.
+A tinted fill for a pill or a danger button is the tone at 15% over its surface, with the tone as the text color. White (`tokens::white` with an alpha) is the same in the two themes and has three uses only: the head of a fill, the target of the lit mix, and the glow of a head (§5).
 
-The primary button is silver, not `brand`: a vertical gradient from `#ababab` to `#ffffff` in the dark theme and from `#e6e6e6` to `#ffffff` in the light theme, with `#111111` text. The secondary button is a gradient from `#1d1d1d` to `#262626` in the dark theme and from `#e2e2e2` to `#ececec` in the light theme.
+The primary button is silver, not `brand`: a vertical gradient from `#ababab` to `#ffffff` in the dark theme and from `#e6e6e6` to `#ffffff` in the light theme, with `#111111` text and a 1 px edge (`primary_edge`): white at 50% in the dark theme and black at 10% in the light theme. The secondary button is a gradient from `#1d1d1d` to `#262626` in the dark theme and from `#e2e2e2` to `#ececec` in the light theme.
 
 ### Theme mapping
 
@@ -93,6 +93,8 @@ Use the neutral color for the Trash, for system-managed data, and for unclassifi
 | Data | Mono | 12 px or 13 px / 400 | Sizes, durations, paths, PIDs, IDs, rule IDs |
 | Overline | Mono | 11 px / 500, uppercase, tracking 0.025 em | Section label, provenance line |
 
+The client has one token for each size: `TEXT_DISPLAY` (30 px), `TEXT_SCREEN_TITLE` (24 px), `TEXT_CARD_TITLE` (15 px), `TEXT_BODY` (14 px), `TEXT_DATA` (13 px), `TEXT_CAPTION` (12 px, also the smaller data size), and `TEXT_OVERLINE` (11 px), in `theme::tokens`.
+
 Sans is Geist and Mono is Geist Mono (SIL Open Font License 1.1). Svalnir bundles both and falls back to the system fonts.
 
 All changing numbers use tabular figures. A value and its unit stay together: the value in `foreground`, the unit and the context ("of 512 GB used") in `muted-foreground` at caption size.
@@ -109,7 +111,7 @@ The spacing unit is 4 px. Layout gaps and paddings use the steps of this scale.
 | `SPACE_4` | 16 px | Panel padding; the gap between two columns of one chart block |
 | `SPACE_6` | 24 px | A chart and its legend side by side; the content padding of the window |
 
-A layout value outside this scale needs a comment that states the reason.
+A layout value outside this scale needs a comment that states the reason: `// design-lint: allow(REASON)` on the line or directly above it. The `design` step of `scripts/check.sh` fails on a literal color, font size, pixel size outside the scale, corner radius, or motion duration in `crates/svalnir-gui/src` outside `theme/` that has no such comment ([CONTRIBUTING.md](CONTRIBUTING.md#static-checks)).
 
 The radii nest: each inner radius is the outer radius minus the padding between the two.
 
@@ -378,6 +380,9 @@ These charts use round dots on the 6 px pitch of the LED matrix. A dot has a dia
 | `slow` | 500 to 700 ms | Bar fill, gauge sweep, chart redraw |
 | `digit-stagger` | 24 ms | Delay between adjacent digits, right to left |
 | `cell-stagger` | 8 to 12 ms | Delay between adjacent cells or ticks |
+| `card-stagger` | 40 ms | Delay between the entry of two cards |
+| `ring-stagger` | 80 ms | Delay between the entry of two rings of a dial |
+| `segment-slide` | 200 ms | The slide of the pill of a segmented control, the low end of `base` |
 
 An element exits faster than it enters. An action from the keyboard skips the slide and applies the end state.
 

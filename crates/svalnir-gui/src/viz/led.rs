@@ -4,7 +4,7 @@
 //! chart from one canvas; no element exists per cell.
 
 use crate::{
-    theme::tokens::{Tokens, to_hsla},
+    theme::tokens::{self, Tokens, to_hsla},
     ui::chart_tip::{ChartTip, TipContent},
     viz::{
         hover::{
@@ -350,7 +350,7 @@ impl LedStyle {
 /// The color mixed 15% toward white.
 #[must_use]
 pub fn lit_color(color: Hsla) -> Hsla {
-    let white: Hsla = hsla(0.0, 0.0, 1.0, color.a);
+    let white: Hsla = tokens::white(color.a);
     let mixed = color.to_rgb();
     let target = white.to_rgb();
     let blend = |a: f32, b: f32| a + (b - a) * 0.15;
@@ -413,7 +413,9 @@ pub fn paint_led_field(
     let outline_bounds = |rect: CellRect| -> Bounds<Pixels> {
         let b: Bounds<Pixels> = rect_bounds(rect);
         Bounds::new(
+            // design-lint: allow(chart geometry: the 1 px outline of a hovered tile)
             point(b.origin.x - px(1.0), b.origin.y - px(1.0)),
+            // design-lint: allow(chart geometry: the 1 px outline of a hovered tile)
             size(b.size.width + px(2.0), b.size.height + px(2.0)),
         )
     };
@@ -430,6 +432,7 @@ pub fn paint_led_field(
                 .color
                 .opacity(style.glow_alpha * (1.0 - segment.dim_amount())),
             offset: Point::default(),
+            // design-lint: allow(the blur of the glow of a head)
             blur_radius: px(14.0),
             spread_radius: px(0.0),
             inset: false,
@@ -466,10 +469,12 @@ pub fn paint_led_field(
                 let inset: Pixels = px((style.cell - 3.0) / 2.0);
                 let dot: Bounds<Pixels> = Bounds::new(
                     point(c.origin.x + inset, c.origin.y + inset),
+                    // design-lint: allow(chart geometry: a 3 px dot of the matrix)
                     size(px(3.0), px(3.0)),
                 );
                 window.paint_quad(
                     fill(dot, style.point.opacity(style.point.a * brightness))
+                        // design-lint: allow(chart geometry: the corner of a dot of the matrix)
                         .corner_radii(Corners::all(px(1.5))),
                 );
             }
@@ -528,20 +533,21 @@ pub fn paint_led_field(
     if let Some(head) = field.head.filter(|h| !h.rect.is_empty()) {
         let r: CellRect = head.rect;
         let glow: BoxShadow = BoxShadow {
-            color: hsla(0.0, 0.0, 1.0, 0.5),
+            color: tokens::white(0.5),
             offset: Point::default(),
             blur_radius: px(16.0),
             spread_radius: px(0.0),
             inset: false,
         };
         if glow_on {
+            // design-lint: allow(chart geometry: the corner of the glow of a head)
             window.paint_drop_shadows(rect_bounds(r), Corners::all(px(2.0)), &[glow]);
         }
         let base: Hsla = lit_color(head.color);
         for y in r.y..r.y.saturating_add(r.h).min(field.rows) {
             for x in r.x..r.x.saturating_add(r.w).min(field.columns) {
                 window.paint_quad(fill(cell_bounds(x, y), base).corner_radii(cell_radii));
-                let white: Hsla = hsla(0.0, 0.0, 1.0, head_white(x - r.x, r.w));
+                let white: Hsla = tokens::white(head_white(x - r.x, r.w));
                 window.paint_quad(fill(cell_bounds(x, y), white).corner_radii(cell_radii));
             }
         }
@@ -552,7 +558,7 @@ pub fn paint_led_field(
         window.paint_quad(quad(
             outline_bounds(segment.rect),
             radii,
-            hsla(0.0, 0.0, 0.0, 0.0),
+            Hsla::transparent_black(),
             Edges::all(px(style.outline + 0.5 * segment.hover)),
             segment.color.opacity(alpha),
             BorderStyle::Solid,
@@ -581,6 +587,7 @@ pub fn paint_led_field(
                         b.origin.x + px(at),
                         b.origin.y + px(style.cell / 2.0 - 0.75),
                     ),
+                    // design-lint: allow(the dashed 1.5 px line of a smaller item, DESIGN.md section 5)
                     size(px(dash), px(1.5)),
                 )
             } else {
@@ -589,6 +596,7 @@ pub fn paint_led_field(
                         b.origin.x + b.size.width - px(style.cell / 2.0 + 0.75),
                         b.origin.y + px(at),
                     ),
+                    // design-lint: allow(the dashed 1.5 px line of a smaller item, DESIGN.md section 5)
                     size(px(1.5), px(dash)),
                 )
             };
@@ -600,7 +608,8 @@ pub fn paint_led_field(
         window.paint_quad(quad(
             outline_bounds(free),
             radii,
-            hsla(0.0, 0.0, 0.0, 0.0),
+            Hsla::transparent_black(),
+            // design-lint: allow(the 1 px edge of a tile)
             Edges::all(px(1.0)),
             style.free_outline,
             BorderStyle::Dashed,
@@ -1066,7 +1075,7 @@ impl RenderOnce for LedChart {
                 }))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(tokens::TEXT_DATA)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(name_color)
                         .whitespace_nowrap()
@@ -1076,13 +1085,14 @@ impl RenderOnce for LedChart {
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .text_color(size_color)
                         .whitespace_nowrap()
                         .child(label.size),
                 );
             let text = if inside {
                 text.bg(plate)
+                    // design-lint: allow(the corner of a label plate)
                     .rounded(px(6.0))
                     .px(px(LABEL_PLATE_X))
                     .py(px(LABEL_PLATE_Y))

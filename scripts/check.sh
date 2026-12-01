@@ -12,6 +12,7 @@
 #   links      relative links and heading anchors in Markdown (offline)
 #   workflows  actionlint and zizmor on GitHub Actions workflows
 #   shell      shellcheck on shell scripts
+#   design     design-token lint of the GPUI client (scripts/design-lint.sh)
 #   pins       agent skills: gpui-kit skill revision and the .agents/skills links
 #
 # Cargo commands that resolve dependencies use --locked. The script does not
@@ -21,7 +22,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell pins)
+readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design pins)
 
 require() {
     local tool="$1"
@@ -101,6 +102,11 @@ run_step() {
     shell)
         require shellcheck
         repo_files '*.sh' | xargs -0 -r shellcheck --
+        ;;
+    design)
+        require perl
+        scripts/design-lint.sh --self-test
+        scripts/design-lint.sh
         ;;
     pins)
         check_pins

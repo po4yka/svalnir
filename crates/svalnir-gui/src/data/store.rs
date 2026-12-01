@@ -30,6 +30,7 @@ use std::{
 use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
 
 /// How often the model copies the scan progress.
+// design-lint: allow(the interval of the progress copies of a scan, not motion)
 const PROGRESS_TICK: Duration = Duration::from_millis(100);
 /// The reason that a scan does not start under memory pressure.
 const PRESSURE_REFUSAL: &str = "A scan does not start while memory pressure is not normal.";

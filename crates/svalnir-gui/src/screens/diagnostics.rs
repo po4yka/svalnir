@@ -34,7 +34,6 @@ use gpui_kit::{
     component::{ActiveTheme as _, IconName, h_flex, v_flex},
     div,
     prelude::*,
-    px,
 };
 use std::time::{Duration, SystemTime};
 
@@ -256,7 +255,7 @@ fn capability_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(14.0))
+                        .text_size(tokens::TEXT_BODY)
                         .font_weight(FontWeight::MEDIUM)
                         .child(row.title.clone()),
                 )
@@ -272,14 +271,14 @@ fn capability_row(
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(format!("{}. {}", row.need.label(), row.detail)),
         );
     if row.level != CapabilityLevel::Available {
         block = block.child(
             div()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(format!("Enables: {}", row.enables)),
         );
@@ -326,7 +325,7 @@ fn list_title(id: &'static str, text: &'static str, tokens: &Tokens) -> AnyEleme
         .role(Role::Heading)
         .test_support()
         .aria_label(text)
-        .text_size(px(13.0))
+        .text_size(tokens::TEXT_DATA)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(to_hsla(tokens.foreground))
         .child(text)

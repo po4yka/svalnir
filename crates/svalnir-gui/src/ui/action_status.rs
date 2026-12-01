@@ -139,7 +139,7 @@ fn muted_text(text: &SharedString, fit: Fit, tokens: &Tokens) -> (Div, Rc<Cell<b
             .text_ellipsis();
     }
     let element = element
-        .text_size(px(12.0))
+        .text_size(tokens::TEXT_CAPTION)
         .text_color(to_hsla(tokens.muted_foreground))
         .child(styled);
     (element, cut)

@@ -63,6 +63,8 @@ pub struct Tokens {
     pub secondary_top: Rgba,
     /// Bottom stop of the secondary button gradient.
     pub secondary_bottom: Rgba,
+    /// The 1 px edge of the primary button.
+    pub primary_edge: Rgba,
 }
 
 impl Tokens {
@@ -86,6 +88,7 @@ impl Tokens {
         primary_text: hex(0x11_1111),
         secondary_top: hex(0x1d_1d1d),
         secondary_bottom: hex(0x26_2626),
+        primary_edge: hex_alpha(0xff_ffff, 0.5),
     };
 
     /// The light theme.
@@ -108,11 +111,40 @@ impl Tokens {
         primary_text: hex(0x11_1111),
         secondary_top: hex(0xe2_e2e2),
         secondary_bottom: hex(0xec_ecec),
+        primary_edge: hex_alpha(0x00_0000, 0.1),
     };
 
     /// Returns the tokens of the dark or the light theme.
     pub const fn for_dark(dark: bool) -> &'static Self {
         if dark { &Self::DARK } else { &Self::LIGHT }
+    }
+}
+
+/// Font size of a display value: the headline number of a card.
+pub const TEXT_DISPLAY: Pixels = px(30.0);
+/// Font size of a screen title.
+pub const TEXT_SCREEN_TITLE: Pixels = px(24.0);
+/// Font size of a card title.
+pub const TEXT_CARD_TITLE: Pixels = px(15.0);
+/// Font size of body text: rows and descriptions.
+pub const TEXT_BODY: Pixels = px(14.0);
+/// Font size of larger data text in the mono font.
+pub const TEXT_DATA: Pixels = px(13.0);
+/// Font size of a caption, and of smaller data text in the mono font.
+pub const TEXT_CAPTION: Pixels = px(12.0);
+/// Font size of an overline: a section label or a provenance line.
+pub const TEXT_OVERLINE: Pixels = px(11.0);
+
+/// White at `alpha`: the head of a fill, the target of the lit mix, and
+/// the glow of a head (`DESIGN.md` section 5). It is the same in the two
+/// themes.
+#[must_use]
+pub fn white(alpha: f32) -> Hsla {
+    Hsla {
+        h: 0.0,
+        s: 0.0,
+        l: 1.0,
+        a: alpha,
     }
 }
 

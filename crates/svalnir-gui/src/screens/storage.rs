@@ -456,7 +456,9 @@ pub fn large_item_label(item: &LargeItem, metric: SizeMetric, utc_offset: Option
 fn selection_mark(chosen: bool, tokens: &Tokens) -> AnyElement {
     let mark = div()
         .flex_shrink_0()
+        // design-lint: allow(the 14 px square of a selection mark)
         .size(px(14.0))
+        // design-lint: allow(the corner of a selection mark, the same as a cell)
         .rounded(px(3.0))
         .border_1()
         .flex()
@@ -467,6 +469,7 @@ fn selection_mark(chosen: bool, tokens: &Tokens) -> AnyElement {
             .border_color(to_hsla(tokens.brand))
             .child(
                 gpui_kit::component::Icon::new(IconName::Check)
+                    // design-lint: allow(the check icon inside a selection mark)
                     .size(px(10.0))
                     .text_color(gpui_kit::white()),
             )
@@ -503,11 +506,11 @@ fn large_row<R: ParentElement + IntoElement>(
         v_flex()
             .flex_1()
             .min_w(px(0.0))
-            .child(div().text_size(px(14.0)).child(item.name.clone()))
+            .child(div().text_size(tokens::TEXT_BODY).child(item.name.clone()))
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(to_hsla(tokens.muted_foreground))
                     .child(middle_ellipsis(&item.parent, MAX_PATH_CHARS)),
             ),
@@ -518,13 +521,13 @@ fn large_row<R: ParentElement + IntoElement>(
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(13.0))
+                    .text_size(tokens::TEXT_DATA)
                     .child(format!("{size} {unit}")),
             )
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(to_hsla(tokens.muted_foreground))
                     .child(modified),
             ),
@@ -541,7 +544,7 @@ fn caption(id: &'static str, text: impl Into<SharedString>, tokens: &Tokens) -> 
         .id(id)
         .test_support()
         .aria_label(text.clone())
-        .text_size(px(12.0))
+        .text_size(tokens::TEXT_CAPTION)
         .text_color(to_hsla(tokens.muted_foreground))
         .child(text)
         .into_any_element()
@@ -564,6 +567,7 @@ fn volume_card(
 ) -> AnyElement {
     let mut header: ShellHeader = ShellHeader::new(IconName::HardDrive, "Startup volume");
     let body: AnyElement = match host {
+        // design-lint: allow(the skeleton of a display value: 30 px high)
         Loadable::Loading => Skeleton::new().w(px(140.0)).h(px(30.0)).into_any_element(),
         Loadable::Unavailable(reason) => v_flex()
             .gap(tokens::SPACE_2)
@@ -1219,7 +1223,7 @@ impl StorageScreen {
                                 div()
                                     .id("scan-running-elapsed")
                                     .font_family(mono.clone())
-                                    .text_size(px(12.0))
+                                    .text_size(tokens::TEXT_CAPTION)
                                     .child(format!("{} s", started.elapsed().as_secs())),
                             ),
                     ),
@@ -1229,7 +1233,7 @@ impl StorageScreen {
                     div()
                         .id("scan-running-path")
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .text_color(to_hsla(tokens.muted_foreground))
                         .child(path),
                 ),
@@ -1612,7 +1616,7 @@ impl StorageScreen {
                         .aria_label("Lit cells: allocated size ÷ logical size")
                         .gap(tokens::SPACE_2)
                         .items_center()
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .text_color(muted)
                         .child(density_swatch(0.2, 6, 2, muted, dark))
                         .child(density_swatch(0.9, 6, 2, muted, dark))
@@ -1649,7 +1653,7 @@ impl StorageScreen {
                 notes = notes.child(
                     div()
                         .id(SharedString::from(format!("scan-gap-{index}")))
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .child(format!("{} × {}", gap.cause_text, gap.count)),
                 );
             }
@@ -1937,7 +1941,7 @@ impl StorageScreen {
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(px(11.0))
+                            .text_size(tokens::TEXT_OVERLINE)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(to_hsla(tokens.muted_foreground))
                             .child(title.to_uppercase()),
@@ -2235,7 +2239,7 @@ impl Render for StorageScreen {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(title)
-                    .text_size(px(24.0))
+                    .text_size(tokens::TEXT_SCREEN_TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )

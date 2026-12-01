@@ -161,6 +161,7 @@ impl RenderOnce for Legend {
                     .gap(tokens::SPACE_2)
                     .items_center()
                     .min_w(px(0.0))
+                    // design-lint: allow(the corner of a legend row)
                     .rounded(px(6.0))
                     .when(self.highlight == Some(index), |row| {
                         row.bg(to_hsla(tokens.surface_raised))
@@ -185,8 +186,10 @@ impl RenderOnce for Legend {
                     })
                     .child(
                         div()
+                            // design-lint: allow(the 10 px swatch of a legend row)
                             .size(px(10.0))
                             .flex_shrink_0()
+                            // design-lint: allow(the corner of a legend swatch)
                             .rounded(px(2.0))
                             .bg(row.color),
                     )
@@ -208,7 +211,7 @@ impl RenderOnce for Legend {
                             .test_support()
                             .aria_label(text.clone())
                             .font_family(mono.clone())
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(muted)
                             .child(text)
                     }))
@@ -218,14 +221,14 @@ impl RenderOnce for Legend {
                             .test_support()
                             .aria_label(text.clone())
                             .font_family(mono.clone())
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(if larger { foreground } else { muted })
                             .child(text)
                     }))
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(muted)
                             .child(row.size.clone()),
                     );

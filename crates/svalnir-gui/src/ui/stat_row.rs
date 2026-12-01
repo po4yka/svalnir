@@ -101,11 +101,13 @@ impl RenderOnce for StatRow {
             let id: SharedString = format!("{}{}", self.prefix, item.key).into();
             let number: AnyElement = match &item.value {
                 Some(value) => div()
+                    // design-lint: allow(the 16 px value of a stat row)
                     .text_size(px(16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .child(value.clone())
                     .into_any_element(),
                 None => div()
+                    // design-lint: allow(the 16 px value of a stat row)
                     .text_size(px(16.0))
                     .text_color(muted)
                     .child(UNAVAILABLE_TEXT)
@@ -114,7 +116,7 @@ impl RenderOnce for StatRow {
             let suffix: Option<AnyElement> =
                 item.value.as_ref().and(item.suffix.clone()).map(|s| {
                     div()
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .text_color(muted)
                         .child(s)
                         .into_any_element()
@@ -127,7 +129,7 @@ impl RenderOnce for StatRow {
                     .gap(tokens::SPACE_1)
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(muted)
                             .child(item.label.clone()),
                     )
@@ -135,7 +137,7 @@ impl RenderOnce for StatRow {
                         h_flex()
                             .items_center()
                             .gap(tokens::SPACE_1)
-                            // The dash of the series color: 2 px by 8 px.
+                            // design-lint: allow(The dash of the series color: 2 px by 8 px)
                             .child(div().w(px(2.0)).h(px(8.0)).flex_shrink_0().bg(item.color))
                             .child(number)
                             .children(suffix),

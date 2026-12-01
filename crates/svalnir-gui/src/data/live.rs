@@ -536,6 +536,7 @@ impl DataSource for LiveSource {
 }
 
 /// The shortest interval between two progress calls.
+// design-lint: allow(the interval of the progress calls of a scan, not motion)
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// The most children that one progress value carries.
 const PROGRESS_CHILDREN: usize = 32;

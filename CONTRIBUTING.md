@@ -125,11 +125,22 @@ scripts/check.sh fmt clippy
 | `links` | lychee, offline: relative links and heading anchors in Markdown | `lychee.toml` |
 | `workflows` | actionlint and zizmor | `.github/workflows/` |
 | `shell` | ShellCheck | Shell scripts |
+| `design` | `scripts/design-lint.sh` (Perl): a literal color, font size, pixel size outside the spacing scale, corner radius, or motion duration in `crates/svalnir-gui/src` outside the theme module. A self-test with the fixtures runs first | `scripts/fixtures/design-lint/`, `DESIGN.md` section 2 |
 | `pins` | Shell: the `gpui-kit` skills are at the tag of the `gpui-kit` dependency, and `.agents/skills/` has one link for each skill | `Cargo.toml`, `.claude/skills/` |
+
+The `design` step checks each Rust file of `crates/svalnir-gui/src` except `theme/`, which has the tokens and the motion constants, and except test code: a file named `tests.rs`, `*_tests.rs`, or `test_support.rs`, and each line after a top-level `#[cfg(test)]`. It fails on each line with a literal that must be a token:
+
+- A color: `hex(0x…)`, `hex_alpha(0x…)`, `rgb(0x…)`, `rgba(0x…)`, or `hsla(` with a number.
+- A font size: `.text_size(px(…))` with a number, or a GPUI shorthand such as `.text_sm()`. Use a `TEXT_*` token of `theme::tokens`.
+- A pixel size outside the spacing scale (0, 4, 8, 12, 16, and 24 px): `px(…)` with a number. `DESIGN.md` section 2 requires a reason for a layout value outside the scale.
+- A corner radius: `.rounded(px(…))`, `Corners::all(px(…))`, or a GPUI shorthand such as `.rounded_md()`. `.rounded_full()` is the pill of `DESIGN.md` and passes.
+- A motion duration: `Duration::from_millis`, `from_micros`, `from_nanos`, `from_secs_f32`, or `from_secs_f64` with a number. A wait in whole seconds (`from_secs`) passes.
+
+To permit one line, put `// design-lint: allow(REASON)` on the line or alone on the line directly above it. A marker with no reason permits nothing. Prefer a token: add a token to `theme/` and to `DESIGN.md` when a value repeats or has a design role.
 
 The `typos` and `links` steps do not check `.claude/skills/`. Those files are imported and stay identical to their upstream revision; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolchain, because the GPUI build compiles Metal shaders. If `xcrun -sdk macosx metal -v` fails, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`. The other steps need these tools. `.github/workflows/ci.yml` pins their versions; Dependabot does not update them, so keep this list and the workflow the same:
+The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolchain, because the GPUI build compiles Metal shaders. If `xcrun -sdk macosx metal -v` fails, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`. The `design` step needs Perl 5, which macOS and the Linux runners of CI have. The other steps need these tools. `.github/workflows/ci.yml` pins their versions; Dependabot does not update them, so keep this list and the workflow the same:
 
 ```sh
 cargo install --locked cargo-deny@0.21.0 typos-cli@1.52.2 lychee@0.24.2 zizmor@1.32.0
@@ -143,7 +154,7 @@ The license allow list in `deny.toml` contains only licenses that are compatible
 
 ### CI and releases
 
-`.github/workflows/ci.yml` runs on each push to `main`, on each pull request, and on demand. The release workflow also calls it. It runs `scripts/check.sh` in three jobs: the Rust steps on macOS, the dependency policy on Linux, and the text, link, and workflow lint on Linux. A fourth job, `artifacts`, runs `scripts/package.sh` on the macOS 27 image `xcode-27`, because the deployment target of the artifacts is macOS 27.0. The release workflow turns that job off with the input `package: false`, because its own build job runs the same script. The artifact check is not a step of `scripts/check.sh`, because it builds and writes `dist/`.
+`.github/workflows/ci.yml` runs on each push to `main`, on each pull request, and on demand. The release workflow also calls it. It runs `scripts/check.sh` in three jobs: the Rust steps on macOS, the dependency policy on Linux, and the text, link, workflow, shell, design-token, and pin lint on Linux. A fourth job, `artifacts`, runs `scripts/package.sh` on the macOS 27 image `xcode-27`, because the deployment target of the artifacts is macOS 27.0. The release workflow turns that job off with the input `package: false`, because its own build job runs the same script. The artifact check is not a step of `scripts/check.sh`, because it builds and writes `dist/`.
 
 `.github/workflows/nightly.yml` runs each night at 02:17 UTC and on demand. It has no pull request trigger. It runs two jobs:
 

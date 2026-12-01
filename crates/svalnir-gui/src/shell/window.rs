@@ -288,9 +288,9 @@ impl MainWindow {
             .px(tokens::SPACE_3)
             .py(tokens::SPACE_2)
             .mb(tokens::SPACE_3)
-            .rounded(px(12.0))
+            .rounded(tokens::INSET_RADIUS)
             .bg(to_hsla(tokens.surface))
-            .text_size(px(13.0))
+            .text_size(tokens::TEXT_DATA)
             .text_color(to_hsla(tokens.warning))
             .child(Icon::new(IconName::TriangleAlert).size_4())
             .child(text)
@@ -463,7 +463,7 @@ impl MainWindow {
     fn sidebar_header(narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let name = div()
             .id("nav-app-name")
-            .text_size(px(14.0))
+            .text_size(tokens::TEXT_BODY)
             .font_weight(FontWeight::SEMIBOLD)
             .child("Svalnir");
         h_flex()
@@ -518,7 +518,7 @@ impl MainWindow {
             .h(px(24.0))
             .items_center()
             .gap(tokens::SPACE_2)
-            .text_size(px(12.0))
+            .text_size(tokens::TEXT_CAPTION)
             .text_color(to_hsla(tokens.muted_foreground))
             .child(
                 div()
@@ -597,6 +597,7 @@ impl Mark {
                 .child(Spinner::new().color(color).xsmall())
                 .into_any_element(),
             Self::Dot(color) => base
+                // design-lint: allow(the 6 px status dot)
                 .size(px(6.0))
                 .rounded_full()
                 .bg(color)
@@ -697,7 +698,7 @@ impl Render for MainWindow {
                     .items_center()
                     .px(tokens::SPACE_3)
                     .bg(to_hsla(tokens.surface))
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(to_hsla(tokens.muted_foreground))
                     .child(status),
             )

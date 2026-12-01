@@ -15,7 +15,6 @@ use gpui_kit::{
     component::{ActiveTheme as _, v_flex},
     div,
     prelude::*,
-    px,
 };
 
 /// The cell count of the full grid.
@@ -179,7 +178,7 @@ impl RenderOnce for CapacityGrid {
                     .id(SharedString::from(format!("{}-scale", self.id)))
                     .test_support()
                     .aria_label(scale_caption(self.inline))
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(to_hsla(tokens.muted_foreground))
                     .child(scale_caption(self.inline)),
             )

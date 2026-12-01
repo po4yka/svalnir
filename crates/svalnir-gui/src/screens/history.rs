@@ -497,6 +497,7 @@ fn tick_track(operation: &OperationDetail, tokens: &Tokens) -> AnyElement {
         .aria_label(label.clone())
         .flex()
         .flex_wrap()
+        // design-lint: allow(the 2 px gap of the marks of an inline strip)
         .gap(px(2.0));
     for step in &operation.steps {
         let color: Rgba = match step_tone(step) {
@@ -511,6 +512,7 @@ fn tick_track(operation: &OperationDetail, tokens: &Tokens) -> AnyElement {
             div()
                 .w(tokens::SPACE_1)
                 .h(tokens::CELL_SIZE)
+                // design-lint: allow(the corner of a narrow mark of an inline strip)
                 .rounded(px(1.0))
                 .bg(to_hsla(color)),
         );
@@ -521,7 +523,7 @@ fn tick_track(operation: &OperationDetail, tokens: &Tokens) -> AnyElement {
         .child(track)
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(label),
         )
@@ -535,7 +537,7 @@ fn two_lines(first: AnyElement, second: impl Into<SharedString>, tokens: &Tokens
         .child(first)
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(second.into()),
         )
@@ -714,7 +716,7 @@ fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Ve
             .aria_label(observed_lines(operation).join("; "))
             .gap(tokens::SPACE_1)
             .min_w_0()
-            .text_size(px(12.0));
+            .text_size(tokens::TEXT_CAPTION);
         for line in observed_lines(operation) {
             observed = observed.child(div().child(line));
         }
@@ -845,10 +847,11 @@ fn filter_group(
         .items_start()
         .child(
             div()
+                // design-lint: allow(the fixed width of the time column)
                 .w(px(96.0))
                 .flex_shrink_0()
                 .pt(px(4.0))
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(label),
         )
@@ -1078,7 +1081,7 @@ fn detail_section(
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(title)
-                    .text_size(px(13.0))
+                    .text_size(tokens::TEXT_DATA)
                     .text_color(to_hsla(tokens.foreground))
                     .child(title),
             )

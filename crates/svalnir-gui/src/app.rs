@@ -596,6 +596,7 @@ fn apply_launch_actions(
         let view: Entity<MainWindow> = view.clone();
         cx.spawn(async move |cx| {
             cx.background_executor()
+                // design-lint: allow(the start delay of a screenshot run, not motion)
                 .timer(std::time::Duration::from_millis(1500))
                 .await;
             let scrolled = handle.update(cx, |_, window, cx| {
@@ -792,6 +793,7 @@ fn launch_source(options: &LaunchOptions) -> Arc<dyn DataSource> {
     match options.fixture {
         Some(scenario) => Arc::new(
             FixtureSource::new(scenario)
+                // design-lint: allow(the pacing of the fixture source, not motion)
                 .with_pacing(std::time::Duration::from_millis(120))
                 .with_seeded_readings(options.readings.unwrap_or(0))
                 .with_local_time()

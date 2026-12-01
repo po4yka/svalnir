@@ -40,6 +40,7 @@ pub const MIN_CARD_WIDTH: f32 = 320.0;
 /// The least width of a table column. The component gives a column 100 px
 /// for each unit of its span, which is wider than a card of 320 px; the span
 /// stays the relative width.
+// design-lint: allow(the minimum width of a cell of a stat row, not a layout gap)
 pub const CELL_MIN_WIDTH: gpui_kit::Pixels = px(48.0);
 
 /// How a card reads a loadable value.
@@ -136,7 +137,7 @@ pub fn screen_title(title: &'static str) -> AnyElement {
         .role(Role::Heading)
         .test_support()
         .aria_label(title)
-        .text_size(px(24.0))
+        .text_size(tokens::TEXT_SCREEN_TITLE)
         .font_weight(FontWeight::SEMIBOLD)
         .child(title)
         .into_any_element()
@@ -208,7 +209,7 @@ pub fn caption(
         .id(id.into())
         .test_support()
         .aria_label(text.clone())
-        .text_size(px(12.0))
+        .text_size(tokens::TEXT_CAPTION)
         .text_color(to_hsla(tokens.muted_foreground))
         .child(text)
         .into_any_element()
@@ -226,7 +227,7 @@ pub fn body_line(
         .id(id.into())
         .test_support()
         .aria_label(text.clone())
-        .text_size(px(14.0))
+        .text_size(tokens::TEXT_BODY)
         .text_color(to_hsla(if muted {
             tokens.muted_foreground
         } else {
@@ -244,6 +245,7 @@ pub fn skeleton_rows(rows: usize) -> AnyElement {
         .test_support()
         .aria_label("Loading")
         .gap(tokens::SPACE_2)
+        // design-lint: allow(the height of a skeleton row: one line of body text)
         .children((0..rows).map(|_| Skeleton::new().w_full().h(px(20.0))))
         .into_any_element()
 }
@@ -297,7 +299,7 @@ pub fn fact(
         .items_start()
         .justify_between()
         .gap(tokens::SPACE_4)
-        .text_size(px(13.0))
+        .text_size(tokens::TEXT_DATA)
         .child(
             div()
                 .flex_shrink_0()
@@ -330,7 +332,7 @@ pub fn problem_lines(prefix: &str, problems: &[String], tokens: &Tokens) -> Vec<
                 .id(SharedString::from(format!("{prefix}-problem-{index}")))
                 .test_support()
                 .aria_label(text.clone())
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.warning))
                 .child(text)
                 .into_any_element()
@@ -367,7 +369,7 @@ pub fn mono_text(
     div()
         .min_w_0()
         .font_family(mono.clone())
-        .text_size(px(12.0))
+        .text_size(tokens::TEXT_CAPTION)
         .text_color(to_hsla(if muted {
             tokens.muted_foreground
         } else {

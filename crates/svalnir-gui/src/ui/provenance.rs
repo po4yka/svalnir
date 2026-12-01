@@ -1,12 +1,12 @@
 //! The provenance line of a card: source, age, and scope.
 
 use crate::{
-    theme::tokens::{Tokens, to_hsla},
+    theme::tokens::{self, Tokens, to_hsla},
     ui::data_state::capture_age_text,
 };
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, component::ActiveTheme as _, div, px,
+    SharedString, Styled as _, Window, component::ActiveTheme as _, div,
 };
 use std::time::SystemTime;
 
@@ -47,7 +47,7 @@ impl RenderOnce for ProvenanceLine {
         div()
             .id(self.id)
             .font_family(cx.theme().mono_font_family.clone())
-            .text_size(px(11.0))
+            .text_size(tokens::TEXT_OVERLINE)
             .font_weight(FontWeight::MEDIUM)
             .text_color(to_hsla(tokens.muted_foreground))
             .child(self.text)

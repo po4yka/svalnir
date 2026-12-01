@@ -125,7 +125,7 @@ fn unit_line(
         .child(
             div()
                 .font_family(mono.clone())
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .min_w_0()
                 .child(unit.path.clone()),
         )
@@ -133,7 +133,7 @@ fn unit_line(
             h_flex()
                 .gap(tokens::SPACE_2)
                 .flex_wrap()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(div().font_family(mono.clone()).child(size))
                 .children(
@@ -242,7 +242,7 @@ fn exclusions_block(
         .border_color(to_hsla(tokens.border))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(tokens::TEXT_DATA)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Path exclusions"),
         )
@@ -315,14 +315,14 @@ fn exclusion_row(
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .child(row.path.clone()),
                 )
                 .child(control),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(format!("{scope} · {size}")),
         )
@@ -389,7 +389,7 @@ fn min_size_control(
         .flex_wrap()
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(tokens::TEXT_DATA)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child("Minimum size"),
         )
@@ -446,7 +446,7 @@ fn outcome_line(
         div()
             .id(SharedString::from(id))
             .font_family(mono.clone())
-            .text_size(px(12.0))
+            .text_size(tokens::TEXT_CAPTION)
             .min_w_0()
             .child(text)
     };
@@ -474,7 +474,7 @@ fn outcome_line(
         .child(figure(format!("cleanup-outcome-capacity-{rule}"), capacity))
         .children(note.map(|note| {
             div()
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.warning))
                 .child(note)
         }))
@@ -595,7 +595,7 @@ fn rule_heading(rule: &RuleInspection, tokens: &Tokens) -> AnyElement {
         ))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(tokens::TEXT_DATA)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(format!(
                     "{} · {} · revision {}",
@@ -638,7 +638,7 @@ fn rule_findings(
                 .id(SharedString::from(format!("cleanup-root-{id}-{index}")))
                 .test_support()
                 .aria_label(format!("Root {}: {}", root.path, root.state))
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(
                     h_flex()
@@ -696,19 +696,19 @@ fn owner_inset(rule: &RuleInspection, mono: &SharedString, tokens: &Tokens) -> O
                             .test_support()
                             .aria_label(format!("Command ({}): {}", owner.kind, owner.command))
                             .font_family(mono.clone())
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .child(owner.command.clone()),
                     )
                     .children(owner.environment.iter().map(|entry| {
                         div()
                             .font_family(mono.clone())
-                            .text_size(px(11.0))
+                            .text_size(tokens::TEXT_OVERLINE)
                             .text_color(to_hsla(tokens.muted_foreground))
                             .child(entry.clone())
                     }))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(tokens::TEXT_CAPTION)
                             .text_color(to_hsla(tokens.muted_foreground))
                             .child(format!("{} {}", owner.effect, owner.consequence)),
                     ),
@@ -1035,7 +1035,7 @@ fn reclaim_chart(
             .gap(tokens::SPACE_2)
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(tokens::TEXT_DATA)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Estimated reclaimable bytes by rule (estimate)"),
             )
@@ -1150,14 +1150,14 @@ fn target_list(
                 div()
                     .min_w_0()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .child(target.path.clone()),
             )
             .child(
                 div()
                     .flex_none()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(tokens::TEXT_CAPTION)
                     .text_color(to_hsla(tokens.muted_foreground))
                     .child(estimate),
             );
@@ -1168,7 +1168,7 @@ fn target_list(
             div()
                 .px(tokens::SPACE_2)
                 .py(tokens::SPACE_1)
-                .text_size(px(12.0))
+                .text_size(tokens::TEXT_CAPTION)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(format!(
                     "And {} more targets that the plan binds.",
@@ -1228,14 +1228,14 @@ fn owner_lines(
             .test_support()
             .aria_label(format!("Exact command ({}): {}", owner.kind, owner.command))
             .font_family(mono.clone())
-            .text_size(px(12.0))
+            .text_size(tokens::TEXT_CAPTION)
             .child(owner.command.clone()),
     );
     for entry in &owner.environment {
         lines = lines.child(
             div()
                 .font_family(mono.clone())
-                .text_size(px(11.0))
+                .text_size(tokens::TEXT_OVERLINE)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(entry.clone()),
         );
@@ -1270,7 +1270,7 @@ fn omitted_lines(
                 .test_support()
                 .aria_label(text.clone())
                 .font_family(mono.clone())
-                .text_size(px(11.0))
+                .text_size(tokens::TEXT_OVERLINE)
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(text),
         );
@@ -1326,7 +1326,7 @@ fn plan_body(
                 .id(SharedString::from(format!("confirm-warning-{index}")))
                 .test_support()
                 .aria_label(format!("Warning: {warning}"))
-                .text_size(px(13.0))
+                .text_size(tokens::TEXT_DATA)
                 .text_color(to_hsla(tokens.warning))
                 .child(format!("Warning: {warning}")),
         );
@@ -1347,7 +1347,7 @@ fn plan_body(
             .id("confirm-clear")
             .test_support()
             .aria_label(CLEAR_LINE)
-            .text_size(px(13.0))
+            .text_size(tokens::TEXT_DATA)
             .text_color(to_hsla(tokens.warning))
             .child(CLEAR_LINE)
     }))

@@ -258,6 +258,7 @@ impl OverviewScreen {
 fn skeleton_value() -> AnyElement {
     v_flex()
         .gap(tokens::SPACE_2)
+        // design-lint: allow(the skeleton of a display value: 30 px high)
         .child(Skeleton::new().w(px(140.0)).h(px(30.0)))
         .child(Skeleton::new().w_full().h(px(8.0)))
         .into_any_element()
@@ -269,7 +270,7 @@ fn caption(id: &'static str, text: impl Into<SharedString>, tokens: &Tokens) -> 
         .id(id)
         .test_support()
         .aria_label(text.clone())
-        .text_size(px(12.0))
+        .text_size(tokens::TEXT_CAPTION)
         .text_color(to_hsla(tokens.muted_foreground))
         .child(text)
         .into_any_element()
@@ -322,7 +323,7 @@ fn card_full(
         .child(header)
         .child(Panel::new().grow().child(content.child(body)))
         .children(footer.map(|row| {
-            // The inner padding of a control, like the header, not a layout gap.
+            // design-lint: allow(The inner padding of a control, like the header, not a layout gap)
             div().px(px(10.0)).py(tokens::SPACE_3).child(row)
         }))
         .into_any_element()
@@ -483,7 +484,7 @@ fn hero_card(
                 header = header.aside(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(tokens::TEXT_CAPTION)
                         .text_color(to_hsla(tokens.muted_foreground))
                         .child(format!("{percent}% used")),
                 );
@@ -743,6 +744,7 @@ fn headroom_card(
                         .child(
                             v_flex()
                                 .flex_1()
+                                // design-lint: allow(the minimum width of the chart column)
                                 .min_w(px(300.0))
                                 .gap(tokens::SPACE_3)
                                 .child(
@@ -903,21 +905,23 @@ pub const fn phase_pill(phase: OperationPhase, state_text: &str) -> (&str, Tone)
 /// A 3 by 3 lattice block: lit with a glow for an active guard.
 fn guard_led(active: bool, glow: bool, tokens: &Tokens) -> AnyElement {
     let color: Hsla = to_hsla(tokens.positive);
-    // 1 px: the gap of the cells of the guard indicator, not layout spacing.
+    // design-lint: allow(1 px: the gap of the cells of the guard indicator, not layout spacing)
     let mut block = div().flex().flex_col().gap(px(1.0)).flex_shrink_0();
     if active && glow {
         block = block.shadow(vec![BoxShadow {
             color: color.opacity(0.5),
             offset: point(px(0.0), px(0.0)),
+            // design-lint: allow(the blur of the glow of the guard indicator)
             blur_radius: px(6.0),
             spread_radius: px(0.0),
             inset: false,
         }]);
     }
     for _ in 0..3 {
-        // 1 px: the gap of the cells of the guard indicator, not layout spacing.
+        // design-lint: allow(1 px: the gap of the cells of the guard indicator, not layout spacing)
         let mut line = h_flex().gap(px(1.0));
         for _ in 0..3 {
+            // design-lint: allow(a 3 px dot of the guard indicator)
             line = line.child(div().size(px(3.0)).rounded(px(0.5)).bg(if active {
                 color
             } else {
@@ -1037,7 +1041,7 @@ fn intervention_card(
                                     div()
                                         .id("operation-id")
                                         .font_family(mono.clone())
-                                        .text_size(px(12.0))
+                                        .text_size(tokens::TEXT_CAPTION)
                                         .child(operation.operation_id.clone()),
                                 )
                                 .child(caption("operation-age", age, tokens)),
@@ -1247,7 +1251,7 @@ impl Render for OverviewScreen {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(title)
-                    .text_size(px(24.0))
+                    .text_size(tokens::TEXT_SCREEN_TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )

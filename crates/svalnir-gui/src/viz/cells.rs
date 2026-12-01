@@ -57,6 +57,7 @@ impl CellLayout {
         Self::Grid {
             columns,
             cell: px(8.0),
+            // design-lint: allow(the cell gap of a dense chart, DESIGN.md section 2)
             gap: px(3.0),
         }
     }

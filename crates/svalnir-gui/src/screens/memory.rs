@@ -167,6 +167,7 @@ fn history_track(history: &[HostSample], tokens: &Tokens) -> AnyElement {
         .aria_label(label.clone())
         .flex()
         .flex_wrap()
+        // design-lint: allow(the 2 px gap of the marks of an inline strip)
         .gap(px(2.0));
     for sample in history {
         let color = match sample.pressure {
@@ -178,8 +179,10 @@ fn history_track(history: &[HostSample], tokens: &Tokens) -> AnyElement {
         // A tick of the dense scale of the cell: 3 px wide, 14 px high.
         track = track.child(
             div()
+                // design-lint: allow(the width of a narrow mark of an inline strip)
                 .w(px(3.0))
                 .h(tokens::CELL_SIZE)
+                // design-lint: allow(the corner of a narrow mark of an inline strip)
                 .rounded(px(1.0))
                 .bg(to_hsla(color)),
         );

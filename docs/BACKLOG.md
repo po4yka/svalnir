@@ -65,6 +65,19 @@ Decisions with no task:
 - The interface is English only. No localization task exists.
 - `doctor` gives a hint for the Paseo source (`CLN-19`).
 
+## Owner decisions of 2026-12-01
+
+The owner answered the open points of the plan after the first wave. A task that a decision changes has a "Decision (2026-12-01)" line; the session that implements the task records the decisions for `DEV-08`, `SES-02`, `SES-03`, `SES-06`, and `WT-04`.
+
+- Developer ID: the owner gets a Developer ID before the first release. The signing and notarization steps of `scripts/package.sh` run when the certificates are present; until then, each artifact has an ad-hoc signature.
+- Host validation on the owner's Mac: a session can make fixtures in temporary directories and disposable test processes, install and remove the `LaunchAgent` of a debug build, and take screenshots. It touches no real data of the user and no other application, and it changes no system setting and makes no user account.
+- The first rule to promote is `xcode.inactive-derived-data`. Its procedure (`docs/VALIDATION.md` section 13) runs in a dedicated user account, which the owner makes; it does not run in the owner's account.
+- `SES-06`: a leftover that macOS attributes to an application is shown with that reason and is not stopped.
+- `SES-02` and `SES-03`: when the session marker is in the environment of the user domain of launchd, a marked process whose parent is launchd and whose parent chain reaches no agent is `unknown`.
+- `WT-04`: a configured fallback list of branch names (default `main`, `master`) for a repository with no `refs/remotes/origin/HEAD`.
+- `DEV-08`: the deployment target of the artifacts is the current major release of macOS now, not only at the release.
+- `WT-03`, `SES-12`, and `DEV-04`: see their "Decision" lines.
+
 ## Areas
 
 | Prefix | Area | Tasks |
@@ -1007,6 +1020,7 @@ P1 · L · M4 · merges 2
 
 P2 · M · M4 · merges 1
 
+- **Decision (2026-12-01)**: The MCP `plan` tool accepts the `trash` mode with the rule `git.linked-worktree` and a worktree path; a coding agent has no option for a worktree with work. `apply` accepts the plan of a coding agent only for `no_work_seen` and `landed = yes`, as `docs/CLEANUP_RULES.md` section 12 says. The window gets a plan control for one worktree.
 - **Decision (2026-11-30)**: The MCP `apply` tool accepts a worktree plan only for `no_work_seen` and `landed = yes`.
 - **Behavior**: `clean inspect --rule git.linked-worktree` marks each worktree that can get a plan. The Cleanup section gets a plan control for one worktree and a confirmation that lists the branch, the facts, the targets, and the place where the work stays. The MCP `plan` tool can make the plan; `apply` follows the limits of `clean apply --coding-agent`.
 - **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md` section 17, `DESIGN.md`.
@@ -1489,6 +1503,7 @@ P3 · S · M4 · merges 1
 
 P3 · L · M4 · merges 1
 
+- **Decision (2026-12-01)**: The guard can select one process target with a session marker for this table, not the instance of a terminal or an editor. The rule of `docs/ACTION_CONTRACTS.md` section 3 that a guard never selects one process changes with this task; `docs/POLICY_SPEC.md` section 10 has the decision. The limit of the rule "System executable" stays manual only.
 - **Decision (2026-11-30)**: Accepted: an idle session is a preferred candidate under pressure. No timer ends a session.
 - **Behavior**: An optional configuration table (agent kind, an idle period with a minimum of 30 minutes) makes the background processes of an idle session preferred candidates of the memory guard in a pressure incident. Without pressure nothing is stopped.
 - **Changes**: `svalnir-core` (`policy`, `config`), `svalnir-agent` (`controller`). Specification first: `docs/POLICY_SPEC.md`.
@@ -1606,6 +1621,7 @@ P3 · M · M4 · merges 1
 
 P2 · S · M3 · merges 1
 
+- **Decision (2026-12-01)**: The private vulnerability reporting of GitHub was enabled for the repository on 2026-12-01 (the repository API reports `enabled: true`).
 - **Decision (2026-11-30)**: The channel is the private vulnerability reporting of GitHub for the repository. The file comes before the first release.
 - **Behavior**: A root `SECURITY.md`: a private report path, the facts that a report needs, and the classes that the project wants reports for (a deletion or a signal that no approved plan has, a path replacement, a bypass of a protection, a caller that the helper does not verify).
 - **Changes**: `SECURITY.md`, `README.md`, `CONTRIBUTING.md`.

@@ -157,6 +157,62 @@ pub struct HostSnapshot {
     pub source: &'static str,
 }
 
+/// One Trash reading of the user (`docs/RESOURCE_MODEL.md` section 7,
+/// "Trash reading"). Its figures are labeled "in Trash": allocated storage,
+/// not reclaimed capacity and not a reclaim estimate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashSnapshot {
+    /// When the reading finished.
+    pub captured_at: SystemTime,
+    /// The reading of each location.
+    pub report: svalnir_agent::capacity::TrashReport,
+}
+
+impl TrashSnapshot {
+    /// The value and the suffix of the "In Trash" stat: the allocated bytes
+    /// of the measured locations. The suffix says "at least" when a
+    /// location is partial or unavailable. `None` when no location was
+    /// measured: an unavailable figure is not zero.
+    #[must_use]
+    pub fn stat(&self) -> Option<(String, String)> {
+        let (total, complete) = self.report.allocated_total()?;
+        let (text, unit) = crate::ui::data_state::format_bytes(total.get());
+        let suffix: String = if complete {
+            unit.to_owned()
+        } else {
+            format!("{unit}, at least")
+        };
+        Some((text, suffix))
+    }
+
+    /// The text of the Trash pill of the Storage screen: the bytes in the
+    /// Trash, "at least" for a lower bound, or why there are none.
+    #[must_use]
+    pub fn pill_text(&self) -> String {
+        use svalnir_agent::capacity::{TrashFigures, TrashUnavailable};
+        if let Some((value, suffix)) = self.stat() {
+            return match suffix.strip_suffix(", at least") {
+                Some(unit) => format!("At least {value} {unit} in Trash"),
+                None => format!("{value} {suffix} in Trash"),
+            };
+        }
+        let consent: bool = self.report.readings.iter().any(|reading| {
+            matches!(
+                reading.figures,
+                TrashFigures::Unavailable {
+                    cause: TrashUnavailable::ConsentRequired,
+                    ..
+                }
+            )
+        });
+        if consent {
+            "In Trash: needs Full Disk Access".to_owned()
+        } else {
+            "In Trash: unavailable".to_owned()
+        }
+    }
+}
+
 /// What the journal records about the agent.
 ///
 /// The GUI does not read the coordinator lock, because a lock probe can make

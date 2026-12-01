@@ -13,13 +13,17 @@
 //! | [`capacity_history`] | A bounded query of the stored samples |
 //! | [`series_points`] | The samples of a history with their sleep evidence |
 //! | [`forecast`] | The estimate of the time to a threshold, with its label |
+//! | [`read_trash`] | The bounded reading of the Trash of the user, "in Trash" |
 
 pub mod estimate;
 pub mod history;
 pub mod report;
+pub mod trash;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trash_tests;
 
 pub use estimate::{
     ESTIMATE_MODEL, ESTIMATE_NOTE, EstimateLimits, NoEstimateReason, SeriesPoint,
@@ -27,3 +31,7 @@ pub use estimate::{
 };
 pub use history::{CapacityHistory, DEFAULT_HISTORY_LIMIT, capacity_history, series_points};
 pub use report::{CapacityEntry, CapacityReport, REPORT_NOTE, ScanReference, capacity_report};
+pub use trash::{
+    TRASH_LABEL, TRASH_NOTE, TrashFigures, TrashLimits, TrashLocation, TrashReading, TrashReport,
+    TrashUnavailable, read_trash,
+};

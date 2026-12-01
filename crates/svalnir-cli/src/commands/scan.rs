@@ -31,6 +31,7 @@ use svalnir_core::time::WallTime;
 
 use super::capacity::{self, CapacityRequest, CapacityView};
 use super::session;
+use super::trash::TrashView;
 use super::{CommandFailure, Invocation};
 use crate::cli::{FileReviewArgs, ProposalOption, ReportArgs, ScanArgs};
 use crate::environment::Environment;
@@ -229,6 +230,9 @@ pub(crate) struct ReportView {
     /// The capacity of the startup data volume, its history, and the
     /// estimate of the time to a threshold.
     capacity: CapacityView,
+    /// The Trash reading, labeled "in Trash" (`docs/RESOURCE_MODEL.md`
+    /// section 7).
+    trash: TrashView,
     /// The large files of the saved scan that match the filters of the
     /// review, when a filter is given.
     file_review: Option<FileReview>,
@@ -757,6 +761,8 @@ impl ReportView {
             (None, None) => {}
         }
         self.capacity.render(&mut out);
+        out.push('\n');
+        self.trash.render(&mut out);
         out
     }
 }
@@ -1253,6 +1259,7 @@ pub(crate) fn report(
             .and_then(|saved| FileReview::of(&saved.scan, &arguments.review, wall_now())),
         scan: saved.map(|saved| saved.scan),
         capacity,
+        trash: TrashView::collect(invocation.environment),
         note: AUTHORITY_NOTE,
     };
     invocation.emit(Kind::Report, &view, ReportView::render)?;
@@ -1431,6 +1438,7 @@ mod tests {
             file_review: None,
             storage: None,
             storage_unavailable: None,
+            trash: crate::commands::trash::TrashView::of(None),
             note: super::AUTHORITY_NOTE,
         };
         let text = view.render();
@@ -1442,7 +1450,13 @@ mod tests {
             text.contains("Capacity of the startup data volume"),
             "{text}"
         );
+        assert!(
+            text.contains("Trash  ")
+                && text.contains("unavailable (the home directory is not known)"),
+            "{text}"
+        );
         let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["trash"]["unavailable"], "home_not_known");
         assert_eq!(json["recorded_finished_at"], "2026-01-02T03:04:05Z");
         assert_eq!(json["capacity"]["schema_version"], 1);
     }

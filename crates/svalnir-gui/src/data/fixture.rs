@@ -711,6 +711,62 @@ impl DataSource for FixtureSource {
         Some(PathBuf::from("/Users/fixture"))
     }
 
+    fn trash(&self) -> Result<super::model::TrashSnapshot, String> {
+        use svalnir_agent::capacity::{
+            TRASH_LABEL, TRASH_NOTE, TrashFigures, TrashLocation, TrashReading, TrashReport,
+            TrashUnavailable,
+        };
+        use svalnir_agent::scan::{PrivateBytes, ScanCompletion};
+        use svalnir_core::observation::Coverage;
+        use svalnir_core::quantity::{Bytes, EntryCount};
+        let measured = |bytes: u64, entries: u64| TrashFigures::Measured {
+            coverage: Coverage::Complete,
+            completion: ScanCompletion::Finished,
+            time_limit_reached: false,
+            top_level_entries: EntryCount::new(entries),
+            allocated_bytes: Bytes::new(bytes),
+            private_allocated_bytes: PrivateBytes::Available {
+                bytes: Bytes::new(bytes / 10 * 9),
+            },
+            entries_examined: EntryCount::new(entries * 40),
+        };
+        let reading = |location: TrashLocation, path: &str, figures: TrashFigures| TrashReading {
+            location,
+            path: path.to_owned(),
+            label: TRASH_LABEL,
+            sampled_at: None,
+            figures,
+        };
+        let home: TrashFigures = match self.scenario {
+            FixtureScenario::Unavailable => {
+                return Err("the Trash is not readable in this fixture".to_owned());
+            }
+            // The fixture of a window with no agent has no Full Disk Access.
+            FixtureScenario::AgentAbsent => TrashFigures::Unavailable {
+                cause: TrashUnavailable::ConsentRequired,
+                detail: None,
+            },
+            _ => measured(3_400_000_000, 27),
+        };
+        let mut readings: Vec<TrashReading> =
+            vec![reading(TrashLocation::Home, "/Users/fixture/.Trash", home)];
+        if self.scenario == FixtureScenario::Healthy {
+            readings.push(reading(
+                TrashLocation::IcloudDrive,
+                "/Users/fixture/Library/Mobile Documents/com~apple~CloudDocs/.Trash",
+                measured(640_000_000, 4),
+            ));
+        }
+        Ok(super::model::TrashSnapshot {
+            captured_at: SystemTime::now(),
+            report: TrashReport {
+                label: TRASH_LABEL,
+                note: TRASH_NOTE,
+                readings,
+            },
+        })
+    }
+
     fn label(&self) -> &'static str {
         "fixture"
     }
@@ -751,6 +807,48 @@ mod tests {
             panic!("the fixture scan must end");
         };
         summary
+    }
+
+    #[test]
+    fn the_trash_figure_is_labeled_and_an_unavailable_one_is_not_zero() {
+        let healthy = FixtureSource::new(FixtureScenario::Healthy)
+            .trash()
+            .unwrap();
+        let (value, suffix) = healthy.stat().unwrap();
+        assert_eq!((value.as_str(), suffix.as_str()), ("4.0", "GB"));
+        assert_eq!(healthy.pill_text(), "4.0 GB in Trash");
+        // A partial reading is a lower bound.
+        let mut partial = healthy.clone();
+        if let svalnir_agent::capacity::TrashFigures::Measured { coverage, .. } =
+            &mut partial.report.readings[1].figures
+        {
+            *coverage = svalnir_core::observation::Coverage::Partial;
+        }
+        assert_eq!(partial.stat().unwrap().1, "GB, at least");
+        assert_eq!(partial.pill_text(), "At least 4.0 GB in Trash");
+        // No Full Disk Access: no figure, and the pill says why.
+        let absent = FixtureSource::new(FixtureScenario::AgentAbsent)
+            .trash()
+            .unwrap();
+        assert_eq!(absent.stat(), None);
+        assert_eq!(absent.pill_text(), "In Trash: needs Full Disk Access");
+        assert!(
+            FixtureSource::new(FixtureScenario::Unavailable)
+                .trash()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_trash_reading_is_due_once_in_its_interval() {
+        use crate::data::store::{TRASH_INTERVAL, trash_read_due};
+        let now = SystemTime::now();
+        assert!(trash_read_due(None, now));
+        assert!(!trash_read_due(Some(now), now));
+        assert!(!trash_read_due(Some(now), now + Duration::from_secs(59)));
+        assert!(trash_read_due(Some(now), now + TRASH_INTERVAL));
+        // A clock that went back does not stop the reading.
+        assert!(trash_read_due(Some(now + Duration::from_secs(5)), now));
     }
 
     #[test]

@@ -640,8 +640,9 @@ pub fn swap_stat(host: &HostSnapshot) -> (Option<String>, Option<String>) {
 }
 
 /// The stat row of the Headroom card: the available disk space, the used
-/// swap, and the pressure state. An unavailable value is an em dash.
-fn headroom_stats(host: &HostSnapshot, dark: bool) -> StatRow {
+/// swap, the pressure state, and the bytes in the Trash. An unavailable value
+/// is an em dash.
+fn headroom_stats(host: &HostSnapshot, trash: Option<&(String, String)>, dark: bool) -> StatRow {
     let colors: DialColors = DialColors::for_dark(dark);
     let split = |value: &Measured<u64>| -> Option<(String, &'static str)> {
         value.value().map(|bytes| format_bytes(*bytes))
@@ -664,10 +665,22 @@ fn headroom_stats(host: &HostSnapshot, dark: bool) -> StatRow {
         Measured::Value(level) => (Some(level.label()), colors.sector(level_sector(*level))),
         Measured::Unavailable(_) => (None, colors.muted),
     };
+    // The Trash figure is allocated storage, not available capacity: the
+    // neutral color, and the label "In Trash" (`DESIGN.md` section 2).
+    let mut in_trash: StatItem = StatItem::new(
+        "trash",
+        "In Trash",
+        trash.map(|(value, _)| value.clone()),
+        colors.muted,
+    );
+    if let Some((_, suffix)) = trash {
+        in_trash = in_trash.suffix(suffix.clone());
+    }
     StatRow::new("headroom-stat-")
         .item(disk)
         .item(swap)
         .item(StatItem::new("pressure", "Pressure", state, color))
+        .item(in_trash)
 }
 
 /// The shared handler of a pick of a ring.
@@ -684,6 +697,7 @@ fn headroom_card(
     focus: [FocusHandle; 3],
     on_pick: impl Fn(Option<usize>, &mut Window, &mut App) + 'static,
     estimate: Option<&Estimate>,
+    trash: Option<&(String, String)>,
     tokens: &Tokens,
     dark: bool,
 ) -> AnyElement {
@@ -754,7 +768,10 @@ fn headroom_card(
                         ),
                 )
                 .into_any_element();
-            (body, Some(headroom_stats(host, dark).into_any_element()))
+            (
+                body,
+                Some(headroom_stats(host, trash, dark).into_any_element()),
+            )
         }
     };
     card_full(header, body, footer, true)
@@ -1066,6 +1083,7 @@ impl Render for OverviewScreen {
         let estimate: Option<Estimate> = runway::estimate(&history);
         let agent: Loadable<AgentSnapshot> = model.agent.clone();
         let service: Loadable<ServiceSnapshot> = model.service.clone();
+        let trash: Option<(String, String)> = model.trash.value().and_then(|trash| trash.stat());
         self.last_render = Instant::now();
         let gate: motion::Gate =
             super::common::motion_gate(model, cx.reduce_motion(), window.is_window_active());
@@ -1182,6 +1200,7 @@ impl Render for OverviewScreen {
                     });
                 },
                 estimate.as_ref(),
+                trash.as_ref(),
                 tokens,
                 cx.theme().is_dark(),
             ),

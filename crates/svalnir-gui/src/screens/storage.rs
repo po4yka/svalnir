@@ -8,7 +8,7 @@ use crate::{
     data::{
         model::{
             CategoryState, HostSnapshot, LargeItem, Loadable, Measured, ScanEnd, ScanProgress,
-            ScanState, ScanSummary, SizeMetric,
+            ScanState, ScanSummary, SizeMetric, TrashSnapshot,
         },
         store::AppModel,
     },
@@ -556,6 +556,7 @@ fn card(header: ShellHeader, body: impl IntoElement) -> AnyElement {
 
 fn volume_card(
     host: &Loadable<HostSnapshot>,
+    trash: &Loadable<TrashSnapshot>,
     roll: &Entity<RollingNumber>,
     tokens: &Tokens,
     width: f32,
@@ -577,6 +578,9 @@ fn volume_card(
             let stale: bool = matches!(host, Loadable::Stale(_));
             if let Some(name) = &snapshot.volume_name {
                 header = header.subtitle(name.clone());
+            }
+            if let Some(pill) = trash_pill(trash) {
+                header = header.aside(pill);
             }
             let used: Measured<u64> = used_capacity(&snapshot.disk_total, &snapshot.disk_available);
             let value: DisplayValue = match (&used, &snapshot.disk_total) {
@@ -620,6 +624,20 @@ fn volume_card(
         }
     };
     card(header, body)
+}
+
+/// The pill of the volume card with the Trash reading
+/// (`docs/RESOURCE_MODEL.md` section 7, "Trash reading"): the bytes in the
+/// Trash, or why there are none. The figure is allocated storage in the
+/// Trash, not reclaimed capacity and not a reclaim estimate; an unavailable
+/// reading says why and is not zero. No pill while the first reading runs.
+fn trash_pill(trash: &Loadable<TrashSnapshot>) -> Option<StatusPill> {
+    let text: String = match trash {
+        Loadable::Loading => return None,
+        Loadable::Unavailable(_) => "In Trash: unavailable".to_owned(),
+        Loadable::Ready(snapshot) | Loadable::Stale(snapshot) => snapshot.pill_text(),
+    };
+    Some(StatusPill::new(text, Tone::Neutral).id("volume-trash"))
 }
 
 /// The LED strip of the volume: used space, then the free region.
@@ -2205,6 +2223,7 @@ impl Render for StorageScreen {
             self.selected = (summary.scan_id.clone(), BTreeSet::new());
         }
         let largest: AnyElement = self.largest_card(&scan, &mono, window, cx, tokens);
+        let trash: Loadable<TrashSnapshot> = self.model.read(cx).trash.clone();
         let title: &'static str = "Storage";
         div()
             .flex()
@@ -2223,7 +2242,7 @@ impl Render for StorageScreen {
             .child(self.anchored(
                 Section::StorageStartupVolume,
                 card_entry(
-                    volume_card(&host, &self.roll_used, tokens, width, dark),
+                    volume_card(&host, &trash, &self.roll_used, tokens, width, dark),
                     0,
                     self.activation,
                     reduce,

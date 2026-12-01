@@ -75,9 +75,10 @@ fn a_topic_is_read_only_when_its_screen_is_in_front(cx: &mut TestAppContext) {
     let (handle, view) = open(FixtureScenario::Healthy, Screen::Overview, cx);
     cx.update(|cx| {
         let model = view.read(cx).model().read(cx);
-        // Overview reads only the controller record, for its open
-        // incidents, from the first frame.
-        assert_eq!(model.topics(), [Topic::Controller]);
+        // Overview reads the controller record, for its open incidents,
+        // and the Trash reading, for its "In Trash" stat, from the first
+        // frame.
+        assert_eq!(model.topics(), [Topic::Controller, Topic::Trash]);
         assert!(matches!(model.processes, Loadable::Loading));
         assert!(matches!(model.diagnostics, Loadable::Loading));
     });

@@ -5,6 +5,7 @@ use super::{
     model::{
         AgentSnapshot, CategoryOrigin, CategoryState, CategoryView, HostSnapshot, Loadable,
         Measured, PressureLevel, ScanEnd, ScanProgress, ScanState, ScanSummary, ServiceSnapshot,
+        TrashSnapshot,
     },
     records::{
         AutomationSnapshot, Captured, ControllerSnapshot, DiagnosticsSnapshot, HistorySnapshot,
@@ -117,6 +118,7 @@ struct InFlight {
     controller: bool,
     history: bool,
     diagnostics: bool,
+    trash: bool,
 }
 
 /// A kind of read that only some screens need. The model reads a topic only
@@ -137,6 +139,22 @@ pub enum Topic {
     /// when the topic is set, at an explicit refresh, and when the window
     /// becomes active again, not at each poll.
     Diagnostics,
+    /// The Trash reading. It scans the Trash with a bound, so the model
+    /// reads it at most once in [`TRASH_INTERVAL`], not at each poll.
+    Trash,
+}
+
+/// The shortest time between two Trash readings.
+pub const TRASH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Whether a Trash reading is due: none was started, or the last one
+/// started at least [`TRASH_INTERVAL`] before `now`.
+#[must_use]
+pub fn trash_read_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|last| {
+        now.duration_since(last)
+            .map_or(true, |age| age >= TRASH_INTERVAL)
+    })
 }
 
 /// The value of a read that can fail as a whole.
@@ -274,6 +292,11 @@ pub struct AppModel {
     /// screen asks. The model does not mark it stale: the screen shows the
     /// time of the probes.
     pub diagnostics: Loadable<DiagnosticsSnapshot>,
+    /// The Trash reading, labeled "in Trash". `Loading` until a screen
+    /// asks.
+    pub trash: Loadable<TrashSnapshot>,
+    /// When the last Trash reading started.
+    trash_read_at: Option<SystemTime>,
     /// The topics that the screen in front shows.
     topics: Vec<Topic>,
     /// The topics that a view outside the window, the menu bar item, reads
@@ -401,6 +424,8 @@ impl AppModel {
             scan: ScanState::Idle,
             scan_notice: None,
             saved_categories: Loadable::Loading,
+            trash: Loadable::Loading,
+            trash_read_at: None,
             folder_choice: Loadable::Loading,
             trash_selection: None,
             default_root: None,
@@ -1171,6 +1196,19 @@ impl AppModel {
                         model.history_records = Loadable::Ready(Arc::new(result));
                     }
                 ),
+                Topic::Trash => {
+                    let now: SystemTime = SystemTime::now();
+                    if !self.in_flight.trash && trash_read_due(self.trash_read_at, now) {
+                        self.trash_read_at = Some(now);
+                        start_read!(
+                            self,
+                            cx,
+                            trash,
+                            |source: &dyn DataSource| source.trash(),
+                            |model: &mut Self, result| model.trash = loaded(result)
+                        );
+                    }
+                }
                 Topic::Diagnostics => {
                     if probes {
                         start_read!(

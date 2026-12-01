@@ -15,6 +15,7 @@ use svalnir_core::byte_size::parse_byte_size;
 use svalnir_core::quantity::Bytes;
 
 use super::resources::{DiskReading, DiskView, snapshot_status};
+use super::trash::TrashView;
 use super::{CommandFailure, Invocation};
 use crate::cli::{DiskArgs, Format};
 use crate::host::{Host, ScopeCoverage};
@@ -38,6 +39,9 @@ pub(crate) struct DiskReport {
     /// The warning text, when the available capacity is below the
     /// threshold.
     warning: Option<String>,
+    /// The Trash reading, labeled "in Trash". `null` in the warning mode,
+    /// which reads no Trash.
+    trash: Option<TrashView>,
     coverage: ScopeCoverage,
 }
 
@@ -78,6 +82,7 @@ impl DiskReport {
             threshold,
             below_threshold,
             warning,
+            trash: None,
             coverage,
         })
     }
@@ -86,6 +91,10 @@ impl DiskReport {
         let mut out: String = String::new();
         self.disk.render(&mut out);
         put_line!(out, "  Home directory: {}", escape(&self.home));
+        if let Some(trash) = &self.trash {
+            out.push('\n');
+            trash.render(&mut out);
+        }
         out.push_str(&self.coverage.text_line());
         out
     }
@@ -148,7 +157,8 @@ pub(crate) fn run(
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
     let Some(text) = arguments.warn_below.as_deref() else {
-        let report: DiskReport = collect(invocation, None)?;
+        let mut report: DiskReport = collect(invocation, None)?;
+        report.trash = Some(TrashView::collect(invocation.environment));
         invocation.emit(Kind::Snapshot, &report, DiskReport::render)?;
         return Ok(snapshot_status(&report.coverage));
     };

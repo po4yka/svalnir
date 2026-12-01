@@ -83,6 +83,7 @@ mod start_failure;
 pub(crate) mod stop;
 #[cfg(unix)]
 pub(crate) mod summary;
+pub(crate) mod trash;
 #[cfg(unix)]
 pub(crate) mod uninstall;
 pub(crate) mod worktree;

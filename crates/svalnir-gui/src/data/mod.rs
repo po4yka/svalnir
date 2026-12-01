@@ -15,6 +15,7 @@ use crate::actions::{
 };
 use model::{
     AgentSnapshot, CategoryView, HostSnapshot, ScanProgress, ScanSummary, ServiceSnapshot,
+    TrashSnapshot,
 };
 use records::{
     AutomationSnapshot, ControllerSnapshot, DiagnosticsSnapshot, HistorySnapshot, MemorySnapshot,
@@ -87,6 +88,17 @@ pub trait DataSource: Send + Sync + Debug {
         cancel: &CancellationToken,
         progress: &dyn Fn(ScanProgress),
     ) -> Result<ScanSummary, String>;
+
+    /// Reads the Trash of the user with a bound (`docs/RESOURCE_MODEL.md`
+    /// section 7, "Trash reading"). The read opens no consent-gated folder
+    /// without Full Disk Access.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when no reading is possible at all.
+    fn trash(&self) -> Result<TrashSnapshot, String> {
+        Err("not read".to_owned())
+    }
 
     /// The root that the Storage screen offers first.
     fn default_scan_root(&self) -> Option<PathBuf>;

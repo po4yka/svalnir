@@ -406,6 +406,21 @@ impl DataSource for LiveSource {
         live_records::diagnostics(self.state_directory.as_deref())
     }
 
+    fn trash(&self) -> Result<super::model::TrashSnapshot, String> {
+        let gate: ConsentGate = consent_gate(self.state_directory.as_deref())
+            .ok_or_else(|| "the home directory is not known".to_owned())?;
+        let report = svalnir_agent::capacity::read_trash(
+            &gate,
+            &svalnir_agent::capacity::TrashLimits::default(),
+            &CancellationToken::new(),
+            &WallScanClock,
+        );
+        Ok(super::model::TrashSnapshot {
+            captured_at: SystemTime::now(),
+            report,
+        })
+    }
+
     fn scan(
         &self,
         root: &Path,

@@ -1014,6 +1014,7 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
 
 fn agent_row(status: &AgentStatus) -> AgentStatusRow {
     AgentStatusRow {
+        agent_version: status.agent_version.clone(),
         process_id: status.process_id,
         started_at: system_time(status.started_at),
         written_at: system_time(status.written_at),
@@ -1307,6 +1308,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
     fn status(written_at: i64) -> AgentStatus {
         AgentStatus {
             schema_version: AGENT_STATUS_VERSION,
+            agent_version: "0.1.0".to_owned(),
             executor_epoch: ExecutorEpochId::new("epoch-test")
                 .unwrap_or_else(|error| panic!("{error}")),
             process_id: 4242,

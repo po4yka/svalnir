@@ -300,12 +300,13 @@ impl DataSource for LiveSource {
     }
 
     fn agent(&self) -> AgentSnapshot {
-        let state: AgentState = match &self.state_directory {
-            None => AgentState::NoJournal,
+        let (state, agent_version): (AgentState, Option<String>) = match &self.state_directory {
+            None => (AgentState::NoJournal, None),
             Some(directory) => agent_state(&journal_path(directory)),
         };
         AgentSnapshot {
             state,
+            agent_version,
             captured_at: SystemTime::now(),
         }
     }
@@ -795,20 +796,32 @@ pub const STATUS_FRESH: Duration = Duration::from_secs(90);
 
 /// Reads the status record of the agent through the read-only journal. The
 /// coordinator lock is not read: a lock probe can make a starting agent exit.
-fn agent_state(journal_file: &Path) -> AgentState {
+/// The agent state and the agent version of the status record.
+fn agent_state(journal_file: &Path) -> (AgentState, Option<String>) {
     let journal = match observe::open_existing_journal_read_only(journal_file) {
         Ok(Some(journal)) => journal,
-        Ok(None) => return AgentState::NoJournal,
-        Err(error) => return AgentState::Unknown(format!("the journal cannot be read: {error}")),
+        Ok(None) => return (AgentState::NoJournal, None),
+        Err(error) => {
+            return (
+                AgentState::Unknown(format!("the journal cannot be read: {error}")),
+                None,
+            );
+        }
     };
     match journal.agent_record::<AgentStatus>(AgentRecord::Status) {
-        Ok(None) => AgentState::NoRecord,
-        Ok(Some(stored)) => agent_state_from_status(
-            stored.record.state,
-            system_time(stored.record.written_at),
-            SystemTime::now(),
+        Ok(None) => (AgentState::NoRecord, None),
+        Ok(Some(stored)) => (
+            agent_state_from_status(
+                stored.record.state,
+                system_time(stored.record.written_at),
+                SystemTime::now(),
+            ),
+            Some(stored.record.agent_version),
         ),
-        Err(error) => AgentState::Unknown(format!("the status record cannot be read: {error}")),
+        Err(error) => (
+            AgentState::Unknown(format!("the status record cannot be read: {error}")),
+            None,
+        ),
     }
 }
 

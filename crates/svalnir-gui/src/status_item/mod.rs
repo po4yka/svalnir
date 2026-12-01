@@ -42,17 +42,20 @@ pub enum MenuCommand {
     Resume,
     /// Open the main window, or bring it to the front.
     OpenWindow,
+    /// Open the About dialog in the main window.
+    About,
     /// Quit the client. The agent continues.
     Quit,
 }
 
 impl MenuCommand {
     /// Each command, in the order of its tag.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::PauseHour,
         Self::PauseOpen,
         Self::Resume,
         Self::OpenWindow,
+        Self::About,
         Self::Quit,
     ];
 
@@ -546,6 +549,11 @@ pub fn status_view(model: &AppModel, now: SystemTime) -> StatusView {
         enabled: true,
     });
     rows.push(MenuRow::Command {
+        title: "About Svalnir",
+        command: MenuCommand::About,
+        enabled: true,
+    });
+    rows.push(MenuRow::Command {
         title: "Quit Svalnir",
         command: MenuCommand::Quit,
         enabled: true,
@@ -574,7 +582,7 @@ pub const fn pause_action(command: MenuCommand) -> Option<Action> {
         }),
         MenuCommand::PauseOpen => Some(Action::Pause { duration: None }),
         MenuCommand::Resume => Some(Action::Resume),
-        MenuCommand::OpenWindow | MenuCommand::Quit => None,
+        MenuCommand::OpenWindow | MenuCommand::About | MenuCommand::Quit => None,
     }
 }
 
@@ -618,6 +626,10 @@ pub fn run_command(command: MenuCommand, cx: &mut App) {
     }
     match command {
         MenuCommand::OpenWindow => show_window(cx),
+        MenuCommand::About => {
+            show_window(cx);
+            crate::screens::about::open_about_in_front(&model, cx);
+        }
         MenuCommand::Quit => cx.quit(),
         MenuCommand::PauseHour | MenuCommand::PauseOpen | MenuCommand::Resume => {}
     }
@@ -761,6 +773,7 @@ mod tests {
     fn reading(state: AgentState, old: bool) -> Loadable<AgentSnapshot> {
         let snapshot = std::sync::Arc::new(AgentSnapshot {
             state,
+            agent_version: None,
             captured_at: SystemTime::UNIX_EPOCH,
         });
         if old {
@@ -798,7 +811,7 @@ mod tests {
         }
         assert_eq!(MenuCommand::from_tag(0), None);
         assert_eq!(MenuCommand::from_tag(-1), None);
-        assert_eq!(MenuCommand::from_tag(6), None);
+        assert_eq!(MenuCommand::from_tag(7), None);
     }
 
     fn filled(paints: &[CellPaint]) -> usize {

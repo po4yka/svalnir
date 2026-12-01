@@ -478,6 +478,7 @@ impl DataSource for FixtureSource {
         };
         AgentSnapshot {
             state,
+            agent_version: fixture_agent_version(self.scenario),
             captured_at: SystemTime::now(),
         }
     }
@@ -794,6 +795,16 @@ impl DataSource for FixtureSource {
 
     fn first_run(&self) -> Arc<dyn super::first_run::FirstRunPort> {
         self.first_run.clone()
+    }
+}
+
+/// The agent version of the status record of `scenario`. The stale
+/// fixture has an older agent, so the About view shows a mismatch.
+fn fixture_agent_version(scenario: FixtureScenario) -> Option<String> {
+    match scenario {
+        FixtureScenario::AgentAbsent => None,
+        FixtureScenario::Stale => Some("0.0.0-previous".to_owned()),
+        _ => Some(env!("CARGO_PKG_VERSION").to_owned()),
     }
 }
 

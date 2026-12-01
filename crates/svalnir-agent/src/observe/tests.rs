@@ -135,6 +135,7 @@ fn agent_status(
 ) -> AgentStatus {
     AgentStatus {
         schema_version: AGENT_STATUS_VERSION,
+        agent_version: "0.1.0".to_owned(),
         executor_epoch: ExecutorEpochId::new("epoch_1").unwrap(),
         process_id: 4242,
         started_at: wall(0),

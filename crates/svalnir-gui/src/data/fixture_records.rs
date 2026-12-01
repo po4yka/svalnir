@@ -999,6 +999,11 @@ pub(super) fn diagnostics(scenario: FixtureScenario) -> DiagnosticsSnapshot {
         Measured::Unavailable("The status record cannot be read in this fixture.".to_owned())
     } else {
         Measured::Value(AgentStatusRow {
+            agent_version: if scenario == FixtureScenario::Stale {
+                "0.0.0-previous".to_owned()
+            } else {
+                env!("CARGO_PKG_VERSION").to_owned()
+            },
             process_id: 512,
             started_at: back(captured_at, 86_400),
             // The stale status record is 12 min old.

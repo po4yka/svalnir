@@ -90,6 +90,9 @@ Options:
                        fixture is complete
   --no-status-item     Add no item to the menu bar. The client then quits
                        when its last window closes
+  --about              Open the About dialog at launch
+  --scroll-end         Scroll the screen to its end at launch, for a
+                       screenshot of its last cards
   --help               Print this text
 ";
 
@@ -157,6 +160,10 @@ pub struct LaunchOptions {
     /// Whether the quit of the first group that the catalog does not
     /// protect is sent at launch. Fixture only.
     pub send_stop: bool,
+    /// Whether the About dialog opens at launch.
+    pub about: bool,
+    /// Whether the screen scrolls to its end at launch.
+    pub scroll_end: bool,
     /// The section that the window scrolls to at launch.
     pub section: Option<Section>,
     /// The cleanup rule whose plan confirmation opens at launch. Fixture
@@ -332,6 +339,8 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                 );
             }
             "--open-stop" => options.open_stop = true,
+            "--about" => options.about = true,
+            "--scroll-end" => options.scroll_end = true,
             "--section" => {
                 let name: String = args
                     .next()
@@ -589,6 +598,30 @@ fn apply_launch_actions(
     if let (true, Some(scenario)) = (options.open_stop, options.fixture) {
         open_fixture_stop(handle, view, scenario, cx);
     }
+    if options.scroll_end {
+        // The cards get their height from their first reads, so the scroll
+        // waits for them, as `--section` does.
+        let view: Entity<MainWindow> = view.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                // design-lint: allow(the start delay of a screenshot run, not motion)
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            view.update(cx, MainWindow::scroll_to_end);
+        })
+        .detach();
+    }
+    if options.about {
+        let model: Entity<AppModel> = view.read(cx).model().clone();
+        if handle
+            .update(cx, |_, window, cx| {
+                crate::screens::about::open_about(&model, window, cx);
+            })
+            .is_err()
+        {
+            tracing::debug!("the window closed before the About dialog opened");
+        }
+    }
     if let Some(section) = options.section {
         // The cards above and in the section get their height from their
         // first reads, so the scroll waits for them; it is a launch option
@@ -818,6 +851,24 @@ fn launch_source(options: &LaunchOptions) -> Arc<dyn DataSource> {
     }
 }
 
+gpui_kit::actions!(svalnir, [AboutSvalnir, QuitSvalnir]);
+
+/// Sets the application menu: About Svalnir and Quit Svalnir.
+fn install_app_menu(model: &Entity<AppModel>, cx: &mut App) {
+    let about: Entity<AppModel> = model.clone();
+    cx.on_action(move |_: &AboutSvalnir, cx: &mut App| {
+        crate::status_item::show_window(cx);
+        crate::screens::about::open_about_in_front(&about, cx);
+    });
+    cx.on_action(|_: &QuitSvalnir, cx: &mut App| cx.quit());
+    cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", QuitSvalnir, None)]);
+    cx.set_menus(vec![gpui_kit::Menu::new("Svalnir").items(vec![
+        gpui_kit::MenuItem::action("About Svalnir", AboutSvalnir),
+        gpui_kit::MenuItem::separator(),
+        gpui_kit::MenuItem::action("Quit Svalnir", QuitSvalnir),
+    ])]);
+}
+
 /// Runs the client until the last window closes, or with the menu bar
 /// item, until Quit Svalnir. A bad argument prints the
 /// reason and exits with code 2.
@@ -869,6 +920,7 @@ pub fn run() -> ExitCode {
             });
             crate::status_item::install(model.clone(), show, cx)
         };
+        install_app_menu(&model, cx);
         let closed: Entity<AppModel> = model.clone();
         cx.on_window_closed(move |cx, _window_id| {
             if cx.windows().is_empty() {
@@ -983,6 +1035,8 @@ mod tests {
             "op-2",
             "--open-stop",
             "--send-stop",
+            "--about",
+            "--scroll-end",
             "--section",
             "cleanup",
             "--open-plan",
@@ -1017,6 +1071,8 @@ mod tests {
                 cancel: Some("op-2".to_owned()),
                 open_stop: true,
                 send_stop: true,
+                about: true,
+                scroll_end: true,
                 section: Some(Section::Cleanup),
                 open_plan: Some("go.build-cache".to_owned()),
                 send_plan: Some("project.dependency-directory".to_owned()),

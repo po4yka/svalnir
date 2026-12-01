@@ -1410,6 +1410,7 @@ impl Driver {
         degraded.truncate(MAX_DEGRADED_REASONS);
         let record: AgentStatus = AgentStatus {
             schema_version: AGENT_STATUS_VERSION,
+            agent_version: env!("CARGO_PKG_VERSION").to_owned(),
             executor_epoch: self.epoch.clone(),
             process_id: std::process::id(),
             started_at: self.started_at,

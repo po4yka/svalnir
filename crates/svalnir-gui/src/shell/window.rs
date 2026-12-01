@@ -195,6 +195,15 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Scrolls the content area to its end. A launch option for
+    /// screenshots only (`--scroll-end`).
+    pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        let offset = self.scroll.offset();
+        let end: f32 = -f32::from(self.scroll.max_offset().y).max(0.0);
+        self.scroll.set_offset(point(offset.x, px(end)));
+        cx.notify();
+    }
+
     /// One step of the pending scroll, before a frame is laid out. The tops
     /// are from the last paint. A screen that just opened has none, so the
     /// step asks for one more frame and tries again.

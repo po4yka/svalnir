@@ -109,6 +109,7 @@ fn a_healthy_host_shows_the_grid_the_pressure_and_the_pause_control(cx: &mut Tes
             (MenuCommand::PauseHour, true),
             (MenuCommand::PauseOpen, true),
             (MenuCommand::OpenWindow, true),
+            (MenuCommand::About, true),
             (MenuCommand::Quit, true),
         ]
     );
@@ -130,6 +131,7 @@ fn a_recorded_pause_offers_a_resume(cx: &mut TestAppContext) {
         vec![
             (MenuCommand::Resume, true),
             (MenuCommand::OpenWindow, true),
+            (MenuCommand::About, true),
             (MenuCommand::Quit, true),
         ]
     );
@@ -164,7 +166,11 @@ fn without_the_standing_topic_the_pause_is_not_known(cx: &mut TestAppContext) {
     // With no authority record read, the control is absent.
     assert_eq!(
         commands(&view),
-        vec![(MenuCommand::OpenWindow, true), (MenuCommand::Quit, true)]
+        vec![
+            (MenuCommand::OpenWindow, true),
+            (MenuCommand::About, true),
+            (MenuCommand::Quit, true)
+        ]
     );
 }
 

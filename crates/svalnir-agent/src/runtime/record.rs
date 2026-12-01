@@ -18,7 +18,7 @@ use crate::runtime::invalidation::CatalogWatchStatus;
 use svalnir_core::state::CapabilityState;
 
 /// The version of the [`AgentStatus`] record.
-pub const AGENT_STATUS_VERSION: u32 = 2;
+pub const AGENT_STATUS_VERSION: u32 = 3;
 
 /// The version of the [`LifecycleRecord`].
 pub const LIFECYCLE_VERSION: u32 = 1;
@@ -167,6 +167,9 @@ pub struct SelfLimits {
 pub struct AgentStatus {
     /// [`AGENT_STATUS_VERSION`].
     pub schema_version: u32,
+    /// The version of the agent executable that wrote the record (the
+    /// package version). A client shows it beside its own version.
+    pub agent_version: String,
     /// The executor lifetime of the agent that wrote the record. The
     /// coordinator registration of the journal has the same value while
     /// the agent runs.

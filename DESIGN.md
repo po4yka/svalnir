@@ -535,12 +535,15 @@ The component base and the icon set were accepted after that date, with the chan
 | Automation | Policy forms, range sliders for thresholds, budget meters, pause control |
 | History | Data table with filters and sortable columns, detail of one operation in an expanded row (with the last action of the window on the operation in full), tick track per operation, step timeline, dot clock of interventions by hour |
 | Diagnostics | Two labeled lists, "Agent" (the capability summary of the status record of the agent) and "This window" (the probes of the window process); status pills for each permission and service, empty states with the fix; "Open System Settings" (`secondary`) on a row with a privacy cause that is denied, and on a Storage scan with regions that need Full Disk Access |
-| Menu bar | Inline capacity grid, pressure pill, pause control |
+| Menu bar | Inline capacity grid, pressure pill, pause control, About Svalnir |
+| About | A dialog from the application menu (About Svalnir) and from the menu of the status item: the name, the version of the window and the agent version of the status record (a version that differs is a problem line in `warning`; no status record shows "Unavailable" with the reason), the license `GPL-3.0-only` with the no-warranty statement as a caption, a secondary button that opens `THIRD_PARTY_LICENSES.txt` of the bundle or of the binaries archive (a caption when the build has none), and a primary Close button |
 | First run | In place of Overview while no state directory exists or no agent is installed: an intro card with "Check again" and "Show Overview", and one card for each step of `svalnir setup` (capabilities with their fix, project folders with checkboxes and a folder picker, the agent, the link of the CLI) |
 
 ## 12. Implementation state
 
 The first client in `crates/svalnir-gui` applies sections 2 to 6 and section 8 to the seven screens. No recorded evidence under [VALIDATION.md](docs/VALIDATION.md) covers it. These points differ from this document or are not built.
+
+About (§11): built and not validated on a host (2026-12-01). The application menu has About Svalnir and Quit Svalnir (Command-Q); the menu of the status item has About Svalnir above Quit Svalnir; `--about` opens the dialog at launch. The fixture `stale` has an older agent version, so it shows the mismatch.
 
 | Subject | State |
 | --- | --- |

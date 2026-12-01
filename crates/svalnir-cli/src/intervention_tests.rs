@@ -3524,6 +3524,7 @@ fn doctor_status(
     };
     AgentStatus {
         schema_version: AGENT_STATUS_VERSION,
+        agent_version: "0.1.0".to_owned(),
         executor_epoch: svalnir_core::id::ExecutorEpochId::new("epoch_1").unwrap(),
         process_id: 4242,
         started_at: now,

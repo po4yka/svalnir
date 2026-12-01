@@ -949,6 +949,8 @@ pub enum Verdict {
 /// The status record that the agent writes to the journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStatusRow {
+    /// The version of the agent that wrote the record.
+    pub agent_version: String,
     /// The process ID of the agent that wrote the record.
     pub process_id: u32,
     /// When that agent started.

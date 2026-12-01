@@ -1,5 +1,6 @@
 //! Screens of the client.
 
+pub mod about;
 pub mod agent_state;
 pub mod applications;
 pub mod automation;

@@ -1549,6 +1549,7 @@ P3 · S · M3 · merges 1
 - **Behavior**: An About dialog from the application menu and the menu of the status item: the name, the client version and the agent version of the status record, the license name (GPL-3.0-only) with the no-warranty statement, and a link to the notices file of the bundle.
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`.
 - **Accept**: C-GUI screenshots; a version mismatch of client and agent is shown.
+- **State**: In code (2026-12-01), not validated on a host. `screens::about` opens a dialog from About Svalnir in the new application menu (with Quit Svalnir, Command-Q) and in the menu of the status item: the name, the version of the window, the agent version of the status record (record version 3 adds `agent_version`), a problem line for a mismatch, `GPL-3.0-only` with the no-warranty statement, and a button that opens `THIRD_PARTY_LICENSES.txt` of the bundle or of the binaries archive. `--about` opens it at launch; the fixture `stale` has an older agent, so it shows the mismatch. Model tests cover the mismatch, the unavailable version, and the notices path.
 
 ### GUI-04 — Command table, palette, and keyboard commands
 

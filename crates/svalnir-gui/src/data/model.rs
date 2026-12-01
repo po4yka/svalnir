@@ -288,6 +288,9 @@ impl AgentState {
 pub struct AgentSnapshot {
     /// The state.
     pub state: AgentState,
+    /// The version of the agent from its status record. `None`: there is
+    /// no status record that can be read.
+    pub agent_version: Option<String>,
     /// When the state was read.
     pub captured_at: SystemTime,
 }

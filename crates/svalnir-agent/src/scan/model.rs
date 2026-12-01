@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 6;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 7;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -79,6 +79,14 @@ pub struct ScanLimits {
     /// category breakdown. The scan counts each location above this number
     /// in `locations_omitted`.
     pub max_recognized_locations: usize,
+    /// The longest duration of the scan, measured on the
+    /// [`ScanClock`](super::ScanClock) of the caller from the start of the
+    /// scan. The scan reads the clock before each name and stops when the
+    /// duration is at or above this value, as it stops at
+    /// [`ScanLimits::max_entries`], with the completion
+    /// [`ScanCompletion::DeadlineReached`]. `None` sets no limit, and the
+    /// scan then reads the clock only at its start and its end.
+    pub max_duration: Option<Nanoseconds>,
 }
 
 impl Default for ScanLimits {
@@ -92,6 +100,7 @@ impl Default for ScanLimits {
             max_recorded_boundaries: 256,
             max_hard_link_objects: 1_000_000,
             max_recognized_locations: 100,
+            max_duration: None,
         }
     }
 }
@@ -335,6 +344,8 @@ pub enum RegionCause {
     EntryLimit,
     /// The scan was cancelled in this directory.
     Cancelled,
+    /// The scan stopped in this directory at [`ScanLimits::max_duration`].
+    Deadline,
     /// The name has several hard links and the scan tracks no more
     /// hard-linked objects ([`ScanLimits::max_hard_link_objects`]).
     HardLinkLimit,
@@ -359,6 +370,7 @@ impl RegionCause {
             | Self::DepthLimit
             | Self::EntryLimit
             | Self::Cancelled
+            | Self::Deadline
             | Self::HardLinkLimit
             | Self::Overflow => RegionKind::Incomplete,
         }
@@ -379,6 +391,7 @@ impl RegionCause {
             | Self::DepthLimit
             | Self::EntryLimit
             | Self::Cancelled
+            | Self::Deadline
             | Self::HardLinkLimit => UnavailableReason::NotCollected,
         }
     }
@@ -676,6 +689,8 @@ pub enum ScanCompletion {
     Cancelled,
     /// The scan stopped at [`ScanLimits::max_entries`].
     EntryLimitReached,
+    /// The scan stopped at [`ScanLimits::max_duration`].
+    DeadlineReached,
 }
 
 /// A time of a scan, from the [`ScanClock`](super::ScanClock) of the caller.

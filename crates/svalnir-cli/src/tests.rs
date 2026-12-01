@@ -1007,6 +1007,45 @@ fn a_scan_with_an_unreadable_directory_is_partial_with_status_4() {
 }
 
 #[test]
+fn a_scan_takes_the_longest_duration_into_its_limits() {
+    let (environment, directory) = environment();
+    let root = directory.path().join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("file"), b"data").unwrap();
+    let outcome = run_with(
+        &environment,
+        &[
+            "scan",
+            root.to_str().unwrap(),
+            "--max-duration",
+            "1h",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    let scan = &outcome.envelope()["result"]["scan"];
+    assert_eq!(scan["completion"], "finished");
+    assert_eq!(scan["limits"]["max_duration"], "3600000000000");
+
+    let unlimited = run_with(
+        &environment,
+        &["scan", root.to_str().unwrap(), "--format", "json"],
+    );
+    assert_eq!(
+        unlimited.envelope()["result"]["scan"]["limits"]["max_duration"],
+        Value::Null
+    );
+
+    // A duration of zero is an invalid argument.
+    let zero = run_with(
+        &environment,
+        &["scan", root.to_str().unwrap(), "--max-duration", "0s"],
+    );
+    assert_eq!(zero.status, ExitStatus::Usage, "{}", zero.stdout);
+}
+
+#[test]
 fn a_scan_without_full_disk_access_does_not_open_a_gated_area() {
     let (mut environment, directory) = environment();
     let home = directory.path().join("home");

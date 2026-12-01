@@ -1009,6 +1009,18 @@ fn build_disk(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
 fn build_scan(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     let mut command: Vec<String> = vec!["scan".to_owned()];
     switch(&mut command, "save", arguments.flag("save")?);
+    if let Some(text) = arguments.text("max_duration")? {
+        // The CLI checks the duration too; the check here gives the error
+        // to the model.
+        let duration: Duration = parse_duration(text).map_err(|error| error.to_string())?;
+        if duration.is_zero() {
+            return Err(format!(
+                "`max_duration` must be longer than zero, not `{}`",
+                escape(text)
+            ));
+        }
+        option(&mut command, "max-duration", Some(text));
+    }
     // `--` ends the options, so a path that starts with `-` is a path.
     let path: &str = arguments.required_text("path")?;
     if !std::path::Path::new(path).is_absolute() {
@@ -1177,6 +1189,7 @@ static TOOLS: [Tool; 8] = [
             json!({
                 "path": text_property("The absolute path of the directory to scan."),
                 "save": flag_property("Keep the scan record for a later report or plan."),
+                "max_duration": text_property("Stop the scan after this duration, for example `90s` or `10m`. The result then has partial coverage and the completion `deadline_reached`."),
             })
         },
         required: &["path"],

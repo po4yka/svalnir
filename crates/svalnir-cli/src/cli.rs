@@ -245,6 +245,11 @@ pub struct ScanArgs {
     /// Retain the scan catalog for later reports and plans.
     #[arg(long)]
     pub save: bool,
+    /// Stop the scan after this duration, for example `90s` or `10m`. The
+    /// result then has partial coverage, the completion `deadline_reached`,
+    /// and the totals of the measured part.
+    #[arg(long = "max-duration", value_name = "DURATION", value_parser = positive_duration)]
+    pub max_duration: Option<Duration>,
     #[command(flatten)]
     pub review: FileReviewArgs,
 }

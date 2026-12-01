@@ -238,6 +238,44 @@ impl Ancestry for WalkAncestry<'_> {
     }
 }
 
+/// The longest duration of a scan ([`ScanLimits::max_duration`]).
+struct Deadline<'a> {
+    clock: &'a dyn ScanClock,
+    /// The time of the clock at the start of the scan.
+    started: ScanTimestamp,
+    /// The process clock at the start, for a clock that gives no time.
+    begun: Instant,
+    limit: Nanoseconds,
+}
+
+impl Deadline<'_> {
+    /// Whether the scan duration is at or above the limit.
+    fn passed(&self) -> bool {
+        elapsed_on_clock(&self.started, &self.clock.now(), self.begun) >= self.limit
+    }
+}
+
+/// The duration from `started` to `now` on the scan clock: on the monotonic
+/// timeline when the clock gives it at both times, else on the wall clock of
+/// the clock, else on the process clock from `begun`. A time that goes back
+/// gives zero.
+fn elapsed_on_clock(started: &ScanTimestamp, now: &ScanTimestamp, begun: Instant) -> Nanoseconds {
+    if let (Some(started), Some(now)) = (started.monotonic_ns, now.monotonic_ns) {
+        return now
+            .checked_duration_since(started)
+            .unwrap_or(Nanoseconds::ZERO);
+    }
+    if let (Some(started), Some(now)) = (started.wall, now.wall) {
+        let nanoseconds = |time: WallTime| -> i128 {
+            i128::from(time.unix_seconds()) * 1_000_000_000
+                + i128::from(time.subsecond_nanoseconds())
+        };
+        let elapsed: i128 = nanoseconds(now) - nanoseconds(started);
+        return u64::try_from(elapsed.max(0)).map_or(Nanoseconds::new(u64::MAX), Nanoseconds::new);
+    }
+    u64::try_from(begun.elapsed().as_nanos()).map_or(Nanoseconds::new(u64::MAX), Nanoseconds::new)
+}
+
 /// The totals of the root, after the traversal left it.
 struct RootSummary {
     logical: Bytes,
@@ -250,6 +288,8 @@ struct Walker<'a> {
     limits: ScanLimits,
     root_device: DeviceNumber,
     cancel: &'a CancellationToken,
+    /// The longest duration of the scan, with the clock that measures it.
+    deadline: Option<Deadline<'a>>,
     observer: &'a mut dyn ScanObserver,
     injection: Injection,
     /// The most open directories (stack frames) at one time.
@@ -929,6 +969,7 @@ impl Walker<'_> {
             ScanCompletion::Finished => return completion,
             ScanCompletion::Cancelled => RegionCause::Cancelled,
             ScanCompletion::EntryLimitReached => RegionCause::EntryLimit,
+            ScanCompletion::DeadlineReached => RegionCause::Deadline,
         };
         if let Some(frame) = self.stack.last() {
             self.path.truncate(frame.path_len);
@@ -947,6 +988,9 @@ impl Walker<'_> {
             }
             if self.cancel.is_cancelled() {
                 return self.stop(ScanCompletion::Cancelled);
+            }
+            if self.deadline.as_ref().is_some_and(Deadline::passed) {
+                return self.stop(ScanCompletion::DeadlineReached);
             }
             let Some(frame) = self.stack.last_mut() else {
                 return ScanCompletion::Finished;
@@ -1160,6 +1204,12 @@ pub(super) fn scan_with(
         limits: request.limits,
         root_device: volume.device,
         cancel,
+        deadline: request.limits.max_duration.map(|limit| Deadline {
+            clock,
+            started,
+            begun,
+            limit,
+        }),
         observer,
         descriptor_budget: descriptor_budget(request.limits.max_depth, &injection),
         injection,

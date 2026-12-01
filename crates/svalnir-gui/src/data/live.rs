@@ -682,6 +682,7 @@ const fn cause_text(cause: RegionCause) -> &'static str {
         RegionCause::DepthLimit => "below the depth limit",
         RegionCause::EntryLimit => "entry limit reached",
         RegionCause::Cancelled => "cancelled",
+        RegionCause::Deadline => "time limit reached",
         RegionCause::HardLinkLimit => "hard-link limit",
         RegionCause::Overflow => "total too large",
     }
@@ -726,7 +727,9 @@ fn summarize(
     let ended: ScanEnd = match result.completion {
         ScanCompletion::Finished => ScanEnd::Finished,
         ScanCompletion::Cancelled => ScanEnd::Cancelled,
-        ScanCompletion::EntryLimitReached => ScanEnd::LimitReached,
+        ScanCompletion::EntryLimitReached | ScanCompletion::DeadlineReached => {
+            ScanEnd::LimitReached
+        }
     };
     ScanSummary {
         root: root.to_path_buf(),

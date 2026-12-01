@@ -769,6 +769,7 @@ fn region_reason(cause: RegionCause) -> SkipReason {
         | RegionCause::DepthLimit
         | RegionCause::EntryLimit
         | RegionCause::Cancelled
+        | RegionCause::Deadline
         | RegionCause::HardLinkLimit
         | RegionCause::Overflow => SkipReason::MeasurementIncomplete,
     }
@@ -822,6 +823,7 @@ fn measure_unit(
             1_024
         },
         max_recognized_locations: 0,
+        max_duration: None,
     };
     let request: ScanRequest = ScanRequest {
         scan_id: ScanId::new(UNIT_SCAN_ID)
@@ -946,6 +948,11 @@ impl FinishedScan<'_> {
                     return Measured::Stopped(DiscoveryCompletion::EntryLimitReached);
                 }
                 reasons.insert(SkipReason::OverCandidateCeiling);
+            }
+            // A unit measurement sets no longest duration; its time limit
+            // is the cancellation of the discovery.
+            ScanCompletion::DeadlineReached => {
+                return Measured::Stopped(DiscoveryCompletion::TimeLimitReached);
             }
         }
         if result.volume.root_object != unit.object {

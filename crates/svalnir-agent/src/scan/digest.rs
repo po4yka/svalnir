@@ -27,7 +27,7 @@ use svalnir_core::time::WallTime;
 
 /// The version of the digest encoding. A change of the encoded content makes a
 /// new version, and digests of two versions are not comparable.
-pub const SCAN_DIGEST_VERSION: u32 = 3;
+pub const SCAN_DIGEST_VERSION: u32 = 4;
 
 /// A path relative to the root of the scan: the UTF-8 text, or `hex:` and
 /// the bytes in lowercase hexadecimal digits when the bytes are not UTF-8.

@@ -992,10 +992,12 @@ pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
     })
 }
 
-/// Scans `root` and, with `save`, records the result.
+/// Scans `root` and, with `save`, records the result. `max_duration` is the
+/// longest duration of the scan (`ScanLimits::max_duration`).
 pub(crate) fn scan_root(
     root: &Path,
     save: bool,
+    max_duration: Option<Nanoseconds>,
     environment: &Environment,
 ) -> Result<ScanView, ErrorBody> {
     let lossless: LosslessPath =
@@ -1023,7 +1025,10 @@ pub(crate) fn scan_root(
     let mut request = ScanRequest {
         scan_id,
         root: lossless.clone(),
-        limits: ScanLimits::default(),
+        limits: ScanLimits {
+            max_duration,
+            ..ScanLimits::default()
+        },
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
         categories: Some(storage_context(environment, &mut warnings)),
         consent: consent_gate(environment),
@@ -1201,7 +1206,11 @@ pub(crate) fn scan(
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
     let root: PathBuf = invocation.environment.resolve(&arguments.path, &["path"])?;
-    let mut view: ScanView = scan_root(&root, arguments.save, invocation.environment)?;
+    let max_duration: Option<Nanoseconds> = arguments
+        .max_duration
+        .map(|limit| Nanoseconds::try_from(limit).unwrap_or(Nanoseconds::new(u64::MAX)));
+    let mut view: ScanView =
+        scan_root(&root, arguments.save, max_duration, invocation.environment)?;
     view.file_review = FileReview::of(&view.scan, &arguments.review, wall_now());
     invocation.warnings.append(&mut view.warnings);
     invocation.emit(Kind::Snapshot, &view, ScanView::render)?;

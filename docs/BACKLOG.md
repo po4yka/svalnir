@@ -276,6 +276,7 @@ P2 · S · M3 · merges 1
 - **Behavior**: `ScanLimits` gets an optional longest duration, measured on the scan clock. At the limit the scan stops as it does at the entry limit and records the stop cause `deadline`; the result has partial coverage and its totals so far. `scan` and the MCP `scan` tool accept the limit.
 - **Changes**: `svalnir-agent` (`scan`), `svalnir-cli`. Specification first: `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md`.
 - **Accept**: With a controlled clock, a scan stops at the limit with the cause and partial coverage.
+- **State**: Done in code on 2026-12-01, not validated on a host. `ScanLimits::max_duration` (saved-scan schema version 7, result digest version 4, no migration) is measured on the scan clock of the caller (monotonic, else wall, else the process clock), read before each name only when a limit is set; at the limit the scan stops with the completion `deadline_reached` and a region with the cause `deadline`. `scan --max-duration DURATION` and the `max_duration` argument of the MCP `scan` tool give it. Tests with a step clock and with a wall clock that goes back show the stop, the partial coverage, and the totals of the measured part. The window scan sets no limit.
 
 ### SCAN-06 — Two-phase scan with a provisional result
 

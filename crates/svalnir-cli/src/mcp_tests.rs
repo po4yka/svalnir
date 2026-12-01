@@ -469,6 +469,8 @@ fn the_disk_tool_has_the_result_of_the_command() {
             call(3, "disk", &json!({"warn_below": "20GB"})),
             call(4, "plan", &json!({"mode": "permanent"})),
             call(5, "scan", &json!({"path": "relative/dir"})),
+            call(6, "scan", &json!({"path": "/", "max_duration": "0s"})),
+            call(7, "scan", &json!({"path": "/", "max_duration": "soon"})),
         ],
     );
     let plain = &response(&session, 1)["result"];
@@ -480,7 +482,7 @@ fn the_disk_tool_has_the_result_of_the_command() {
     assert_eq!(&text, structured);
     let threshold = &response(&session, 2)["result"]["structuredContent"];
     assert_eq!(threshold["response"]["result"]["below_threshold"], false);
-    for id in [3, 4, 5] {
+    for id in [3, 4, 5, 6, 7] {
         assert_eq!(response(&session, id)["result"]["isError"], true);
     }
 }

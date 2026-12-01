@@ -782,6 +782,7 @@ pub(in crate::rules) fn measure_unit_observed(
             max_recorded_boundaries: 16,
             max_hard_link_objects: 100_000,
             max_recognized_locations: 0,
+            max_duration: None,
         },
         volume: None,
         categories: None,

@@ -20,7 +20,7 @@ use svalnir_core::observation::{
     Coverage, MetricKind, Reading, Sample, ScopeKind, Source, UnavailableReason, Unit,
 };
 use svalnir_core::process::Uid;
-use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::{CapacityDomainMembership, VolumeIdentity};
 
@@ -1368,6 +1368,133 @@ fn the_result_has_the_times_of_the_clock_of_the_caller() {
     );
 }
 
+/// A clock that gives only a wall-clock time, one second later for each
+/// call, and one time that goes back.
+struct WallStepClock {
+    calls: Cell<i64>,
+}
+
+impl ScanClock for WallStepClock {
+    fn now(&self) -> ScanTimestamp {
+        let call: i64 = self.calls.get();
+        self.calls.set(call + 1);
+        // The second call is one hour before the start.
+        let seconds: i64 = if call == 1 { -3_600 } else { call };
+        ScanTimestamp {
+            wall: Some(WallTime::from_unix(1_800_000_000 + seconds, 0).unwrap()),
+            monotonic_ns: None,
+        }
+    }
+}
+
+#[test]
+fn the_longest_duration_stops_the_scan_on_the_clock_of_the_caller() {
+    let tree = TempTree::new("deadline");
+    for index in 0..10 {
+        tree.file(&format!("f{index}.bin"), 100);
+    }
+    // Each call is 1,000 ns later. The calls before the names are at
+    // 1,000, 2,000, 3,000, and 4,000 ns after the start, so the fourth
+    // name is not read.
+    let clock = StepClock {
+        calls: Cell::new(0),
+    };
+    let stopped: ScanResult = run_scan(
+        &request(
+            &tree.root,
+            ScanLimits {
+                max_duration: Some(Nanoseconds::new(3_500)),
+                ..ScanLimits::default()
+            },
+        ),
+        &CancellationToken::new(),
+        &clock,
+        &mut NoObserver,
+    )
+    .unwrap();
+    assert_eq!(stopped.completion, ScanCompletion::DeadlineReached);
+    assert_eq!(stopped.coverage, Coverage::Partial);
+    assert_eq!(stopped.entries_examined, count(3));
+    assert_eq!(stopped.totals.entries, count(3));
+    assert_eq!(stopped.totals.logical_bytes, Bytes::new(300));
+    assert_eq!(stopped.regions.len(), 1);
+    assert_eq!(stopped.regions[0].path, lossless(&tree.root));
+    assert_eq!(stopped.regions[0].cause, RegionCause::Deadline);
+    assert_eq!(stopped.regions[0].cause.kind(), RegionKind::Incomplete);
+    // The start, four checks, and the finish.
+    assert_eq!(clock.calls.get(), 6);
+    assert_eq!(stopped.limits.max_duration, Some(Nanoseconds::new(3_500)));
+
+    // A limit of zero stops the scan before the first name.
+    let zero: ScanResult = run_scan(
+        &request(
+            &tree.root,
+            ScanLimits {
+                max_duration: Some(Nanoseconds::ZERO),
+                ..ScanLimits::default()
+            },
+        ),
+        &CancellationToken::new(),
+        &StepClock {
+            calls: Cell::new(0),
+        },
+        &mut NoObserver,
+    )
+    .unwrap();
+    assert_eq!(zero.completion, ScanCompletion::DeadlineReached);
+    assert_eq!(zero.entries_examined, count(0));
+    assert_eq!(zero.coverage, Coverage::Partial);
+
+    // A limit above the duration of the scan stops nothing.
+    let enough: ScanResult = run_scan(
+        &request(
+            &tree.root,
+            ScanLimits {
+                max_duration: Some(Nanoseconds::new(1_000_000)),
+                ..ScanLimits::default()
+            },
+        ),
+        &CancellationToken::new(),
+        &StepClock {
+            calls: Cell::new(0),
+        },
+        &mut NoObserver,
+    )
+    .unwrap();
+    assert_complete(&enough);
+    assert_eq!(enough.totals.logical_bytes, Bytes::new(1_000));
+}
+
+#[test]
+fn a_clock_with_only_a_wall_time_measures_the_longest_duration() {
+    let tree = TempTree::new("deadline-wall");
+    for index in 0..10 {
+        tree.file(&format!("f{index}.bin"), 100);
+    }
+    // The calls before the names are at -3,600 s (counted as zero), 2 s,
+    // and 3 s after the start: the limit of 2.5 s stops the scan before
+    // the third name.
+    let clock = WallStepClock {
+        calls: Cell::new(0),
+    };
+    let stopped: ScanResult = run_scan(
+        &request(
+            &tree.root,
+            ScanLimits {
+                max_duration: Some(Nanoseconds::new(2_500_000_000)),
+                ..ScanLimits::default()
+            },
+        ),
+        &CancellationToken::new(),
+        &clock,
+        &mut NoObserver,
+    )
+    .unwrap();
+    assert_eq!(stopped.completion, ScanCompletion::DeadlineReached);
+    assert_eq!(stopped.entries_examined, count(2));
+    assert_eq!(stopped.regions[0].cause, RegionCause::Deadline);
+}
+
 #[test]
 fn the_result_round_trips_as_json() {
     let tree = TempTree::new("json");
@@ -1384,7 +1511,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(6));
+    assert_eq!(value["schema_version"], json!(7));
     assert_eq!(value["scan_id"], json!("scan_test"));
     // Each largest directory has the modification time of its object.
     let directory = &value["largest_directories"][0];
@@ -1404,6 +1531,8 @@ fn the_result_round_trips_as_json() {
     assert_eq!(value["regions"][0]["native_errno"], Value::Null);
     assert_eq!(value["root"]["encoding"], json!("utf8"));
     assert_eq!(value["limits"]["max_depth"], json!(1));
+    // No longest duration is a null, not zero.
+    assert_eq!(value["limits"]["max_duration"], Value::Null);
     assert!(value["largest_files"][0]["allocated_bytes"].is_string());
     assert!(value.get("exclusive_bytes").is_none());
 

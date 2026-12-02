@@ -1,11 +1,14 @@
 name: Release
 
 # A version tag (vX.Y.Z) on a commit in main runs the CI checks, builds the
-# macOS artifacts, attests their build provenance, and creates a draft GitHub
-# Release. A maintainer reviews the draft and publishes it by hand.
+# macOS artifacts with an ad-hoc signature, signs and notarizes them with the
+# Developer ID of the protected environment `developer-id` when it has one,
+# attests their build provenance, and creates a draft GitHub Release. A
+# maintainer reviews the draft and publishes it by hand.
 #
 # A manual run (workflow_dispatch) builds test artifacts only. It does not
-# attest them and does not create a release, also when a tag is selected.
+# sign them with a Developer ID, does not attest them, and does not create a
+# release, also when a tag is selected.
 
 on:
   push:
@@ -80,12 +83,8 @@ jobs:
     timeout-minutes: 60
     # This job runs dependency build scripts. It gets no token that can sign
     # attestations or write to the repository, and no signing identity: the
-    # script signs ad hoc.
-    # TODO(npochaev): when a Developer ID exists, add a job that gets the
-    # executables of this job, has the certificate from a protected
-    # environment, and runs scripts/package.sh with SVALNIR_BIN_DIR,
-    # SVALNIR_SIGNING=developer-id, and SVALNIR_NOTARIZE=1. Do not give the
-    # certificate to this job.
+    # script signs ad hoc. The job `sign` gets the certificate; do not give it
+    # to this job.
     permissions:
       contents: read
     steps:
@@ -120,10 +119,104 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  sign:
+    name: Sign and notarize with the Developer ID
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # The protected environment has the certificate and the notary key. Its
+    # protection rules (required reviewers, the tags v*) are set in the
+    # settings of the repository. This job runs no build script: it signs the
+    # executables that the build job made (scripts/package.sh
+    # --sign-artifacts).
+    environment: developer-id
+    permissions:
+      contents: read
+    outputs:
+      signed: ${{ steps.certificate.outputs.present }}
+    steps:
+      - name: Look for the certificate
+        id: certificate
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "present=false" >>"$GITHUB_OUTPUT"
+            message="The environment developer-id has no Developer ID certificate. The artifacts keep the ad-hoc signature of the build job, and the release uses them."
+            echo "::notice title=No Developer ID::$message"
+            echo "$message" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.certificate.outputs.present == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.certificate.outputs.present == 'true'
+        with:
+          name: release-dist
+          path: adhoc
+      - name: Import the certificate into a temporary keychain
+        if: steps.certificate.outputs.present == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          umask 077
+          printf '%s' "$CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -f pkcs12 \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # Put the keychain first in the search list and keep the others.
+          existing=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            existing+=("${line//\"/}")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          printf '%s' "$NOTARY_KEY" | base64 --decode >"$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials svalnir-notary --key "$RUNNER_TEMP/notary.p8" \
+            --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --keychain "$keychain"
+          rm -f "$RUNNER_TEMP/notary.p8"
+          echo "SVALNIR_NOTARY_KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+      - name: Sign, notarize, and staple the artifacts of the build job
+        if: steps.certificate.outputs.present == 'true'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          SVALNIR_SIGNING: developer-id
+          SVALNIR_SIGN_IDENTITY: ${{ secrets.DEVELOPER_ID_IDENTITY }}
+          SVALNIR_NOTARIZE: "1"
+          SVALNIR_NOTARY_PROFILE: svalnir-notary
+        run: scripts/package.sh --sign-artifacts adhoc "$REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.certificate.outputs.present == 'true'
+        with:
+          name: release-dist-signed
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Delete the temporary keychain
+        if: always() && steps.certificate.outputs.present == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
   attest:
     name: Attest build provenance
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: sign
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -133,7 +226,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-dist
+          # The signed artifacts when the job sign had a certificate, else the
+          # ad-hoc artifacts of the build job.
+          name: ${{ needs.sign.outputs.signed == 'true' && 'release-dist-signed' || 'release-dist' }}
           path: dist
       - name: Verify checksums
         working-directory: dist
@@ -147,7 +242,7 @@ jobs:
   publish:
     name: Create draft release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: attest
+    needs: [sign, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -155,7 +250,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-dist
+          name: ${{ needs.sign.outputs.signed == 'true' && 'release-dist-signed' || 'release-dist' }}
           path: dist
       - name: Verify checksums
         working-directory: dist
@@ -165,6 +260,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
           # The release list includes drafts. Stop if a release for this tag
           # exists, so that a re-run does not make a second draft.
@@ -174,11 +270,15 @@ jobs:
           fi
           prerelease=()
           case "$TAG" in v0.*) prerelease=(--prerelease) ;; esac
+          if [ "$SIGNED" = "true" ]; then
+            signature="The artifacts are signed with a Developer ID and notarized."
+          else
+            signature="The artifacts are not signed with a Developer ID and are not notarized."
+          fi
           cat >"$RUNNER_TEMP/notes.md" <<'NOTES'
           > [!WARNING]
-          > Development build for Apple Silicon. The artifacts are not signed with a
-          > Developer ID and are not notarized. The release gates in docs/VALIDATION.md
-          > are not verified for this build.
+          > Development build for Apple Silicon. @SIGNATURE@
+          > The release gates in docs/VALIDATION.md are not verified for this build.
 
           To verify a download:
 
@@ -189,7 +289,7 @@ jobs:
             --signer-workflow @REPO@/.github/workflows/release.yml
           ```
           NOTES
-          sed -i -e "s|@REPO@|$GH_REPO|g" -e "s|@TAG@|$TAG|g" "$RUNNER_TEMP/notes.md"
+          sed -i -e "s|@REPO@|$GH_REPO|g" -e "s|@TAG@|$TAG|g" -e "s|@SIGNATURE@|$signature|g" "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" dist/* \
             --draft --verify-tag "${prerelease[@]}" \
             --title "Svalnir $TAG" \

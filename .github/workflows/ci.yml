@@ -38,7 +38,7 @@ jobs:
       - name: Install the Metal toolchain for GPUI shaders
         run: xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: scripts/check.sh fmt clippy test doc
+      - run: scripts/check.sh fmt clippy test doc promotion
 
   artifacts:
     name: Release artifacts (macOS, ad-hoc signature)
@@ -117,4 +117,4 @@ jobs:
           echo "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
       - name: Add Go binaries to PATH
         run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - run: scripts/check.sh typos links workflows shell design pins
+      - run: scripts/check.sh typos links workflows shell design pins evidence

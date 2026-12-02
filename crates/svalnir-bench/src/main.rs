@@ -6,6 +6,7 @@
 //! svalnir-bench methods
 //! svalnir-bench suites [FIXTURE OPTIONS] [--suite NAME]... [--method NAME] [--runs N]
 //!                      [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]
+//! svalnir-bench sample --pid PID [--interval SECONDS] [--samples N]
 //! ```
 //!
 //! Fixture options: `--seed N`, `--files N`, `--files-per-folder N`,
@@ -24,6 +25,11 @@
 //! measured interval of one measure, to show that the check finds a slow
 //! path.
 //!
+//! `sample` reads the usage of the running process PID of the same user
+//! every SECONDS (default 60) for N intervals (default 60) and prints the CPU
+//! time, the wakes, the bytes written, and the memory of each interval, with
+//! their mean, 99th percentile, and maximum. It changes nothing.
+//!
 //! Exit status: 0 on success, 1 when the parity digests differ or a measure
 //! is not within its budget, 2 for a usage error, and 3 when the fixture, a
 //! scan, or a suite failed.
@@ -38,13 +44,19 @@ use svalnir_bench::fixture::{Fixture, FixtureSpec, FixtureSummary};
 use svalnir_bench::measure::{Measurement, Parity, ScanMethod, measure, parity};
 use svalnir_bench::suites::{MEASURES, SlowPath, Suite, SuiteConfig, SuiteReport, run_suites};
 
-const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
+const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites|sample [--pid PID] [--interval SECONDS] [--samples N] [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
 
 /// The largest number of entries of the tree of the removal suite.
 const MAX_REMOVAL_ENTRIES: u32 = 1_000_000;
 
 /// The largest number of runs of one `scan` command.
 const MAX_RUNS: u32 = 1_000;
+
+/// The largest number of intervals of one `sample` command.
+const MAX_SAMPLES: u32 = 10_000;
+
+/// The largest interval of one `sample` command, in seconds.
+const MAX_INTERVAL_SECONDS: u64 = 3_600;
 
 #[derive(Debug)]
 enum Command {
@@ -57,6 +69,11 @@ enum Command {
         second: ScanMethod,
     },
     Methods,
+    Sample {
+        pid: i32,
+        interval: Duration,
+        samples: u32,
+    },
     Suites {
         method: ScanMethod,
         suites: Vec<Suite>,
@@ -104,6 +121,36 @@ fn method(name: &str, value: Option<String>) -> Result<ScanMethod, String> {
     ScanMethod::parse(&text).ok_or_else(|| format!("`{text}` is not a scan method"))
 }
 
+fn check_counts(runs: Option<u32>, removal_entries: Option<u32>) -> Result<(), String> {
+    if runs.is_some_and(|runs| runs == 0 || runs > MAX_RUNS) {
+        return Err("`--runs` must be 1 to 1,000".to_owned());
+    }
+    if removal_entries.is_some_and(|entries| entries == 0 || entries > MAX_REMOVAL_ENTRIES) {
+        return Err("`--removal-entries` must be 1 to 1,000,000".to_owned());
+    }
+    Ok(())
+}
+
+fn sample_command(
+    pid: Option<i32>,
+    interval_seconds: u64,
+    samples: u32,
+) -> Result<Command, String> {
+    if interval_seconds == 0 || interval_seconds > MAX_INTERVAL_SECONDS {
+        return Err("`--interval` must be 1 to 3,600 seconds".to_owned());
+    }
+    if samples == 0 || samples > MAX_SAMPLES {
+        return Err("`--samples` must be 1 to 10,000".to_owned());
+    }
+    Ok(Command::Sample {
+        pid: pid
+            .filter(|pid| *pid > 0)
+            .ok_or("`sample` needs `--pid PID`")?,
+        interval: Duration::from_secs(interval_seconds),
+        samples,
+    })
+}
+
 fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let verb: String = words.next().ok_or("a command is necessary")?;
     let mut spec = FixtureSpec::default();
@@ -117,6 +164,9 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut slow: Option<SlowPath> = None;
     let mut first = ScanMethod::Fstatat;
     let mut second = ScanMethod::Fstatat;
+    let mut pid: Option<i32> = None;
+    let mut interval_seconds: u64 = 60;
+    let mut samples: u32 = 60;
     while let Some(word) = words.next() {
         match word.as_str() {
             "--seed" => spec.seed = number(&word, words.next().as_deref())?,
@@ -162,15 +212,13 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--slow" => slow = Some(slow_path(words.next())?),
             "--first" => first = method(&word, words.next())?,
             "--second" => second = method(&word, words.next())?,
+            "--pid" => pid = Some(number(&word, words.next().as_deref())?),
+            "--interval" => interval_seconds = number(&word, words.next().as_deref())?,
+            "--samples" => samples = number(&word, words.next().as_deref())?,
             other => return Err(format!("`{other}` is not an option")),
         }
     }
-    if runs.is_some_and(|runs| runs == 0 || runs > MAX_RUNS) {
-        return Err("`--runs` must be 1 to 1,000".to_owned());
-    }
-    if removal_entries.is_some_and(|entries| entries == 0 || entries > MAX_REMOVAL_ENTRIES) {
-        return Err("`--removal-entries` must be 1 to 1,000,000".to_owned());
-    }
+    check_counts(runs, removal_entries)?;
     spec.validate().map_err(|error| error.to_string())?;
     let command: Command = match verb.as_str() {
         "scan" => Command::Scan {
@@ -191,6 +239,7 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
         },
         "parity" => Command::Parity { first, second },
         "methods" => Command::Methods,
+        "sample" => sample_command(pid, interval_seconds, samples)?,
         other => return Err(format!("`{other}` is not a command")),
     };
     Ok(Arguments {
@@ -235,6 +284,19 @@ fn print<T: Serialize>(value: &T) -> Result<(), ExitCode> {
 fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
     if matches!(arguments.command, Command::Suites { .. }) {
         return run_suite_command(arguments);
+    }
+    if let Command::Sample {
+        pid,
+        interval,
+        samples,
+    } = arguments.command
+    {
+        let report = svalnir_bench::sample::run(pid, interval, samples).map_err(|error| {
+            eprintln!("svalnir-bench: {error}");
+            ExitCode::from(3)
+        })?;
+        print(&report)?;
+        return Ok(ExitCode::SUCCESS);
     }
     if matches!(arguments.command, Command::Methods) {
         let names: Vec<&str> = ScanMethod::ALL.iter().map(|method| method.name()).collect();
@@ -296,8 +358,8 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
                 ExitCode::from(1)
             })
         }
-        // Each of the two commands returned above.
-        Command::Methods | Command::Suites { .. } => Ok(ExitCode::SUCCESS),
+        // Each of the three commands returned above.
+        Command::Methods | Command::Sample { .. } | Command::Suites { .. } => Ok(ExitCode::SUCCESS),
     }
 }
 

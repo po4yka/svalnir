@@ -75,7 +75,7 @@ When you change the toolchain, the Rust edition, or a dependency, update the man
 
 ### macOS and portable work
 
-Apple Silicon macOS is the native validation target. Owner decision of 2026-11-30: the first release supports Apple Silicon only and only the major macOS release that is current at the time of the release (macOS 27 on that date); it has no Intel build and no universal build. The manifests pin the current Rust toolchain and GPUI version for development. The toolchain and GPUI revision for a release remain release decisions. Follow the selected revision's requirements and record the OS, SDK, architecture, and toolchain used for native evidence.
+Apple Silicon macOS is the native validation target. Owner decision of 2026-11-30: the first release supports Apple Silicon only and only the major macOS release that is current at the time of the release (macOS 27 on that date); it has no Intel build and no universal build. The manifests pin the Rust toolchain and the GPUI version. Section 8 of [docs/VALIDATION.md](docs/VALIDATION.md#8-supported-environment-matrix) has the table of the supported environment: the macOS release, the SDK, the Xcode version, the toolchain, the `gpui-kit` version, the architecture, the distribution channel, and the host of the physical evidence. Change that table in the same change as a manifest or script that changes one of its values, and record the OS, SDK, architecture, and toolchain used for native evidence.
 
 Use the Apple development tools required by the chosen native and GPUI dependencies. Verify the selected GUI build requirements before assuming a command-line-tools-only installation is enough. Pin and test GPUI examples against the dependency actually used by the project.
 
@@ -129,6 +129,8 @@ scripts/check.sh fmt clippy
 | `shell` | ShellCheck | Shell scripts |
 | `design` | `scripts/design-lint.sh` (Perl): a literal color, font size, pixel size outside the spacing scale, corner radius, or motion duration in `crates/svalnir-gui/src` outside the theme module. A self-test with the fixtures runs first | `scripts/fixtures/design-lint/`, `DESIGN.md` section 2 |
 | `pins` | Shell: the `gpui-kit` skills are at the tag of the `gpui-kit` dependency, and `.agents/skills/` has one link for each skill | `Cargo.toml`, `.claude/skills/` |
+| `evidence` | `scripts/evidence.sh` (Bash and Perl): each run directory of `docs/evidence/` is at most 20 MiB, and no text file has a path of a home directory. A self-test with fixtures runs first | `docs/evidence/`, [VALIDATION.md](docs/VALIDATION.md#tracked-evidence-files) section 12 |
+| `promotion` | `scripts/xcode-promotion-run.sh --self-test` with a debug `svalnir` that the step builds: the exclusion step and the release step of the promotion procedure against a fixture `DerivedData` root in a temporary directory. macOS only | [VALIDATION.md](docs/VALIDATION.md#host-procedure-for-xcodeinactive-derived-data) section 13 |
 
 The `design` step checks each Rust file of `crates/svalnir-gui/src` except `theme/`, which has the tokens and the motion constants, and except test code: a file named `tests.rs`, `*_tests.rs`, or `test_support.rs`, and each line after a top-level `#[cfg(test)]`. It fails on each line with a literal that must be a token:
 
@@ -142,7 +144,7 @@ To permit one line, put `// design-lint: allow(REASON)` on the line or alone on 
 
 The `typos` and `links` steps do not check `.claude/skills/`. Those files are imported and stay identical to their upstream revision; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolchain, because the GPUI build compiles Metal shaders. If `xcrun -sdk macosx metal -v` fails, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`. The `design` step needs Perl 5, which macOS and the Linux runners of CI have. The other steps need these tools. `.github/workflows/ci.yml` pins their versions; Dependabot does not update them, so keep this list and the workflow the same:
+The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolchain, because the GPUI build compiles Metal shaders. If `xcrun -sdk macosx metal -v` fails, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`. The `design` and `evidence` steps need Perl 5, which macOS and the Linux runners of CI have. The `promotion` step needs macOS, because it builds and runs the `svalnir` executable. The other steps need these tools. `.github/workflows/ci.yml` pins their versions; Dependabot does not update them, so keep this list and the workflow the same:
 
 ```sh
 cargo install --locked cargo-deny@0.21.0 typos-cli@1.52.2 lychee@0.24.2 zizmor@1.32.0
@@ -156,7 +158,7 @@ The license allow list in `deny.toml` contains only licenses that are compatible
 
 ### CI and releases
 
-`.github/workflows/ci.yml` runs on each push to `main`, on each pull request, and on demand. The release workflow also calls it. It runs `scripts/check.sh` in three jobs: the Rust steps on macOS, the dependency policy on Linux, and the text, link, workflow, shell, design-token, and pin lint on Linux. A fourth job, `artifacts`, runs `scripts/package.sh` on the macOS 27 image `xcode-27`, because the deployment target of the artifacts is macOS 27.0. The release workflow turns that job off with the input `package: false`, because its own build job runs the same script. The artifact check is not a step of `scripts/check.sh`, because it builds and writes `dist/`.
+`.github/workflows/ci.yml` runs on each push to `main`, on each pull request, and on demand. The release workflow also calls it. It runs `scripts/check.sh` in three jobs: the Rust steps and the `promotion` self-test on macOS, the dependency policy on Linux, and the text, link, workflow, shell, design-token, pin, and evidence lint on Linux. A fourth job, `artifacts`, runs `scripts/package.sh` on the macOS 27 image `xcode-27`, because the deployment target of the artifacts is macOS 27.0. The release workflow turns that job off with the input `package: false`, because its own build job runs the same script. The artifact check is not a step of `scripts/check.sh`, because it builds and writes `dist/`.
 
 `.github/workflows/nightly.yml` runs each night at 02:17 UTC and on demand. It has no pull request trigger. It runs two jobs:
 
@@ -175,18 +177,19 @@ GitHub stops the schedule of a public repository after 60 days without repositor
 2. Push one tag `v` followed by that version, for example `v0.1.0`. GitHub does not start workflows when you push more than three tags at the same time.
 3. A first job stops the workflow if the tag does not match the version or if the tagged commit is not in `main`. Then the workflow runs the CI checks.
 4. `scripts/package.sh` runs on macOS. It builds the release binaries for `aarch64-apple-darwin` with macOS 27.0 as the deployment target, the current major release (owner decisions of 2026-11-30 and 2026-12-01). The job runs on the GitHub-hosted image `xcode-27` (macOS 27 with Xcode 27): the image of `macos-latest` is macOS 26, which cannot start the executables that the artifact check runs. It makes a binaries archive, a `Svalnir.app` zip with the bundle identifier `dev.po4yka.svalnir`, and `SHA256SUMS`. The binaries archive has the four executables in `bin/`, and the zip has them in `Contents/MacOS`; `packaging/README.md` has the layout contract, and `scripts/package-layout.sh` has it in the form that the scripts read. Each executable and the bundle have an ad-hoc signature with the hardened runtime. `scripts/check-artifacts.sh` runs as the last step of `scripts/package.sh` and fails for an artifact that breaks the contract. Both artifacts contain `LICENSE` and `THIRD_PARTY_LICENSES.txt`, which cargo-about generates from `about.toml` and `packaging/about.hbs`.
-5. A separate job attests the build provenance of the archive and the zip. `SHA256SUMS` is not attested. The build job has no token that can sign attestations, because it runs the build scripts of dependencies.
-6. The last job creates a draft GitHub Release. A tag `v0.*` makes a prerelease. If a release or a draft for the tag exists, the job stops.
-7. Examine the draft and publish it by hand.
+5. The job `sign`, in the protected environment `developer-id`, signs the executables and the bundle of the build job again with the Developer ID of the environment, notarizes them, and staples the ticket (`scripts/package.sh --sign-artifacts`; [packaging/README.md](packaging/README.md#signing-of-existing-artifacts) has the secrets). It runs no build script. With no certificate in the environment, it ends with a notice, and the later jobs use the ad-hoc artifacts.
+6. A separate job attests the build provenance of the archive and the zip. `SHA256SUMS` is not attested. The build job has no token that can sign attestations, because it runs the build scripts of dependencies.
+7. The last job creates a draft GitHub Release. A tag `v0.*` makes a prerelease. If a release or a draft for the tag exists, the job stops.
+8. Examine the draft and publish it by hand.
 
-A manual run of the release workflow builds test artifacts and keeps them as workflow artifacts for 14 days. It does not attest them and does not create a release, also when you select a tag. To make equivalent artifacts locally, run `scripts/package.sh`; they go to `dist/`. The script needs jq and cargo-about:
+A manual run of the release workflow builds test artifacts and keeps them as workflow artifacts for 14 days. It does not sign them with the Developer ID, does not attest them, and does not create a release, also when you select a tag. To make equivalent artifacts locally, run `scripts/package.sh`; they go to `dist/`. The script needs jq and cargo-about:
 
 ```sh
 cargo install --locked --features cli cargo-about@0.9.3
 brew install jq  # macOS 15 and later include jq
 ```
 
-The artifacts are not signed with a Developer ID and are not notarized. The app bundle has an ad-hoc signature only, so Gatekeeper blocks it after a download. Developer ID signing, notarization, and the release gates in [VALIDATION.md](docs/VALIDATION.md) remain open for a supported release. No Developer ID is available yet (owner decision of 2026-11-19). `scripts/package.sh` has steps for a Developer ID signature (`SVALNIR_SIGNING=developer-id` with `SVALNIR_SIGN_IDENTITY`) and for notarization (`SVALNIR_NOTARIZE=1` with `SVALNIR_NOTARY_PROFILE`). They are off by default and were not run, so they are not verified. The artifact check is not evidence for VAL-16 or G-09.
+The artifacts are not signed with a Developer ID and are not notarized. The app bundle has an ad-hoc signature only, so Gatekeeper blocks it after a download. Developer ID signing, notarization, and the release gates in [VALIDATION.md](docs/VALIDATION.md) remain open for a supported release. No Developer ID is available yet (owner decision of 2026-11-19). `scripts/package.sh` has steps for a Developer ID signature (`SVALNIR_SIGNING=developer-id` with `SVALNIR_SIGN_IDENTITY`) and for notarization (`SVALNIR_NOTARIZE=1` with `SVALNIR_NOTARY_PROFILE`). They are off by default and were not run, so they are not verified. The job `sign` of the release workflow runs them when the environment `developer-id` has the certificate; until then, it ends with a notice. The artifact check is not evidence for VAL-16 or G-09.
 
 ## Make a focused change
 

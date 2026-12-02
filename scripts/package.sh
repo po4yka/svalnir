@@ -2,8 +2,18 @@
 # Build the macOS release artifacts into dist/ and check them.
 #
 # Usage: scripts/package.sh [TAG]
+#        scripts/package.sh --sign-artifacts DIR [TAG]
 # If TAG is given, it must be "v" followed by the workspace version in
 # Cargo.toml, for example v0.1.0.
+#
+# --sign-artifacts DIR signs existing artifacts: DIR has the two archives and
+# SHA256SUMS of an earlier run of this script (for example the build job of
+# the release workflow). The script verifies the checksums, extracts the
+# archives, signs each executable and the app bundle again as
+# SVALNIR_SIGNING says (it replaces the ad-hoc signature), notarizes when
+# SVALNIR_NOTARIZE=1, and writes the archives, the checksums, and the check
+# into dist/ as a build does. It runs no cargo command and no build script,
+# and it takes the version from the names of the archives.
 #
 # The workspace version must be MAJOR.MINOR.PATCH. Pre-release versions are
 # not supported, because CFBundleVersion accepts integers only.
@@ -31,6 +41,9 @@
 #                           needs "developer-id" signing.
 #   SVALNIR_NOTARY_PROFILE  With SVALNIR_NOTARIZE=1: the keychain profile that
 #                           `xcrun notarytool store-credentials` made.
+#   SVALNIR_NOTARY_KEYCHAIN Optional, with SVALNIR_NOTARIZE=1: the keychain
+#                           that has the profile, for example a temporary
+#                           keychain of a CI job. Default: the search list.
 #
 # By default the artifacts are not signed with a Developer ID and are not
 # notarized: each executable and the app bundle have an ad-hoc signature with
@@ -49,6 +62,9 @@ readonly DIST="dist"
 readonly ENTITLEMENTS_DIR="packaging/macos/entitlements"
 readonly SIGNING="${SVALNIR_SIGNING:-adhoc}"
 readonly NOTARIZE="${SVALNIR_NOTARIZE:-0}"
+
+# The arguments of each notarytool call that names the credentials.
+NOTARY_ARGS=()
 
 fail() {
     echo "error: $*" >&2
@@ -89,9 +105,14 @@ check_signing_configuration() {
             fail "SVALNIR_NOTARIZE=1 needs SVALNIR_SIGNING=developer-id; the notary service refuses an ad-hoc signature"
         [ -n "${SVALNIR_NOTARY_PROFILE:-}" ] ||
             fail "SVALNIR_NOTARIZE=1 needs SVALNIR_NOTARY_PROFILE; no notary credentials are configured"
+        NOTARY_ARGS=(--keychain-profile "$SVALNIR_NOTARY_PROFILE")
+        if [ -n "${SVALNIR_NOTARY_KEYCHAIN:-}" ]; then
+            [ -f "$SVALNIR_NOTARY_KEYCHAIN" ] || fail "SVALNIR_NOTARY_KEYCHAIN '$SVALNIR_NOTARY_KEYCHAIN' is not a file"
+            NOTARY_ARGS+=(--keychain "$SVALNIR_NOTARY_KEYCHAIN")
+        fi
         # This call needs the network. It fails for a profile that does not
         # exist and for credentials that the notary service refuses.
-        xcrun notarytool history --keychain-profile "$SVALNIR_NOTARY_PROFILE" >/dev/null 2>&1 ||
+        xcrun notarytool history "${NOTARY_ARGS[@]}" >/dev/null 2>&1 ||
             fail "the keychain profile '$SVALNIR_NOTARY_PROFILE' is not usable with the notary service"
         ;;
     *)
@@ -126,12 +147,12 @@ sign_code() {
 # "Accepted".
 notarize() {
     local result status id
-    result="$(xcrun notarytool submit "$1" --keychain-profile "$SVALNIR_NOTARY_PROFILE" --wait --output-format json)" ||
+    result="$(xcrun notarytool submit "$1" "${NOTARY_ARGS[@]}" --wait --output-format json)" ||
         fail "the notary service did not accept the request for $(basename "$1")"
     status="$(jq -r '.status // empty' <<<"$result")"
     if [ "$status" != "Accepted" ]; then
         id="$(jq -r '.id // empty' <<<"$result")"
-        [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$SVALNIR_NOTARY_PROFILE" >&2 || true
+        [ -z "$id" ] || xcrun notarytool log "$id" "${NOTARY_ARGS[@]}" >&2 || true
         fail "the notary service gave the result '${status:-unknown}' for $(basename "$1")"
     fi
 }
@@ -155,17 +176,49 @@ zip_tree() {
     (cd "$parent" && find "$base" -print | LC_ALL=C sort | TZ=UTC zip -X -q -@ "$output")
 }
 
+# The version of the artifacts in the directory $1, from the name of its
+# binaries archive. Exactly one archive of the target must be there.
+artifact_version() {
+    local archives=() name
+    shopt -s nullglob
+    archives=("$1"/svalnir-*-"$TARGET".tar.gz)
+    shopt -u nullglob
+    [ "${#archives[@]}" -eq 1 ] || fail "$1 must have exactly one svalnir-VERSION-$TARGET.tar.gz (it has ${#archives[@]})"
+    name="$(basename "${archives[0]}" .tar.gz)"
+    name="${name#svalnir-}"
+    printf '%s\n' "${name%-"$TARGET"}"
+}
+
 [ "$(uname -s)" = "Darwin" ] || fail "packaging needs macOS"
-for tool in jq cargo-about; do
-    command -v "$tool" >/dev/null 2>&1 || fail "'$tool' is not installed; see CONTRIBUTING.md#ci-and-releases"
-done
+
+SIGN_ARTIFACTS=""
+if [ "${1:-}" = "--sign-artifacts" ]; then
+    [ "$#" -ge 2 ] || fail "--sign-artifacts needs a directory"
+    [ -d "$2" ] || fail "--sign-artifacts: '$2' is not a directory"
+    SIGN_ARTIFACTS="$(cd "$2" && pwd -P)"
+    shift 2
+fi
+readonly SIGN_ARTIFACTS
+
+if [ -n "$SIGN_ARTIFACTS" ]; then
+    command -v jq >/dev/null 2>&1 || fail "'jq' is not installed; see CONTRIBUTING.md#ci-and-releases"
+else
+    for tool in jq cargo-about; do
+        command -v "$tool" >/dev/null 2>&1 || fail "'$tool' is not installed; see CONTRIBUTING.md#ci-and-releases"
+    done
+fi
 check_signing_configuration
 
-metadata="$(cargo metadata --no-deps --format-version 1 --locked)"
-version="$(jq -r '[.packages[] | select(.name == "svalnir-cli") | .version] | first // empty' <<<"$metadata")"
-target_dir="$(jq -r '.target_directory // empty' <<<"$metadata")"
+if [ -n "$SIGN_ARTIFACTS" ]; then
+    version="$(artifact_version "$SIGN_ARTIFACTS")"
+    target_dir=""
+else
+    metadata="$(cargo metadata --no-deps --format-version 1 --locked)"
+    version="$(jq -r '[.packages[] | select(.name == "svalnir-cli") | .version] | first // empty' <<<"$metadata")"
+    target_dir="$(jq -r '.target_directory // empty' <<<"$metadata")"
+    [ -n "$target_dir" ] || fail "cannot read the Cargo target directory"
+fi
 [ -n "$version" ] || fail "cannot read the workspace version"
-[ -n "$target_dir" ] || fail "cannot read the Cargo target directory"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version '$version' is not MAJOR.MINOR.PATCH"
 
 if [ "$#" -gt 0 ] && [ "$1" != "v$version" ]; then
@@ -181,16 +234,63 @@ NAME="$(artifact_name "$version")"
 readonly NAME
 readonly STAGE="$DIST/stage"
 
-rm -rf "$DIST"
-mkdir -p "$STAGE"
+readonly ARCHIVE_ROOT="$STAGE/$NAME"
+readonly APP="$STAGE/Svalnir.app"
 
-if [ -n "${SVALNIR_BIN_DIR:-}" ]; then
+# Sign the staged executables and the bundle: each executable of the
+# binaries archive as single code, then the nested executables of the bundle,
+# then the bundle. The signature of the bundle seals the nested code,
+# Info.plist, and Resources, so no file of the bundle changes after it.
+sign_stage() {
+    local bin
+    for bin in "${BINS[@]}"; do
+        sign_code "$ARCHIVE_ROOT/bin/$bin" "$(code_identifier "$bin")" "$bin"
+    done
+    normalize "$STAGE"
+    for bin in "${BINS[@]}"; do
+        [ "$bin" = "$BUNDLE_EXECUTABLE" ] ||
+            sign_code "$APP/Contents/MacOS/$bin" "$(code_identifier "$bin")" "$bin"
+    done
+    sign_code "$APP" "$BUNDLE_ID" "$BUNDLE_EXECUTABLE"
+    codesign --verify --strict --deep "$APP"
+    normalize "$STAGE"
+}
+
+if [ -n "$SIGN_ARTIFACTS" ]; then
+    dist_real="$(mkdir -p "$DIST" && cd "$DIST" && pwd -P)"
+    case "$SIGN_ARTIFACTS/" in
+        "$dist_real"/*)
+            fail "--sign-artifacts needs a directory outside $DIST, because the script writes $DIST again" ;;
+    esac
+    echo "==> verify the artifacts of $SIGN_ARTIFACTS" >&2
+    [ -f "$SIGN_ARTIFACTS/$NAME-app.zip" ] || fail "$SIGN_ARTIFACTS has no $NAME-app.zip"
+    [ -f "$SIGN_ARTIFACTS/SHA256SUMS" ] || fail "$SIGN_ARTIFACTS has no SHA256SUMS"
+    (cd "$SIGN_ARTIFACTS" && shasum -a 256 --check --strict SHA256SUMS >/dev/null) ||
+        fail "the checksums of $SIGN_ARTIFACTS do not match"
+    rm -rf "$DIST"
+    mkdir -p "$STAGE"
+    echo "==> extract and sign ($SIGNING)" >&2
+    tar -xzf "$SIGN_ARTIFACTS/$NAME.tar.gz" -C "$STAGE"
+    (cd "$STAGE" && unzip -q "$SIGN_ARTIFACTS/$NAME-app.zip")
+    [ -d "$ARCHIVE_ROOT/bin" ] && [ -d "$APP/Contents/MacOS" ] ||
+        fail "the archives of $SIGN_ARTIFACTS do not have the layout of scripts/package-layout.sh"
+    normalize "$STAGE"
+    sign_stage
+fi
+
+if [ -n "$SIGN_ARTIFACTS" ]; then
+    :
+elif [ -n "${SVALNIR_BIN_DIR:-}" ]; then
+    rm -rf "$DIST"
+    mkdir -p "$STAGE"
     echo "==> use the executables of $SVALNIR_BIN_DIR" >&2
     for bin in "${BINS[@]}"; do
         [ -f "$SVALNIR_BIN_DIR/$bin" ] || fail "SVALNIR_BIN_DIR has no executable '$bin'"
     done
     BIN_SRC="$(cd "$SVALNIR_BIN_DIR" && pwd)"
 else
+    rm -rf "$DIST"
+    mkdir -p "$STAGE"
     echo "==> build $NAME" >&2
     # Replace the paths of this host in the executables: the home directory,
     # the Cargo home, the toolchain, the checkout, and the target directory.
@@ -218,50 +318,40 @@ else
         cargo build --release --locked --workspace --exclude svalnir-bench --bins --target "$TARGET"
     BIN_SRC="$target_dir/$TARGET/release"
 fi
-readonly BIN_SRC
 
-echo "==> third-party notices" >&2
-readonly NOTICES="$STAGE/THIRD_PARTY_LICENSES.txt"
-cargo-about generate --locked --fail --output-file "$NOTICES" packaging/about.hbs
+if [ -z "$SIGN_ARTIFACTS" ]; then
+    echo "==> third-party notices" >&2
+    notices="$STAGE/THIRD_PARTY_LICENSES.txt"
+    cargo-about generate --locked --fail --output-file "$notices" packaging/about.hbs
 
-echo "==> stage and sign ($SIGNING)" >&2
-# The binaries archive: each executable is signed as single code.
-readonly ARCHIVE_ROOT="$STAGE/$NAME"
-mkdir -p "$ARCHIVE_ROOT/bin"
-for bin in "${BINS[@]}"; do
-    cp "$BIN_SRC/$bin" "$ARCHIVE_ROOT/bin/$bin"
-    sign_code "$ARCHIVE_ROOT/bin/$bin" "$(code_identifier "$bin")" "$bin"
-done
-cp LICENSE README.md "$NOTICES" "$ARCHIVE_ROOT/"
+    echo "==> stage and sign ($SIGNING)" >&2
+    # The binaries archive: each executable as single code.
+    mkdir -p "$ARCHIVE_ROOT/bin"
+    for bin in "${BINS[@]}"; do
+        cp "$BIN_SRC/$bin" "$ARCHIVE_ROOT/bin/$bin"
+    done
+    cp LICENSE README.md "$notices" "$ARCHIVE_ROOT/"
 
-# The app bundle: sign the nested executables first, then the bundle. The
-# signature of the bundle seals the nested code, Info.plist, and Resources, so
-# no file of the bundle changes after it.
-readonly APP="$STAGE/Svalnir.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-for bin in "${BINS[@]}"; do
-    cp "$BIN_SRC/$bin" "$APP/Contents/MacOS/$bin"
-done
-cp LICENSE "$NOTICES" "$APP/Contents/Resources/"
-for file in "${ICON_FILES[@]}"; do
-    cp "packaging/macos/icon-resources/$file" "$APP/Contents/Resources/"
-done
-sed -e "s/@VERSION@/$version/g" \
-    -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" \
-    -e "s/@MIN_MACOS@/$MIN_MACOS/g" \
-    -e "s/@EXECUTABLE@/$BUNDLE_EXECUTABLE/g" \
-    packaging/macos/Info.plist.in >"$APP/Contents/Info.plist"
-printf 'APPL????' >"$APP/Contents/PkgInfo"
-plutil -lint "$APP/Contents/Info.plist" >/dev/null
-rm -f "$NOTICES"
-normalize "$STAGE"
-for bin in "${BINS[@]}"; do
-    [ "$bin" = "$BUNDLE_EXECUTABLE" ] ||
-        sign_code "$APP/Contents/MacOS/$bin" "$(code_identifier "$bin")" "$bin"
-done
-sign_code "$APP" "$BUNDLE_ID" "$BUNDLE_EXECUTABLE"
-codesign --verify --strict --deep "$APP"
-normalize "$STAGE"
+    # The app bundle.
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+    for bin in "${BINS[@]}"; do
+        cp "$BIN_SRC/$bin" "$APP/Contents/MacOS/$bin"
+    done
+    cp LICENSE "$notices" "$APP/Contents/Resources/"
+    for file in "${ICON_FILES[@]}"; do
+        cp "packaging/macos/icon-resources/$file" "$APP/Contents/Resources/"
+    done
+    sed -e "s/@VERSION@/$version/g" \
+        -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" \
+        -e "s/@MIN_MACOS@/$MIN_MACOS/g" \
+        -e "s/@EXECUTABLE@/$BUNDLE_EXECUTABLE/g" \
+        packaging/macos/Info.plist.in >"$APP/Contents/Info.plist"
+    printf 'APPL????' >"$APP/Contents/PkgInfo"
+    plutil -lint "$APP/Contents/Info.plist" >/dev/null
+    rm -f "$notices"
+    normalize "$STAGE"
+    sign_stage
+fi
 
 if [ "$NOTARIZE" = "1" ]; then
     echo "==> notarize" >&2

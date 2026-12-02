@@ -14,6 +14,10 @@
 #   shell      shellcheck on shell scripts
 #   design     design-token lint of the GPUI client (scripts/design-lint.sh)
 #   pins       agent skills: gpui-kit skill revision and the .agents/skills links
+#   evidence   tracked evidence of host runs: size limit and home paths
+#              (scripts/evidence.sh, with its self-test first)
+#   promotion  self-test of the exclusion and release steps of
+#              scripts/xcode-promotion-run.sh with a debug svalnir (macOS)
 #
 # Cargo commands that resolve dependencies use --locked. The script does not
 # change files.
@@ -22,7 +26,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design pins)
+readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design pins evidence promotion)
 
 require() {
     local tool="$1"
@@ -110,6 +114,15 @@ run_step() {
         ;;
     pins)
         check_pins
+        ;;
+    evidence)
+        require perl
+        scripts/evidence.sh --self-test
+        scripts/evidence.sh check
+        ;;
+    promotion)
+        cargo build -p svalnir-cli --bin svalnir --locked
+        scripts/xcode-promotion-run.sh --self-test --bin "${CARGO_TARGET_DIR:-target}/debug"
         ;;
     *)
         echo "error: unknown step '$1'; steps: ${ALL_STEPS[*]}" >&2

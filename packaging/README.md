@@ -100,9 +100,26 @@ Each signature has the hardened runtime (`--options runtime`) and the entitlemen
 
 `SVALNIR_NOTARIZE=1` sends the application and the executables to the Apple notary service with the keychain profile that `SVALNIR_NOTARY_PROFILE` names, staples the ticket to `Svalnir.app`, and validates it. It needs `developer-id` signing. Before the build, the script asks the notary service for the history of the profile, which needs the network, and stops when the profile is not usable. A ticket cannot be stapled to a single executable, so Gatekeeper gets the ticket of the binaries archive online.
 
-The `developer-id` and notarization steps were not run: the project has no Developer ID.
+The `developer-id` and notarization steps were not run: the project has no Developer ID. The mode `--sign-artifacts` was not run to its end: only its refusals before a change were run.
 
-Owner decisions of 2026-12-02: the binaries archive keeps the four executables, and a second job of the release workflow, in a protected environment that holds the certificate, signs and notarizes the artifacts of the build job. The workflow does not have that job (`REL-06` of [docs/BACKLOG.md](../docs/BACKLOG.md)).
+`SVALNIR_NOTARY_KEYCHAIN` names the keychain that has the profile, for example a temporary keychain of a CI job; with no value, `notarytool` uses the search list.
+
+### Signing of existing artifacts
+
+Owner decisions of 2026-12-02: the binaries archive keeps the four executables, and a second job of the release workflow, in a protected environment that holds the certificate, signs and notarizes the artifacts of the build job.
+
+`scripts/package.sh --sign-artifacts DIR [TAG]` signs the artifacts of an earlier run of the script, which are in `DIR` with their `SHA256SUMS`. The script verifies the checksums, extracts the two archives, signs each executable and the bundle again in the order above with the signature that `SVALNIR_SIGNING` gives (the new signature replaces the ad-hoc signature), notarizes and staples when `SVALNIR_NOTARIZE=1`, and writes the archives, `SHA256SUMS`, and the result of `scripts/check-artifacts.sh` to `dist/`, as a build does. It takes the version from the names of the archives, runs no `cargo` command and no build script, and refuses `DIR` when it is `dist/`.
+
+The job `sign` of `.github/workflows/release.yml` runs it for a tag, in the environment `developer-id`, with these secrets of the environment:
+
+| Secret | Content |
+| --- | --- |
+| `DEVELOPER_ID_CERTIFICATE_P12` | The `Developer ID Application` certificate and its private key, as a PKCS #12 file in Base64 |
+| `DEVELOPER_ID_CERTIFICATE_PASSWORD` | The password of that file |
+| `DEVELOPER_ID_IDENTITY` | The SHA-1 hash or the name of the identity (`SVALNIR_SIGN_IDENTITY`) |
+| `NOTARY_API_KEY_P8`, `NOTARY_API_KEY_ID`, `NOTARY_API_ISSUER` | An App Store Connect API key for the notary service: the `.p8` file in Base64, its key ID, and its issuer ID |
+
+The job imports the certificate into a temporary keychain, stores the notary key there as the profile `svalnir-notary`, runs `scripts/package.sh --sign-artifacts`, uploads the result as `release-dist-signed`, and deletes the keychain. The attestation and the draft release then use the signed artifacts. When the environment has no certificate, the job ends with a notice, and the attestation and the draft release use the ad-hoc artifacts of the build job. A manual run of the workflow does not run the job.
 
 ## Reproducible content
 

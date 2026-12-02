@@ -1742,6 +1742,7 @@ P1 · M · M3 · merges 0
 - **Changes**: `scripts/xcode-promotion-run.sh`, `docs/VALIDATION.md` section 13. No crate changes.
 - **Accept**: ShellCheck; a test of the exclusion step and of the release step against a fixture `DerivedData` directory lists each excluded path; an independent review of the script finds no step that can evict a directory that is not a fixture.
 - **Safety**: The run removes files in the account of the owner, so only the owner starts it. An exclusion only adds protection.
+- **State**: In code on 2026-12-02, not run on a host: `scripts/xcode-promotion-run.sh` and `docs/VALIDATION.md` section 13 run the procedure in the account of the owner with a run marker and a fixture marker in each fixture project. Before each step from step 9 on, before each plan, and before each apply, the script adds an exclusion for each entry of the `DerivedData` root that is not a fixture directory, verifies it, and stops when it cannot read the root; each plan target must be in a fixture directory; step 15 holds a reserve project under an exclusion until step 17; `--orphan` runs the orphan layout with the same protection; at the end and after an error the script disables its guard, stops its agent, and removes only its own exclusions. `scripts/xcode-promotion-run.sh --self-test` (the `promotion` step of `scripts/check.sh`, in CI) tests the exclusion step and the release step against a fixture `DerivedData` root and lists each excluded path. An independent review of the script found no path that evicts a directory that is not a fixture in a normal run; its findings (an agent of an earlier run, the guard after the end, waits of the agent, target paths, and more) are corrected. The procedure itself was not run.
 
 ### REL-02 — Record of the supported environment
 
@@ -1751,6 +1752,7 @@ P1 · S · M3 · merges 0
 - **Behavior**: A specification change. `docs/VALIDATION.md` section 8 gets a table: the macOS release, the SDK, the Xcode version, the Rust toolchain of `rust-toolchain.toml`, the `gpui-kit` revision, the architecture, the distribution channel (the archives and the installer package), and the model of the host of each record.
 - **Changes**: `docs/VALIDATION.md`; `CONTRIBUTING.md` where it names the same values.
 - **Accept**: The consistency check of the specifications.
+- **State**: Done on 2026-12-02 as a specification change: `docs/VALIDATION.md` section 8 has the table of the supported environment with the values of `rust-toolchain.toml`, `Cargo.lock`, `scripts/package-layout.sh`, and the host of the owner (`Mac16,7`, Apple M4 Pro, macOS 27.2.1, Xcode 27.2); `CONTRIBUTING.md` refers to it. An installer package is planned and is not in the table as a channel of this build.
 
 ### REL-03 — Tracked evidence files
 
@@ -1760,6 +1762,7 @@ P1 · S · M3 · merges 0
 - **Behavior**: A directory for each host run with its logs, JSON results, and screenshots. A script replaces the home directory, the user name, the host name, and the hardware identifiers in each text file before it is added, and it refuses an image that it cannot examine unless the owner approves it. `scripts/check.sh` fails for a run directory above its size limit (a proposal of 20 MiB) and for a text file with a path of the home directory of the host. Section 12 of `docs/VALIDATION.md` names the directory, and each later record of section 14 refers to its files.
 - **Changes**: `scripts/`, `scripts/check.sh`, `docs/VALIDATION.md` sections 12 and 14, `CONTRIBUTING.md`.
 - **Accept**: The check fails for a fixture file above the limit and for a fixture file with a home path; the redaction script replaces each listed value in a fixture log.
+- **State**: In code on 2026-12-02: `docs/evidence/` with its README, `scripts/evidence.sh` (`add` with the redaction and the approval of an image, `check`, and `--self-test`), the step `evidence` of `scripts/check.sh` (in the lint job of CI), `docs/VALIDATION.md` sections 12 and 14, and `CONTRIBUTING.md`. The self-test shows the three cases of the accept check. No run directory exists yet.
 
 ### REL-04 — Base versions and the set-aside of a state directory
 
@@ -1780,6 +1783,7 @@ P1 · M · M3 · merges 0
 - **Changes**: `docs/validation/val-15-budget-proposal.md`, `docs/VALIDATION.md` section 10, `svalnir-bench` when a measurement is missing.
 - **Accept**: A measurement record for each metric with its scope, unit, workload, statistic, duration, and build; the owner decision is recorded.
 - **Safety**: The measurement reads no real user data beyond the read-only observation of the agent and changes no system setting.
+- **State**: Measured on 2026-12-02, not approved: `docs/validation/val-15-budget-proposal.md` has the measurement record (scope, unit, workload, statistic, duration, and build of each measure) of the idle agent for one hour, the idle GPUI client with a fixture, the four suites of `svalnir-bench`, and scans of 100,000 files, and a proposed limit with its margin for each one; `svalnir-bench sample` is the new measurement of a running process. The host had the heavy load of other builds, so each timing figure must be repeated on a quiet host. The frame time of the client was not measured (the data volume became full during the recording). The owner decision is open, so `docs/VALIDATION.md` section 10 has no limit yet.
 
 ### REL-06 — Signing job of the release workflow
 
@@ -1789,6 +1793,7 @@ P1 · S · M3 · merges 0
 - **Behavior**: The build job of `.github/workflows/release.yml` uploads the artifacts with their ad-hoc signature. A second job in a protected environment imports the Developer ID certificate into a temporary keychain, signs, notarizes, and staples through `scripts/package.sh`, runs `scripts/check-artifacts.sh`, and uploads the signed artifacts. With no certificate in the environment, the job ends with a notice and the ad-hoc artifacts stay. The binaries archive keeps the four executables.
 - **Changes**: `.github/workflows/release.yml`, `scripts/package.sh` (a step that signs existing artifacts), `packaging/README.md`, `CONTRIBUTING.md`.
 - **Accept**: The workflow lint; a run with no certificate gives the ad-hoc artifacts and the notice. A run with the certificate needs the Developer ID.
+- **State**: In code on 2026-12-02, not run on GitHub: the job `sign` of `.github/workflows/release.yml` (environment `developer-id`, a tag only) and `scripts/package.sh --sign-artifacts DIR` with `SVALNIR_NOTARY_KEYCHAIN`; the attestation and the draft release use the signed artifacts when the job had a certificate, else the ad-hoc artifacts, and the notes of the draft say which. actionlint and zizmor pass. Its refusals before a change (no directory, no archive, a wrong tag, a checksum that does not match, no identity) were run locally; a full local run with the ad-hoc signature was not made, because the data volume was full on that date. A run with the certificate needs the Developer ID.
 
 ### REL-07 — One bounded discovery below `reclaim_below`
 

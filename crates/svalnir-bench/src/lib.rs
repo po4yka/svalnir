@@ -10,6 +10,8 @@
 //! - [`suites`] and [`budget`]: the suites of the measures of
 //!   `docs/VALIDATION.md` section 10, each checked against the tracked
 //!   budgets file `budgets.toml`.
+//! - [`sample`]: the CPU time, the wakes, the bytes written, and the
+//!   memory of one running process at a fixed interval.
 //! - The `svalnir-bench` program, which prints the measurements as JSON.
 //!
 //! `docs/VALIDATION.md` section 10 ("Scan benchmark and parity") gives the
@@ -21,4 +23,5 @@ pub mod budget;
 pub mod fixture;
 pub mod measure;
 mod rng;
+pub mod sample;
 pub mod suites;

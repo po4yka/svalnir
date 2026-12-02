@@ -9,6 +9,7 @@ mod owner;
 mod paths;
 mod review;
 mod stop;
+mod uninstall;
 mod worktree;
 
 use super::{

@@ -198,6 +198,7 @@ fn file_content(plan: &str, count: u64) -> PlanContent {
         validity: validity(),
         worktree: None,
         duplicates: None,
+        uninstall: None,
     }
 }
 

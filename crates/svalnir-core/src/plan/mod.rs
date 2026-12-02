@@ -20,6 +20,7 @@
 //! | [`build_stop_plan`] | A plan for one verified application or job instance |
 //! | [`build_owner_plan`] | A plan for one owner operation of a producer on one measured scope |
 //! | [`build_worktree_plan`] | A plan that moves one linked Git worktree to the Trash |
+//! | [`build_uninstall_plan`] | The uninstall plan of one application, through the Trash |
 //! | [`split_batches`] | The batches of a filesystem plan under a batch ceiling |
 //! | [`check_apply`], [`check_approval`], [`check_expiry`], [`check_revisions`] | The checks before an apply |
 //! | [`explain`] | The explanation of a plan for `clean show` |
@@ -52,6 +53,7 @@ mod reason;
 mod stop;
 #[cfg(test)]
 mod tests;
+mod uninstall;
 mod worktree;
 
 pub use crate::action::MAX_LEFTOVER_TARGETS;
@@ -80,4 +82,5 @@ pub use stop::{
     LeftoverStopRequest, LeftoverTarget, StopLimits, StopRequest, StopStepIds, StopStrategy,
     build_leftover_stop_plan, build_stop_plan,
 };
+pub use uninstall::{UninstallPlanRequest, UninstallTarget, build_uninstall_plan};
 pub use worktree::{WorktreePlanRequest, WorktreeTarget, build_worktree_plan};

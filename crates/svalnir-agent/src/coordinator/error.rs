@@ -73,6 +73,17 @@ pub mod code {
     /// The producer of the data of an eviction target is active at the
     /// fresh check before the step. The target is skipped with no call.
     pub const PRODUCER_ACTIVE: &str = "producer_active";
+    /// Before a step of an uninstall plan: a process of the user uses the
+    /// bundle or the target of the step, for example because the
+    /// application runs. The target is skipped with no call.
+    pub const APPLICATION_RUNNING: &str = "application_running";
+    /// Before a step of an uninstall plan: the use check of the bundle or
+    /// of the target is not complete. The target is skipped with no call.
+    pub const APPLICATION_USE_UNKNOWN: &str = "application_use_unknown";
+    /// Before a step of a data entry of an uninstall plan: the bundle has
+    /// no complete transfer to the Trash, so no data goes to the Trash
+    /// while the application stays.
+    pub const APPLICATION_BUNDLE_NOT_MOVED: &str = "application_bundle_not_moved";
     /// At admission: the owner-operation binding of a plan is not the
     /// command of the reviewed declaration of its rule.
     pub const OWNER_BINDING_MISMATCH: &str = "owner_binding_mismatch";

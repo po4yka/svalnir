@@ -60,7 +60,12 @@ fn changes_state(command: &Command) -> bool {
             | AgentCommand::Uninstall { .. } => true,
             AgentCommand::Status => false,
         },
-        Command::Cli { .. } | Command::Setup | Command::Uninstall(_) | Command::State { .. } => {
+        // The uninstall plan of `apps uninstall` is stored in the journal.
+        Command::Apps { .. }
+        | Command::Cli { .. }
+        | Command::Setup
+        | Command::Uninstall(_)
+        | Command::State { .. } => {
             true
         }
         // A deletion of the history changes state; a read does not.

@@ -29,7 +29,7 @@ use clap::CommandFactory;
 use serde::Serialize;
 
 use crate::cli::{
-    AgentCommand, CleanCommand, CleanMode, Cli, CliCommand, Command, ConfigCommand,
+    AgentCommand, AppsCommand, CleanCommand, CleanMode, Cli, CliCommand, Command, ConfigCommand,
     DuplicatesCommand, Format, MemoryCommand, OperationsCommand, PolicyCommand, ProcessesCommand,
     StateCommand, SwapCommand,
 };
@@ -41,6 +41,8 @@ use crate::output::{
 
 pub(crate) mod agent;
 pub(crate) mod apply;
+#[cfg(unix)]
+pub(crate) mod apps;
 pub(crate) mod authority;
 pub(crate) mod capacity;
 #[cfg(unix)]
@@ -343,6 +345,10 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
     match &cli.command {
         Command::Completions(arguments) => completions(arguments, invocation),
         Command::License => license(invocation),
+        #[cfg(unix)]
+        Command::Apps {
+            command: AppsCommand::Uninstall(arguments),
+        } => apps::uninstall(arguments, invocation),
         #[cfg(unix)]
         Command::Clean {
             command: CleanCommand::Inspect(arguments),

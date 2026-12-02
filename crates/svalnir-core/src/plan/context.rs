@@ -7,7 +7,8 @@ use super::mode::PlanMode;
 use super::reason::Omission;
 use crate::action::{
     DuplicateBinding, ErrorFamily, ExecutorRole, PLAN_SCHEMA_VERSION, Plan, PlanContent, PlanError,
-    PlanLimits, PlanTarget, PlannedStep, Principal, Trigger, Validity, WorkCharge, WorktreeBinding,
+    PlanLimits, PlanTarget, PlannedStep, Principal, Trigger, UninstallBinding, Validity, WorkCharge,
+    WorktreeBinding,
 };
 use crate::authority::{ActionGrantRef, AuthorityBinding};
 use crate::config::{Protections, ValidatedConfig};
@@ -174,7 +175,17 @@ impl PlanContext<'_> {
     /// Makes the content of a manual plan of the user executor and seals
     /// it. The check of the foundation applies to each plan.
     pub(super) fn seal(&self, parts: PlanParts) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, None, None)
+        self.seal_content(parts, None, None, None)
+    }
+
+    /// [`PlanContext::seal`] for the uninstall plan of one application,
+    /// with its sealed binding.
+    pub(super) fn seal_with_uninstall(
+        &self,
+        parts: PlanParts,
+        uninstall: UninstallBinding,
+    ) -> Result<Plan, PlanBuildError> {
+        self.seal_content(parts, None, None, Some(uninstall))
     }
 
     /// [`PlanContext::seal`] for the plan of one linked Git worktree, with
@@ -184,7 +195,7 @@ impl PlanContext<'_> {
         parts: PlanParts,
         worktree: WorktreeBinding,
     ) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, Some(worktree), None)
+        self.seal_content(parts, Some(worktree), None, None)
     }
 
     /// [`PlanContext::seal`] for a plan that moves copies of duplicate
@@ -194,7 +205,7 @@ impl PlanContext<'_> {
         parts: PlanParts,
         duplicates: DuplicateBinding,
     ) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, None, Some(duplicates))
+        self.seal_content(parts, None, Some(duplicates), None)
     }
 
     fn seal_content(
@@ -202,6 +213,7 @@ impl PlanContext<'_> {
         parts: PlanParts,
         worktree: Option<WorktreeBinding>,
         duplicates: Option<DuplicateBinding>,
+        uninstall: Option<UninstallBinding>,
     ) -> Result<Plan, PlanBuildError> {
         let record: PlanContent = PlanContent {
             schema_version: PLAN_SCHEMA_VERSION,
@@ -216,6 +228,7 @@ impl PlanContext<'_> {
             validity: self.validity()?,
             worktree,
             duplicates,
+            uninstall,
         };
         Plan::seal(record).map_err(PlanBuildError::Plan)
     }

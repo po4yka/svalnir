@@ -108,6 +108,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ProcessesCommand,
     },
+    /// Plan the uninstall of one installed application through the Trash.
+    Apps {
+        #[command(subcommand)]
+        command: AppsCommand,
+    },
     /// Query, await, cancel, or acknowledge an admitted operation.
     Operations {
         #[command(subcommand)]
@@ -189,6 +194,9 @@ impl Command {
                 ProcessesCommand::Stop(_) => "processes stop",
                 ProcessesCommand::Sessions(_) => "processes sessions",
             },
+            Self::Apps {
+                command: AppsCommand::Uninstall(_),
+            } => "apps uninstall",
             Self::Operations { command } => match command {
                 OperationsCommand::Show(_) => "operations show",
                 OperationsCommand::Wait(_) => "operations wait",
@@ -665,6 +673,27 @@ pub enum MemoryCommand {
 pub enum SwapCommand {
     /// Show global swap usage and recent activity.
     Status,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppsCommand {
+    /// Make the manual Trash plan of one application and of its selected
+    /// data. `svalnir clean apply --plan PLAN_ID` applies it.
+    Uninstall(AppsUninstallArgs),
+}
+
+/// The arguments of `apps uninstall`.
+#[derive(Debug, Args)]
+pub struct AppsUninstallArgs {
+    /// The application: the path of its bundle, or its bundle identifier.
+    pub app: String,
+    /// A data entry to select in addition to the default selection. A
+    /// `name_only` entry needs it.
+    #[arg(long = "entry", value_name = "PATH")]
+    pub entries: Vec<PathBuf>,
+    /// A default data entry to leave out.
+    #[arg(long = "without", value_name = "PATH")]
+    pub without: Vec<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]

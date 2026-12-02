@@ -26,6 +26,7 @@ use super::client_name::ClientName;
 use super::duplicate::DuplicateBinding;
 use super::owner::{OwnerOperationBinding, check_owner_binding};
 use super::state::PlanState;
+use super::uninstall::UninstallBinding;
 use super::worktree::{WORKTREE_RULE_ID, WorktreeBinding};
 use crate::authority::{AuthorityBinding, Generation, required_option};
 use crate::digest::ContentDigest;
@@ -64,7 +65,9 @@ use crate::time::{MonotonicNanos, WallTime};
 /// worktree to the Trash ([`WorktreeBinding`]).
 /// Version 10 added the duplicate binding of a plan that moves copies of
 /// duplicate groups to the Trash ([`DuplicateBinding`]).
-pub const PLAN_SCHEMA_VERSION: u32 = 10;
+/// Version 11 added the uninstall binding of the uninstall plan of one
+/// application ([`UninstallBinding`]).
+pub const PLAN_SCHEMA_VERSION: u32 = 11;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -653,6 +656,11 @@ pub struct PlanContent {
     /// `MoveToTrash`, duplicate plan). `None` for each other plan.
     #[serde(deserialize_with = "required_option::deserialize")]
     pub duplicates: Option<DuplicateBinding>,
+    /// The sealed evidence of the application of the uninstall plan of one
+    /// application (`docs/ACTION_CONTRACTS.md` section 7, "Uninstall plan
+    /// of one application"). `None` for each other plan.
+    #[serde(deserialize_with = "required_option::deserialize")]
+    pub uninstall: Option<UninstallBinding>,
 }
 
 /// The reason a plan content was rejected.
@@ -1219,6 +1227,62 @@ impl PlanContent {
         Ok(())
     }
 
+    /// The checks of the uninstall binding: a manual plan with no
+    /// worktree binding and no duplicate binding, whose steps are each `MoveToTrash` of a file target
+    /// with no rule, and whose first target is the bundle directory of the
+    /// binding.
+    fn check_uninstall(&self) -> Result<(), PlanError> {
+        let Some(application) = &self.uninstall else {
+            return Ok(());
+        };
+        if !matches!(self.trigger.class, TriggerClass::Manual) {
+            return Err(PlanError::Trigger);
+        }
+        if self.worktree.is_some() || self.duplicates.is_some() || !application.is_admissible() {
+            return Err(PlanError::Binding);
+        }
+        // The plan is never for a coding agent.
+        if matches!(self.principal.role, ClientRole::CodingAgent) {
+            return Err(PlanError::Binding);
+        }
+        // The first step moves the first target, the bundle, and each target
+        // has one step, so the coordinator reads the bundle step as the
+        // first target.
+        let first_agrees: bool = self.steps.len() == self.targets.len()
+            && self
+                .targets
+                .first()
+                .zip(self.steps.first())
+                .is_some_and(|(target, step)| target.target_id == step.target_id);
+        if !first_agrees {
+            return Err(PlanError::Binding);
+        }
+        for (index, step) in self.steps.iter().enumerate() {
+            if step.action_class != ActionClass::MoveToTrash {
+                return Err(PlanError::Steps);
+            }
+            let target: &PlanTarget = self.target(&step.target_id).ok_or(PlanError::StepTarget)?;
+            let TargetBinding::File(file) = &target.binding else {
+                return Err(PlanError::Binding);
+            };
+            if file.rule.is_some() {
+                return Err(PlanError::Binding);
+            }
+            if index == 0 {
+                let mut joined: Vec<u8> = file.root_path.as_bytes().to_vec();
+                joined.push(b'/');
+                joined.extend_from_slice(file.relative_entry.as_bytes());
+                let agrees: bool = file.object.as_ref() == Some(&application.bundle_object)
+                    && matches!(file.object_type, FileObjectType::Directory)
+                    && joined == application.bundle.as_bytes();
+                if !agrees {
+                    return Err(PlanError::Binding);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_limits(&self, is_filesystem: bool, total: WorkCharge) -> Result<(), PlanError> {
         let limits = &self.limits;
         let zero = Nanoseconds::ZERO;
@@ -1333,7 +1397,8 @@ impl Check for PlanContent {
             return Err(PlanError::Validity);
         }
         self.check_worktree()?;
-        self.check_duplicates()
+        self.check_duplicates()?;
+        self.check_uninstall()
     }
 }
 

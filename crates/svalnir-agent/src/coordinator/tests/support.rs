@@ -1236,6 +1236,7 @@ pub(super) fn base_content(plan: &str, now: u64) -> PlanContent {
         },
         worktree: None,
         duplicates: None,
+        uninstall: None,
     }
 }
 

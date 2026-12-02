@@ -11,7 +11,7 @@
 //! | Module | Content |
 //! | --- | --- |
 //! | [`bundle`] | The information property list and the code signature |
-//! | [`measure`] | The bounded size of one object |
+//! | [`mod@measure`] | The bounded size of one object |
 
 pub mod bundle;
 pub mod measure;

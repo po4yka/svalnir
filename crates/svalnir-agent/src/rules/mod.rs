@@ -128,6 +128,7 @@ mod tests;
 mod xcode_orphan_tests;
 
 #[cfg(unix)]
+pub(crate) use eviction::{ACCESS_NOT_GRANTED, access_refused};
 pub use eviction::{
     BoundRoot, DiscoveryEnvironment, DiscoveryHost, EvictionCandidate, EvictionDiscovery,
     EvictionRequest, ProducerActivity, RootProblem, RootReport, RootResult, SharedEnvironment,

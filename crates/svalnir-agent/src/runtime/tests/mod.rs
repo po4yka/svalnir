@@ -1618,6 +1618,7 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
         },
         worktree: None,
         duplicates: None,
+        uninstall: None,
     }
 }
 

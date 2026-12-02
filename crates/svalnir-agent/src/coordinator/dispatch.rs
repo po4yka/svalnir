@@ -886,6 +886,17 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         rule: Option<&RuleRef>,
         (binding, use_path): (&TargetBinding, &Path),
     ) -> Result<bool, Fault> {
+        // The uninstall plan of one application has no rule; its own checks
+        // run before each step (`docs/ACTION_CONTRACTS.md` section 7).
+        if let (Some(uninstall), TargetBinding::File(file)) =
+            (active.plan.uninstall.clone(), binding)
+        {
+            let Some((code, family)) = self.uninstall_refusal(active, file, &uninstall) else {
+                return Ok(false);
+            };
+            self.end_refused(active, step, (charge, charged), code, family)?;
+            return Ok(true);
+        }
         let Some(rule) = rule else {
             return Ok(false);
         };
@@ -1046,6 +1057,58 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             UnitRecheck::Unknown(code) => Some((code, ErrorFamily::Evidence)),
             UnitRecheck::Absent => Some((UNIT_ABSENT, ErrorFamily::Evidence)),
         }
+    }
+
+    /// The checks before a step of the uninstall plan of one application
+    /// (`docs/ACTION_CONTRACTS.md` section 7, "Uninstall plan of one
+    /// application"): a step of a data entry needs the complete transfer of
+    /// the bundle first, and no process of the user may use the bundle or
+    /// the target of the step. `None` permits the step.
+    fn uninstall_refusal(
+        &self,
+        active: &Active,
+        file: &svalnir_core::action::FileBinding,
+        uninstall: &svalnir_core::action::UninstallBinding,
+    ) -> Option<(&'static str, ErrorFamily)> {
+        let path: PathBuf = file
+            .root_path
+            .to_path_buf()
+            .join(file.relative_entry.to_path_buf());
+        let bundle: PathBuf = uninstall.bundle.to_path_buf();
+        if path != bundle {
+            // The bundle is the target of the first step of the plan.
+            let moved: bool = active.plan.steps.first().is_some_and(|first| {
+                active.operation.target_results().iter().any(|result| {
+                    result.target_id == first.target_id && result.effect == TargetEffect::Trashed
+                })
+            });
+            if !moved {
+                return Some((code::APPLICATION_BUNDLE_NOT_MOVED, ErrorFamily::Eligibility));
+            }
+        }
+        // The client checked Full Disk Access of its own process; the
+        // process that makes the Trash call checks its own, so a call in a
+        // location that macOS guards causes no privacy prompt.
+        let home: Option<PathBuf> = self
+            .authority
+            .protected_locations()
+            .home_directory()
+            .map(Path::to_path_buf);
+        if crate::rules::access_refused(&path, home.as_deref(), executing_full_disk_access()) {
+            return Some((crate::rules::ACCESS_NOT_GRANTED, ErrorFamily::Eligibility));
+        }
+        for checked in [&bundle, &path] {
+            match self.authority.unit_use(checked) {
+                UnitUse::NotInUse => {}
+                UnitUse::InUse { .. } => {
+                    return Some((code::APPLICATION_RUNNING, ErrorFamily::Eligibility));
+                }
+                UnitUse::Unknown { .. } => {
+                    return Some((code::APPLICATION_USE_UNKNOWN, ErrorFamily::Evidence));
+                }
+            }
+        }
+        None
     }
 
     /// Ends a file step that a check before the call refused, with no
@@ -2300,4 +2363,15 @@ fn possibly_called(operation: &Operation) -> bool {
         .steps()
         .iter()
         .any(|step| step.progress().dispatch().is_possibly_submitted())
+}
+
+/// The state of Full Disk Access of this process, for the check before a
+/// step of an uninstall plan. A test build has `unknown`, so that no test
+/// probes the protected locations of the host.
+fn executing_full_disk_access() -> crate::scan::FullDiskAccess {
+    if cfg!(any(test, feature = "test-support")) {
+        crate::scan::FullDiskAccess::Unknown
+    } else {
+        crate::capability::full_disk_access()
+    }
 }

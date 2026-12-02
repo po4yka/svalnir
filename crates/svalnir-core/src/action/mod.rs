@@ -34,6 +34,7 @@ pub mod owner;
 pub mod plan;
 pub mod reconciliation;
 pub mod state;
+pub mod uninstall;
 pub mod worktree;
 
 #[cfg(test)]
@@ -83,6 +84,7 @@ pub use reconciliation::StepReconciliation;
 pub use state::{
     DispatchState, Durability, OperationState, PlanState, StepProgress, StepState, TransitionError,
 };
+pub use uninstall::UninstallBinding;
 pub use worktree::{
     MAX_WORKTREE_ITEM_BYTES, MAX_WORKTREE_ITEMS, WORKTREE_RULE_ID, WorktreeBinding, WorktreeCount,
     WorktreeDirectory, WorktreeFact, WorktreeFacts, WorktreeLanded, WorktreeVerdict, WorktreeWork,

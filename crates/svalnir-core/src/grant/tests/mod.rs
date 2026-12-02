@@ -486,6 +486,7 @@ fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRe
         },
         worktree: None,
         duplicates: None,
+        uninstall: None,
     }
 }
 

@@ -147,8 +147,9 @@ pub const PROJECT_RULE_ID: &str = "project.dependency-directory";
 /// `.git` entry between the project and the unit
 /// (`repository_between_project_and_unit`). Revision `r8` gives the layout
 /// `cargo-target` the confined hard-link policy
-/// ([`CONFINED_HARD_LINK_LAYOUTS`]).
-pub const PROJECT_RULE_REVISION: &str = "r8";
+/// ([`CONFINED_HARD_LINK_LAYOUTS`]). Revision `r9` adds eleven layouts of
+/// JavaScript and web tools (backlog task `RULE-03`).
+pub const PROJECT_RULE_REVISION: &str = "r9";
 
 /// The layouts with the confined hard-link policy (`docs/CLEANUP_RULES.md`
 /// section 6, "Hard links in a unit"): the documentation of the producer

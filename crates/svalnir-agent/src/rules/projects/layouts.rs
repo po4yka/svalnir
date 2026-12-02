@@ -164,6 +164,18 @@ const GATSBY_SITE: &[ProjectMarker] = &[file("gatsby-config.*")];
 const UNITY_PROJECT: &[ProjectMarker] = &[file("ProjectSettings/ProjectVersion.txt")];
 const UNITY_MANIFEST: &str = "Packages/manifest.json";
 const UNREAL_PROJECT: &[ProjectMarker] = &[file("*.uproject")];
+const VITEPRESS_SITE: &[ProjectMarker] = &[
+    file(".vitepress/config.js"),
+    file(".vitepress/config.ts"),
+    file(".vitepress/config.mjs"),
+    file(".vitepress/config.mts"),
+];
+const VUEPRESS_SITE: &[ProjectMarker] = &[
+    file(".vuepress/config.ts"),
+    file(".vuepress/config.js"),
+    file(".vuepress/config.mjs"),
+];
+const WXT_PROJECT: &[ProjectMarker] = &[file("wxt.config.ts")];
 
 const ANDROID_NATIVE_WORKFLOW: &str = "Remove the directory. The next Gradle build or sync of the module makes it again (for example `./gradlew assembleDebug`). Svalnir does not run them.";
 const ANDROID_NATIVE_IMPACT: &str = "The next build configures CMake or ndk-build again and compiles the native code of each ABI again.";
@@ -259,7 +271,7 @@ const fn with_project_file(layout: ProjectLayout, project_file: &'static str) ->
 use DirectoryName::{Distinctive, Generic};
 
 /// The number of built-in layouts.
-pub const PROJECT_LAYOUT_COUNT: usize = 95;
+pub const PROJECT_LAYOUT_COUNT: usize = 106;
 
 /// The built-in layouts, in the sequence of the specification. For two
 /// layouts with the same directory, the first one whose marker is present
@@ -437,6 +449,17 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         ),
         "nitro.json",
     ),
+    // WXT writes the build artifacts of a browser extension to `.output`
+    // (revision `r9`). It writes no fixed file there; `.output` is a
+    // generic name, so the layout relies on `wxt.config.ts`.
+    plain(
+        ".output",
+        "wxt-output",
+        WXT_PROJECT,
+        Generic,
+        "Remove the directory, then run `wxt build` or `wxt zip`. Svalnir does not run them.",
+        "The next `wxt build` makes the extension again. A package of the extension that a person did not copy out of the directory is lost.",
+    ),
     // Only the cache of `.angular`: its other entries are working
     // directories of the development server.
     plain(
@@ -558,6 +581,102 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         Distinctive,
         "Remove the directory. Wrangler makes it again at the next `wrangler dev` or `wrangler deploy`. Svalnir does not run them.",
         "The next run bundles the worker again. The local data of the bindings in `.wrangler/state` stays.",
+    ),
+    // Revision `r9` (backlog task RULE-03). The configuration of VitePress
+    // and of VuePress is in the directory that holds the unit, so the
+    // project marker is a path in that directory. `.vuepress/.cache` has
+    // the name `.cache` of the skip list and is not a layout.
+    plain(
+        ".vitepress/cache",
+        "vitepress-cache",
+        VITEPRESS_SITE,
+        Distinctive,
+        "Remove the directory. The next `vitepress dev` or `vitepress build` makes it again. Svalnir does not run them.",
+        "The next start of the development server bundles the dependencies again. The other entries of `.vitepress`, such as the configuration and the theme, stay.",
+    ),
+    plain(
+        ".vitepress/dist",
+        "vitepress-dist",
+        VITEPRESS_SITE,
+        Distinctive,
+        "Remove the directory, then run `vitepress build`. Svalnir does not run it.",
+        "The next `vitepress build` makes the site again. A deployment that uses this directory has no site until then. The other entries of `.vitepress` stay.",
+    ),
+    plain(
+        ".vuepress/.temp",
+        "vuepress-temp",
+        VUEPRESS_SITE,
+        Distinctive,
+        "Remove the directory. The next `vuepress dev` or `vuepress build` makes it again. Svalnir does not run them.",
+        "The next start or build writes the temporary files of the site again. The other entries of `.vuepress` stay.",
+    ),
+    plain(
+        ".vuepress/dist",
+        "vuepress-dist",
+        VUEPRESS_SITE,
+        Distinctive,
+        "Remove the directory, then run `vuepress build`. Svalnir does not run it.",
+        "The next `vuepress build` makes the site again. A deployment that uses this directory has no site until then. The other entries of `.vuepress` stay.",
+    ),
+    // Expo CLI writes `.expo/README.md` each time that it uses the
+    // directory. The directory holds files of one machine only.
+    with_inner(
+        plain(
+            ".expo",
+            "expo",
+            &[
+                file("app.json"),
+                file("app.config.js"),
+                file("app.config.ts"),
+            ],
+            Distinctive,
+            "Remove the directory. The next `npx expo start` makes it again. Svalnir does not run it.",
+            "The next start of the development server writes the device list, the server settings, and the logs again. The list of the devices that opened the project is lost.",
+        ),
+        "README.md",
+    ),
+    plain(
+        ".wxt",
+        "wxt",
+        WXT_PROJECT,
+        Distinctive,
+        "Remove the directory. The next `wxt prepare`, `wxt`, or `wxt build` makes it again. Svalnir does not run them.",
+        "The next command of WXT writes the generated TypeScript configuration and types again, and has an empty cache.",
+    ),
+    plain(
+        "bower_components",
+        "bower-components",
+        &[file("bower.json")],
+        Distinctive,
+        "Remove the directory, then run `bower install`. Svalnir does not run it.",
+        "The next `bower install` downloads each component again and needs the registry and the Git sources that `bower.json` names. A component that a person changed in the directory is lost.",
+    ),
+    plain(
+        ".rollup.cache",
+        "rollup-typescript-cache",
+        &[file("rollup.config.*")],
+        Distinctive,
+        "Remove the directory. The next build of Rollup with the TypeScript plugin makes it again. Svalnir does not run it.",
+        "The next incremental build compiles each TypeScript file again.",
+    ),
+    plain(
+        ".react-router",
+        "react-router-types",
+        &[
+            file("react-router.config.ts"),
+            file("react-router.config.js"),
+        ],
+        Distinctive,
+        "Remove the directory, then run `react-router typegen`, or start the development server. Svalnir does not run them.",
+        "The type check of the routes fails until the next `react-router typegen` or start of the development server writes the types again.",
+    ),
+    plain(
+        ".nyc_output",
+        "nyc-output",
+        NODE_PROJECT,
+        Distinctive,
+        "Remove the directory. The next test run with `nyc` makes it again. Svalnir does not run it.",
+        "The raw coverage data of the last run is lost, so `nyc report` has no data until the next test run with coverage.",
     ),
     plain(
         "dist",

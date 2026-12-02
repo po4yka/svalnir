@@ -1127,6 +1127,7 @@ P2 · M · M4 · merges 1
 - **Behavior**: Layouts of `project.dependency-directory` for generated directories of web frameworks and bundlers that the catalog does not have, each with a project marker and, where one exists, an inner marker. The task starts from the report of `CLN-15` and the documentation of each producer.
 - **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12 (the catalog and the names that stay outside the rule).
 - **Accept**: A fixture pair for each layout (`RULE-02`); the overlap check across nested project directories still passes; the rule revision changes.
+- **State**: In code on 2026-12-02, not validated on a host: revision `r9` of `project.dependency-directory` adds eleven layouts (`wxt-output`, `vitepress-cache`, `vitepress-dist`, `vuepress-temp`, `vuepress-dist`, `expo`, `wxt`, `bower-components`, `rollup-typescript-cache`, `react-router-types`, `nyc-output`), each `proposed`, with the documentation check of each producer in `docs/CLEANUP_RULES.md` section 12. The catalog tests give each layout a fixture with its marker and a fixture with the name and no marker. `.vuepress/.cache`, a project-root `.nitro`, and `.quasar` stay outside the rule. The report of `CLN-15` was not available, so the selection comes from the documentation only.
 
 ### RULE-04 — Layout additions for the other ecosystems
 

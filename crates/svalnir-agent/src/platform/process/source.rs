@@ -319,6 +319,25 @@ pub trait ProcessSource {
     /// relationship or the query fails.
     fn responsible_pid(&self, pid: Pid) -> Result<Pid, QueryFailure>;
 
+    /// The label of the managed job that `launchd` runs the process that
+    /// has this PID now in. `Ok(None)` when the process is in no managed
+    /// job.
+    ///
+    /// The default implementation is for a source with no such query. The
+    /// Darwin source has none: macOS has no public interface that gives
+    /// the job of a process, so no collector of this build attributes a
+    /// process to a managed job, and the process executor refuses a member
+    /// of a job instance because it cannot read its membership again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`QueryFailure`] when the host does not supply the
+    /// relationship or the query fails.
+    fn job_label(&self, pid: Pid) -> Result<Option<String>, QueryFailure> {
+        let _ = pid;
+        Err(QueryFailure::Unsupported)
+    }
+
     /// Whether the list of [`running_applications`](Self::running_applications)
     /// is known to be current.
     ///

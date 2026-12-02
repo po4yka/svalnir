@@ -986,6 +986,7 @@ pub(crate) fn apply(
             what: "the apply of the plan",
             require_agent: arguments.require_agent,
             principal,
+            request_id: None,
         },
         invocation,
     )

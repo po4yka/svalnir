@@ -72,6 +72,9 @@ mod context_smoke_tests;
 mod context_tests;
 #[cfg(test)]
 mod fake;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(target_os = "macos")]
+mod job_fixture;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod session_smoke_tests;
@@ -106,6 +109,9 @@ pub use inventory::{
     DISK_WRITTEN_METRIC, ForegroundState, Omissions, ProcessCollector, ProcessMetrics,
     ProcessRecord, ProcessSnapshot, generation_id,
 };
+#[cfg(any(test, feature = "test-support"))]
+#[cfg(target_os = "macos")]
+pub use job_fixture::JobFixtureSource;
 #[cfg(target_os = "macos")]
 pub use native::DarwinProcessSource;
 pub use rank::{RankMetric, RankValue, RankedProcess, Ranking, rank_processes};

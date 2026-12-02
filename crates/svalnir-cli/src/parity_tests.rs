@@ -46,6 +46,9 @@ use crate::seams::{ProcessReading, WhileAsked};
 /// A process that gets a member's PID after the member exits is not a
 /// member, so a later reading binds no process that the test did not
 /// start.
+/// The job label of the members of a test group.
+const GROUP_JOB: &str = "dev.po4yka.svalnir.test-group";
+
 fn give_membership(
     environment: &mut Environment,
     instance: &str,
@@ -58,6 +61,11 @@ fn give_membership(
         .map(|pid| (pid, source.process_info(pid).unwrap().start_time))
         .collect();
     let instance: ApplicationInstanceId = ApplicationInstanceId::new(instance).unwrap();
+    // The executor reads the job of each member again before its signal.
+    environment.seams.test.jobs = members
+        .iter()
+        .map(|(pid, _)| (*pid, GROUP_JOB.to_owned()))
+        .collect();
     environment.seams.test.process_reading = Some(ProcessReading(Arc::new(
         move |snapshot: &mut ProcessSnapshot| {
             for record in &mut snapshot.records {
@@ -67,7 +75,7 @@ fn give_membership(
                 }
                 identity.association = ProcessAssociation::ManagedJob {
                     instance_id: instance.clone(),
-                    label: "dev.po4yka.svalnir.test-group".to_owned(),
+                    label: GROUP_JOB.to_owned(),
                     attribution: AttributionMethod::LaunchdJob,
                 };
                 if Some(identity.pid) == replaced {
@@ -335,6 +343,43 @@ fn a_member_whose_identity_changed_after_the_plan_gets_no_signal() {
 }
 
 #[test]
+fn a_member_that_left_its_job_after_the_plan_gets_no_signal() {
+    let mut world: World = world_for_stop();
+    let mut first: ChildGuard = spawn_child(false);
+    let mut second: ChildGuard = spawn_child(false);
+    let instance: String = instance_of(&first);
+    let first_target: String = first.target();
+    give_membership(
+        &mut world.environment,
+        &instance,
+        vec![first.pid(), second.pid()],
+        None,
+    );
+    // The plan reads both children in the job; at the signal, the second
+    // one is in a different job.
+    let second_pid = second.pid();
+    for (pid, label) in &mut world.environment.seams.test.jobs {
+        if *pid == second_pid {
+            *label = "dev.po4yka.svalnir.test-other".to_owned();
+        }
+    }
+    let stop = stop_group(&world.environment, &instance, &["--grace", "2s", "--yes"]);
+    let result = stop.result();
+    let results = result["operation"]["target_results"].as_array().unwrap();
+    let left = results
+        .iter()
+        .find(|result| result["member"] != first_target.as_str())
+        .unwrap();
+    assert_eq!(left["effect"], "Skipped", "{}", stop.stdout);
+    assert_eq!(left["failure"]["code"], "membership_changed");
+    assert_eq!(left["dispatch"], "not_submitted");
+    assert_eq!(left["evidence"]["native"]["kind"], "not_called");
+    assert!(!second.has_exited(), "{}", stop.stdout);
+    assert!(first.has_exited(), "{}", stop.stdout);
+    assert_eq!(stop.status, ExitStatus::Partial, "{}", stop.stdout);
+}
+
+#[test]
 fn a_plan_that_expires_while_the_question_waits_signals_no_member() {
     let mut world: World = World::new();
     world.activate(
@@ -581,6 +626,35 @@ fn a_cancel_that_the_agent_does_not_answer_in_the_wait_writes_the_fence() {
     assert_eq!(
         show.result()["operation"]["stop"]["durable_stop_fence"],
         true
+    );
+}
+
+#[test]
+fn the_timeout_of_a_cancel_bounds_the_wait_for_the_agent_and_the_settle_wait() {
+    let (world, operation, journal) = unsettled_operation();
+    // A holder of the lock that serves no request, in place of an agent.
+    // The operation is `UnknownOutcome`, so it does not settle after the
+    // fence, and the settle wait can end only at its bound.
+    let lock = CoordinatorLock::try_acquire(&journal, CoordinatorRole::Agent).unwrap();
+    let started: Instant = Instant::now();
+    let outcome = cancel(&world.environment, &operation, &["--timeout", "3s"]);
+    let elapsed: Duration = started.elapsed();
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    assert_eq!(outcome.result()["path"], "stop_fence");
+    assert_eq!(outcome.result()["fence_written"], true);
+    // The wait for the agent took the 3 s; no settle wait of 2 s came
+    // after it, which made at least 5 s before. The margin is the
+    // scheduling time of a loaded test host.
+    assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(4_600), "{elapsed:?}");
+    drop(lock);
+}
+
+#[test]
+fn both_clients_wait_ten_seconds_for_the_agent_to_serve_a_cancel() {
+    assert_eq!(
+        svalnir_agent::client::cancel::CANCEL_WAIT,
+        Duration::from_secs(10)
     );
 }
 

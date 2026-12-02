@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use svalnir_agent::client::{self, AgentPresence, WaitError};
 use svalnir_agent::controller::{AuthorityRecords, SharedAuthority};
 use svalnir_agent::coordinator::{
-    ApplyOutcome, ApplyRequest, Coordinator, CoordinatorConfig, Dependencies, Idle, Phase,
-    Progress, Start, SystemProbe, code,
+    ApplicationExecutor, ApplyOutcome, ApplyRequest, Coordinator, CoordinatorConfig, Dependencies,
+    Idle, Phase, Progress, Start, SystemProbe, code,
 };
 use svalnir_agent::executor::fs::{ApprovedRoots, ExecutorLimits, FsExecutor, FsExecutorConfig};
 use svalnir_agent::executor::owner::{OwnerExecutor, OwnerExecutorConfig};
@@ -241,6 +241,35 @@ fn dependencies(
     )
 }
 
+/// The process executor of a transient coordinator.
+fn application_executor(
+    environment: &Environment,
+    context: ExecutorContext,
+) -> Box<dyn ApplicationExecutor + Send> {
+    #[cfg(not(test))]
+    let _ = environment;
+    #[cfg(not(test))]
+    let source = DarwinProcessSource::new();
+    // A test puts its disposable children in a managed job, which the
+    // executor reads again before each signal. macOS has no reading of the
+    // job of a process.
+    #[cfg(test)]
+    let source = {
+        let source = svalnir_agent::platform::process::JobFixtureSource::default();
+        for (pid, label) in &environment.seams.test.jobs {
+            source.set_job(*pid, Some(label));
+        }
+        source
+    };
+    Box::new(ProcessExecutor::new(
+        source,
+        DarwinProcessControl,
+        SourceClock(DarwinProcessSource::new()),
+        context,
+        ExecutorConfig::default(),
+    ))
+}
+
 /// The dependencies of a transient coordinator with the authority record
 /// `authority`, the processes that it must not stop, and the volumes
 /// that it measures.
@@ -281,17 +310,12 @@ fn coordinator_dependencies(
         )
     })?;
     let identity = context.identity();
-    let application = ProcessExecutor::new(
-        DarwinProcessSource::new(),
-        DarwinProcessControl,
-        SourceClock(DarwinProcessSource::new()),
-        ExecutorContext {
-            boot_id: identity.boot_id.clone(),
-            clock_domain: identity.clock_domain.clone(),
-            executor_epoch: epoch.clone(),
-        },
-        ExecutorConfig::default(),
-    );
+    let executor_context = ExecutorContext {
+        boot_id: identity.boot_id.clone(),
+        clock_domain: identity.clock_domain.clone(),
+        executor_epoch: epoch.clone(),
+    };
+    let application = application_executor(environment, executor_context);
     let mut records: AuthorityRecords =
         AuthorityRecords::new(session::current_uid(), Box::new(registry));
     records.state = Some(authority.clone());
@@ -351,7 +375,7 @@ fn coordinator_dependencies(
             ids: Box::new(EpochIds::new(epoch.clone())),
             filesystem: Box::new(filesystem),
             roots: roots.clone(),
-            application: Box::new(application),
+            application,
             owner: Box::new(OwnerExecutor::new(OwnerExecutorConfig::new(
                 AdapterId::new("svalnir.owner-operation").map_err(|_| session::identity_error())?,
                 home_directory(environment)?,

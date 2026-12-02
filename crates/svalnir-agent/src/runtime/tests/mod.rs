@@ -76,7 +76,9 @@ use crate::journal::{
     AgentRecord, CoordinatorLock, CoordinatorRole, JournalOptions, OperationJournal, QueuedRequest,
     RequestBody, RequestCompletion, RequestStatus,
 };
-use crate::platform::process::{DarwinProcessSource, ProcessSource, QueryFailure, generation_id};
+use crate::platform::process::{
+    DarwinProcessSource, JobFixtureSource, ProcessSource, QueryFailure, generation_id,
+};
 use crate::rules::fixture::FixtureEnvironment;
 
 /// The time of a fixed clock at the start of a test.
@@ -170,6 +172,9 @@ fn spawn_child(ignores_term: bool) -> ChildGuard {
     }
 }
 
+/// The job label of a live child.
+const CHILD_JOB: &str = "com.example.test-child";
+
 /// The identity of a live child as a plan has it.
 fn child_identity(process: Pid) -> ProcessIdentity {
     let source = DarwinProcessSource::new();
@@ -189,7 +194,7 @@ fn child_identity(process: Pid) -> ProcessIdentity {
         }),
         association: ProcessAssociation::ManagedJob {
             instance_id: ApplicationInstanceId::new("instance-child").unwrap(),
-            label: "com.example.test-child".to_owned(),
+            label: CHILD_JOB.to_owned(),
             attribution: AttributionMethod::LaunchdJob,
         },
     }
@@ -711,7 +716,10 @@ impl Bench {
             filesystem: Box::new(filesystem),
             roots: roots.clone(),
             application: Box::new(ProcessExecutor::new(
-                DarwinProcessSource::new(),
+                // macOS has no reading of the job of a process. The
+                // candidates of the test are its own children, which
+                // `child_identity` puts in this job.
+                JobFixtureSource::each_process_in(CHILD_JOB),
                 DarwinProcessControl,
                 self.clock.clone(),
                 ExecutorContext {

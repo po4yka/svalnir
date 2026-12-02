@@ -29,6 +29,7 @@ use svalnir_agent::{
     client::{
         self, ActiveConfig, ActiveConfigError, AgentPresence, ManualStopError, ManualStopPlan,
         StateDirectoryError, StopMode, WaitError,
+        cancel::{self, CancelError, CancelOutcome},
         cleanup::exclusions::{ExclusionRow, exclusion_rows},
         setup::{ActivationError, RevisionProposal, activate_revision},
     },
@@ -46,7 +47,7 @@ use svalnir_agent::{
     scan::CancellationToken,
 };
 use svalnir_core::{
-    action::{ClientRole, Plan, PlanApproval, ResourceEffect, TargetBinding},
+    action::{ClientRole, Plan, PlanApproval, ResourceEffect, StopFence, TargetBinding},
     authority::Generation,
     config::{
         ExclusionScope, GuardedFolder, ValidatedConfig, add_exclusion, remove_exclusion,
@@ -82,6 +83,12 @@ pub struct LivePort {
     /// The home directory and the process evidence of the cleanup rules.
     environment: live_cleanup::LiveEnvironment,
     admission_wait: Duration,
+    /// The wait for the agent to serve a cancel before the window writes
+    /// the stop fence itself.
+    cancel_wait: Duration,
+    /// How far a test sets the wall clock of the window back.
+    #[cfg(test)]
+    wall_back: Duration,
     /// The rule registry of a test. `None`: the registry of this build, in
     /// which each layout has the lifecycle state of its declaration.
     registry: Option<ReviewedRules>,
@@ -95,6 +102,9 @@ impl LivePort {
             state_directory,
             environment: live_cleanup::LiveEnvironment::host(),
             admission_wait: ADMISSION_WAIT,
+            cancel_wait: cancel::CANCEL_WAIT,
+            #[cfg(test)]
+            wall_back: Duration::ZERO,
             registry: None,
         }
     }
@@ -126,7 +136,7 @@ impl LivePort {
             .as_deref()
             .ok_or_else(|| ActionState::refused("plan_not_buildable"))?;
         let path: PathBuf = self.gate()?;
-        let (clock, _) = clocks()?;
+        let (clock, _) = self.clocks()?;
         if check_expiry(plan, &clock).is_err() {
             return Err(ActionState::refused("plan_expired"));
         }
@@ -163,6 +173,42 @@ impl LivePort {
                 })
             }
         }
+    }
+
+    /// The port with a wall clock that is `back` behind the host, for the
+    /// tests.
+    #[cfg(test)]
+    const fn with_wall_clock_back(mut self, back: Duration) -> Self {
+        self.wall_back = back;
+        self
+    }
+
+    /// The clocks of a stop or a cleanup: the evaluation clock of the plan,
+    /// which is monotonic, and the wall clock of the records. The waits of
+    /// the window use only the monotonic clocks, so a change of the wall
+    /// clock does not make a wait longer or shorter.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "only a test build has a wall clock of its own in the port"
+        )
+    )]
+    fn clocks(&self) -> Result<(EvaluationClock, WallTime), ActionState> {
+        let (clock, wall) = clocks()?;
+        #[cfg(test)]
+        let wall: WallTime = {
+            let back: i64 = i64::try_from(self.wall_back.as_secs()).unwrap_or(i64::MAX);
+            WallTime::from_unix(wall.unix_seconds().saturating_sub(back), 0).unwrap_or(wall)
+        };
+        Ok((clock, wall))
+    }
+
+    /// The port with a different wait for a cancel, for the tests.
+    #[cfg(test)]
+    const fn with_cancel_wait(mut self, wait: Duration) -> Self {
+        self.cancel_wait = wait;
+        self
     }
 
     /// The port with a different wait for the admission of a stop, for the
@@ -349,18 +395,7 @@ impl LivePort {
                     _ => ActionState::refused(UNEXPECTED_COMPLETION),
                 })
             }
-            Action::Cancel { operation } => {
-                let body = RequestBody::Cancel {
-                    operation_id: operation_id(operation)?,
-                };
-                let completion: RequestCompletion = self.send(body, DECISION_WAIT)?;
-                Ok(match completion {
-                    RequestCompletion::Stopped { .. } => {
-                        accepted(super::CANCEL_ACCEPTED.to_owned())
-                    }
-                    _ => ActionState::refused(UNEXPECTED_COMPLETION),
-                })
-            }
+            Action::Cancel { operation } => self.cancel(&operation_id(operation)?),
             Action::Acknowledge { operation } => {
                 let body = RequestBody::Acknowledge {
                     operation_id: operation_id(operation)?,
@@ -393,7 +428,7 @@ impl LivePort {
         .ok_or_else(|| ActionState::refused("plan_not_buildable"))?;
         let path: PathBuf = self.gate()?;
         // A plan that expired while the confirmation was open is not sent.
-        let (clock, _) = clocks()?;
+        let (clock, _) = self.clocks()?;
         if check_expiry(plan, &clock).is_err() {
             return Err(ActionState::refused("plan_expired"));
         }
@@ -430,6 +465,43 @@ impl LivePort {
                         .unwrap_or(since),
                 })
             }
+        }
+    }
+
+    /// Writes the cancel request of `operation_id` to the queue and waits
+    /// for the agent, as the CLI does: when the agent does not answer in
+    /// the wait, the window writes the stop fence itself
+    /// (`client::cancel`).
+    fn cancel(&self, operation_id: &OperationId) -> Result<ActionState, ActionState> {
+        let path: PathBuf = self.gate()?;
+        let mut journal: OperationJournal = open_for_writes(&path)?;
+        let request: QueuedRequest = queued_request(RequestBody::Cancel {
+            operation_id: operation_id.clone(),
+        })?;
+        match cancel::cancel_through_queue(
+            &mut journal,
+            &path,
+            operation_id,
+            &request,
+            self.cancel_wait,
+        ) {
+            Ok(CancelOutcome::Served(StopFence::Durable)) => {
+                Ok(accepted(super::CANCEL_ACCEPTED.to_owned()))
+            }
+            Ok(CancelOutcome::Served(StopFence::CurrentInstance)) => {
+                Ok(accepted(super::CANCEL_CURRENT_INSTANCE.to_owned()))
+            }
+            Ok(CancelOutcome::FenceWritten(cause)) => {
+                Ok(accepted(super::cancel_fence_sentence(cause)))
+            }
+            Err(CancelError::Rejected(error)) => Err(ActionState::refused(error.code.as_str())),
+            // The request is in the queue, and the agent can still decide
+            // it; the window could not write the fence.
+            Err(CancelError::FenceNotWritten { cause, .. }) if cause.request_queued() => {
+                Err(ActionState::refused(super::FENCE_NOT_WRITTEN))
+            }
+            // Nothing was written: the cancel is not in effect.
+            Err(CancelError::FenceNotWritten { error, .. }) => Err(journal_refusal(&error)),
         }
     }
 
@@ -867,17 +939,22 @@ fn write<R>(
     })
 }
 
-/// Writes `body` to the queue of `journal` and gives the identity of the
-/// request.
-fn enqueue(journal: &mut OperationJournal, body: RequestBody) -> Result<RequestId, ActionState> {
-    let request = QueuedRequest {
+/// A request of the window with `body`, a new identity, and the time now.
+fn queued_request(body: RequestBody) -> Result<QueuedRequest, ActionState> {
+    Ok(QueuedRequest {
         request_id: RequestId::new(client::new_id("gui-request"))
             .map_err(|_| ActionState::refused("identity_unavailable"))?,
         principal: client::principal(ClientRole::Gui),
         body,
         enqueued_at: WallTime::try_from(SystemTime::now())
             .map_err(|_| ActionState::Unavailable(Unavailable::Clock))?,
-    };
+    })
+}
+
+/// Writes `body` to the queue of `journal` and gives the identity of the
+/// request.
+fn enqueue(journal: &mut OperationJournal, body: RequestBody) -> Result<RequestId, ActionState> {
+    let request: QueuedRequest = queued_request(body)?;
     journal
         .enqueue_request(&request)
         .map_err(|error| journal_refusal(&error))?;
@@ -1751,7 +1828,7 @@ mod tests {
         let agent = serve_one(
             &path,
             RequestCompletion::Stopped {
-                fence: svalnir_core::action::StopFence::Durable,
+                fence: StopFence::Durable,
             },
         );
         wait_for_agent(&path);
@@ -1763,6 +1840,158 @@ mod tests {
         agent
             .join()
             .unwrap_or_else(|_| panic!("the test agent failed"));
+    }
+
+    /// A journal at `path` with one admitted stop operation of a child of
+    /// the test that no executor runs. The child gets no signal.
+    fn admitted_operation(path: &Path) -> (OperationId, Child) {
+        let mut journal = OperationJournal::open(path, &JournalOptions::default())
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut child = Child::start();
+        let plan = stop_plan(&mut child, "plan-cancel-1", Duration::from_secs(60));
+        let lock = CoordinatorLock::try_acquire(path, CoordinatorRole::Agent)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let epoch = ExecutorEpochId::new("epoch-test").unwrap_or_else(|error| panic!("{error}"));
+        journal
+            .begin_coordination(&lock, &epoch, WallTime::UNIX_EPOCH)
+            .unwrap_or_else(|error| panic!("{error}"));
+        journal
+            .complete_reconciliation(&epoch)
+            .unwrap_or_else(|error| panic!("{error}"));
+        journal
+            .try_record_plan(&plan)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let operation = svalnir_core::action::Operation::admit(
+            &plan,
+            OperationId::new("op-cancel-1").unwrap_or_else(|error| panic!("{error}")),
+            epoch,
+            svalnir_core::action::Durability::Durable,
+            WallTime::UNIX_EPOCH,
+        )
+        .unwrap_or_else(|error| panic!("{error:?}"));
+        let approval = PlanApproval {
+            plan_id: plan.plan_id.clone(),
+            digest: plan.digest().clone(),
+        };
+        journal
+            .try_admit(&approval, &client::principal(ClientRole::Gui), &operation)
+            .unwrap_or_else(|error| panic!("{error}"));
+        (operation.operation_id().clone(), child)
+    }
+
+    #[test]
+    fn the_window_waits_ten_seconds_for_the_agent_to_serve_a_cancel() {
+        let port = LivePort::new(None);
+        assert_eq!(port.cancel_wait, Duration::from_secs(10));
+        assert_eq!(port.cancel_wait, cancel::CANCEL_WAIT);
+    }
+
+    #[test]
+    fn a_cancel_that_the_agent_does_not_answer_writes_the_stop_fence() {
+        let (directory, path) = state_directory();
+        let (operation, _child) = admitted_operation(&path);
+        // A holder of the lock that serves no request, in place of an
+        // agent that does not answer.
+        let lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let port = LivePort::new(Some(directory.path().to_owned()))
+            .with_cancel_wait(Duration::from_millis(200));
+        let state = port.submit(&Action::Cancel {
+            operation: operation.to_string(),
+        });
+        let detail: &str = accepted_detail(&state);
+        assert!(
+            detail.contains("did not answer the cancel in 10 s"),
+            "{detail}"
+        );
+        assert!(detail.contains("wrote the stop fence"), "{detail}");
+        drop(lock);
+        let journal = observe::open_existing_journal_read_only(&path)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|| panic!("no journal"));
+        assert_eq!(journal.try_has_stop_fence(&operation).ok(), Some(true));
+    }
+
+    #[test]
+    fn a_cancel_that_the_agent_refuses_writes_no_fence() {
+        let (directory, path) = state_directory();
+        let (operation, _child) = admitted_operation(&path);
+        let agent = serve_one(&path, rejection("wrong_principal"));
+        wait_for_agent(&path);
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        let state = port.submit(&Action::Cancel {
+            operation: operation.to_string(),
+        });
+        assert_eq!(state, ActionState::refused("wrong_principal"));
+        agent
+            .join()
+            .unwrap_or_else(|_| panic!("the test agent failed"));
+        let journal = observe::open_existing_journal_read_only(&path)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|| panic!("no journal"));
+        assert_eq!(journal.try_has_stop_fence(&operation).ok(), Some(false));
+    }
+
+    #[test]
+    fn a_wall_clock_that_goes_back_does_not_make_the_admission_wait_longer() {
+        let (directory, path) = state_directory();
+        let mut child = Child::start();
+        let plan = stop_plan(&mut child, "plan-test-wall", Duration::from_secs(1));
+        let lifetime: Duration = Duration::from_nanos(
+            plan.validity
+                .expires_at
+                .get()
+                .saturating_sub(plan.validity.created_at.get()),
+        );
+        // A holder of the lock that admits nothing, in place of an agent.
+        let lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let proposal = Arc::new(StopProposal {
+            instance: "test".to_owned(),
+            name: "sleep".to_owned(),
+            targets: Vec::new(),
+            expires_at: expiry_wall(&plan),
+            quit: Some(Arc::new(plan)),
+            force: None,
+        });
+        // The wall clock of the window is one year behind the host.
+        let port = LivePort::new(Some(directory.path().to_owned()))
+            .with_admission_wait(Duration::from_millis(100))
+            .with_wall_clock_back(Duration::from_hours(365 * 24));
+        let state = port.submit(&Action::Stop {
+            proposal,
+            force: false,
+        });
+        let ActionState::AwaitingAdmission { since, until, .. } = state else {
+            panic!("the stop is not followed: {state:?}");
+        };
+        // The bound is the rest of the plan lifetime on its monotonic
+        // clock plus the grace, from a monotonic start: the year does not
+        // add to it.
+        assert!(
+            until <= since + lifetime + ADMISSION_GRACE,
+            "{since:?} {until:?} {lifetime:?}"
+        );
+        assert!(
+            until + Duration::from_secs(5) >= since + lifetime + ADMISSION_GRACE,
+            "{since:?} {until:?} {lifetime:?}"
+        );
+        // The wait ends at its monotonic bound, also with the wall clock
+        // set back.
+        let limit: Duration = crate::data::store::STOP_WAIT_LIMIT;
+        let mut actions = super::super::ActionBook::default();
+        actions.set(
+            super::super::Slot::Stop("test".to_owned()),
+            ActionState::AwaitingAdmission {
+                request: "request".to_owned(),
+                since,
+                until,
+            },
+        );
+        assert!(!actions.end_long_waits(until, limit));
+        assert!(actions.end_long_waits(until + Duration::from_millis(1), limit));
+        drop(lock);
+        drop(child);
     }
 
     #[test]

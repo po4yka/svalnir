@@ -248,6 +248,65 @@ pub(crate) struct ApplyFlow<'a> {
     pub(crate) require_agent: bool,
     /// The principal of the apply request.
     pub(crate) principal: Principal,
+    /// The identity of the queue request of this plan. `None`: the request
+    /// identity of the invocation. A command that applies several plans
+    /// gives each later plan an identity of its own.
+    pub(crate) request_id: Option<RequestId>,
+}
+
+/// The response of the apply flow for one plan.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Response {
+    /// The state of the operation, or of the wait for it.
+    Operation(Box<ApplyView>),
+    /// An asynchronous admission.
+    Accepted(AcceptedView),
+}
+
+impl Response {
+    /// The text of the response.
+    pub(crate) fn render(&self) -> String {
+        match self {
+            Self::Operation(view) => view.render(),
+            Self::Accepted(view) => view.render(),
+        }
+    }
+}
+
+/// Where the apply flow writes its response.
+pub(crate) enum Delivery {
+    /// To the output of the invocation.
+    Emit,
+    /// To this list, with the exit status of each response, for a command
+    /// that applies several plans and writes one response for all.
+    Collect(Vec<(Response, ExitStatus)>),
+}
+
+/// Writes `response` to `delivery` and gives `status`.
+fn deliver(
+    delivery: &mut Delivery,
+    invocation: &mut Invocation<'_>,
+    response: Response,
+    status: ExitStatus,
+) -> Result<ExitStatus, CommandFailure> {
+    match delivery {
+        Delivery::Emit => match &response {
+            Response::Operation(view) => invocation.emit_with_status(
+                Kind::Operation,
+                view.as_ref(),
+                ApplyView::render,
+                status,
+            ),
+            Response::Accepted(view) => {
+                invocation.emit_with_status(Kind::Accepted, view, AcceptedView::render, status)
+            }
+        },
+        Delivery::Collect(responses) => {
+            responses.push((response, status));
+            Ok(status)
+        }
+    }
 }
 
 fn existing_view(
@@ -285,8 +344,9 @@ fn existing_view(
 /// admitted operation, which is success.
 fn emit_existing(
     flow: &ApplyFlow<'_>,
-    view: &ApplyView,
+    view: ApplyView,
     invocation: &mut Invocation<'_>,
+    delivery: &mut Delivery,
 ) -> Result<ExitStatus, CommandFailure> {
     let in_progress: bool = view
         .operation
@@ -297,7 +357,12 @@ fn emit_existing(
     } else {
         view.status()
     };
-    invocation.emit_with_status(Kind::Operation, view, ApplyView::render, status)
+    deliver(
+        delivery,
+        invocation,
+        Response::Operation(Box::new(view)),
+        status,
+    )
 }
 
 /// The parts of an `accepted` response that the operation gives.
@@ -367,6 +432,7 @@ fn respond_transient(
     flow: &ApplyFlow<'_>,
     running: &mut super::execution::Running,
     invocation: &mut Invocation<'_>,
+    delivery: &mut Delivery,
 ) -> Result<ExitStatus, CommandFailure> {
     use super::execution::Executor;
 
@@ -380,10 +446,10 @@ fn respond_transient(
             None,
             vec![NO_WAIT_NOTE, TRANSIENT_NOTE],
         );
-        return invocation.emit_with_status(
-            Kind::Accepted,
-            &view,
-            AcceptedView::render,
+        return deliver(
+            delivery,
+            invocation,
+            Response::Accepted(view),
             ExitStatus::Success,
         );
     }
@@ -399,7 +465,12 @@ fn respond_transient(
         notes: note.into_iter().collect(),
     };
     let status: ExitStatus = view.status();
-    invocation.emit_with_status(Kind::Operation, &view, ApplyView::render, status)
+    deliver(
+        delivery,
+        invocation,
+        Response::Operation(Box::new(view)),
+        status,
+    )
 }
 
 /// Records the operation of a plan in its plan document, so that a
@@ -428,13 +499,14 @@ fn run_transient(
     flow: &mut ApplyFlow<'_>,
     mut running: super::execution::Running,
     invocation: &mut Invocation<'_>,
+    delivery: &mut Delivery,
 ) -> Result<ExitStatus, CommandFailure> {
     record_operation(flow, &running.operation_id().clone(), invocation);
     // The response can fail, for example when the reader of a pipe closed
     // it. The operation is executed to its end in each case: this process
     // is its executor.
     let response: Result<ExitStatus, CommandFailure> =
-        respond_transient(flow, &mut running, invocation);
+        respond_transient(flow, &mut running, invocation, delivery);
     // The response is complete before the remaining work, so a reader of
     // a pipe has it at once.
     drop(invocation.stdout.flush());
@@ -458,6 +530,7 @@ fn run_queued(
     flow: &mut ApplyFlow<'_>,
     queued: &super::execution::Queued,
     invocation: &mut Invocation<'_>,
+    delivery: &mut Delivery,
 ) -> Result<ExitStatus, CommandFailure> {
     use super::execution::{ADMISSION_WAIT, Executor};
 
@@ -501,7 +574,7 @@ fn run_queued(
         } else {
             ExitStatus::Success
         };
-        return invocation.emit_with_status(Kind::Accepted, &view, AcceptedView::render, status);
+        return deliver(delivery, invocation, Response::Accepted(view), status);
     }
     let view = ApplyView {
         wait,
@@ -513,13 +586,28 @@ fn run_queued(
         notes: std::iter::once(QUEUED_NOTE).chain(note).collect(),
     };
     let status: ExitStatus = view.status();
-    invocation.emit_with_status(Kind::Operation, &view, ApplyView::render, status)
+    deliver(
+        delivery,
+        invocation,
+        Response::Operation(Box::new(view)),
+        status,
+    )
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn run(
+    flow: ApplyFlow<'_>,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    run_to(flow, invocation, &mut Delivery::Emit)
+}
+
+/// The apply flow of one plan, with its response written to `delivery`.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_to(
     mut flow: ApplyFlow<'_>,
     invocation: &mut Invocation<'_>,
+    delivery: &mut Delivery,
 ) -> Result<ExitStatus, CommandFailure> {
     use super::execution::{self, Applied, ExecutionInput};
 
@@ -528,7 +616,7 @@ pub(crate) fn run(
         && let Some(operation) = existing_operation(&journal, &flow.plan.plan_id)?
     {
         let view: ApplyView = existing_view(&flow, &journal, &operation);
-        return emit_existing(&flow, &view, invocation);
+        return emit_existing(&flow, view, invocation, delivery);
     }
     // An expired plan is refused before the question. `--yes` does not
     // change this, and the coordinator does the check again.
@@ -553,7 +641,10 @@ pub(crate) fn run(
         plan: flow.plan,
         authority: flow.authority.clone(),
         control_plane: flow.control_plane.clone(),
-        request_id: invocation.request_id.clone(),
+        request_id: flow
+            .request_id
+            .clone()
+            .unwrap_or_else(|| invocation.request_id.clone()),
         require_agent: flow.require_agent,
         principal: flow.principal.clone(),
     })?;
@@ -562,10 +653,10 @@ pub(crate) fn run(
         Applied::Existing(operation) => {
             let journal = session::open_journal(invocation.environment)?;
             let view: ApplyView = existing_view(&flow, &journal, &operation);
-            emit_existing(&flow, &view, invocation)
+            emit_existing(&flow, view, invocation, delivery)
         }
-        Applied::Transient(running) => run_transient(&mut flow, *running, invocation),
-        Applied::Queued(queued) => run_queued(&mut flow, &queued, invocation),
+        Applied::Transient(running) => run_transient(&mut flow, *running, invocation, delivery),
+        Applied::Queued(queued) => run_queued(&mut flow, &queued, invocation, delivery),
         Applied::Stopped(signal) => Err(ErrorBody::new(
             "stopped_by_signal",
             ErrorFamily::Outcome,
@@ -584,7 +675,16 @@ pub(crate) fn run(
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn run(
     flow: ApplyFlow<'_>,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    run_to(flow, invocation, &mut Delivery::Emit)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn run_to(
+    flow: ApplyFlow<'_>,
     _invocation: &mut Invocation<'_>,
+    _delivery: &mut Delivery,
 ) -> Result<ExitStatus, CommandFailure> {
     let _ = (
         &flow.plan,
@@ -597,6 +697,7 @@ pub(crate) fn run(
         flow.what,
         flow.require_agent,
         &flow.principal,
+        &flow.request_id,
     );
     Err(crate::host::unsupported_platform("clean apply").into())
 }

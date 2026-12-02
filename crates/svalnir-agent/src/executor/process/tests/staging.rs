@@ -1383,6 +1383,10 @@ fn application_call(request: ApplicationRequest) -> NativeCall {
 #[test]
 fn a_graceful_step_sends_one_request_to_the_application_and_observes_each_member() {
     let host: Host = Host::new().with_process(100, 10).with_process(101, 10);
+    // The application process is the responsible process of the helper.
+    host.change(|world| {
+        world.responsible.insert(101, 100);
+    });
     let members = vec![member(101, 10, helper()), member(100, 10, application())];
     let envelope = graceful(Escalation::ForceAfterGrace, members.clone());
     let observation = observing(begin(&host, &envelope));
@@ -1454,6 +1458,7 @@ fn an_immediate_force_step_addresses_the_application_first_and_then_each_listed_
     host.change(|world| {
         world.exits_on_call.insert(100);
         world.exits_on_call.insert(101);
+        world.responsible.insert(101, 100);
     });
     let members = vec![member(101, 10, helper()), member(100, 10, application())];
     let envelope = force(Escalation::ImmediateForce, members);
@@ -1684,6 +1689,7 @@ fn a_declined_request_applies_to_each_helper_and_a_force_step_can_follow() {
         world
             .application_results
             .insert(100, ApplicationCallResult::Declined);
+        world.responsible.insert(101, 100);
     });
     let members = vec![member(100, 10, application()), member(101, 10, helper())];
     let envelope = graceful(Escalation::ForceAfterGrace, members.clone());

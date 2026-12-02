@@ -606,7 +606,9 @@ impl ActionState {
             Self::ExitNotConfirmed { operation } | Self::ResultNotRead { operation } => format!("The window did not read the final record of operation {operation} in 5 min. The operation can still end; History shows its state."),
             Self::Queued => "The request is in the queue, and the window read no answer from the agent. The agent can decide it later. See History.".to_owned(),
             Self::NotAdmitted { .. } => "The window read no admission before the plan expired. The agent refuses an expired plan; History shows an operation only if the agent admitted it. Prepare a new plan to stop the group.".to_owned(),
-            Self::Refused { code, reason } if code == UNEXPECTED_COMPLETION => {
+            Self::Refused { code, reason }
+                if code == UNEXPECTED_COMPLETION || code == FENCE_NOT_WRITTEN =>
+            {
                 format!("{reason} ({code}).")
             }
             Self::Refused { code, reason } => format!("{reason} ({code}). Nothing changed."),
@@ -625,8 +627,48 @@ pub const UNEXPECTED_COMPLETION: &str = "unexpected_completion";
 /// (`docs/INTERFACES.md` section 4).
 pub const JOURNAL_VERSION_NOT_SUPPORTED: &str = "journal_version_not_supported";
 
+/// The code of a cancel whose request is in the queue and whose stop fence
+/// the journal did not take. The agent can still serve the request, so
+/// this refusal does not say that nothing changed.
+pub const FENCE_NOT_WRITTEN: &str = "stop_fence_not_written";
+
 /// The sentence of an accepted cancel of an operation.
 pub const CANCEL_ACCEPTED: &str = "The stop fence is recorded. The agent dispatches no further step. A call that was issued is not recalled, so the operation can end as Partial, Incomplete, or UnknownOutcome.";
+
+/// The sentence of a cancel that the agent stopped only in its executor:
+/// the journal did not take the stop fence.
+pub const CANCEL_CURRENT_INSTANCE: &str = "The agent stopped the operation in its executor, but the journal did not take the stop fence. A restart of the agent before the operation settles does not keep the stop. A call that was issued is not recalled.";
+
+/// The sentence of a cancel for which the window wrote the stop fence
+/// itself, as the CLI does (owner decision of 2026-12-02).
+#[must_use]
+pub fn cancel_fence_sentence(cause: svalnir_agent::client::cancel::FenceCause) -> String {
+    use svalnir_agent::client::cancel::{CANCEL_WAIT, FenceCause};
+
+    let why: String = match cause {
+        FenceCause::NotServed => format!(
+            "The agent did not answer the cancel in {} s",
+            CANCEL_WAIT.as_secs()
+        ),
+        FenceCause::Unreadable => {
+            "The request queue could not be read after the cancel request was written".to_owned()
+        }
+        FenceCause::NotQueued => {
+            "The cancel request was not queued: the queue is full, or the journal is at its size limit".to_owned()
+        }
+        FenceCause::Unexpected => {
+            "The agent completed the cancel request with a result of a different kind".to_owned()
+        }
+    };
+    let queue: &str = if cause.request_queued() {
+        " The request stays in the queue, and the agent finds the fence when it serves it."
+    } else {
+        ""
+    };
+    format!(
+        "{why}, so the window wrote the stop fence in the journal itself. The agent dispatches no further step after it reads the fence.{queue} A call that was issued is not recalled, so the operation can end as Partial, Incomplete, or UnknownOutcome."
+    )
+}
 
 /// The sentence of an error code of the coordinator, of the authority
 /// logic, or of this client.
@@ -634,6 +676,9 @@ pub const CANCEL_ACCEPTED: &str = "The stop fence is recorded. The agent dispatc
 pub fn reason_of(code: &str) -> &'static str {
     match code {
         "plan_expired" => "The plan expired before the agent admitted it. Prepare a new plan",
+        FENCE_NOT_WRITTEN => {
+            "The window could not write the stop fence in the journal. The cancel request stays in the queue, and the agent can still serve it; History shows the operation"
+        }
         "plan_not_found" => "The journal has no plan with this identity",
         "approval_mismatch" | "manual_approval_mismatch" => {
             "The approval does not agree with the stored plan"

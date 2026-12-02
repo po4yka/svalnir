@@ -17,10 +17,9 @@
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use svalnir_agent::client::{self, AgentPresence, WaitError};
-use svalnir_agent::journal::{
-    OperationJournal, OperationJournalError, QueuedRequest, RequestBody, RequestCompletion,
-};
+use svalnir_agent::client::cancel::{self, CANCEL_WAIT, CancelError, CancelOutcome, FenceCause};
+use svalnir_agent::client::{self, AgentPresence};
+use svalnir_agent::journal::{OperationJournal, OperationJournalError, QueuedRequest, RequestBody};
 use svalnir_core::action::{Operation, OperationState, StopFence};
 use svalnir_core::id::{OperationId, RequestId};
 
@@ -43,11 +42,6 @@ const LOCK_CHECK_INTERVAL: u32 = 10;
 /// How long `operations cancel` waits for the executor to settle the
 /// operation after the fence, before it reports the fence alone.
 const SETTLE_WAIT: Duration = Duration::from_secs(2);
-
-/// How long `operations cancel` waits for the agent to serve its queued
-/// request when the command has no `--timeout`. After the wait, the client
-/// writes the stop fence itself.
-const CANCEL_WAIT: Duration = Duration::from_secs(10);
 
 const NO_COORDINATOR_NOTE: &str = "No process holds the coordinator lock, so no process executes this operation now. The next coordinator reconciles it from fresh evidence before it admits other work; it does not dispatch it again.";
 
@@ -338,61 +332,52 @@ fn write_fence(
 ) -> Result<(), ErrorBody> {
     journal
         .try_set_stop_fence(operation_id)
-        .map_err(|error| match error {
-            OperationJournalError::NotFound => not_found(operation_id),
-            other => {
-                let mut body: ErrorBody = journal_error(&other);
-                body.message = if queued {
-                    format!(
-                        "{}; the stop fence was not written; the cancel request stays in the queue with the `request_id` of this response, and the agent can still serve it; query the operation with `svalnir operations show` before a different action",
-                        body.message
-                    )
-                } else {
-                    format!(
-                        "{}; the stop fence was not written, so the cancel is NOT in effect: this client has no executor that it can stop",
-                        body.message
-                    )
-                };
-                let body: ErrorBody = body.with_operation(operation_id.as_str());
-                if queued {
-                    body.with_next_action(NextAction::QueryOperation)
-                } else {
-                    body
-                }
-            }
-        })
+        .map_err(|error| fence_error(operation_id, &error, queued))
 }
 
-/// What a cancel request through the queue gave.
-enum Queued {
-    /// The agent recorded the stop with this fence.
-    Served(StopFence),
-    /// The agent did not serve the request in the wait: the wait ended,
-    /// or the agent stopped.
-    NotServed,
-    /// The queue could not be read after the request was written, so the
-    /// completion of the request is not known.
-    Unreadable,
-    /// The request was not written to the queue (a storage or limit
-    /// error). The caller writes the fence.
-    NotWritten,
-    /// The agent completed the request with a result of a different kind.
-    /// The caller writes the fence.
-    Unexpected,
+/// The error of a stop fence that the journal did not take.
+fn fence_error(
+    operation_id: &OperationId,
+    error: &OperationJournalError,
+    queued: bool,
+) -> ErrorBody {
+    if matches!(error, OperationJournalError::NotFound) {
+        return not_found(operation_id);
+    }
+    let mut body: ErrorBody = journal_error(error);
+    body.message = if queued {
+        format!(
+            "{}; the stop fence was not written; the cancel request stays in the queue with the `request_id` of this response, and the agent can still serve it; query the operation with `svalnir operations show` before a different action",
+            body.message
+        )
+    } else {
+        format!(
+            "{}; the stop fence was not written, so the cancel is NOT in effect: this client has no executor that it can stop",
+            body.message
+        )
+    };
+    let body: ErrorBody = body.with_operation(operation_id.as_str());
+    if queued {
+        body.with_next_action(NextAction::QueryOperation)
+    } else {
+        body
+    }
 }
 
-/// Writes the cancel request to the queue and waits for the agent.
+/// Writes the cancel request to the queue and waits for the agent, with
+/// the stop fence as the fallback (`client::cancel`).
 ///
 /// # Errors
 ///
-/// Returns the refusal of the agent.
+/// Returns the refusal of the agent, or the error of a fence write that
+/// failed.
 fn cancel_through_queue(
     journal: &mut OperationJournal,
     journal_path: &std::path::Path,
     operation_id: &OperationId,
     request_id: &RequestId,
-    timeout: Duration,
-) -> Result<Queued, ErrorBody> {
+    wait: Duration,
+) -> Result<CancelOutcome, ErrorBody> {
     let request = QueuedRequest {
         request_id: request_id.clone(),
         principal: session::principal(),
@@ -401,28 +386,23 @@ fn cancel_through_queue(
         },
         enqueued_at: session::wall_now(),
     };
-    // A request that is not in the queue is no reason to leave the cancel
-    // out of effect: the caller writes the stop fence itself.
-    if journal.enqueue_request(&request).is_err() {
-        return Ok(Queued::NotWritten);
-    }
-    match client::wait_for_completion(journal, journal_path, request_id, timeout) {
-        Ok(RequestCompletion::Stopped { fence }) => Ok(Queued::Served(fence)),
-        Ok(RequestCompletion::Rejected { error }) => {
-            Err(session::action_error(&error, "the cancel").with_operation(operation_id.as_str()))
-        }
-        Ok(_) => Ok(Queued::Unexpected),
-        // The request stays in the queue. The caller writes the fence, so
-        // the cancel does not depend on the agent.
-        Err(WaitError::Pending | WaitError::CoordinatorStopped) => Ok(Queued::NotServed),
-        Err(WaitError::Journal(_)) => Ok(Queued::Unreadable),
-    }
+    cancel::cancel_through_queue(journal, journal_path, operation_id, &request, wait).map_err(
+        |error| match error {
+            CancelError::Rejected(error) => {
+                session::action_error(&error, "the cancel").with_operation(operation_id.as_str())
+            }
+            CancelError::FenceNotWritten { cause, error } => {
+                fence_error(operation_id, &error, cause.request_queued())
+            }
+        },
+    )
 }
 
 pub(crate) fn cancel(
     arguments: &OperationRef,
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
+    let started: Instant = Instant::now();
     let operation_id: OperationId = parse(&arguments.operation)?;
     let environment: &Environment = invocation.environment;
     let mut journal: OperationJournal = open(environment, &operation_id)?;
@@ -431,48 +411,53 @@ pub(crate) fn cancel(
     let mut notes: Vec<&'static str> = Vec::new();
     let mut request_id: Option<RequestId> = None;
     let mut current_instance: bool = false;
+    // `--timeout` bounds the whole wait of the command: the wait for the
+    // agent and the wait for the operation to settle after the fence.
+    // With no `--timeout`, each wait has its own bound.
+    let deadline: Option<Instant> = invocation
+        .timeout
+        .and_then(|timeout| started.checked_add(timeout));
+    let left = |bound: Duration| -> Duration {
+        deadline.map_or(bound, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        })
+    };
     let (fence_written, path): (bool, CancelPath) = if operation.state().is_settled() {
         notes.push(SETTLED_BEFORE_NOTE);
         (false, CancelPath::None)
     } else if client::agent_presence(&journal_path) == AgentPresence::Agent {
         // The agent decides the request, as for the GPUI client.
-        request_id = Some(invocation.request_id.clone());
-        let queued: Queued = cancel_through_queue(
+        let outcome: CancelOutcome = cancel_through_queue(
             &mut journal,
             &journal_path,
             &operation_id,
             invocation.request_id,
-            invocation.timeout.unwrap_or(CANCEL_WAIT),
+            left(CANCEL_WAIT),
         )?;
         notes.push(CANCEL_NOTE);
-        match queued {
-            Queued::Served(StopFence::Durable) => (true, CancelPath::RequestQueue),
-            Queued::Served(StopFence::CurrentInstance) => {
+        match outcome {
+            CancelOutcome::Served(StopFence::Durable) => {
+                request_id = Some(invocation.request_id.clone());
+                (true, CancelPath::RequestQueue)
+            }
+            CancelOutcome::Served(StopFence::CurrentInstance) => {
+                request_id = Some(invocation.request_id.clone());
                 current_instance = true;
                 notes.push(CURRENT_INSTANCE_NOTE);
                 (false, CancelPath::RequestQueue)
             }
-            Queued::NotServed => {
-                write_fence(&mut journal, &operation_id, true)?;
-                notes.push(NOT_SERVED_NOTE);
-                (true, CancelPath::StopFence)
-            }
-            Queued::Unreadable => {
-                write_fence(&mut journal, &operation_id, true)?;
-                notes.push(UNREADABLE_NOTE);
-                (true, CancelPath::StopFence)
-            }
-            Queued::NotWritten => {
-                // The request is not in the queue. A failed fence write is
-                // the error: the cancel is not in effect.
-                write_fence(&mut journal, &operation_id, false)?;
-                request_id = None;
-                notes.push(NOT_QUEUED_NOTE);
-                (true, CancelPath::StopFence)
-            }
-            Queued::Unexpected => {
-                write_fence(&mut journal, &operation_id, true)?;
-                notes.push(UNEXPECTED_COMPLETION_NOTE);
+            CancelOutcome::FenceWritten(cause) => {
+                // A request that was not queued has no identity in the
+                // queue.
+                if cause.request_queued() {
+                    request_id = Some(invocation.request_id.clone());
+                }
+                notes.push(match cause {
+                    FenceCause::NotServed => NOT_SERVED_NOTE,
+                    FenceCause::Unreadable => UNREADABLE_NOTE,
+                    FenceCause::NotQueued => NOT_QUEUED_NOTE,
+                    FenceCause::Unexpected => UNEXPECTED_COMPLETION_NOTE,
+                });
                 (true, CancelPath::StopFence)
             }
         }
@@ -485,19 +470,20 @@ pub(crate) fn cancel(
     let coordinator: CoordinatorPresence = coordinator_presence(&journal_path);
     // An executor that runs settles the operation at its next boundary.
     if stop_requested && coordinator == CoordinatorPresence::Running {
-        let started: Instant = Instant::now();
-        while started.elapsed() < SETTLE_WAIT {
-            // The fence is written. A read that fails here does not
-            // change that: the response has the last state that was read.
-            match read(&journal, &operation_id) {
-                Ok(current) => operation = current,
-                Err(_) => break,
-            }
+        let settle_end: Instant = Instant::now() + left(SETTLE_WAIT).min(SETTLE_WAIT);
+        // The fence is written. A read that fails here does not change
+        // that: the response has the last state that was read.
+        while let Ok(current) = read(&journal, &operation_id) {
+            operation = current;
             // An unknown outcome does not change until a reconciliation.
             if is_ended(&operation) {
                 break;
             }
-            std::thread::sleep(POLL);
+            let now: Instant = Instant::now();
+            if now >= settle_end {
+                break;
+            }
+            std::thread::sleep(POLL.min(settle_end - now));
         }
     }
     if fence_written && !is_ended(&operation) && coordinator == CoordinatorPresence::NotRunning {

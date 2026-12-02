@@ -49,6 +49,8 @@ pub(super) const WINDOW: u64 = 5_000;
 /// The time of the fake clock at the start of a test.
 pub(super) const START: u64 = 2_000;
 pub(super) const BUNDLE: &str = "com.example.Example";
+/// The label of the job of [`job`].
+pub(super) const JOB_LABEL: &str = "com.example.job";
 
 pub(super) fn pid(value: i32) -> Pid {
     Pid::new(value).unwrap()
@@ -105,6 +107,14 @@ pub(super) struct World {
     pub(super) clock_fails_after_call: bool,
     /// The number of identity queries.
     pub(super) info_queries: u32,
+    /// The responsible process of a PID. A PID with no entry is
+    /// responsible for itself.
+    pub(super) responsible: BTreeMap<i32, i32>,
+    /// The job of a PID, when it is not [`JOB_LABEL`]: `None` for a
+    /// process in no job.
+    pub(super) jobs: BTreeMap<i32, Option<String>>,
+    /// A failure of the job query of a PID.
+    pub(super) job_failures: BTreeMap<i32, QueryFailure>,
 }
 
 /// The shared state of the fake host.
@@ -129,6 +139,9 @@ impl Host {
             call_duration: 0,
             clock_fails_after_call: false,
             info_queries: 0,
+            responsible: BTreeMap::new(),
+            jobs: BTreeMap::new(),
+            job_failures: BTreeMap::new(),
         })))
     }
 
@@ -251,7 +264,29 @@ impl ProcessSource for Host {
     }
 
     fn responsible_pid(&self, process: Pid) -> Result<Pid, QueryFailure> {
-        Ok(process)
+        let world = self.0.borrow();
+        if !world.processes.contains_key(&process.get()) {
+            return Err(QueryFailure::Gone);
+        }
+        Ok(world
+            .responsible
+            .get(&process.get())
+            .map_or(process, |owner| pid(*owner)))
+    }
+
+    fn job_label(&self, process: Pid) -> Result<Option<String>, QueryFailure> {
+        let world = self.0.borrow();
+        if let Some(failure) = world.job_failures.get(&process.get()) {
+            return Err(*failure);
+        }
+        if !world.processes.contains_key(&process.get()) {
+            return Err(QueryFailure::Gone);
+        }
+        Ok(world
+            .jobs
+            .get(&process.get())
+            .cloned()
+            .unwrap_or_else(|| Some(JOB_LABEL.to_owned())))
     }
 
     fn application_list_current(&self) -> bool {
@@ -375,7 +410,7 @@ pub(super) fn helper() -> ProcessAssociation {
 pub(super) fn job() -> ProcessAssociation {
     ProcessAssociation::ManagedJob {
         instance_id: instance(),
-        label: "com.example.job".to_owned(),
+        label: JOB_LABEL.to_owned(),
         attribution: AttributionMethod::LaunchdJob,
     }
 }

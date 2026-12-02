@@ -19,6 +19,7 @@
 //! and [`state`] reads the versions of a state directory and sets aside a
 //! state directory that the build does not read.
 
+pub mod cancel;
 #[cfg(unix)]
 pub mod cleanup;
 pub mod history;
@@ -45,9 +46,9 @@ use svalnir_core::grant::{
 };
 use svalnir_core::id::{ApplicationInstanceId, PlanId, RequestId, StepId, TargetId};
 use svalnir_core::plan::{
-    LeftoverStopRequest, LeftoverTarget, PlanBuildError, PlanContext, PlanOutcome, StopLimits,
-    StopRequest, StopStepIds, StopStrategy, build_leftover_stop_plan, build_stop_plan,
-    manual_plan_lifetime,
+    LeftoverStopRequest, LeftoverTarget, MAX_LEFTOVER_TARGETS, PlanBuildError, PlanContext,
+    PlanOutcome, StopLimits, StopRequest, StopStepIds, StopStrategy, build_leftover_stop_plan,
+    build_stop_plan, manual_plan_lifetime,
 };
 use svalnir_core::policy::{
     ApplicationCandidate, ContinuityGeneration, EvaluationClock, ProtectionContext,
@@ -671,6 +672,9 @@ pub struct SelectedLeftover<'a> {
     pub record: &'a ProcessRecord,
     /// The session facts that the plan seals.
     pub facts: SessionFacts,
+    /// The first session of the process in the report, the first key of
+    /// the fixed order of the leftovers.
+    pub session: Option<SessionId>,
 }
 
 /// One leftover that macOS attributes to a running application, for
@@ -689,7 +693,8 @@ pub struct AttributedLeftover<'a> {
 #[derive(Debug, Clone)]
 pub struct LeftoverSelectionResult<'a> {
     /// The leftovers that the inventory has with no application
-    /// association, sorted by generation. These are the targets of a plan.
+    /// association, in the fixed order of [`select_leftovers`]: by session,
+    /// then by process ID. These are the targets of the plans.
     pub leftovers: Vec<SelectedLeftover<'a>>,
     /// The leftovers that the inventory has with an application
     /// association, sorted by generation. No plan binds them.
@@ -751,6 +756,7 @@ pub fn select_leftovers<'a>(
                 _ => leftovers.push(SelectedLeftover {
                     record,
                     facts: SessionFacts::of(attributed),
+                    session: attributed.sessions.iter().min().copied(),
                 }),
             },
             None => not_in_inventory.push(key),
@@ -759,11 +765,17 @@ pub fn select_leftovers<'a>(
     if leftovers.is_empty() && applications.is_empty() && not_in_inventory.is_empty() {
         return Err(LeftoverSelectionError::NoLeftover);
     }
+    // The fixed order of the plans: by session, then by process ID
+    // (`docs/INTERFACES.md` section 4, `processes stop`).
     leftovers.sort_by(|left, right| {
-        left.record
-            .identity
-            .generation_id
-            .cmp(&right.record.identity.generation_id)
+        let key = |leftover: &SelectedLeftover<'_>| {
+            (
+                leftover.session,
+                leftover.record.identity.pid,
+                leftover.record.identity.start_time,
+            )
+        };
+        key(left).cmp(&key(right))
     });
     applications.sort_by(|left, right| {
         left.record
@@ -777,6 +789,41 @@ pub fn select_leftovers<'a>(
         attributed: applications,
         not_in_inventory,
     })
+}
+
+/// The part of the lifetime of a plan of leftovers that the question and
+/// the wait for the admission can take before the first step.
+pub const LEFTOVER_PLAN_MARGIN: Nanoseconds = Nanoseconds::new(60_000_000_000);
+
+/// The largest number of leftovers that one plan of a stop in `mode` with
+/// the grace period `grace` binds: at most [`MAX_LEFTOVER_TARGETS`], and
+/// at most the number whose execution deadline ([`leftover_stop`]) ends
+/// before a plan of the lifetime `lifetime` expires, with
+/// [`LEFTOVER_PLAN_MARGIN`] taken off the lifetime. At least 1, so that a
+/// plan of one leftover whose steps do not fit reports its own refusal.
+#[must_use]
+pub fn leftover_capacity(mode: StopMode, grace: Nanoseconds, lifetime: Nanoseconds) -> usize {
+    let (_, one) = manual_stop(mode, grace);
+    let each: u64 = one.execution_deadline.get().max(1);
+    // The deadline of `n` targets is `n * each`, and it must end before
+    // the plan expires, also after the time of the question and of the
+    // wait for the admission.
+    let usable: u64 = lifetime.get().saturating_sub(LEFTOVER_PLAN_MARGIN.get());
+    let fits: u64 = usable.saturating_sub(1) / each;
+    usize::try_from(fits)
+        .unwrap_or(usize::MAX)
+        .clamp(1, MAX_LEFTOVER_TARGETS)
+}
+
+/// The batches of the plans of a stop of `leftovers`, in their order: each
+/// batch has at most `capacity` leftovers ([`leftover_capacity`], at most
+/// [`MAX_LEFTOVER_TARGETS`]), and each plan binds one batch under its own
+/// approval (owner decision of 2026-12-02).
+pub fn leftover_batches<'s, 'a>(
+    leftovers: &'s [SelectedLeftover<'a>],
+    capacity: usize,
+) -> std::slice::Chunks<'s, SelectedLeftover<'a>> {
+    leftovers.chunks(capacity.clamp(1, MAX_LEFTOVER_TARGETS))
 }
 
 /// The strategy and the durations of a stop of `count` leftovers with the
@@ -1013,6 +1060,34 @@ mod tests {
             assert_eq!(selected.leftovers.len(), 0);
             assert_eq!(selected.not_in_inventory, vec![report.processes[0].process]);
         }
+    }
+
+    #[test]
+    fn a_plan_of_leftovers_binds_at_most_what_its_lifetime_permits() {
+        let grace: Nanoseconds = Nanoseconds::new(10_000_000_000);
+        let (_, one) = manual_stop(StopMode::ForceAfterGrace, grace);
+        let each: u64 = one.execution_deadline.get();
+        // A long lifetime: the limit of 64.
+        let hour: Nanoseconds = Nanoseconds::new(3_600_000_000_000);
+        assert_eq!(
+            leftover_capacity(StopMode::ForceAfterGrace, grace, hour),
+            MAX_LEFTOVER_TARGETS
+        );
+        // A lifetime of exactly three deadlines and the margin: two fit,
+        // because the deadline must end before the plan expires.
+        let three: Nanoseconds = Nanoseconds::new(each * 3 + LEFTOVER_PLAN_MARGIN.get());
+        assert_eq!(
+            leftover_capacity(StopMode::ForceAfterGrace, grace, three),
+            2
+        );
+        let (_, two) = leftover_stop(StopMode::ForceAfterGrace, grace, 2);
+        assert!(two.execution_deadline < three);
+        // A lifetime shorter than one deadline still gives one, and the
+        // builder refuses that plan with its own reason.
+        assert_eq!(
+            leftover_capacity(StopMode::ForceAfterGrace, grace, Nanoseconds::new(1)),
+            1
+        );
     }
 
     #[test]

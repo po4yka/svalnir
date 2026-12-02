@@ -29,8 +29,11 @@ use super::super::{
     DarwinProcessControl, ExecutorConfig, GenerationState, GracefulRecord, NextStep,
     ProcessExecutor, SourceClock, StepInput, StepReport, StepRun,
 };
-use super::fake::{content, context, job, receipt};
-use crate::platform::process::{DarwinProcessSource, ProcessSource, generation_id};
+use super::fake::{JOB_LABEL, content, context, job, receipt};
+use crate::executor::process::code;
+use crate::platform::process::{
+    DarwinProcessSource, JobFixtureSource, ProcessSource, generation_id,
+};
 
 /// The environment variable that makes [`child_entry`] wait.
 pub(super) const CHILD_VARIABLE: &str = "SVALNIR_TEST_PROCESS_EXECUTOR_CHILD";
@@ -43,7 +46,7 @@ pub(super) const CHILD_TEST: &str = "executor::process::tests::children::child_e
 const CHILD_LIFE: Duration = Duration::from_secs(60);
 
 type Executor =
-    ProcessExecutor<DarwinProcessSource, DarwinProcessControl, SourceClock<DarwinProcessSource>>;
+    ProcessExecutor<JobFixtureSource, DarwinProcessControl, SourceClock<DarwinProcessSource>>;
 
 /// The body of a child process. Without the variable, which only the
 /// tests of this file set, it does nothing.
@@ -155,14 +158,21 @@ pub(super) fn identity(source: DarwinProcessSource, process: Pid) -> ProcessIden
     }
 }
 
-fn executor() -> Executor {
+/// The executor with a source in which `jobs` gives the job of each
+/// child. macOS has no reading of the job of a process.
+fn executor_with(jobs: JobFixtureSource) -> Executor {
     ProcessExecutor::new(
-        DarwinProcessSource::new(),
+        jobs,
         DarwinProcessControl::new(),
         SourceClock(DarwinProcessSource::new()),
         context(),
         ExecutorConfig::default(),
     )
+}
+
+/// The executor with a source in which `child` is in the job of [`job`].
+fn executor(child: Pid) -> Executor {
+    executor_with(JobFixtureSource::with_job(child, JOB_LABEL))
 }
 
 /// An envelope whose times are on the clock of this host.
@@ -225,7 +235,7 @@ fn a_child_that_exits_on_term_is_verified() {
         Escalation::None,
         &planned,
     );
-    let executor: Executor = executor();
+    let executor: Executor = executor(child.pid());
     let receipt = receipt();
     let run: StepRun = executor.begin(input(&envelope, &receipt)).unwrap();
     // `kill` returned success. The exit is a later observation.
@@ -250,7 +260,7 @@ fn a_child_that_ignores_term_runs_after_the_grace_period_and_exits_on_kill() {
     let source: DarwinProcessSource = DarwinProcessSource::new();
     let mut child: ChildGuard = spawn_child_that_ignores_term(source);
     let planned: ProcessIdentity = identity(source, child.pid());
-    let executor: Executor = executor();
+    let executor: Executor = executor(child.pid());
     let receipt = receipt();
 
     let graceful = envelope(
@@ -314,7 +324,7 @@ fn a_child_that_exited_before_the_call_is_already_exited() {
         assert!(Instant::now() < limit, "the child did not exit");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let executor: Executor = executor();
+    let executor: Executor = executor(child.pid());
     let receipt = receipt();
     for (class, escalation) in [
         (ActionClass::RequestApplicationExit, Escalation::None),
@@ -335,4 +345,44 @@ fn a_child_that_exited_before_the_call_is_already_exited() {
         assert_eq!(report.submitted_at, None);
     }
     assert_eq!(child.collect().signal(), Some(libc::SIGKILL));
+}
+
+#[test]
+fn a_child_that_left_its_job_before_the_call_gets_no_signal() {
+    let source: DarwinProcessSource = DarwinProcessSource::new();
+    let mut child: ChildGuard = spawn_child();
+    let planned: ProcessIdentity = identity(source, child.pid());
+    let jobs: JobFixtureSource = JobFixtureSource::with_job(child.pid(), JOB_LABEL);
+    let executor: Executor = executor_with(jobs.clone());
+    let receipt = receipt();
+    // The child leaves its job between the plan and the signal: a
+    // different job, then no job.
+    for current in [Some("com.example.other"), None] {
+        jobs.set_job(child.pid(), current);
+        for (class, escalation) in [
+            (ActionClass::RequestApplicationExit, Escalation::None),
+            (
+                ActionClass::ForceApplicationExit,
+                Escalation::ImmediateForce,
+            ),
+        ] {
+            let envelope = envelope(source, class, escalation, &planned);
+            let run: StepRun = executor.begin(input(&envelope, &receipt)).unwrap();
+            let StepRun::Finished(report) = run else {
+                panic!("a call was issued for a process that left its job");
+            };
+            let result: &TargetResult = &report.members[0].result;
+            assert_eq!(result.effect, TargetEffect::Skipped);
+            assert_eq!(result.dispatch, DispatchState::NotSubmitted);
+            assert_eq!(result.evidence.native, NativeResult::NotCalled);
+            assert_eq!(
+                result.failure.as_ref().map(|failure| failure.code.as_str()),
+                Some(code::MEMBERSHIP_CHANGED)
+            );
+            assert_eq!(report.submitted_at, None);
+        }
+    }
+    // No signal reached the child: it still runs.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(child.0.try_wait().unwrap().is_none(), "the child exited");
 }

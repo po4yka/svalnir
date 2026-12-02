@@ -28,7 +28,9 @@ use super::support::{
 use crate::executor::process::{
     DarwinProcessControl, ExecutorConfig, ExecutorContext, ProcessExecutor, SourceClock,
 };
-use crate::platform::process::{DarwinProcessSource, ProcessSource, generation_id};
+use crate::platform::process::{
+    DarwinProcessSource, JobFixtureSource, ProcessSource, generation_id,
+};
 
 const CHILD_VARIABLE: &str = "SVALNIR_TEST_COORDINATOR_CHILD";
 const CHILD_TEST: &str = "coordinator::tests::children::child_entry";
@@ -176,7 +178,9 @@ fn stop_child_as(child: &ChildGuard, escalation: Escalation, single: bool) -> Op
     let started = bench.start_with(|dependencies: &mut Dependencies, config| {
         dependencies.clock = Box::new(HostClock(DarwinProcessSource::new()));
         dependencies.application = Box::new(ProcessExecutor::new(
-            DarwinProcessSource::new(),
+            // macOS has no reading of the job of a process: the source of
+            // the test puts the child in the job of `identity`.
+            JobFixtureSource::with_job(child.pid(), "com.example.job"),
             DarwinProcessControl::new(),
             SourceClock(DarwinProcessSource::new()),
             ExecutorContext {

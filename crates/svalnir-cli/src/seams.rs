@@ -522,6 +522,10 @@ pub(crate) struct TestSeams {
     /// A change of the process reading of `processes stop`. `None`: the
     /// reading of the host, unchanged.
     pub(crate) process_reading: Option<ProcessReading>,
+    /// The job label of each process that a test puts in a managed job,
+    /// for the executor of a transient coordinator. macOS has no reading
+    /// of the job of a process. Empty: no process is in a job.
+    pub(crate) jobs: Vec<(svalnir_core::process::Pid, String)>,
     /// The path of the executable of this process, for `cli link`. `None`:
     /// no executable, so no test links the test binary.
     pub(crate) own_executable: Option<PathBuf>,

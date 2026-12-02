@@ -13,9 +13,13 @@
 //! # Sequence
 //!
 //! 1. [`ProcessExecutor::begin`] does the checks of the step as a whole
-//!    and the hard refusals. Then, for each member, it reads the process
-//!    again, compares the PID, the start time, the owner, and the
-//!    executable evidence with the planned identity, and issues one call.
+//!    and the hard refusals. Then, for each member, it reads the
+//!    membership of the process in its instance again (`membership.rs`),
+//!    reads the process again, compares the PID, the start time, the
+//!    owner, and the executable evidence with the planned identity, and
+//!    issues one call. A member that left its instance gets no call and
+//!    the result `Skipped` with `membership_changed`; a membership that
+//!    cannot be read again gives `membership_unknown`.
 //!    The boot of each member is compared one time, in the checks of the
 //!    step, with the boot of the [`ExecutorContext`] that the caller gave;
 //!    a start time is a value of that boot. It never waits.
@@ -79,6 +83,7 @@
 
 mod control;
 mod identity;
+mod membership;
 #[cfg(target_os = "macos")]
 mod native;
 mod record;

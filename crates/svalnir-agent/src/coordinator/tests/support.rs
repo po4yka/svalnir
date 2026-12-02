@@ -837,6 +837,16 @@ impl ProcessSource for Host {
         Ok(process)
     }
 
+    /// Each process of the host is in the job of the members of the test
+    /// plans.
+    fn job_label(&self, process: Pid) -> Result<Option<String>, QueryFailure> {
+        if self.world().processes.contains_key(&process.get()) {
+            Ok(Some("com.example.job".to_owned()))
+        } else {
+            Err(QueryFailure::Gone)
+        }
+    }
+
     fn application_list_current(&self) -> bool {
         true
     }

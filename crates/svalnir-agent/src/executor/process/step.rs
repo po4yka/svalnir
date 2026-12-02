@@ -34,6 +34,7 @@ use super::control::{
     ProcessControl, ProcessSignal, SignalResult, StepClock,
 };
 use super::identity::{GenerationState, Revalidation, observe, revalidate};
+use super::membership::{MembershipCheck, check_membership};
 use super::record::{ExecutorError, Failure, Outcome, RecordBase, code};
 use super::session::{SessionCheck, check_leftover};
 use crate::platform::process::{ProcessSource, QueryFailure};
@@ -536,8 +537,10 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
     ///    period of a force step, the protection fact, and the hard
     ///    refusals of the executor. A check that fails gives a `Skipped`
     ///    result for each member, and no call is issued.
-    /// 2. For each member that gets a call: the identity check
-    ///    (`revalidate`) immediately before the call, then one call.
+    /// 2. For each member that gets a call: the session check of a
+    ///    leftover, the membership check of a member of an instance, and
+    ///    the identity check (`revalidate`) immediately before the call,
+    ///    then one call. A member that left its instance gets no call.
     /// 3. When a call was issued, an [`Observation`] of the members whose
     ///    exit is not yet observed.
     ///
@@ -843,21 +846,13 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
         Ok(())
     }
 
-    /// Checks the limits and the identity of one member and issues its
-    /// call.
-    fn act(
-        &self,
-        work: &mut Work,
-        kind: StepKind,
-        envelope: &RequestEnvelope,
-        index: usize,
-        member: &ProcessIdentity,
-        backend: Backend<'_>,
-    ) -> Result<Acted, ExecutorError> {
-        // The session facts of a leftover are read again before the
-        // identity check, so that the identity query stays the last query
-        // before the call. A fact that is different or not known permits no
-        // call; a process that exited is still reported as exited.
+    /// The result of a member whose session facts or membership do not
+    /// permit a call, from fresh readings before the identity check, so
+    /// that the identity query stays the last query before the call. A
+    /// fact that is different or not known permits no call; a process
+    /// that exited is still reported as exited by the identity check.
+    fn fact_block(&self, envelope: &RequestEnvelope, member: &ProcessIdentity) -> Option<Outcome> {
+        // The session facts of a leftover.
         let session_block: Option<Outcome> = match &envelope.target.binding {
             TargetBinding::Process(ProcessBinding {
                 session: Some(sealed),
@@ -875,8 +870,41 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
             },
             _ => None,
         };
-        // The calls of the earlier members and the session check took
-        // time. The limits are read again, before the identity check, so
+        // The membership of a member of an instance: a member that left
+        // the instance gets no call (`docs/INTERFACES.md` section 4).
+        let membership_block: Option<Outcome> = match &envelope.target.binding {
+            TargetBinding::Application(application) => {
+                match check_membership(&self.source, member, &application.members) {
+                    MembershipCheck::Same => None,
+                    MembershipCheck::Left => Some(Outcome::skipped(
+                        Failure::eligibility(code::MEMBERSHIP_CHANGED),
+                        true,
+                    )),
+                    MembershipCheck::Unknown => Some(Outcome::skipped(
+                        Failure::evidence(code::MEMBERSHIP_UNKNOWN),
+                        true,
+                    )),
+                }
+            }
+            _ => None,
+        };
+        session_block.or(membership_block)
+    }
+
+    /// Checks the limits and the identity of one member and issues its
+    /// call.
+    fn act(
+        &self,
+        work: &mut Work,
+        kind: StepKind,
+        envelope: &RequestEnvelope,
+        index: usize,
+        member: &ProcessIdentity,
+        backend: Backend<'_>,
+    ) -> Result<Acted, ExecutorError> {
+        let block: Option<Outcome> = self.fact_block(envelope, member);
+        // The calls of the earlier members and the session and membership
+        // checks took time. The limits are read again, before the identity check, so
         // that the identity query stays the last query before the call.
         let limit: Option<Outcome> = match self.clock.monotonic_now() {
             Ok(now) => expired(envelope, now),
@@ -890,9 +918,9 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
             return Ok(Acted::NotIssued);
         }
         let (state, outcome): (GenerationState, Outcome) = match revalidate(&self.source, member) {
-            Revalidation::Same if session_block.is_some() => (
+            Revalidation::Same if block.is_some() => (
                 GenerationState::Running,
-                session_block.unwrap_or_else(|| {
+                block.unwrap_or_else(|| {
                     Outcome::skipped(Failure::evidence(code::SESSION_FACT_UNKNOWN), true)
                 }),
             ),

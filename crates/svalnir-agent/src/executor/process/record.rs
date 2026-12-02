@@ -141,6 +141,13 @@ pub mod code {
     /// The member has no verified membership of a kind that this build
     /// knows.
     pub const MEMBERSHIP_NOT_VERIFIED: &str = "membership_not_verified";
+    /// The member left its application or job instance immediately before
+    /// the call: the fresh reading of its membership is not the planned
+    /// one (`docs/INTERFACES.md` section 4).
+    pub const MEMBERSHIP_CHANGED: &str = "membership_changed";
+    /// The membership of the member cannot be read again immediately
+    /// before the call.
+    pub const MEMBERSHIP_UNKNOWN: &str = "membership_unknown";
     /// The boot, the clock domain, or the executor lifetime of the evidence
     /// is not that of the executor.
     pub const EXECUTOR_CONTEXT_CHANGED: &str = "executor_context_changed";

@@ -28,18 +28,21 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use serde::Serialize;
+
 use svalnir_agent::client::{
     self, LeftoverSelection, LeftoverSelectionError, LeftoverSelectionResult, LeftoverStopPlan,
-    ManualStopError, ManualStopPlan,
+    ManualStopError, ManualStopPlan, SelectedLeftover,
 };
 use svalnir_agent::journal::OperationJournal;
 use svalnir_agent::platform::process::{
     ForegroundState, ProcessRecord, ProcessSnapshot, control_plane_of_this_process,
 };
 use svalnir_core::action::{Plan, TargetBinding};
-use svalnir_core::id::{ApplicationInstanceId, MembershipSnapshotId, PlanId};
+use svalnir_core::id::{ApplicationInstanceId, MembershipSnapshotId, PlanId, RequestId};
 use svalnir_core::plan::{
-    PlanBuildError, PlanOutcome, StopKind, StopLimits, StopStrategy, check_expiry, explain,
+    MAX_LEFTOVER_TARGETS, PlanBuildError, PlanOutcome, StopKind, StopLimits, StopStrategy,
+    check_expiry, explain, manual_plan_lifetime,
 };
 use svalnir_core::policy::{
     ApplicationCandidate, ControlPlaneProcess, ForegroundStatus, ProtectionContext, ProtectionFact,
@@ -49,7 +52,7 @@ use svalnir_core::process::ProcessIdentity;
 use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::session::{ProcessKey, SessionId, SessionReport};
 
-use super::apply::{self, ApplyFlow};
+use super::apply::{self, ApplyFlow, Delivery, Response};
 use super::clean::{StoredPlan, load_plan, outcome_of};
 use super::plan_store::{self, PlanDocument, StopKey, StopRecord};
 use super::plan_view;
@@ -58,7 +61,7 @@ use super::{CommandFailure, Invocation, processes};
 use crate::cli::{ProcessesStopArgs, StopSubject};
 use crate::environment::Environment;
 use crate::host::Host;
-use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, NextAction, Warning};
+use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind, NextAction, Warning};
 
 /// The wait for the lock file of a stop request when `--timeout` is absent.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -546,6 +549,40 @@ fn new_leftover_plan(
         }
         return Err(no_leftover(key, &not_bound));
     }
+    leftover_plan(
+        journal,
+        environment,
+        key,
+        &LeftoverBatch {
+            leftovers: &selected.leftovers,
+            not_bound: not_bound_lines(selected, &[]),
+            control_plane: reading.control_plane,
+        },
+        requested,
+        now,
+    )
+}
+
+/// The leftovers of one plan of a stop of leftovers.
+struct LeftoverBatch<'b, 'a> {
+    /// The leftovers that the plan binds, at most
+    /// [`svalnir_core::plan::MAX_LEFTOVER_TARGETS`].
+    leftovers: &'b [SelectedLeftover<'a>],
+    /// One text for each leftover of the selection that no plan binds.
+    not_bound: Vec<String>,
+    control_plane: Option<&'b [ControlPlaneProcess]>,
+}
+
+/// Builds and records the plan of a stop of the leftovers of `batch`: one
+/// process target for each leftover that no protection leaves out.
+fn leftover_plan(
+    journal: &mut OperationJournal,
+    environment: &Environment,
+    key: &StopKey,
+    batch: &LeftoverBatch<'_, '_>,
+    requested: &Shape,
+    now: &Now,
+) -> Result<StoredPlan, ErrorBody> {
     let authority = session::read_authority(journal)?;
     let ActiveConfig { active, config, .. } = session::active_config(journal, &authority.state)?;
     let plan_text: String = session::new_id("plan");
@@ -557,7 +594,7 @@ fn new_leftover_plan(
         .and_then(|home| svalnir_core::file::LosslessPath::from_path(&home).ok());
     // The execution deadline covers the steps of each target.
     let (strategy, limits) =
-        client::leftover_stop(requested.mode, requested.grace, selected.leftovers.len());
+        client::leftover_stop(requested.mode, requested.grace, batch.leftovers.len());
     let outcome: PlanOutcome = client::build_leftover_stop(&LeftoverStopPlan {
         plan_id: &plan_text,
         principal: &session::principal(),
@@ -566,10 +603,10 @@ fn new_leftover_plan(
         clock: &now.clock,
         created_wall: now.wall,
         home_directory: home.as_ref(),
-        leftovers: &selected.leftovers,
+        leftovers: batch.leftovers,
         protection: &ProtectionContext {
             principal: session::current_uid(),
-            control_plane: reading.control_plane,
+            control_plane: batch.control_plane,
         },
         strategy,
         limits,
@@ -580,7 +617,7 @@ fn new_leftover_plan(
     })?;
     let Some(plan) = outcome.plan.clone() else {
         let mut reasons: Vec<String> = omitted_reasons(&outcome);
-        reasons.extend(not_bound_lines(selected, &[]));
+        reasons.extend(batch.not_bound.iter().cloned());
         return Err(stop_error(
             key,
             "target_not_eligible",
@@ -655,6 +692,24 @@ pub(crate) fn not_bound_lines(
             )
         });
     attributed.chain(missing).collect()
+}
+
+/// The selection of leftovers of `key` in `snapshot` and a new session
+/// report. `None` for a key that is not a selection of leftovers.
+fn read_selection<'a>(
+    key: &StopKey,
+    environment: &Environment,
+    snapshot: &'a ProcessSnapshot,
+) -> Result<Option<Result<LeftoverSelectionResult<'a>, LeftoverSelectionError>>, ErrorBody> {
+    let StopKey::Sessions(selection) = key else {
+        return Ok(None);
+    };
+    let report: SessionReport = session_report(environment)?;
+    Ok(Some(client::select_leftovers(
+        snapshot,
+        &report,
+        selection_of(selection)?,
+    )))
 }
 
 /// The readings of a stop of leftovers.
@@ -763,18 +818,23 @@ fn bound_processes(plan: &Plan) -> Vec<ProcessKey> {
         .collect()
 }
 
-pub(crate) fn stop(
-    arguments: &ProcessesStopArgs,
-    invocation: &mut Invocation<'_>,
-) -> Result<ExitStatus, CommandFailure> {
-    let key: StopKey = key_of(&arguments.subject)?;
-    let requested: Shape = shape(arguments)?;
+/// The warning of a grace period that `--force` does not use.
+fn warn_unused_grace(arguments: &ProcessesStopArgs, invocation: &mut Invocation<'_>) {
     if arguments.force && arguments.grace.is_some() {
         invocation.warnings.push(Warning {
             code: "grace_not_used".into(),
             message: "`--force` sends the force signal at once; `--grace` has no effect".to_owned(),
         });
     }
+}
+
+pub(crate) fn stop(
+    arguments: &ProcessesStopArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    let key: StopKey = key_of(&arguments.subject)?;
+    let requested: Shape = shape(arguments)?;
+    warn_unused_grace(arguments, invocation);
     let environment: &Environment = invocation.environment;
     let host: Host = Host::open()?;
     let now: Now = Now::read(&host)?;
@@ -792,19 +852,31 @@ pub(crate) fn stop(
     let control_plane: Option<Vec<ControlPlaneProcess>> = control_plane_of_this_process(&snapshot);
     // A stop of leftovers reads the sessions also for an earlier plan, so
     // that the question names each leftover that no plan binds.
-    let report: Option<SessionReport> = match &key {
-        StopKey::Sessions(_) => Some(session_report(environment)?),
-        _ => None,
-    };
     let selected: Option<Result<LeftoverSelectionResult<'_>, LeftoverSelectionError>> =
-        match (&key, &report) {
-            (StopKey::Sessions(selection), Some(report)) => Some(client::select_leftovers(
-                &snapshot,
-                report,
-                selection_of(selection)?,
-            )),
-            _ => None,
-        };
+        read_selection(&key, environment, &snapshot)?;
+    // More leftovers than one plan can bind: several plans, each with its
+    // own approval.
+    if earlier.is_none()
+        && let Some(Ok(first)) = &selected
+        && let capacity = plan_capacity(&journal, &requested)?
+        && first.leftovers.len() > capacity
+    {
+        drop(journal);
+        return stop_batches(
+            arguments,
+            invocation,
+            &Batches {
+                host: &host,
+                key: &key,
+                requested: &requested,
+                first,
+                capacity,
+                control_plane: control_plane.as_deref(),
+                now: &now,
+            },
+            lock,
+        );
+    }
     let stored: StoredPlan = if let Some(stored) = earlier {
         stored
     } else if let Some(selected) = &selected {
@@ -870,7 +942,383 @@ pub(crate) fn stop(
             },
             require_agent: false,
             principal: session::principal(),
+            request_id: None,
         },
         invocation,
     )
+}
+
+/// The most leftovers that one plan of `requested` binds: at most
+/// [`MAX_LEFTOVER_TARGETS`], and at most the number whose steps end before
+/// a manual plan of the configuration in effect expires.
+fn plan_capacity(journal: &OperationJournal, requested: &Shape) -> Result<usize, ErrorBody> {
+    let authority = session::read_authority(journal)?;
+    let ActiveConfig { config, .. } = session::active_config(journal, &authority.state)?;
+    // With no lifetime, the builder refuses the plan with its own reason.
+    Ok(
+        manual_plan_lifetime(&config).map_or(MAX_LEFTOVER_TARGETS, |lifetime| {
+            client::leftover_capacity(requested.mode, requested.grace, lifetime)
+        }),
+    )
+}
+
+/// The first reading of a stop of more leftovers than one plan binds.
+struct Batches<'r, 'a> {
+    host: &'r Host,
+    key: &'r StopKey,
+    requested: &'r Shape,
+    /// The selection of the first reading. Its order is the order of the
+    /// plans.
+    first: &'r LeftoverSelectionResult<'a>,
+    /// The most leftovers of one plan ([`client::leftover_capacity`]).
+    capacity: usize,
+    control_plane: Option<&'r [ControlPlaneProcess]>,
+    now: &'r Now,
+}
+
+/// One plan of a stop of several plans, with its response.
+#[derive(Debug, Serialize)]
+struct BatchEntry {
+    plan_id: PlanId,
+    /// The number of process targets of the plan.
+    targets: usize,
+    /// The response of the apply of the plan.
+    response: Response,
+}
+
+/// The response of a stop of several plans.
+#[derive(Debug, Serialize)]
+struct BatchView {
+    /// The number of plans of the first reading.
+    batches: usize,
+    /// Each plan that was made and applied, in their order.
+    plans: Vec<BatchEntry>,
+}
+
+impl BatchView {
+    fn render(&self) -> String {
+        let mut out = String::new();
+        for (index, entry) in self.plans.iter().enumerate() {
+            crate::text::put_line!(
+                out,
+                "Plan {} of {} ({}, {} process targets):",
+                index + 1,
+                self.batches,
+                entry.plan_id,
+                entry.targets
+            );
+            out.push_str(&entry.response.render());
+        }
+        out
+    }
+}
+
+/// The exit status of a stop of several plans: the first status of a plan
+/// that is not success, else success.
+fn batch_status(statuses: &[ExitStatus]) -> ExitStatus {
+    statuses
+        .iter()
+        .copied()
+        .find(|status| *status != ExitStatus::Success)
+        .unwrap_or(ExitStatus::Success)
+}
+
+/// The warning that names a plan that an earlier step of this command
+/// applied, for a response that ends with an error.
+fn earlier_plan_warning(entry: &BatchEntry) -> Warning {
+    let operation: String = match &entry.response {
+        Response::Operation(view) => view.operation.as_ref().map_or_else(
+            || "no operation".to_owned(),
+            |report| format!("operation {}", report.operation_id),
+        ),
+        Response::Accepted(view) => view.operation_id.as_ref().map_or_else(
+            || "a queued request".to_owned(),
+            |operation| format!("operation {operation}"),
+        ),
+    };
+    Warning {
+        code: "earlier_plan_applied".into(),
+        message: format!(
+            "plan {} with {} process targets was applied before this error ({operation})",
+            entry.plan_id, entry.targets
+        ),
+    }
+}
+
+/// Stops more leftovers than one plan can bind: plans of at most
+/// [`MAX_LEFTOVER_TARGETS`] process targets in the order of the first
+/// reading (by session, then by process ID), each with its own question.
+/// A plan after the first is made from a new reading of the same
+/// leftovers, only after the earlier plan was approved and applied, so a
+/// refusal makes no later plan. With `--yes` each plan is applied in turn.
+fn stop_batches(
+    arguments: &ProcessesStopArgs,
+    invocation: &mut Invocation<'_>,
+    batches: &Batches<'_, '_>,
+    lock: plan_store::StopLock,
+) -> Result<ExitStatus, CommandFailure> {
+    let keys: Vec<Vec<ProcessKey>> =
+        client::leftover_batches(&batches.first.leftovers, batches.capacity)
+            .map(|batch| batch.iter().map(leftover_key).collect())
+            .collect();
+    let count: usize = keys.len();
+    // The leftovers that no plan binds are named once, with the first plan.
+    let not_bound: Vec<String> = not_bound_lines(batches.first, &[]);
+    for line in &not_bound {
+        invocation.warnings.push(Warning {
+            code: "leftover_not_in_plan".into(),
+            message: line.clone(),
+        });
+    }
+    let mut lock: Option<plan_store::StopLock> = Some(lock);
+    let mut entries: Vec<BatchEntry> = Vec::new();
+    let mut statuses: Vec<ExitStatus> = Vec::new();
+    for (index, batch_keys) in keys.iter().enumerate() {
+        let step: Result<Option<(BatchEntry, ExitStatus)>, CommandFailure> = batch_step(
+            arguments,
+            invocation,
+            &BatchStep {
+                batches,
+                index,
+                keys: batch_keys,
+                count,
+                not_bound: &not_bound,
+            },
+            &mut lock,
+        );
+        let (entry, status) = match step {
+            Ok(Some(step)) => step,
+            Ok(None) => continue,
+            Err(failure) => {
+                // The error names each plan that was applied before it.
+                for entry in &entries {
+                    invocation.warnings.push(earlier_plan_warning(entry));
+                }
+                return Err(failure);
+            }
+        };
+        entries.push(entry);
+        statuses.push(status);
+        // An interrupt or a stop signal ends the command: no later plan.
+        if matches!(
+            status,
+            ExitStatus::Interrupted | ExitStatus::Terminated | ExitStatus::HungUp
+        ) {
+            break;
+        }
+    }
+    // No batch gave a plan, as for a single plan with no permitted target.
+    if entries.is_empty() {
+        return Err(stop_error(
+            batches.key,
+            "target_not_eligible",
+            ErrorFamily::Eligibility,
+            "no batch of the selection gave a plan: the warnings `batch_not_planned` give the reason of each batch; `--force` does not change a protection",
+        )
+        .into());
+    }
+    let status: ExitStatus = batch_status(&statuses);
+    let view = BatchView {
+        batches: count,
+        plans: entries,
+    };
+    invocation.emit_with_status(Kind::Operation, &view, BatchView::render, status)
+}
+
+/// One batch of a stop of several plans.
+struct BatchStep<'s, 'r, 'a> {
+    batches: &'s Batches<'r, 'a>,
+    /// The number of the batch, from 0.
+    index: usize,
+    /// The leftovers of the batch in the first reading.
+    keys: &'s [ProcessKey],
+    /// The number of batches of the first reading.
+    count: usize,
+    /// One text for each leftover of the selection that no plan binds.
+    not_bound: &'s [String],
+}
+
+/// Makes the plan of one batch, asks for it, and applies it. `None` when
+/// the batch has no plan: no leftover of it is a leftover in the new
+/// reading, or each one is protected; a warning gives the reason, and the
+/// later batches still get their plans.
+fn batch_step(
+    arguments: &ProcessesStopArgs,
+    invocation: &mut Invocation<'_>,
+    step: &BatchStep<'_, '_, '_>,
+    lock: &mut Option<plan_store::StopLock>,
+) -> Result<Option<(BatchEntry, ExitStatus)>, CommandFailure> {
+    let number: usize = step.index + 1;
+    let (stored, summary, control_plane) = match batch_plan(invocation, step, lock) {
+        Ok(Some(made)) => made,
+        Ok(None) => {
+            invocation.warnings.push(Warning {
+                code: "batch_not_planned".into(),
+                message: format!(
+                    "plan {number} of {}: no leftover of its batch is a leftover in the new reading",
+                    step.count
+                ),
+            });
+            return Ok(None);
+        }
+        Err(error) if &*error.code == "target_not_eligible" => {
+            invocation.warnings.push(Warning {
+                code: "batch_not_planned".into(),
+                message: format!("plan {number} of {}: {}", step.count, error.message),
+            });
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let environment: &Environment = invocation.environment;
+    let authority = session::read_authority(&session::open_journal(environment)?)?.state;
+    let request_id: Option<RequestId> = if step.index == 0 {
+        None
+    } else {
+        Some(
+            RequestId::new(format!("{}-{number}", invocation.request_id))
+                .map_err(|_| session::identity_error())?,
+        )
+    };
+    let mut delivery = Delivery::Collect(Vec::new());
+    apply::run_to(
+        ApplyFlow {
+            plan: &stored.plan,
+            document: stored.document.clone(),
+            authority,
+            control_plane,
+            no_wait: arguments.apply.no_wait,
+            yes: arguments.apply.yes,
+            summary,
+            what: "the stop of the leftovers",
+            require_agent: false,
+            principal: session::principal(),
+            request_id,
+        },
+        invocation,
+        &mut delivery,
+    )?;
+    let Delivery::Collect(mut responses) = delivery else {
+        return Ok(None);
+    };
+    Ok(responses.pop().map(|(response, status)| {
+        (
+            BatchEntry {
+                plan_id: stored.plan.plan_id.clone(),
+                targets: stored.plan.targets.len(),
+                response,
+            },
+            status,
+        )
+    }))
+}
+
+/// The process generation of a leftover.
+fn leftover_key(leftover: &SelectedLeftover<'_>) -> ProcessKey {
+    ProcessKey {
+        pid: leftover.record.identity.pid,
+        start_time: leftover.record.identity.start_time,
+    }
+}
+
+/// A plan of a stop of several plans, its question, and the control plane
+/// of its reading.
+type BatchPlan = (StoredPlan, String, Option<Vec<ControlPlaneProcess>>);
+
+/// Makes and records the plan of one batch of `step` and its question. The first plan binds the first batch of the first reading. A
+/// later plan binds the leftovers of `batch_keys` that a new reading still
+/// has as leftovers, so that its evidence is new; `None` when it has none.
+fn batch_plan(
+    invocation: &Invocation<'_>,
+    step: &BatchStep<'_, '_, '_>,
+    lock: &mut Option<plan_store::StopLock>,
+) -> Result<Option<BatchPlan>, ErrorBody> {
+    let (batches, index, batch_keys, count): (&Batches<'_, '_>, usize, &[ProcessKey], usize) =
+        (step.batches, step.index, step.keys, step.count);
+    let environment: &Environment = invocation.environment;
+    let key: &StopKey = batches.key;
+    // One client at a time makes a plan of the stop key; the lock of the
+    // first plan is the lock of the first reading.
+    let _held: plan_store::StopLock = match lock.take() {
+        Some(held) => held,
+        None => plan_store::lock_stop(environment, key, invocation.timeout.unwrap_or(LOCK_WAIT))?,
+    };
+    let mut journal: OperationJournal = session::open_journal(environment)?;
+    let fresh: Now;
+    let now: &Now = if index == 0 {
+        batches.now
+    } else {
+        fresh = Now::read(batches.host)?;
+        &fresh
+    };
+    let (stored, control_plane): (StoredPlan, Option<Vec<ControlPlaneProcess>>) = if index == 0 {
+        let first: &[SelectedLeftover<'_>] =
+            client::leftover_batches(&batches.first.leftovers, batches.capacity)
+                .next()
+                .unwrap_or_default();
+        let stored: StoredPlan = leftover_plan(
+            &mut journal,
+            environment,
+            key,
+            &LeftoverBatch {
+                leftovers: first,
+                not_bound: Vec::new(),
+                control_plane: batches.control_plane,
+            },
+            batches.requested,
+            now,
+        )?;
+        (
+            stored,
+            batches.control_plane.map(<[ControlPlaneProcess]>::to_vec),
+        )
+    } else {
+        let mut snapshot: ProcessSnapshot = processes::collect_snapshot()?;
+        environment.seams.edit_process_reading(&mut snapshot);
+        let control_plane: Option<Vec<ControlPlaneProcess>> =
+            control_plane_of_this_process(&snapshot);
+        let Some(Ok(selected)) = read_selection(key, environment, &snapshot)? else {
+            return Ok(None);
+        };
+        let leftovers: Vec<SelectedLeftover<'_>> = selected
+            .leftovers
+            .into_iter()
+            .filter(|leftover| batch_keys.contains(&leftover_key(leftover)))
+            .collect();
+        if leftovers.is_empty() {
+            return Ok(None);
+        }
+        let stored: StoredPlan = leftover_plan(
+            &mut journal,
+            environment,
+            key,
+            &LeftoverBatch {
+                leftovers: &leftovers,
+                not_bound: Vec::new(),
+                control_plane: control_plane.as_deref(),
+            },
+            batches.requested,
+            now,
+        )?;
+        (stored, control_plane)
+    };
+    let mut summary: String = String::new();
+    crate::text::put_line!(
+        summary,
+        "Plan {} of {}: the leftovers of the selection are more than one plan binds ({}), so each plan has its own question. A refusal makes no later plan.",
+        index + 1,
+        count,
+        batches.capacity
+    );
+    // The first question names each leftover of the selection that no
+    // plan binds.
+    let not_bound: &[String] = if index == 0 { step.not_bound } else { &[] };
+    summary.push_str(&summary_of(
+        key,
+        &stored,
+        batches.requested,
+        now,
+        not_bound,
+    )?);
+    Ok(Some((stored, summary, control_plane)))
 }

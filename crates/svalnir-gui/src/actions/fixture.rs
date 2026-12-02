@@ -196,6 +196,13 @@ impl ActionPort for FixturePort {
                             .unwrap_or_default()
                         + super::ADMISSION_GRACE,
                 },
+                // A cancel that the agent does not answer ends with the
+                // stop fence that the window writes, as in the live path.
+                Action::Cancel { .. } => ActionState::Accepted {
+                    detail: super::cancel_fence_sentence(
+                        svalnir_agent::client::cancel::FenceCause::NotServed,
+                    ),
+                },
                 _ => ActionState::Pending,
             },
             ActionScript::Accept => match action {

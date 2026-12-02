@@ -46,6 +46,8 @@
 mod discover;
 
 #[cfg(test)]
+mod catalog_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Component, Path, PathBuf};
@@ -132,6 +134,30 @@ pub const REBAR3_HEX_RULE_ID: &str = "rebar3.hex";
 pub const BUN_CACHE_RULE_ID: &str = "bun.cache";
 /// The identity of the rule for the global cache of Yarn 2 and later.
 pub const YARN_BERRY_CACHE_RULE_ID: &str = "yarn.berry-cache";
+/// The identity of the rule for the installs of `npx`.
+pub const NPM_NPX_CACHE_RULE_ID: &str = "npm.npx-cache";
+/// The identity of the rule for the browser builds of Playwright.
+pub const PLAYWRIGHT_BROWSERS_RULE_ID: &str = "playwright.browsers";
+/// The identity of the rule for the headers that node-gyp downloads.
+pub const NODE_GYP_HEADERS_RULE_ID: &str = "node-gyp.headers";
+/// The identity of the rule for the downloads of `@electron/get`.
+pub const ELECTRON_DOWNLOADS_RULE_ID: &str = "electron.download-cache";
+/// The identity of the rule for the emulator downloads of Firebase.
+pub const FIREBASE_EMULATORS_RULE_ID: &str = "firebase.emulators";
+/// The identity of the rule for the package managers of Corepack.
+pub const COREPACK_CACHE_RULE_ID: &str = "corepack.cache";
+/// The identity of the rule for the downloaded distributions of Poetry.
+pub const POETRY_ARTIFACTS_RULE_ID: &str = "poetry.artifacts";
+/// The identity of the rule for the package archives of conda.
+pub const CONDA_PACKAGE_ARCHIVES_RULE_ID: &str = "conda.package-archives";
+/// The identity of the rule for the source archives of pyenv.
+pub const PYENV_DOWNLOADS_RULE_ID: &str = "pyenv.download-cache";
+/// The identity of the rule for the hook repositories of pre-commit.
+pub const PRE_COMMIT_REPOSITORIES_RULE_ID: &str = "pre-commit.repositories";
+/// The identity of the rule for the unreferenced blobs of a model store.
+pub const MODEL_UNREFERENCED_BLOBS_RULE_ID: &str = "models.unreferenced-blobs";
+/// The identity of the rule for the scratch files of Claude Code.
+pub const CLAUDE_CODE_SCRATCH_RULE_ID: &str = "claude-code.scratch";
 
 /// The largest number of roots of one rule after the expansion of the
 /// components `*`. The expansion stops at this bound, and the report says
@@ -156,6 +182,13 @@ pub enum UnitForm {
     /// A regular file whose name ends with `.zip`. Each other child is
     /// skipped with `unsupported_layout`.
     ZipFile,
+    /// A regular file. A directory child is skipped with
+    /// `unsupported_layout`.
+    RegularFile,
+    /// A regular file whose name ends with one of these suffixes, for
+    /// example a package archive. Each other child is skipped with
+    /// `unsupported_layout`.
+    FileSuffix(&'static [&'static str]),
     /// An artifact directory of a Maven repository, at some depth below the
     /// root: a directory `GROUP/.../ARTIFACT` with a version directory
     /// `VERSION` that holds a file `ARTIFACT-*.pom` or `ARTIFACT-*.jar`
@@ -178,6 +211,26 @@ pub enum UnitGuard {
     /// The `.nupkg.metadata` of each version directory of the package
     /// names an `http` or `https` source ([`version_has_remote_source`]).
     NuGetRemoteSource,
+    /// The unit is a directory with a regular file of this name, which its
+    /// producer writes in each complete entry.
+    RequiredFile(&'static str),
+    /// The name of the unit starts with one of these prefixes.
+    NamePrefix(&'static [&'static str]),
+    /// The name of the unit is this number of lowercase hexadecimal
+    /// digits.
+    HexName(usize),
+    /// No installation of Playwright that a link of `.links` beside the
+    /// unit names needs the browser build of the unit
+    /// ([`playwright_claims`]).
+    PlaywrightUnclaimed,
+    /// No manifest of an Ollama store, and no revision of a repository of
+    /// the Hugging Face hub cache, names the blob of the unit
+    /// ([`model_blob_referenced`]).
+    ModelBlobUnreferenced,
+    /// The record `urls.txt` of the conda package cache names an `http` or
+    /// `https` address of the archive of the unit
+    /// ([`conda_archive_is_downloaded`]).
+    CondaRemoteArchive,
 }
 
 /// The marker of a bound root: a cheap check that the directory is the
@@ -197,6 +250,10 @@ pub enum RootMarker {
     ChildNameContains(&'static str),
     /// A file `ID/VERSION/.nupkg.metadata` below the root.
     NuGetPackage,
+    /// A regular file child of the root with one of these names.
+    ChildFile(&'static [&'static str]),
+    /// A directory beside the root with one of these names.
+    SiblingAny(&'static [&'static str]),
 }
 
 /// The largest number of children of a root that the marker check reads.
@@ -233,6 +290,12 @@ pub fn has_marker(marker: RootMarker, root: &Path) -> bool {
                 .to_str()
                 .is_some_and(|name| name.contains(text))
         }),
+        RootMarker::ChildFile(names) => names.iter().any(|name| {
+            std::fs::symlink_metadata(root.join(name)).is_ok_and(|metadata| metadata.is_file())
+        }),
+        RootMarker::SiblingAny(names) => root
+            .parent()
+            .is_some_and(|parent| names.iter().any(|name| is_directory(&parent.join(name)))),
         RootMarker::NuGetPackage => children(root).iter().any(|package| {
             is_directory(&package.path())
                 && children(&package.path()).iter().any(|version| {
@@ -250,10 +313,49 @@ pub const NUGET_METADATA: &str = ".nupkg.metadata";
 /// unreadable evidence refuses it.
 #[must_use]
 pub fn guard_refuses(guard: UnitGuard, unit: &Path) -> bool {
+    let name: Option<&str> = unit.file_name().and_then(|name| name.to_str());
     let check: fn(&Path) -> bool = match guard {
         UnitGuard::None => return false,
         UnitGuard::MavenDownloaded => version_is_downloaded,
         UnitGuard::NuGetRemoteSource => version_has_remote_source,
+        UnitGuard::RequiredFile(file) => {
+            let is_directory: bool =
+                std::fs::symlink_metadata(unit).is_ok_and(|metadata| metadata.is_dir());
+            return !(is_directory
+                && std::fs::symlink_metadata(unit.join(file))
+                    .is_ok_and(|metadata| metadata.is_file()));
+        }
+        UnitGuard::NamePrefix(prefixes) => {
+            return !name.is_some_and(|name| {
+                prefixes
+                    .iter()
+                    .any(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
+            });
+        }
+        UnitGuard::HexName(length) => {
+            return !name.is_some_and(|name| {
+                name.len() == length
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            });
+        }
+        UnitGuard::PlaywrightUnclaimed => {
+            let Some((name, root)) = name.zip(unit.parent()) else {
+                return true;
+            };
+            // Only a complete browser build is a unit: another child, such
+            // as the browser profile of a tool, is data of the user.
+            return !is_playwright_build(unit, name)
+                || playwright_claims(root).is_none_or(|claimed| claimed.contains(name));
+        }
+        UnitGuard::CondaRemoteArchive => {
+            let Some((name, root)) = name.zip(unit.parent()) else {
+                return true;
+            };
+            return !conda_archive_is_downloaded(root, name);
+        }
+        UnitGuard::ModelBlobUnreferenced => return model_blob_referenced(unit) != Some(false),
     };
     let Ok(entries) = std::fs::read_dir(unit) else {
         return true;
@@ -371,6 +473,192 @@ pub fn version_has_remote_source(version: &Path) -> bool {
         })
 }
 
+/// The largest number of links of `.links` that [`playwright_claims`]
+/// reads.
+const MAX_PLAYWRIGHT_LINKS: usize = 1_024;
+
+/// The largest size of a link file of `.links`.
+const MAX_PLAYWRIGHT_LINK_BYTES: u64 = 4 * 1024;
+
+/// The largest size of a `browsers.json` that [`playwright_claims`] reads.
+const MAX_BROWSERS_JSON_BYTES: u64 = 256 * 1024;
+
+/// The browser build directories of the Playwright browser cache `root`
+/// that an installation of Playwright needs, the way that Playwright
+/// decides it before it removes a stale browser
+/// (`docs/CLEANUP_RULES.md` section 12, "Clear rules").
+///
+/// Playwright writes one file in `root/.links` for each installation of
+/// the package `playwright-core`; the file holds the path of the package.
+/// The `browsers.json` of that package names a revision for each browser
+/// and a revision for each platform override, and the build directory is
+/// the browser name with each `-` replaced by `_`, then `-` and the
+/// revision. Each name of each revision is claimed, so an override for
+/// another platform keeps its build too. A link whose package has no
+/// `browsers.json` claims nothing: Playwright removes such a link.
+///
+/// `None` when the claims are not known: `.links` is not a directory or
+/// cannot be read completely, a link file is not a small regular file
+/// with an absolute path, the path of a package is not on a local
+/// filesystem, or a `browsers.json` cannot be read or has another form.
+/// The caller then keeps each build.
+#[must_use]
+pub fn playwright_claims(root: &Path) -> Option<std::collections::BTreeSet<String>> {
+    use crate::platform::volume::{Locality, MountTable};
+
+    let links: PathBuf = root.join(".links");
+    if !std::fs::symlink_metadata(&links).ok()?.is_dir() {
+        return None;
+    }
+    let mounts: MountTable = MountTable::read().ok()?;
+    let mut claimed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut count: usize = 0;
+    for entry in std::fs::read_dir(&links).ok()? {
+        let entry = entry.ok()?;
+        count = count.saturating_add(1);
+        if count > MAX_PLAYWRIGHT_LINKS {
+            return None;
+        }
+        let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_PLAYWRIGHT_LINK_BYTES {
+            return None;
+        }
+        let text: String = std::fs::read_to_string(entry.path()).ok()?;
+        let package: PathBuf = PathBuf::from(text.trim());
+        if !package.is_absolute() || mounts.path_locality(&package) != Locality::Local {
+            return None;
+        }
+        let file: PathBuf = package.join("browsers.json");
+        let browsers = match std::fs::metadata(&file) {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_BROWSERS_JSON_BYTES => {
+                std::fs::read(&file).ok()?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return None,
+        };
+        claimed.extend(browser_directories(&browsers)?);
+    }
+    Some(claimed)
+}
+
+/// The names of the browsers whose builds Playwright downloads, with `-`
+/// replaced by `_`, as in the name of a build directory.
+pub const PLAYWRIGHT_BROWSER_NAMES: [&str; 9] = [
+    "chromium",
+    "chromium_headless_shell",
+    "chromium_tip_of_tree",
+    "chromium_tip_of_tree_headless_shell",
+    "firefox",
+    "firefox_beta",
+    "webkit",
+    "ffmpeg",
+    "winldd",
+];
+
+/// Whether the directory `unit` with the name `name` is a complete browser
+/// build of Playwright: the name is a browser name of
+/// [`PLAYWRIGHT_BROWSER_NAMES`], `-`, and a revision of digits, and the
+/// directory has the regular file `INSTALLATION_COMPLETE`, which Playwright
+/// writes at the end of an install.
+#[must_use]
+pub fn is_playwright_build(unit: &Path, name: &str) -> bool {
+    let named: bool = name.rsplit_once('-').is_some_and(|(browser, revision)| {
+        PLAYWRIGHT_BROWSER_NAMES.contains(&browser)
+            && !revision.is_empty()
+            && revision.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    named
+        && std::fs::symlink_metadata(unit).is_ok_and(|metadata| metadata.is_dir())
+        && std::fs::symlink_metadata(unit.join("INSTALLATION_COMPLETE"))
+            .is_ok_and(|metadata| metadata.is_file())
+}
+
+/// The largest size of the record `urls.txt` of a conda package cache that
+/// the rule reads.
+const MAX_CONDA_URLS_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Whether the record `urls.txt` of the conda package cache `root` names an
+/// `http` or `https` address whose last component is `name`: conda writes
+/// the address of each archive that it downloads there. An archive with no
+/// such line, for example one that `conda install ./PACKAGE.conda` copied
+/// from a local file, can be the only copy, and stays. A record that is
+/// absent, too large, or not text keeps each archive.
+#[must_use]
+pub fn conda_archive_is_downloaded(root: &Path, name: &str) -> bool {
+    let path: PathBuf = root.join("urls.txt");
+    let readable: bool = std::fs::symlink_metadata(&path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_CONDA_URLS_BYTES);
+    if !readable {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    text.lines().map(str::trim).any(|line| {
+        let lower: String = line.to_ascii_lowercase();
+        (lower.starts_with("https://") || lower.starts_with("http://"))
+            && line.rsplit_once('/').is_some_and(|(_, last)| last == name)
+    })
+}
+
+/// The build directory names that the `browsers.json` text `bytes` names,
+/// or `None` for another form.
+fn browser_directories(bytes: &[u8]) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let mut names: Vec<String> = Vec::new();
+    for browser in value.get("browsers")?.as_array()? {
+        let prefix: String = browser.get("name")?.as_str()?.replace('-', "_");
+        let mut revisions: Vec<&str> = vec![browser.get("revision")?.as_str()?];
+        if let Some(overrides) = browser.get("revisionOverrides") {
+            for revision in overrides.as_object()?.values() {
+                revisions.push(revision.as_str()?);
+            }
+        }
+        names.extend(
+            revisions
+                .into_iter()
+                .map(|revision| format!("{prefix}-{revision}")),
+        );
+    }
+    Some(names)
+}
+
+/// Whether a reference of its store names the blob file `unit`: a file of
+/// the `blobs` directory of an Ollama store or of a repository of the
+/// Hugging Face hub cache ([`crate::rules::models::referenced_blobs`]).
+///
+/// `None` when it is not known: the name of the file is not the name of a
+/// complete blob of the store (a partial download has another name), the
+/// store has the second manifest tree `manifests-v2` of a newer Ollama,
+/// whose manifests are blobs that this build does not read, or the
+/// references cannot be read completely.
+#[must_use]
+pub fn model_blob_referenced(unit: &Path) -> Option<bool> {
+    use crate::rules::models::{is_hub_blob_name, is_ollama_blob_name, referenced_blobs};
+
+    let name: &str = unit.file_name()?.to_str()?;
+    let blobs: &Path = unit.parent()?;
+    let store: &Path = blobs.parent()?;
+    // The same test as [`referenced_blobs`]: a directory, not a link.
+    let present = |entry: &str| {
+        std::fs::symlink_metadata(store.join(entry)).is_ok_and(|metadata| metadata.is_dir())
+    };
+    let valid: bool = if present("manifests") {
+        if std::fs::symlink_metadata(store.join("manifests-v2")).is_ok() {
+            return None;
+        }
+        is_ollama_blob_name(name)
+    } else {
+        is_hub_blob_name(name)
+    };
+    if !valid {
+        return None;
+    }
+    referenced_blobs(blobs)
+        .ok()
+        .map(|referenced| referenced.contains(std::ffi::OsStr::new(name)))
+}
+
 /// A configuration file of the producer that can name the root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootConfiguration {
@@ -410,6 +698,14 @@ pub struct ClearSpec {
     pub processes: &'static [&'static str],
     /// The cost to make the data again.
     pub rebuild_cost: RebuildCost,
+    /// The minimum age of a unit: the time since the newest change of the
+    /// unit and of each object below it. One hour protects a download in
+    /// progress; a rule for scratch files of a tool has a longer age.
+    pub minimum_age: Nanoseconds,
+    /// Whether the rule has the manual eviction. A rule without it has the
+    /// inspection mode only, for example a cache whose units are Git
+    /// clones, which the repository check refuses.
+    pub eviction: bool,
     /// The data of the producer that the rule keeps, as a text for the
     /// user.
     pub kept: &'static str,
@@ -440,6 +736,8 @@ pub const CARGO_REGISTRY: ClearSpec = ClearSpec {
     marker: RootMarker::Sibling("index"),
     processes: &["cargo", "rustc", "rust-analyzer"],
     rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`~/.cargo/registry/index`, `~/.cargo/git` (its checkouts can hold work), `~/.cargo/bin`, and the configuration and credentials of the Cargo home stay.",
     regeneration: "The next build downloads each removed crate archive again and extracts its source; it needs a registry that is still available, and `cargo build --offline` fails for a crate whose archive is gone.",
 };
@@ -459,6 +757,8 @@ pub const GRADLE_CACHES: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["modules-2"]),
     processes: JAVA,
     rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`gradle.properties` (it can hold credentials), `init.d`, `wrapper/dists`, `jdks`, `daemon`, and `native` of `~/.gradle` stay.",
     regeneration: "The next build downloads each dependency again, runs each artifact transform again, and has an empty local build cache, so it runs each task.",
 };
@@ -478,6 +778,8 @@ pub const MAVEN_REPOSITORY: ClearSpec = ClearSpec {
     marker: RootMarker::None,
     processes: JAVA,
     rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`settings.xml`, `settings-security.xml`, `toolchains.xml`, and `extensions.xml` of `~/.m2` stay, and so does each artifact directory with a `.jar` or a `.pom` that no `_remote.repositories` record attributes to a remote repository, for example a local install or a hand-copied file.",
     regeneration: "The next build downloads each removed artifact again and needs a remote repository that still has it; an offline build fails for an artifact that is gone.",
 };
@@ -505,6 +807,8 @@ pub const RUBYGEMS_CACHE: ClearSpec = ClearSpec {
     marker: RootMarker::Sibling("specifications"),
     processes: &["ruby"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "The installed gems, `cache/bundler` (Bundler keeps a bare clone of each Git source there, which can hold commits that the remote no longer has), and each child of the cache that is not a `.gem` file stay.",
     regeneration: "`gem pristine` and `gem install` download a removed `.gem` file again; `bundle cache` without `--all-platforms` fails for a gem whose copy is gone. A gem that was installed from a local `.gem` file loses its only cached copy: `gem pristine` and `bundle cache` then fail for it.",
 };
@@ -524,6 +828,8 @@ pub const DENO_REMOTE: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["https", "http"]),
     processes: &["deno"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`location_data` (the localStorage and Cache API data of each script), `deno_history.txt` (the REPL history), and each other entry of the Deno directory stay.",
     regeneration: "The next run downloads each removed remote module again and needs the server that still serves it; `--cached-only` fails for a module that is gone.",
 };
@@ -543,6 +849,8 @@ pub const DENO_NPM: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["registry.npmjs.org"]),
     processes: &["deno"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`location_data`, `deno_history.txt`, and each other entry of the Deno directory stay.",
     regeneration: "The next run downloads each removed npm package again and needs a registry that is still available.",
 };
@@ -562,6 +870,8 @@ pub const DENO_GEN: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["file", "https", "http"]),
     processes: &["deno"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`location_data`, `deno_history.txt`, and each other entry of the Deno directory stay.",
     regeneration: "The next run transpiles and type-checks each module again.",
 };
@@ -581,6 +891,8 @@ pub const NUGET_PACKAGES: ClearSpec = ClearSpec {
     marker: RootMarker::NuGetPackage,
     processes: &["dotnet"],
     rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`NuGet.Config` and the other folders of `~/.nuget` stay, and so does each package with a version whose `.nupkg.metadata` names no `http` or `https` source, for example a package from a local folder feed.",
     regeneration: "The next `dotnet restore` downloads each removed package again and needs a feed that still has it.",
 };
@@ -603,6 +915,8 @@ pub const NUGET_HTTP_CACHE: ClearSpec = ClearSpec {
     marker: RootMarker::ChildNameContains("$"),
     processes: &["dotnet"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "The global packages and the other folders of `~/.local/share/NuGet` stay.",
     regeneration: "The next restore asks each feed again for the removed responses.",
 };
@@ -628,6 +942,8 @@ pub const SWIFTPM_CACHE: ClearSpec = ClearSpec {
         "Xcode",
     ],
     rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`artifacts` and `prebuilts` stay. `repositories` is a unit only when each repository in it is a bare clone directly in it that the pin-less mirror check accepts; any other repository in it refuses the unit.",
     regeneration: "The next package resolution downloads each removed manifest and registry archive again.",
 };
@@ -647,6 +963,8 @@ pub const ZIG_GLOBAL_CACHE: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["h", "o", "z"]),
     processes: &["zig", "zls"],
     rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "The Zig installation and each project-local `.zig-cache` stay.",
     regeneration: "The next build compiles each removed artifact again and downloads each removed package again from the URL of its `build.zig.zon`.",
 };
@@ -666,6 +984,8 @@ pub const HEX_PACKAGES: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["hexpm"]),
     processes: BEAM,
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`hex.config` (it holds the API key of the user) and the registry cache of `~/.hex` stay.",
     regeneration: "The next `mix deps.get` downloads each removed package tarball again; `HEX_OFFLINE` cannot use a tarball that is gone.",
 };
@@ -685,6 +1005,8 @@ pub const REBAR3_HEX: ClearSpec = ClearSpec {
     marker: RootMarker::AnyChild(&["hexpm"]),
     processes: BEAM,
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`bin` and `vsns` (the rebar3 of `rebar3 local install`) and the global plugins of `~/.cache/rebar3` stay.",
     regeneration: "The next `rebar3 get-deps` downloads the package index and each removed tarball again.",
 };
@@ -704,6 +1026,8 @@ pub const BUN_CACHE: ClearSpec = ClearSpec {
     marker: RootMarker::ChildNameContains("@"),
     processes: &["bun"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "`links` (the global link store), the global packages of `~/.bun/install/global`, and the Bun executable stay.",
     regeneration: "The next `bun install` downloads each removed package again and needs a registry that is still available.",
 };
@@ -725,13 +1049,308 @@ pub const YARN_BERRY_CACHE: ClearSpec = ClearSpec {
     marker: RootMarker::SiblingsAll(&["index", "metadata"]),
     processes: &["yarn", "node"],
     rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
     kept: "The folders `index` and `metadata` of the global folder, the `cache` folder of each project (`.yarn/cache`), the Plug'n'Play files of a project, and each entry of the cache that is not a regular `.zip` file stay.",
     regeneration: "The next `yarn install` downloads each removed archive again and needs a registry that is still available. A project with Plug'n'Play reads these archives at run time, so it fails until `yarn install` has run.",
 };
 
+/// The executables of Python: a tool of this family runs as a script of
+/// the interpreter, whose file name has the version (`python3.12`), or is
+/// `Python` in a framework build.
+const PYTHON: &[&str] = &["python*", "Python"];
+
+/// The rule `npm.npx-cache` (backlog task `RULE-06`): the installs of
+/// `npm exec` and `npx` in the npm cache.
+pub const NPM_NPX_CACHE: ClearSpec = ClearSpec {
+    id: NPM_NPX_CACHE_RULE_ID,
+    producer: "npm",
+    location: LocationForm::NotAccepted,
+    layout: "npm-npx-cache-v1",
+    roots: &[".npm/_npx"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::RequiredFile("package.json"),
+    marker: RootMarker::Sibling("_cacache"),
+    processes: &["node", "npm", "npx"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The content cache `_cacache`, the logs `_logs`, and each other entry of `~/.npm` stay; `~/.npmrc` is outside the cache.",
+    regeneration: "The next `npx` or `npm exec` of a removed package installs it again and needs a registry that is still available; `--offline` fails for it.",
+};
+
+/// The rule `playwright.browsers`: the browser builds that Playwright
+/// downloads. A build that an installation of Playwright needs stays.
+pub const PLAYWRIGHT_BROWSERS: ClearSpec = ClearSpec {
+    id: PLAYWRIGHT_BROWSERS_RULE_ID,
+    producer: "playwright",
+    location: LocationForm::NotAccepted,
+    layout: "playwright-browser-build-v1",
+    roots: &["Library/Caches/ms-playwright"],
+    configuration: None,
+    keep: &[".links", "__dirlock"],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::PlaywrightUnclaimed,
+    marker: RootMarker::AnyChild(&[".links"]),
+    processes: &["node"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`.links` (the record of each installation of Playwright), the lock `__dirlock`, each child that is not a complete browser build (for example the browser profile of a tool), and each build that the `browsers.json` of an installation that `.links` names needs stay.",
+    regeneration: "A build that no installation needs is one that Playwright itself removes at its next install. An installation that a link does not name, for example a copy of a project that moved, must run `npx playwright install` again, which downloads the browsers.",
+};
+
+/// The rule `node-gyp.headers`: the headers and libraries of each Node.js
+/// version that node-gyp downloads.
+pub const NODE_GYP_HEADERS: ClearSpec = ClearSpec {
+    id: NODE_GYP_HEADERS_RULE_ID,
+    producer: "node-gyp",
+    location: LocationForm::NotAccepted,
+    layout: "node-gyp-devdir-v1",
+    roots: &["Library/Caches/node-gyp"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::RequiredFile("installVersion"),
+    marker: RootMarker::None,
+    processes: &["node", "node-gyp"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry of the directory with no file `installVersion` stays.",
+    regeneration: "The next build of a native module for a removed version downloads its headers again and needs the release server.",
+};
+
+/// The rule `electron.download-cache`: the archives that `@electron/get`
+/// downloads.
+pub const ELECTRON_DOWNLOADS: ClearSpec = ClearSpec {
+    id: ELECTRON_DOWNLOADS_RULE_ID,
+    producer: "electron",
+    location: LocationForm::NotAccepted,
+    layout: "electron-get-cache-v1",
+    roots: &["Library/Caches/electron"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::HexName(64),
+    marker: RootMarker::None,
+    processes: &["node"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry whose name is not the 64 hexadecimal digits of a download address stays.",
+    regeneration: "The next install of Electron or of a package tool downloads each removed archive again and needs the release server or a mirror.",
+};
+
+/// The rule `firebase.emulators`: the emulator files that the Firebase CLI
+/// downloads.
+pub const FIREBASE_EMULATORS: ClearSpec = ClearSpec {
+    id: FIREBASE_EMULATORS_RULE_ID,
+    producer: "firebase-tools",
+    location: LocationForm::NotAccepted,
+    layout: "firebase-emulators-v1",
+    roots: &[".cache/firebase/emulators"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::NamePrefix(&[
+        "firebase-database-emulator-",
+        "cloud-firestore-emulator-",
+        "cloud-storage-rules-runtime-",
+        "pubsub-emulator-",
+        "dataconnect-emulator-",
+        "ui-",
+    ]),
+    marker: RootMarker::None,
+    processes: &["java", "node", "firebase"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry whose name is not the name of an emulator download stays. The data that an emulator exports goes to the directory that a person names, not to this cache.",
+    regeneration: "The next start of an emulator downloads its file again and needs a network.",
+};
+
+/// The rule `corepack.cache`: the versions of the package managers that
+/// Corepack downloads.
+pub const COREPACK_CACHE: ClearSpec = ClearSpec {
+    id: COREPACK_CACHE_RULE_ID,
+    producer: "corepack",
+    location: LocationForm::NotAccepted,
+    layout: "corepack-install-v1",
+    roots: &[".cache/node/corepack/v1/*"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::RequiredFile(".corepack"),
+    marker: RootMarker::None,
+    processes: &["node", "corepack", "pnpm", "yarn"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`lastKnownGood.json` (the default version of each package manager) is outside the roots, and each entry with no file `.corepack` stays.",
+    regeneration: "The next command of a project whose `packageManager` names a removed version downloads that version again and needs the registry; a host with no network cannot run it.",
+};
+
+/// The rule `poetry.artifacts` (backlog task `RULE-07`): the distributions
+/// that Poetry downloads.
+pub const POETRY_ARTIFACTS: ClearSpec = ClearSpec {
+    id: POETRY_ARTIFACTS_RULE_ID,
+    producer: "poetry",
+    location: LocationForm::NotAccepted,
+    layout: "poetry-artifacts-v1",
+    roots: &["Library/Caches/pypoetry/artifacts"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("cache"),
+    processes: PYTHON,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The environments of `virtualenvs` and the repository cache `cache` are outside the root; the configuration and the credentials of Poetry are in another folder.",
+    regeneration: "The next `poetry install` or `poetry lock` downloads each removed distribution again and needs the package index.",
+};
+
+/// The rule `conda.package-archives`: the downloaded package archives of
+/// a conda package cache. The extracted package directories stay: an
+/// environment can link their files.
+pub const CONDA_PACKAGE_ARCHIVES: ClearSpec = ClearSpec {
+    id: CONDA_PACKAGE_ARCHIVES_RULE_ID,
+    producer: "conda",
+    location: LocationForm::NotAccepted,
+    layout: "conda-package-archive-v1",
+    roots: &[
+        "miniconda3/pkgs",
+        "miniforge3/pkgs",
+        "mambaforge/pkgs",
+        "anaconda3/pkgs",
+        "micromamba/pkgs",
+        ".conda/pkgs",
+    ],
+    configuration: None,
+    keep: &["urls.txt", "urls", "cache"],
+    refuse_names: &[],
+    units: UnitForm::FileSuffix(&[".conda", ".tar.bz2"]),
+    guard: UnitGuard::CondaRemoteArchive,
+    marker: RootMarker::ChildFile(&["urls.txt"]),
+    processes: &["conda", "mamba", "micromamba", "python*", "Python"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The extracted package directories (an environment can link their files with hard links or symbolic links), each archive that `urls.txt` does not name with an `http` or `https` address (a local file can be its only copy), the record `urls.txt`, `urls`, the index cache `cache`, and the environments stay.",
+    regeneration: "The next install of a removed package downloads its archive again and needs the channel; an offline install fails for it. The environments keep their files.",
+};
+
+/// The rule `pyenv.download-cache`: the source archives of the Python
+/// versions that pyenv builds.
+pub const PYENV_DOWNLOADS: ClearSpec = ClearSpec {
+    id: PYENV_DOWNLOADS_RULE_ID,
+    producer: "pyenv",
+    location: LocationForm::NotAccepted,
+    layout: "pyenv-download-cache-v1",
+    roots: &[".pyenv/cache"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::RegularFile,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("versions"),
+    processes: &["pyenv", "python-build"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The installed versions of `~/.pyenv/versions` are outside the root.",
+    regeneration: "The next `pyenv install` of a removed version downloads its source archive again.",
+};
+
+/// The rule `pre-commit.repositories`: the hook repositories of the store
+/// of pre-commit. Each one is a Git clone, so the repository check refuses
+/// each unit, and the rule has the inspection only.
+pub const PRE_COMMIT_REPOSITORIES: ClearSpec = ClearSpec {
+    id: PRE_COMMIT_REPOSITORIES_RULE_ID,
+    producer: "pre-commit",
+    location: LocationForm::NotAccepted,
+    layout: "pre-commit-store-v1",
+    roots: &[".cache/pre-commit"],
+    configuration: None,
+    keep: &["db.db", "README", ".lock"],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::NamePrefix(&["repo"]),
+    marker: RootMarker::ChildFile(&["db.db", "README"]),
+    processes: &["pre-commit", "python*", "Python"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "The database `db.db`, `README`, and the lock stay. Each hook repository is a Git clone, which the repository check refuses, so this rule removes nothing; `pre-commit gc` removes the repositories that no configuration uses.",
+    regeneration: "The next run of a hook clones its repository again and installs its environment again.",
+};
+
+/// The rule `claude-code.scratch` (backlog task `RULE-18`): the debug
+/// logs, shell snapshots, and paste contents of Claude Code that are older
+/// than seven days.
+pub const CLAUDE_CODE_SCRATCH: ClearSpec = ClearSpec {
+    id: CLAUDE_CODE_SCRATCH_RULE_ID,
+    producer: "claude-code",
+    location: LocationForm::NotAccepted,
+    layout: "claude-code-scratch-v1",
+    roots: &[
+        ".claude/debug",
+        ".claude/shell-snapshots",
+        ".claude/paste-cache",
+    ],
+    configuration: None,
+    keep: &["latest"],
+    refuse_names: &[],
+    units: UnitForm::RegularFile,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("projects"),
+    // Claude Code runs during the work of the user, so a running process
+    // does not block the units: the minimum age of seven days and the use
+    // check protect the files of a session that runs.
+    processes: &[],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_WEEK,
+    eviction: true,
+    kept: "The transcripts and the memory of `projects`, `settings.json`, `CLAUDE.md`, `.credentials.json`, `plans`, `file-history`, and each other entry of `~/.claude` are outside the roots; the link `debug/latest` and each directory in a root stay.",
+    regeneration: "Nothing is made again: a removed debug log or paste content is lost, and a removed shell snapshot is written again at the next start of a session. Claude Code removes these files itself after `cleanupPeriodDays` (30 days by default).",
+};
+
+/// The rule `models.unreferenced-blobs` (backlog task `RULE-17`): the
+/// blobs of a local model store that no manifest or revision names.
+pub const MODEL_UNREFERENCED_BLOBS: ClearSpec = ClearSpec {
+    id: MODEL_UNREFERENCED_BLOBS_RULE_ID,
+    producer: "model-store",
+    location: LocationForm::NotAccepted,
+    layout: "model-unreferenced-blob-v1",
+    roots: &[".ollama/models/blobs", ".cache/huggingface/hub/*/blobs"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::RegularFile,
+    guard: UnitGuard::ModelBlobUnreferenced,
+    marker: RootMarker::SiblingAny(&["manifests", "snapshots"]),
+    processes: &["ollama", "Ollama"],
+    rebuild_cost: RebuildCost::High,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each blob that a manifest of the Ollama store or a revision of the repository names, each partial download, and each link to the shared blob store of the hub cache stay; a store with the manifest tree `manifests-v2` keeps each blob.",
+    regeneration: "A blob that no manifest or revision names is not used by a model. A model is large and slow to download again: a person who adds a manifest or a revision by hand later needs the blob again from its registry.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
-pub const CLEAR_SPECS: [ClearSpec; 15] = [
+pub const CLEAR_SPECS: [ClearSpec; 27] = [
     CARGO_REGISTRY,
     GRADLE_CACHES,
     MAVEN_REPOSITORY,
@@ -747,11 +1366,31 @@ pub const CLEAR_SPECS: [ClearSpec; 15] = [
     REBAR3_HEX,
     BUN_CACHE,
     YARN_BERRY_CACHE,
+    NPM_NPX_CACHE,
+    PLAYWRIGHT_BROWSERS,
+    NODE_GYP_HEADERS,
+    ELECTRON_DOWNLOADS,
+    FIREBASE_EMULATORS,
+    COREPACK_CACHE,
+    POETRY_ARTIFACTS,
+    CONDA_PACKAGE_ARCHIVES,
+    PYENV_DOWNLOADS,
+    PRE_COMMIT_REPOSITORIES,
+    MODEL_UNREFERENCED_BLOBS,
+    CLAUDE_CODE_SCRATCH,
 ];
 
 const MINUTE: u64 = 60_000_000_000;
 const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
 const GIBIBYTE: u64 = 1 << 30;
+
+/// The minimum age of most clear rules: one hour, which protects a
+/// download in progress.
+pub const QUIET_HOUR: Nanoseconds = Nanoseconds::new(HOUR);
+
+/// The minimum age of the scratch files and logs of a tool: seven days.
+pub const QUIET_WEEK: Nanoseconds = Nanoseconds::new(7 * DAY);
 
 /// The age after which the process evidence of a clear rule is not
 /// current.
@@ -820,7 +1459,7 @@ fn declaration(spec: &ClearSpec) -> Result<RuleDeclaration, RegistryError> {
             .collect::<Result<Vec<ApprovedRoot>, RegistryError>>()?,
         retention: Retention {
             age_basis: AgeBasis::FilesystemMetadata,
-            minimum_age: Nanoseconds::new(HOUR),
+            minimum_age: spec.minimum_age,
         },
         activity: ActivityProtocol {
             checks: vec![ActivityCheck::ProducerProcessAbsent],
@@ -842,8 +1481,12 @@ fn declaration(spec: &ClearSpec) -> Result<RuleDeclaration, RegistryError> {
             skip_hard_linked: true,
         },
         // No automatic mode: a clear rule is manual only (owner decision of
-        // 2026-11-22).
-        modes: vec![RuleMode::Inspection, RuleMode::ManualEviction],
+        // 2026-11-22). A rule with no eviction has the inspection only.
+        modes: if spec.eviction {
+            vec![RuleMode::Inspection, RuleMode::ManualEviction]
+        } else {
+            vec![RuleMode::Inspection]
+        },
         deletion_method: DeletionMethod::BoundedUnlink,
         executor: ExecutorRole::User,
         rebuild_cost: spec.rebuild_cost,
@@ -873,6 +1516,11 @@ impl ClearRule {
     /// [`LifecycleState::ManualActionValidated`] with the same evidence.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fn with_lifecycle(self, lifecycle: &LifecycleState) -> Result<Self, RegistryError> {
+        // A rule with the inspection only keeps the state of its
+        // declaration: no state permits a removal under it.
+        if !self.spec.eviction {
+            return Ok(self);
+        }
         let manual: LifecycleState = match lifecycle {
             LifecycleState::AutomaticEvictionValidated { evidence } => {
                 LifecycleState::ManualActionValidated {

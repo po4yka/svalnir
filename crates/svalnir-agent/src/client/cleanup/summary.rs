@@ -24,6 +24,7 @@ use crate::rules::caches::{
     RootOutcome, UnitOutcome,
 };
 use crate::rules::clear::ClearRootEntry;
+use crate::rules::models::StoreOutcome;
 use crate::rules::producers::{GuardOutcome, MAX_PRODUCER_EXECUTABLE_BYTES, OwnerInspection};
 use crate::rules::projects::{PROJECT_RULE_ID, ProjectUnitOutcome, SearchRootOutcome};
 use crate::rules::{DiscoveryEnvironment, DiscoveryHost, ReviewedRules, RootResult, SizeMeasure};
@@ -581,6 +582,31 @@ fn add_clear(
     Ok(())
 }
 
+/// Inspects `models.store-inventory` into `record`: each manifest or
+/// revision is a row with no reclaim figure, because a model is never a
+/// unit of this rule.
+fn add_models(inputs: &SummaryInputs<'_>, record: &mut RuleRecord, cancel: &CancellationToken) {
+    let inspection =
+        super::inspect_models(inputs.registry, inputs.host, inputs.environment, cancel);
+    for store in &inspection.stores {
+        record.roots.push(RootRecord {
+            path: store.path.clone(),
+            problem: match &store.outcome {
+                StoreOutcome::Refused { reason } => Some((*reason).to_owned()),
+                StoreOutcome::Read { .. } | StoreOutcome::Absent => None,
+            },
+        });
+        if let StoreOutcome::Read { entries, .. } = &store.outcome {
+            for entry in entries {
+                record.units.push(UnitRecord {
+                    layout: Some(entry.layout.to_owned()),
+                    ..UnitRecord::new(&entry.path)
+                });
+            }
+        }
+    }
+}
+
 /// Inspects `rule` into `record`.
 fn inspect_rule(
     inputs: &SummaryInputs<'_>,
@@ -651,6 +677,10 @@ fn inspect_rule(
                 });
             }
         }
+        return Ok(());
+    }
+    if id == crate::rules::models::MODEL_STORE_RULE_ID {
+        add_models(inputs, record, cancel);
         return Ok(());
     }
     if registry.clear_rule(id).is_some() {

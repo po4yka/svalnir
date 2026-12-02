@@ -1154,6 +1154,7 @@ P2 · L · M4 · merges 5
 - **Behavior**: Clear rules for the documented global caches of tools of this family that the registry does not have: package-runner caches, downloaded browser builds of test tools (a unit is one build directory; a build that a project lockfile in the search roots names is kept), downloaded engine binaries, Electron and native-header download caches, framework caches, and emulator downloads.
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12 ("Clear rules").
 - **Accept**: For each rule: a fixture root with the marker, a root with no marker (refused), a unit in use (refused), and the kept children.
+- **State**: In code on 2026-12-02, not validated on a host: six clear rules, each `proposed` and manual only (`rules::clear`, `docs/CLEANUP_RULES.md` section 12): `npm.npx-cache`, `playwright.browsers` (a unit is a complete browser build with `INSTALLATION_COMPLETE`, so another child, such as the browser profile of a tool, stays; a build that the `browsers.json` of an installation that `.links` names needs is kept; a project lockfile is not read, because `.links` is the record of Playwright of each installation), `node-gyp.headers`, `electron.download-cache`, `firebase.emulators`, and `corepack.cache`. The fixture tests of `rules::clear::catalog_tests` give each rule a root with its marker (or units with the evidence of their guard), a root with no marker (`clear_root_unmarked`) or a unit with no evidence (`protected_data`), a unit whose use the use check cannot exclude (`unit_use_unknown`; the fixture of a process that uses a unit has no form for a unit below a root), and the kept children. Not covered, with the reason in the specification: Puppeteer, Cypress, the `dlx` cache of pnpm, the Electron headers, and Prisma.
 
 ### RULE-07 — Clear rules for Python tool caches
 
@@ -1162,6 +1163,7 @@ P2 · M · M4 · merges 3
 - **Behavior**: Clear rules for the package and environment caches of Python tools that the registry does not have (for example Poetry, Conda packages, and pre-commit environments). A cache whose units are cloned repositories needs an analysis of the repository check first; without an exception the rule is an inspection only.
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12.
 - **Accept**: As `RULE-06`; the repository case gives a refusal with the stable reason.
+- **State**: In code on 2026-12-02, not validated on a host: `poetry.artifacts`, `conda.package-archives` (the downloaded archives that `urls.txt` names with an `http` or `https` address only; the extracted package directories stay, because an environment can link them, and an archive from a local file stays), and `pyenv.download-cache`, each a `proposed` clear rule with the manual eviction, and `pre-commit.repositories` with the inspection mode only: each hook repository is a Git clone, and the inspection refuses it with `nested_repository`. The fixture tests are those of `RULE-06`. Hatch, PDM, and the `pipx run` cache are not covered (the reasons are in `docs/CLEANUP_RULES.md` section 12).
 
 ### RULE-08 — Clear rules for JVM, Android, Dart, and mobile tool caches
 
@@ -1255,6 +1257,7 @@ P2 · M · M4 · merges 3
 - **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Safety**: A model is large and slow to download again: the consequence text says so. A running model server refuses the units.
 - **Accept**: Fixture store with two manifests and one shared blob gives the right private and shared figures.
+- **State**: In code on 2026-12-02, not validated on a host: `models.store-inventory` (`rules::models`, inspection only, layouts `ollama-manifest` and `huggingface-revision`) gives one entry for each Ollama manifest and each revision of the Hugging Face hub cache with its private and shared blob bytes, the unreferenced bytes of each store, and the state of the Ollama server; `clean inspect --rule models.store-inventory` and `clean inspect --all` show it. A store with the tree `manifests-v2` of a newer Ollama is refused (`manifest_layout_unsupported`). The clear rule `models.unreferenced-blobs` (`proposed`, manual with consent) has the blobs that no manifest or revision names as units; a running `ollama` blocks each unit, and the check before a step reads the references again. The fixture test with two manifests and one shared blob passes. LM Studio is not covered: its models are not content-addressed.
 
 ### RULE-18 — Caches and logs of coding-agent tools
 
@@ -1264,6 +1267,7 @@ P2 · M · M4 · merges 2
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Safety**: The kept children are an explicit list in the declaration, and the test fixtures include each of them. The transcript folders are also an activity source of the project rule and must stay.
 - **Accept**: Fixture tool folder: only aged scratch files are units; each kept child stays.
+- **State**: In code on 2026-12-02, not validated on a host: `claude-code.scratch`, a `proposed` clear rule with a minimum age of seven days, has the regular files of `.claude/debug`, `.claude/shell-snapshots`, and `.claude/paste-cache` as units; `debug/latest` is in the kept list of the declaration, and the transcripts, the memory, the settings, the credentials, `CLAUDE.md`, `plans`, and `file-history` are outside the roots. The fixture test has each kept path and a recent file, which is blocked with `retention_not_elapsed`. The rule names no producer executable, because Claude Code runs during the work of the user. Codex and Gemini CLI are not covered: the default log directory of Codex is not documented, and the temporary folder of Gemini CLI holds the chats and the checkpoints.
 
 ### RULE-19 — Inspection of editor workspace storage
 

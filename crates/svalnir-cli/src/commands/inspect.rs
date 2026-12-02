@@ -16,6 +16,9 @@ use svalnir_agent::rules::caches::{
     CacheInspection, CacheMeasurement, InspectionHost, InspectionLimits, RootOutcome, UnitOutcome,
 };
 use svalnir_agent::rules::clear::{ClearRootEntry, RootSource as ClearRootSource};
+use svalnir_agent::rules::models::{
+    BlobBytes, MODEL_STORE_RULE_ID, ModelStoreInspection, StoreOutcome,
+};
 use svalnir_agent::rules::producers::{MAX_PRODUCER_EXECUTABLE_BYTES, OwnerInspection};
 use svalnir_agent::rules::projects::{
     ArgumentRootError, MiseDiscovery, MiseState, PROJECT_RULE_ID, ProjectInspection,
@@ -191,6 +194,9 @@ struct InspectView {
     /// The inspection of a clear rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     clear: Option<ClearInspectView>,
+    /// The inventory of the local model stores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<ModelStoreInspection>,
     /// The owner operation of a rule that has one: the resolved
     /// executable, the scope root, the measured size, the kind, and the
     /// exact command. The inspection runs no command.
@@ -478,6 +484,9 @@ impl InspectView {
         if let Some(inspection) = &self.owner {
             render_owner(&mut out, inspection);
         }
+        if let Some(inspection) = &self.models {
+            render_models(&mut out, inspection);
+        }
         if let Some(inspection) = &self.worktrees {
             render_roots(&mut out, &inspection.roots);
             for repository in &inspection.repositories {
@@ -505,6 +514,64 @@ impl InspectView {
         }
         put_line!(out, "{}", self.note);
         out
+    }
+}
+
+/// The text of a set of blobs: the number and the logical size, with the
+/// allocated size when it is known.
+fn blob_label(bytes: &BlobBytes) -> String {
+    let allocated: String = bytes.allocated.map_or_else(
+        || "allocated unknown".to_owned(),
+        |allocated| format!("{} allocated", human_bytes(allocated.get())),
+    );
+    format!(
+        "{} blobs, {} ({allocated})",
+        bytes.blobs,
+        human_bytes(bytes.logical.get())
+    )
+}
+
+/// The inventory of the local model stores: each store, then one line for
+/// each manifest or revision with its private and shared blobs.
+fn render_models(out: &mut String, inspection: &ModelStoreInspection) {
+    for store in &inspection.stores {
+        let path: String = store.path.as_ref().map_or_else(
+            || "(not resolved)".to_owned(),
+            |path| path.display().to_string(),
+        );
+        let outcome: String = match &store.outcome {
+            StoreOutcome::Read { entries, .. } => format!("{} entries", entries.len()),
+            StoreOutcome::Absent => "absent".to_owned(),
+            StoreOutcome::Refused { reason } => format!("refused: {reason}"),
+        };
+        put_line!(
+            out,
+            "  Store: {}   {path}   {outcome}   server: {}",
+            store.store.name,
+            label(&store.server)
+        );
+        if let StoreOutcome::Read {
+            entries,
+            unreferenced,
+        } = &store.outcome
+        {
+            for entry in entries {
+                let refs: String = if entry.refs.is_empty() {
+                    String::new()
+                } else {
+                    format!("   refs: {}", entry.refs.join(", "))
+                };
+                put_line!(
+                    out,
+                    "    {}   private: {}   shared: {}{refs}",
+                    entry.name,
+                    blob_label(&entry.private),
+                    blob_label(&entry.shared)
+                );
+            }
+            put_line!(out, "    No manifest: {}", blob_label(unreferenced));
+        }
+        put_line!(out, "    Owner workflow: {}", store.store.owner_workflow);
     }
 }
 
@@ -710,6 +777,16 @@ impl InspectContext<'_> {
 
     /// The inspection of the clear rule `rule`: the discovery of its roots,
     /// whatever its lifecycle state, with no consent and no plan.
+    /// The inventory of the local model stores.
+    fn models(&self) -> ModelStoreInspection {
+        cleanup::inspect_models(
+            self.registry,
+            self.host,
+            self.evidence.as_ref(),
+            self.cancel,
+        )
+    }
+
     fn clear(&self, rule: &str) -> Result<ClearInspectView, ErrorBody> {
         let found = self.registry.clear_rule(rule).zip(cleanup::inspect_clear(
             self.registry,
@@ -762,6 +839,27 @@ fn rule_error(code: &'static str, message: &'static str) -> ErrorBody {
         .with_fields(&["rule"])
 }
 
+/// The error of a rule that `clean inspect` does not inspect: a rule of
+/// the registry with no inspection, or a rule that the registry does not
+/// have.
+fn rule_not_inspected(registry: &ReviewedRules, rule: &str) -> ErrorBody {
+    if registry
+        .rules()
+        .iter()
+        .any(|known| known.reference.id.as_str() == rule)
+    {
+        rule_error(
+            "inspection_not_available",
+            "this build has no `clean inspect` for this rule: it inspects `project.dependency-directory`, `git.linked-worktree`, the six cache rules, each rule with an owner operation, the clear rules, and `models.store-inventory`; the command made no change",
+        )
+    } else {
+        rule_error(
+            "unknown_rule",
+            "the rule registry of this build has no rule with this ID; the command made no change",
+        )
+    }
+}
+
 pub(crate) fn inspect(
     arguments: &CleanInspectArgs,
     invocation: &mut Invocation<'_>,
@@ -806,6 +904,7 @@ pub(crate) fn inspect(
         cache: None,
         worktrees: None,
         clear: None,
+        models: None,
         owner: None,
         note: NOTE,
     };
@@ -847,22 +946,12 @@ pub(crate) fn inspect(
     } else if registry.clear_rule(rule).is_some() {
         no_project_roots(arguments)?;
         view.set_clear(context.clear(rule)?);
-    } else if registry
-        .rules()
-        .iter()
-        .any(|known| known.reference.id.as_str() == rule)
-    {
-        return Err(rule_error(
-            "inspection_not_available",
-            "this build has no `clean inspect` for this rule: it inspects `project.dependency-directory`, `git.linked-worktree`, the six cache rules, each rule with an owner operation, and the clear rules; the command made no change",
-        )
-        .into());
+    } else if rule == MODEL_STORE_RULE_ID {
+        no_project_roots(arguments)?;
+        view.kind = "models";
+        view.models = Some(context.models());
     } else {
-        return Err(rule_error(
-            "unknown_rule",
-            "the rule registry of this build has no rule with this ID; the command made no change",
-        )
-        .into());
+        return Err(rule_not_inspected(&registry, rule).into());
     }
     invocation.emit(Kind::Report, &view, InspectView::render)?;
     Ok(ExitStatus::Success)

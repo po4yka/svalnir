@@ -840,6 +840,28 @@ pub fn inspect_clear(
     registry.inspect_clear(id, &request, environment)
 }
 
+/// The inventory of the local model stores (`models.store-inventory`):
+/// one entry for each manifest or revision, with its private and shared
+/// bytes. Read-only; it gives no candidate.
+#[must_use]
+pub fn inspect_models(
+    registry: &ReviewedRules,
+    host: &DiscoveryHost,
+    environment: &dyn DiscoveryEnvironment,
+    cancel: &CancellationToken,
+) -> crate::rules::models::ModelStoreInspection {
+    let processes = |names: &[&str]| environment.producer_processes(host.principal, names);
+    registry.models().inspect(
+        crate::rules::models::ModelStoreHost {
+            principal: host.principal,
+            locations: &host.locations,
+            user_exclusions: &host.user_exclusions,
+            processes: &processes,
+        },
+        cancel,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

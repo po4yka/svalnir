@@ -177,8 +177,9 @@ fn each_clear_rule_is_proposed_and_has_no_automatic_mode() {
             "{}",
             spec.id
         );
-        assert!(
+        assert_eq!(
             rule.modes.contains(&RuleMode::ManualEviction),
+            spec.eviction,
             "{}",
             spec.id
         );
@@ -204,7 +205,14 @@ fn a_fixture_lifecycle_gives_a_clear_rule_at_most_the_manual_state() {
     let registry: ReviewedRules =
         ReviewedRules::with_fixture_lifecycle(&automatic_eviction_validated()).unwrap();
     for status in registry.statuses() {
-        if !is_clear_rule(status.reference.id.as_str()) {
+        let id: &str = status.reference.id.as_str();
+        if !is_clear_rule(id) {
+            continue;
+        }
+        // A rule with the inspection only keeps its declared state.
+        if !super::spec_of(id).is_some_and(|spec| spec.eviction) {
+            assert_eq!(status.lifecycle, LifecycleState::Proposed);
+            assert_eq!(status.permitted_modes.len(), 0);
             continue;
         }
         assert!(

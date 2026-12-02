@@ -1,0 +1,779 @@
+//! Fixture tests of the clear rules of the backlog tasks `RULE-06`,
+//! `RULE-07`, `RULE-17`, and `RULE-18`. For each rule: a root with its
+//! marker gives its units, a root with no marker (or a unit with no
+//! evidence of its producer) is refused, a unit in use is refused, and
+//! each kept child stays.
+//!
+//! Each test makes a home directory in a temporary directory. No test
+//! reads a real cache, runs a producer tool, or reads the process table.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::path::{Path, PathBuf};
+
+use svalnir_core::id::RuleId;
+use svalnir_core::process::Uid;
+use svalnir_core::rule::{RuleMode, RuleRegistry as _};
+use tempfile::TempDir;
+
+use super::{CLEAR_SPECS, ClearSpec, recheck_unit};
+use crate::protection::ProtectedLocations;
+use crate::rules::eviction::{DiscoveryHost, EvictionDiscovery, EvictionRequest, RootResult};
+use crate::rules::fixture::{FixtureEnvironment, FixtureUse, manual_action_validated};
+use crate::rules::model::{DiscoveryLimits, SkipReason};
+use crate::rules::projects::UnitRecheck;
+use crate::rules::registry::ReviewedRules;
+use crate::scan::CancellationToken;
+
+struct Home {
+    _directory: TempDir,
+    path: PathBuf,
+    state: PathBuf,
+    principal: Uid,
+}
+
+impl Home {
+    fn new() -> Self {
+        let directory: TempDir = tempfile::tempdir().unwrap();
+        let home: PathBuf = fs::canonicalize(directory.path()).unwrap().join("home");
+        let state: PathBuf = home.join("Library/Application Support/Svalnir");
+        fs::create_dir_all(&state).unwrap();
+        let principal: Uid = Uid::new(fs::metadata(&home).unwrap().uid());
+        Self {
+            _directory: directory,
+            path: home,
+            state,
+            principal,
+        }
+    }
+
+    fn write(&self, relative: &str, content: &[u8]) -> PathBuf {
+        let path: PathBuf = self.path.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn directory(&self, relative: &str) {
+        fs::create_dir_all(self.path.join(relative)).unwrap();
+    }
+
+    fn discover(&self, rule: &str, environment: &FixtureEnvironment) -> EvictionDiscovery {
+        let cancel = CancellationToken::new();
+        let host: DiscoveryHost = DiscoveryHost {
+            principal: self.principal,
+            locations: ProtectedLocations::resolve(Some(&self.path), Some(&self.state)),
+            user_exclusions: Vec::new(),
+            cache_locations: Vec::new(),
+            system_root: self.path.join("system"),
+        };
+        let registry: ReviewedRules =
+            ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap();
+        let request = EvictionRequest {
+            host: &host,
+            purpose: &RuleMode::ManualEviction,
+            rules: Some(&[RuleId::new(rule).unwrap()]),
+            volumes: None,
+            known: None,
+            limits: DiscoveryLimits::default(),
+            cancel: &cancel,
+            projects: None,
+        };
+        if spec(rule).eviction {
+            registry.discover_for_eviction(&request, environment)
+        } else {
+            // A rule with the inspection only is examined by its
+            // inspection.
+            registry
+                .inspect_clear(rule, &request, environment)
+                .unwrap()
+                .0
+        }
+    }
+
+    fn manual(&self, rule: &str) -> EvictionDiscovery {
+        self.discover(rule, &FixtureEnvironment::days_later(30))
+    }
+}
+
+fn spec(id: &str) -> &'static ClearSpec {
+    CLEAR_SPECS.iter().find(|spec| spec.id == id).unwrap()
+}
+
+/// The candidate paths with no blocker, relative to the home directory.
+fn candidates(home: &Home, discovery: &EvictionDiscovery) -> Vec<String> {
+    let mut paths: Vec<String> = discovery
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.discovered.blockers.is_empty())
+        .map(|candidate| {
+            candidate
+                .candidate
+                .candidate
+                .path
+                .to_path_buf()
+                .strip_prefix(&home.path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// The reasons of the skipped unit `relative` of the root `root`.
+fn skipped(discovery: &EvictionDiscovery, root: &Path, relative: &str) -> Vec<SkipReason> {
+    discovery
+        .roots
+        .iter()
+        .filter(|report| report.path.as_deref() == Some(root))
+        .find_map(|report| match &report.result {
+            RootResult::Examined { skipped, .. } => skipped
+                .iter()
+                .find(|unit| unit.relative_entry.as_utf8() == Some(relative))
+                .map(|unit| unit.reasons.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no skipped unit {relative}: {discovery:?}"))
+}
+
+fn root_result<'a>(discovery: &'a EvictionDiscovery, root: &Path) -> &'a RootResult {
+    &discovery
+        .roots
+        .iter()
+        .find(|report| report.path.as_deref() == Some(root))
+        .unwrap_or_else(|| panic!("no root {}: {discovery:?}", root.display()))
+        .result
+}
+
+/// Each unit of `rule` in `home` is refused when a process of the user
+/// can use it: the use check cannot read a process, so it cannot exclude
+/// a use, and each unit is skipped with `unit_use_unknown`.
+fn assert_in_use_refused(home: &Home, rule: &str) {
+    let environment: FixtureEnvironment = FixtureEnvironment::days_later(30);
+    environment.set_use(FixtureUse::Unknown);
+    let discovery: EvictionDiscovery = home.discover(rule, &environment);
+    assert!(discovery.candidates.is_empty(), "{rule}");
+    let refused: bool = discovery.roots.iter().any(|report| match &report.result {
+        RootResult::Examined { skipped, .. } => skipped
+            .iter()
+            .any(|unit| unit.reasons == [SkipReason::UnitUseUnknown]),
+        _ => false,
+    });
+    assert!(refused, "{rule}: {discovery:?}");
+}
+
+// ---------------------------------------------------------------------
+// The declarations
+// ---------------------------------------------------------------------
+
+#[test]
+fn each_new_clear_rule_is_proposed_and_manual_only() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    for id in [
+        "npm.npx-cache",
+        "playwright.browsers",
+        "node-gyp.headers",
+        "electron.download-cache",
+        "firebase.emulators",
+        "corepack.cache",
+        "poetry.artifacts",
+        "conda.package-archives",
+        "pyenv.download-cache",
+        "pre-commit.repositories",
+        "models.unreferenced-blobs",
+        "claude-code.scratch",
+    ] {
+        let rule = registry.clear_rule(id).unwrap().rule();
+        assert!(!rule.modes.contains(&RuleMode::AutomaticEviction), "{id}");
+        assert!(
+            rule.layouts
+                .iter()
+                .all(|layout| layout.lifecycle == svalnir_core::rule::LifecycleState::Proposed),
+            "{id}"
+        );
+        assert_eq!(
+            rule.modes.contains(&RuleMode::ManualEviction),
+            id != "pre-commit.repositories",
+            "{id}"
+        );
+        assert!(
+            registry
+                .rules()
+                .iter()
+                .any(|known| known.reference.id.as_str() == id)
+        );
+    }
+    // Only the scratch files of a tool have the minimum age of a week.
+    for spec in &CLEAR_SPECS {
+        let week: bool = spec.minimum_age == super::QUIET_WEEK;
+        assert_eq!(week, spec.id == "claude-code.scratch", "{}", spec.id);
+    }
+}
+
+// ---------------------------------------------------------------------
+// RULE-06: JavaScript, TypeScript, and web tool caches
+// ---------------------------------------------------------------------
+
+#[test]
+fn npx_clears_its_installs_and_keeps_the_content_cache() {
+    let home = Home::new();
+    home.write(".npm/_npx/0123456789abcdef/package.json", b"{\"_npx\":{}}");
+    home.write(".npm/_npx/0123456789abcdef/node_modules/a/index.js", b"1;");
+    home.write(".npm/_npx/notes/readme.txt", b"x");
+    home.write(".npm/_cacache/index-v5/aa/bb", b"index");
+    home.write(".npm/_logs/debug.log", b"log");
+    let root: PathBuf = home.path.join(".npm/_npx");
+    let discovery = home.manual("npm.npx-cache");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".npm/_npx/0123456789abcdef"]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, "notes"),
+        [SkipReason::ProtectedData]
+    );
+    assert_in_use_refused(&home, "npm.npx-cache");
+    // With no content cache beside it, the root is not the cache of npm.
+    fs::remove_dir_all(home.path.join(".npm/_cacache")).unwrap();
+    let discovery = home.manual("npm.npx-cache");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+/// A Playwright cache with two builds that an installation needs, one
+/// that no installation needs, and a dead link.
+fn playwright_home() -> (Home, PathBuf) {
+    let home = Home::new();
+    let cache: &str = "Library/Caches/ms-playwright";
+    for build in [
+        "chromium-1200",
+        "chromium_headless_shell-1200",
+        "webkit-2100",
+        "chromium-1100",
+    ] {
+        home.write(&format!("{cache}/{build}/INSTALLATION_COMPLETE"), b"");
+    }
+    home.write(&format!("{cache}/__dirlock"), b"");
+    // The browser profile of a tool and a build that did not complete are
+    // not complete browser builds.
+    home.write(
+        &format!("{cache}/mcp-chrome-abc/Default/Cookies"),
+        b"cookies",
+    );
+    home.write(&format!("{cache}/firefox-1500/firefox/Nightly.app"), b"app");
+    let package: PathBuf = home.path.join("Code/app/node_modules/playwright-core");
+    home.write(
+        "Code/app/node_modules/playwright-core/browsers.json",
+        br#"{"browsers":[
+            {"name":"chromium","revision":"1200"},
+            {"name":"chromium-headless-shell","revision":"1200"},
+            {"name":"webkit","revision":"2090","revisionOverrides":{"mac14":"2100"}}
+        ]}"#,
+    );
+    home.write(
+        &format!("{cache}/.links/a1"),
+        package.to_str().unwrap().as_bytes(),
+    );
+    home.write(
+        &format!("{cache}/.links/b2"),
+        home.path
+            .join("Code/gone/node_modules/playwright-core")
+            .to_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    let root: PathBuf = home.path.join(cache);
+    (home, root)
+}
+
+#[test]
+fn playwright_keeps_each_build_that_a_linked_installation_needs() {
+    let (home, root) = playwright_home();
+    let discovery = home.manual("playwright.browsers");
+    assert_eq!(
+        candidates(&home, &discovery),
+        ["Library/Caches/ms-playwright/chromium-1100"]
+    );
+    for kept in [
+        "chromium-1200",
+        "chromium_headless_shell-1200",
+        "webkit-2100",
+        ".links",
+        "__dirlock",
+        "mcp-chrome-abc",
+        "firefox-1500",
+    ] {
+        assert_eq!(
+            skipped(&discovery, &root, kept),
+            [SkipReason::ProtectedData],
+            "{kept}"
+        );
+    }
+    assert_in_use_refused(&home, "playwright.browsers");
+    // A `browsers.json` that cannot be read keeps each build.
+    home.write("Code/app/node_modules/playwright-core/browsers.json", b"{");
+    assert_eq!(
+        candidates(&home, &home.manual("playwright.browsers")).len(),
+        0
+    );
+    // With no `.links`, the root is not the cache of Playwright.
+    fs::remove_dir_all(root.join(".links")).unwrap();
+    let discovery = home.manual("playwright.browsers");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn node_gyp_electron_firebase_and_corepack_need_the_evidence_of_their_producer() {
+    let home = Home::new();
+    home.write("Library/Caches/node-gyp/22.11.0/installVersion", b"11");
+    home.write("Library/Caches/node-gyp/22.11.0/include/node/node.h", b"//");
+    home.write("Library/Caches/node-gyp/notes/a.txt", b"x");
+    let hash: String = "a".repeat(64);
+    home.write(
+        &format!("Library/Caches/electron/{hash}/electron-v33.0.0-darwin-arm64.zip"),
+        b"zip",
+    );
+    home.write("Library/Caches/electron/mine/app.zip", b"zip");
+    home.write(
+        ".cache/firebase/emulators/cloud-firestore-emulator-v1.22.0.jar",
+        b"jar",
+    );
+    home.write(
+        ".cache/firebase/emulators/ui-v1.15.0/index.html",
+        b"<html/>",
+    );
+    home.write(".cache/firebase/emulators/export/data.json", b"{}");
+    home.write(".cache/node/corepack/v1/pnpm/9.15.0/.corepack", b"{}");
+    home.write(".cache/node/corepack/v1/pnpm/9.15.0/bin/pnpm.cjs", b"//");
+    home.write(".cache/node/corepack/v1/pnpm/partial/bin/pnpm.cjs", b"//");
+    home.write(".cache/node/corepack/lastKnownGood.json", b"{}");
+    for (rule, expected, root, refused) in [
+        (
+            "node-gyp.headers",
+            vec!["Library/Caches/node-gyp/22.11.0"],
+            "Library/Caches/node-gyp",
+            "notes",
+        ),
+        (
+            "electron.download-cache",
+            vec![format!("Library/Caches/electron/{hash}").leak() as &str],
+            "Library/Caches/electron",
+            "mine",
+        ),
+        (
+            "firebase.emulators",
+            vec![
+                ".cache/firebase/emulators/cloud-firestore-emulator-v1.22.0.jar",
+                ".cache/firebase/emulators/ui-v1.15.0",
+            ],
+            ".cache/firebase/emulators",
+            "export",
+        ),
+        (
+            "corepack.cache",
+            vec![".cache/node/corepack/v1/pnpm/9.15.0"],
+            ".cache/node/corepack/v1/pnpm",
+            "partial",
+        ),
+    ] {
+        let discovery = home.manual(rule);
+        assert_eq!(candidates(&home, &discovery), expected, "{rule}");
+        assert_eq!(
+            skipped(&discovery, &home.path.join(root), refused),
+            [SkipReason::ProtectedData],
+            "{rule}"
+        );
+        assert_in_use_refused(&home, rule);
+    }
+    assert!(
+        home.path
+            .join(".cache/node/corepack/lastKnownGood.json")
+            .exists()
+    );
+}
+
+// ---------------------------------------------------------------------
+// RULE-07: Python tool caches
+// ---------------------------------------------------------------------
+
+#[test]
+fn poetry_clears_the_artifacts_and_keeps_the_environments() {
+    let home = Home::new();
+    let base: &str = "Library/Caches/pypoetry";
+    home.write(
+        &format!("{base}/artifacts/0a/1b/2c/abc/requests-2.32.0-py3-none-any.whl"),
+        b"whl",
+    );
+    home.write(&format!("{base}/cache/repositories/PyPI/_http/x"), b"x");
+    home.write(
+        &format!("{base}/virtualenvs/app-py3.12/pyvenv.cfg"),
+        b"home = x",
+    );
+    let discovery = home.manual("poetry.artifacts");
+    assert_eq!(
+        candidates(&home, &discovery),
+        ["Library/Caches/pypoetry/artifacts/0a"]
+    );
+    assert_in_use_refused(&home, "poetry.artifacts");
+    fs::remove_dir_all(home.path.join(format!("{base}/cache"))).unwrap();
+    let discovery = home.manual("poetry.artifacts");
+    assert_eq!(
+        *root_result(&discovery, &home.path.join(format!("{base}/artifacts"))),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn conda_clears_the_package_archives_only() {
+    let home = Home::new();
+    home.write(
+        "miniforge3/pkgs/urls.txt",
+        b"https://conda.anaconda.org/conda-forge/osx-arm64/numpy-2.1.0-py312_0.conda\n\
+          https://conda.anaconda.org/conda-forge/osx-arm64/zlib-1.3-h0.tar.bz2\n\
+          file:///Users/a/build/local-1.0-0.conda\n",
+    );
+    // An archive from a local file can be its only copy.
+    home.write("miniforge3/pkgs/local-1.0-0.conda", b"archive");
+    home.write("miniforge3/pkgs/numpy-2.1.0-py312_0.conda", b"archive");
+    home.write("miniforge3/pkgs/zlib-1.3-h0.tar.bz2", b"archive");
+    home.write("miniforge3/pkgs/numpy-2.1.0-py312_0/info/index.json", b"{}");
+    home.write("miniforge3/pkgs/cache/abc.json", b"{}");
+    home.write("miniforge3/envs/app/bin/python", b"#!");
+    let root: PathBuf = home.path.join("miniforge3/pkgs");
+    let discovery = home.manual("conda.package-archives");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            "miniforge3/pkgs/numpy-2.1.0-py312_0.conda",
+            "miniforge3/pkgs/zlib-1.3-h0.tar.bz2"
+        ]
+    );
+    // The extracted package directory stays: an environment can link it.
+    assert_eq!(
+        skipped(&discovery, &root, "numpy-2.1.0-py312_0"),
+        [SkipReason::UnsupportedLayout]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, "local-1.0-0.conda"),
+        [SkipReason::ProtectedData]
+    );
+    for kept in ["urls.txt", "cache"] {
+        assert_eq!(
+            skipped(&discovery, &root, kept),
+            [SkipReason::ProtectedData],
+            "{kept}"
+        );
+    }
+    assert_in_use_refused(&home, "conda.package-archives");
+    // An archive that an environment shares with a hard link is refused.
+    fs::hard_link(
+        root.join("zlib-1.3-h0.tar.bz2"),
+        home.path.join("miniforge3/envs/app/zlib.tar.bz2"),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped(
+            &home.manual("conda.package-archives"),
+            &root,
+            "zlib-1.3-h0.tar.bz2"
+        ),
+        [SkipReason::HardLinked]
+    );
+    fs::remove_file(root.join("urls.txt")).unwrap();
+    assert_eq!(
+        *root_result(&home.manual("conda.package-archives"), &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn pyenv_clears_the_source_archives() {
+    let home = Home::new();
+    home.write(".pyenv/cache/Python-3.13.1.tar.xz", b"tar");
+    home.write(".pyenv/cache/patches/a.patch", b"x");
+    home.directory(".pyenv/versions/3.13.1/bin");
+    let discovery = home.manual("pyenv.download-cache");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".pyenv/cache/Python-3.13.1.tar.xz"]
+    );
+    assert_eq!(
+        skipped(&discovery, &home.path.join(".pyenv/cache"), "patches"),
+        [SkipReason::UnsupportedLayout]
+    );
+    assert_in_use_refused(&home, "pyenv.download-cache");
+    fs::remove_dir_all(home.path.join(".pyenv/versions")).unwrap();
+    assert_eq!(
+        *root_result(
+            &home.manual("pyenv.download-cache"),
+            &home.path.join(".pyenv/cache")
+        ),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn a_hook_repository_of_pre_commit_is_refused_by_the_repository_check() {
+    let home = Home::new();
+    home.write(".cache/pre-commit/db.db", b"sqlite");
+    home.write(".cache/pre-commit/README", b"maintained by pre-commit");
+    home.write(
+        ".cache/pre-commit/repoabc123/.git/HEAD",
+        b"ref: refs/heads/main\n",
+    );
+    home.write(".cache/pre-commit/repoabc123/.pre-commit-hooks.yaml", b"[]");
+    let root: PathBuf = home.path.join(".cache/pre-commit");
+    let discovery = home.manual("pre-commit.repositories");
+    assert_eq!(candidates(&home, &discovery).len(), 0);
+    assert_eq!(
+        skipped(&discovery, &root, "repoabc123"),
+        [SkipReason::NestedRepository]
+    );
+    for kept in ["db.db", "README"] {
+        assert_eq!(
+            skipped(&discovery, &root, kept),
+            [SkipReason::ProtectedData],
+            "{kept}"
+        );
+    }
+    // A manual eviction never examines the rule, also with a fixture
+    // lifecycle state: it has no manual mode.
+    let cancel = CancellationToken::new();
+    let host: DiscoveryHost = DiscoveryHost {
+        principal: home.principal,
+        locations: ProtectedLocations::resolve(Some(&home.path), Some(&home.state)),
+        user_exclusions: Vec::new(),
+        cache_locations: Vec::new(),
+        system_root: home.path.join("system"),
+    };
+    let registry: ReviewedRules =
+        ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap();
+    let eviction: EvictionDiscovery = registry.discover_for_eviction(
+        &EvictionRequest {
+            host: &host,
+            purpose: &RuleMode::ManualEviction,
+            rules: Some(&[RuleId::new("pre-commit.repositories").unwrap()]),
+            volumes: None,
+            known: None,
+            limits: DiscoveryLimits::default(),
+            cancel: &cancel,
+            projects: None,
+        },
+        &FixtureEnvironment::days_later(30),
+    );
+    assert_eq!(eviction.candidates.len(), 0);
+    assert!(eviction.roots.is_empty(), "{:?}", eviction.roots);
+}
+
+// ---------------------------------------------------------------------
+// RULE-17: blobs that no manifest names
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_model_blob_that_no_manifest_names_is_a_unit() {
+    let home = Home::new();
+    let named: String = format!("sha256-{}", "a".repeat(64));
+    let orphan: String = format!("sha256-{}", "b".repeat(64));
+    let partial: String = format!("sha256-{}-partial", "c".repeat(64));
+    home.write(
+        ".ollama/models/manifests/registry.ollama.ai/library/m/latest",
+        format!(
+            "{{\"config\":{{\"digest\":\"sha256:{}\"}},\"layers\":[]}}",
+            "a".repeat(64)
+        )
+        .as_bytes(),
+    );
+    for name in [&named, &orphan, &partial] {
+        home.write(&format!(".ollama/models/blobs/{name}"), b"blob");
+    }
+    let root: PathBuf = home.path.join(".ollama/models/blobs");
+    let discovery = home.manual("models.unreferenced-blobs");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [format!(".ollama/models/blobs/{orphan}")]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, &named),
+        [SkipReason::ProtectedData]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, &partial),
+        [SkipReason::ProtectedData]
+    );
+    assert_in_use_refused(&home, "models.unreferenced-blobs");
+    // A running server refuses each unit.
+    let environment: FixtureEnvironment = FixtureEnvironment::days_later(30);
+    environment.set_producer(crate::rules::xcode::ProducerProcesses::Running);
+    let discovery = home.discover("models.unreferenced-blobs", &environment);
+    assert_eq!(
+        discovery.candidates[0].discovered.blockers,
+        [SkipReason::ActiveProducer]
+    );
+    // A manifest that names the blob after the plan refuses its step.
+    let unit: PathBuf = root.join(&orphan);
+    let check = || {
+        recheck_unit(
+            &super::MODEL_UNREFERENCED_BLOBS,
+            home.principal,
+            &root,
+            &unit,
+            &[],
+        )
+    };
+    assert_eq!(check(), UnitRecheck::Passed);
+    home.write(
+        ".ollama/models/manifests/registry.ollama.ai/library/n/latest",
+        format!(
+            "{{\"config\":{{\"digest\":\"sha256:{}\"}},\"layers\":[]}}",
+            "b".repeat(64)
+        )
+        .as_bytes(),
+    );
+    assert_eq!(check(), UnitRecheck::Refused("protected_child"));
+    // The second manifest tree of a newer Ollama keeps each blob, also a
+    // blob that no manifest of `manifests` names.
+    fs::remove_file(
+        home.path
+            .join(".ollama/models/manifests/registry.ollama.ai/library/n/latest"),
+    )
+    .unwrap();
+    assert_eq!(check(), UnitRecheck::Passed);
+    home.write(
+        ".ollama/models/manifests-v2/ollama.com/library/n/latest",
+        b"x",
+    );
+    assert_eq!(check(), UnitRecheck::Refused("protected_child"));
+    let discovery = home.manual("models.unreferenced-blobs");
+    assert_eq!(discovery.candidates.len(), 0);
+    assert_eq!(
+        skipped(&discovery, &root, &orphan),
+        [SkipReason::ProtectedData]
+    );
+}
+
+#[test]
+fn a_hub_blob_that_no_revision_links_is_a_unit() {
+    let home = Home::new();
+    let repository: &str = ".cache/huggingface/hub/models--org--m";
+    let linked: String = "1".repeat(40);
+    let orphan: String = "2".repeat(64);
+    home.write(&format!("{repository}/blobs/{linked}"), b"x");
+    home.write(&format!("{repository}/blobs/{orphan}"), b"y");
+    home.directory(&format!("{repository}/snapshots/abc"));
+    symlink(
+        format!("../../blobs/{linked}"),
+        home.path
+            .join(format!("{repository}/snapshots/abc/config.json")),
+    )
+    .unwrap();
+    let discovery = home.manual("models.unreferenced-blobs");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [format!("{repository}/blobs/{orphan}")]
+    );
+    // With no `snapshots` beside it, the directory is not a store.
+    fs::remove_dir_all(home.path.join(format!("{repository}/snapshots"))).unwrap();
+    assert_eq!(
+        *root_result(
+            &home.manual("models.unreferenced-blobs"),
+            &home.path.join(format!("{repository}/blobs"))
+        ),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+// ---------------------------------------------------------------------
+// RULE-18: scratch files of coding-agent tools
+// ---------------------------------------------------------------------
+
+/// Sets the modification time of `path` to `days` days before the clock
+/// of [`FixtureEnvironment::days_later`] with 30 days.
+fn age(path: &Path, days: u64) {
+    let modified =
+        std::time::SystemTime::now() + std::time::Duration::from_secs((30 - days) * 24 * 3600);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+}
+
+#[test]
+fn only_aged_scratch_files_of_claude_code_are_units_and_each_kept_child_stays() {
+    let home = Home::new();
+    // The kept data of the tool folder: transcripts, memory, settings,
+    // credentials, instructions, plans, and checkpoints.
+    let kept: [&str; 7] = [
+        ".claude/projects/-Users-a-app/session.jsonl",
+        ".claude/projects/-Users-a-app/memory/notes.md",
+        ".claude/settings.json",
+        ".claude/.credentials.json",
+        ".claude/CLAUDE.md",
+        ".claude/plans/plan.md",
+        ".claude/file-history/s1/a.txt",
+    ];
+    for path in kept {
+        home.write(path, b"keep");
+    }
+    let old_debug: PathBuf = home.write(".claude/debug/s1.txt", b"log");
+    let new_debug: PathBuf = home.write(".claude/debug/s2.txt", b"log");
+    let snapshot: PathBuf = home.write(".claude/shell-snapshots/snapshot-zsh-1.sh", b"x");
+    let paste: PathBuf = home.write(".claude/paste-cache/abc.txt", b"paste");
+    home.write(".claude/debug/sub/x.txt", b"x");
+    symlink(&new_debug, home.path.join(".claude/debug/latest")).unwrap();
+    age(&old_debug, 10);
+    age(&new_debug, 2);
+    age(&snapshot, 8);
+    age(&paste, 9);
+    let discovery = home.manual("claude-code.scratch");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            ".claude/debug/s1.txt",
+            ".claude/paste-cache/abc.txt",
+            ".claude/shell-snapshots/snapshot-zsh-1.sh"
+        ]
+    );
+    let debug: PathBuf = home.path.join(".claude/debug");
+    assert_eq!(
+        skipped(&discovery, &debug, "latest"),
+        [SkipReason::ProtectedData]
+    );
+    assert_eq!(
+        skipped(&discovery, &debug, "sub"),
+        [SkipReason::UnsupportedLayout]
+    );
+    let blocked = discovery
+        .candidates
+        .iter()
+        .find(|candidate| candidate.candidate.candidate.path.to_path_buf() == new_debug)
+        .unwrap();
+    assert_eq!(
+        blocked.discovered.blockers,
+        [SkipReason::RetentionNotElapsed]
+    );
+    // No unit is below a kept path.
+    for path in kept {
+        let kept_path: PathBuf = home.path.join(path);
+        assert!(discovery.candidates.iter().all(|candidate| {
+            !kept_path.starts_with(candidate.candidate.candidate.path.to_path_buf())
+        }));
+        assert!(kept_path.exists());
+    }
+    assert_in_use_refused(&home, "claude-code.scratch");
+    // With no `projects` beside it, the folder is not the folder of Claude
+    // Code.
+    fs::remove_dir_all(home.path.join(".claude/projects")).unwrap();
+    assert_eq!(
+        *root_result(&home.manual("claude-code.scratch"), &debug),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}

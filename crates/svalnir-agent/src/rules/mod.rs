@@ -85,6 +85,8 @@ pub mod in_use;
 #[cfg(unix)]
 mod model;
 #[cfg(unix)]
+pub mod models;
+#[cfg(unix)]
 mod native;
 #[cfg(unix)]
 pub mod nested_git;
@@ -92,7 +94,6 @@ pub mod nested_git;
 mod overlap;
 #[cfg(unix)]
 pub mod owner_operation;
-#[cfg(unix)]
 pub mod owner_tools;
 #[cfg(unix)]
 mod plist;

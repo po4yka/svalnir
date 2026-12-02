@@ -46,6 +46,8 @@ pub enum RuleFamily {
     OwnerOperation,
     /// A clear rule.
     Clear,
+    /// `models.store-inventory`.
+    ModelStore,
 }
 
 /// Where a marker is, relative to the unit or to the root.
@@ -227,7 +229,10 @@ fn export_rule(registry: &ReviewedRules, rule: &Rule) -> RuleExport {
             .into_iter()
             .flat_map(|clear| clear_markers(clear.spec().layout, clear.spec().marker))
             .collect(),
-        RuleFamily::OwnerTool | RuleFamily::Worktree | RuleFamily::OwnerOperation => Vec::new(),
+        RuleFamily::OwnerTool
+        | RuleFamily::Worktree
+        | RuleFamily::OwnerOperation
+        | RuleFamily::ModelStore => Vec::new(),
     };
     let producer = registry
         .producer(id)
@@ -299,6 +304,8 @@ fn family_of(registry: &ReviewedRules, id: &str) -> RuleFamily {
         RuleFamily::Worktree
     } else if registry.clear_rule(id).is_some() {
         RuleFamily::Clear
+    } else if id == super::models::MODEL_STORE_RULE_ID {
+        RuleFamily::ModelStore
     } else {
         RuleFamily::OwnerOperation
     }
@@ -370,6 +377,16 @@ fn clear_markers(layout: &str, marker: RootMarker) -> Vec<MarkerRequirement> {
             MarkerPlace::Root,
             layout,
             vec![alternative(MarkerForm::ChildNameContains, Some(text))],
+        )],
+        RootMarker::ChildFile(names) => vec![requirement(
+            MarkerPlace::Root,
+            layout,
+            names.iter().map(|name| file(name)).collect(),
+        )],
+        RootMarker::SiblingAny(names) => vec![requirement(
+            MarkerPlace::BesideRoot,
+            layout,
+            names.iter().map(|name| directory(name)).collect(),
         )],
         RootMarker::NuGetPackage => vec![requirement(
             MarkerPlace::Root,

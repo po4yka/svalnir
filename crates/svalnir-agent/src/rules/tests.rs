@@ -169,27 +169,28 @@ fn reference(id: &str, revision: &str) -> RuleRef {
 }
 
 #[test]
-fn the_registry_has_eighteen_rules_and_each_layout_is_proposed() {
+fn the_registry_has_nineteen_rules_and_each_layout_is_proposed() {
     let registry = ReviewedRules::new().unwrap();
     let rules = registry.rules();
     // The two rules of Milestone 2, the six cache rules,
     // `project.dependency-directory`, and the three rules of the owner
-    // tools, `git.linked-worktree`, and the five rules of
+    // tools, `git.linked-worktree`, `models.store-inventory`, and the five rules of
     // `rules::producers` with their own declaration.
     // The clear rules come after them.
     let clear: usize = super::clear::CLEAR_SPECS.len();
-    assert_eq!(rules.len(), 18 + clear);
+    assert_eq!(rules.len(), 19 + clear);
     let statuses = registry.statuses();
     // One layout for each of the two rules, two for `pnpm.content-store`
     // and for `yarn.cache`, one for each other cache rule, 117 for
     // `project.dependency-directory` (the catalog, the ten unmarked layout
     // names, and `user-configured`), two for `simulator.devices` and for
-    // `container.build-cache`, and one
-    // for `homebrew.cleanup` and for `git.linked-worktree`, and the layout
+    // `container.build-cache` and for
+    // `models.store-inventory`, and one for `homebrew.cleanup` and for
+    // `git.linked-worktree`, and the layout
     // of the scope root of each of the ten rules with an owner operation.
     // A clear rule has one layout, and `xcode.inactive-derived-data` has a
     // second layout for an orphan project directory.
-    assert_eq!(statuses.len(), 144 + clear);
+    assert_eq!(statuses.len(), 146 + clear);
     for status in &statuses {
         assert_eq!(status.lifecycle, LifecycleState::Proposed);
         assert_eq!(status.permitted_modes.len(), 0);

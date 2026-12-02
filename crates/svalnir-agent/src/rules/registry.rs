@@ -30,6 +30,7 @@ use super::caches::{CacheRule, cache_rules};
 use super::clear::{ClearRule, ClearRules};
 use super::expired_temporary::ExpiredTemporaryRule;
 use super::model::DiscoveredCandidate;
+use super::models::ModelStoreRule;
 use super::overlap::{OverlapResolution, resolve_overlaps};
 use super::owner_tools::OwnerToolRules;
 use super::producers::{ProducerRule, producer_rules};
@@ -103,6 +104,7 @@ pub struct ReviewedRules {
     projects: ProjectRule,
     owner_tools: OwnerToolRules,
     worktrees: WorktreeRule,
+    models: ModelStoreRule,
     clear: ClearRules,
     producers: Vec<ProducerRule>,
 }
@@ -132,6 +134,7 @@ impl ReviewedRules {
             projects: ProjectRule::new()?,
             owner_tools,
             worktrees: WorktreeRule::new()?,
+            models: ModelStoreRule::new()?,
             producers,
             clear: ClearRules::new()?,
         }
@@ -198,6 +201,7 @@ impl ReviewedRules {
             projects: registry.projects.with_lifecycle(lifecycle)?,
             owner_tools: registry.owner_tools,
             worktrees: registry.worktrees.with_lifecycle(lifecycle)?,
+            models: registry.models,
             clear: registry.clear.with_lifecycle(lifecycle)?,
             producers: registry
                 .producers
@@ -288,8 +292,15 @@ impl ReviewedRules {
         &self.worktrees
     }
 
+    /// The rule `models.store-inventory` ([`super::models`]). It has the
+    /// inspection mode only.
+    pub fn models(&self) -> &ModelStoreRule {
+        &self.models
+    }
+
     /// The clear rules ([`super::clear`]). Each one has the inspection mode
-    /// and the manual eviction, and no automatic mode.
+    /// and the manual eviction, and no automatic mode, except a rule whose
+    /// units the repository check refuses, which has the inspection only.
     pub fn clear(&self) -> &ClearRules {
         &self.clear
     }
@@ -415,6 +426,7 @@ impl RuleRegistry for ReviewedRules {
         rules.push(self.projects.rule());
         rules.extend(self.owner_tools.rules());
         rules.push(self.worktrees.rule());
+        rules.push(self.models.rule());
         rules.extend(
             self.producers
                 .iter()

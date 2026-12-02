@@ -397,7 +397,20 @@ fn form_refusal(
         (ObjectKind::SymbolicLink, _) => Some(SkipReason::SymbolicLink),
         (ObjectKind::Other, _) => Some(SkipReason::UnsupportedObject),
         (ObjectKind::Directory | ObjectKind::RegularFile, UnitForm::Any)
-        | (ObjectKind::Directory, UnitForm::MavenArtifact) => None,
+        | (ObjectKind::Directory, UnitForm::MavenArtifact)
+        | (ObjectKind::RegularFile, UnitForm::RegularFile) => None,
+        (ObjectKind::Directory, UnitForm::RegularFile | UnitForm::FileSuffix(_)) => {
+            Some(SkipReason::UnsupportedLayout)
+        }
+        (ObjectKind::RegularFile, UnitForm::FileSuffix(suffixes)) => {
+            let name: Option<&str> = relative.file_name().and_then(|name| name.to_str());
+            let matches: bool = name.is_some_and(|name| {
+                suffixes
+                    .iter()
+                    .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))
+            });
+            (!matches).then_some(SkipReason::UnsupportedLayout)
+        }
         (ObjectKind::RegularFile, UnitForm::GemFile)
             if relative
                 .extension()
@@ -507,7 +520,9 @@ fn recheck_shape(spec: &ClearSpec, principal: Uid, root: &Path, path: &Path) -> 
     if spec.units == UnitForm::MavenArtifact && !super::is_artifact_directory(path) {
         return UnitRecheck::Refused("unit_layout_changed");
     }
-    if snapshot.kind == ObjectKind::Directory && super::guard_refuses(spec.guard, path) {
+    // The guard of a file unit (an unreferenced model blob) and of a
+    // directory unit is read again.
+    if super::guard_refuses(spec.guard, path) {
         return UnitRecheck::Refused("protected_child");
     }
     if spec.refuse_names.is_empty() || snapshot.kind != ObjectKind::Directory {

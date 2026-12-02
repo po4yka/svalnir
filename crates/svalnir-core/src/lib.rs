@@ -26,10 +26,12 @@
 //! | [`digest`] | Content digests | `docs/INTERFACES.md` section 5 |
 //! | [`plan`] | The plan builder for a cleanup and for an application stop, the apply checks, and the plan explanation | `docs/ACTION_CONTRACTS.md` sections 2 and 3 |
 //! | [`grant`] | Activation and grant logic: activation, enablement, disable and revoke, pause and resume, rearm, and the authorization question | `docs/ARCHITECTURE.md` section 11 |
+//! | [`app`] | The application inventory: folders, evidence classes, and data locations | `docs/RESOURCE_MODEL.md` section 8 |
 
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod app;
 pub mod authority;
 pub mod byte_size;
 pub mod config;

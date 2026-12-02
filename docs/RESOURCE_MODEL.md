@@ -393,6 +393,43 @@ The bounds of a detection are: the minimum size; the bound of the names of the w
 
 A result has a schema version (1, with no migration) and an identity. `svalnir duplicates find --save` stores it in the state directory ([INTERFACES.md](INTERFACES.md) section 4, "`duplicates`").
 
+### Application inventory
+
+Backlog task `APP-01` (Milestone 4; in code in `svalnir_agent::apps`, not validated on a host). The application inventory is a read-only list of the application bundles of the host and of the data that evidence connects to each one. It changes no file, records nothing, starts no process, and asks for no consent. It is an attribution for a person: it is not a policy input, and it never permits a removal. The inventory makes no plan.
+
+**Folders.** The inventory reads three application folders: `/Applications` (folder `local`), `/System/Applications` (folder `system`), and `Applications` in the home directory of the account record (folder `user`). In each folder, each directory whose name has the extension `.app` (with the case of ASCII letters ignored) is a bundle. Each other directory of the folder is a subfolder, and the inventory reads its bundles in the same way, one level only. The inventory follows no symbolic link: a link in a folder is not a bundle and not a subfolder. A folder that does not exist has the outcome `absent`, and a folder that cannot be read has `not_readable`. The inventory reads at most 4,096 bundles; when there are more, the result is `truncated`.
+
+**Bundle facts.** For each bundle, the inventory reads:
+
+- **Information property list.** `Contents/Info.plist`, in the XML or the binary form, through `CFPropertyListCreateWithData`, at most 1 MiB. The values are `CFBundleIdentifier`, `CFBundleName` (else the bundle name with no `.app`), and `CFBundleShortVersionString`. A bundle with no `Info.plist`, with a file that cannot be read or parsed, with no identifier, or with an identifier that is not a valid name has the information `unknown` with a stated reason (`no_info_plist`, `info_plist_not_readable`, `no_bundle_identifier`, or `identifier_not_valid`) and no data entry. A valid identifier is 1 to 255 bytes of ASCII letters, digits, `.`, `-`, and `_`, and does not start with `.`. The same form applies to an application group.
+- **Signature.** The code signature of the bundle on disk, through `SecStaticCodeCreateWithPath` and `SecCodeCopySigningInformation` with `kSecCSSigningInformation` and `kSecCSRequirementInformation`: the team identifier (`kSecCodeInfoTeamIdentifier`), the platform identifier (`kSecCodeInfoPlatformIdentifier`), and the application groups (`com.apple.security.application-groups` in `kSecCodeInfoEntitlementsDict`). The call reads what the signature declares; it does not validate the resources of the bundle. A bundle with no signature has no team identifier and no group. A failed call makes the signature `unavailable` with the status code, and the bundle then has no group evidence.
+- **Apple application.** A bundle is an Apple application when it is in the folder `system`, when its signature has a platform identifier, or when its identifier starts with `com.apple.` (with the case of ASCII letters ignored). The inventory lists an Apple application, and no plan can make it a target.
+- **App Store receipt.** Whether `Contents/_MASReceipt/receipt` exists, read with `lstat`.
+- **Allocated size.** The allocated bytes and the logical bytes of the bundle, from a bounded scan of the bundle (`max_entries` 250,000, a time of 10 seconds, one worker) with the consent gate of this section. A partial scan gives a lower bound with the coverage `partial`. The scans of one inventory use at most 120 seconds together; after that time, each size that is not measured is unavailable with the cause `not_measured`. A size that is unavailable is never zero.
+
+**Data entries.** For a bundle with a known, valid identifier `ID`, the inventory examines the fixed locations below in the Library of the home directory, with `lstat` of the name in its parent directory. Each name that exists is a data entry with its location, its evidence class, its object type, and its size, measured as the bundle is:
+
+| Location | Path relative to the home directory | Evidence class |
+| --- | --- | --- |
+| `container` | `Library/Containers/ID` | `identifier_exact` |
+| `group_container` | `Library/Group Containers/GROUP`, for each application group of the signature | `app_group` |
+| `application_support` | `Library/Application Support/ID` | `identifier_exact` |
+| `caches` | `Library/Caches/ID` | `identifier_exact` |
+| `http_storage` | `Library/HTTPStorages/ID` and `Library/HTTPStorages/ID.binarycookies` | `identifier_exact` |
+| `webkit` | `Library/WebKit/ID` | `identifier_exact` |
+| `logs` | `Library/Logs/ID` | `identifier_exact` |
+| `preferences` | `Library/Preferences/ID.plist` | `identifier_exact` |
+| `saved_state` | `Library/Saved Application State/ID.savedState` | `identifier_exact` |
+| `application_scripts` | `Library/Application Scripts/ID` | `identifier_exact` |
+| `cookies` | `Library/Cookies/ID.binarycookies` | `identifier_exact` |
+| `application_support`, `caches`, `logs` | `Library/Application Support/NAME`, `Library/Caches/NAME`, `Library/Logs/NAME`, where `NAME` is the bundle name | `name_only` |
+
+- `identifier_exact`: the name is the exact bundle identifier. `app_group`: the name is an application group that the signature of the bundle declares. `name_only`: the name is the bundle name, with no identifier. A name match is never identifier evidence: a `name_only` entry is weak evidence, its row has that mark, and no selection takes it by default. A path that is an entry of a stronger class is not also a `name_only` entry. A bundle name that is not a valid single name (empty, `.`, `..`, or with `/`) gives no `name_only` entry.
+- **Locations that macOS guards.** macOS guards the data of another application in `Library/Containers` and `Library/Group Containers`. Without Full Disk Access, the inventory reads the metadata of such an entry name in its parent and does not open the entry: its size is unavailable with the cause `consent_required`. An entry in a consent-gated area of the table above is treated in the same way.
+- **Shared group containers.** A group container that the signatures of two or more bundles of the inventory declare has the list of those bundles. The inventory lists it for each of them.
+
+The state of Full Disk Access comes from the probe of [section 13](#13-capabilities-and-source-support), as for a scan. A test gives the signature readings and the state of Full Disk Access to the inventory, with fixture bundles in a temporary directory.
+
 ## 9. Host memory accounting
 
 Expose `memory.physical_bytes` separately from VM-state observations. The adapter obtains the applicable runtime VM page size and retains it with all page-derived measurements. Do not assume 4 KiB or 16 KiB from the machine architecture, and do not reuse filesystem block size.

@@ -47,7 +47,8 @@ objc2.workspace = true
 objc2-app-kit.workspace = true
 # `CFUserNotification`: the urgent dialog of the agent (`notify`).
 # `CFArray`: the watched paths of the event stream (`platform::fsevents`).
-objc2-core-foundation = { workspace = true, features = ["CFArray", "CFDictionary", "CFNumber"] }
+# `CFPropertyList`, `CFData`, `CFError`: the `Info.plist` of a bundle (`apps`).
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFData", "CFDictionary", "CFError", "CFNumber", "CFPropertyList"] }
 # `FSEvents`: the invalidation of the candidate catalog
 # (`platform::fsevents`).
 objc2-core-services.workspace = true

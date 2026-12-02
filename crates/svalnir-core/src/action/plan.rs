@@ -69,7 +69,8 @@ use crate::time::{MonotonicNanos, WallTime};
 /// application ([`UninstallBinding`]).
 /// Version 12 added the kinds [`RepositoryKind::Submodule`] and
 /// [`RepositoryKind::SubmoduleGitFile`] of an admitted repository.
-pub const PLAN_SCHEMA_VERSION: u32 = 12;
+/// Version 13 added the hard-link policy [`HardLinkPolicy::Shared`].
+pub const PLAN_SCHEMA_VERSION: u32 = 13;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -866,7 +867,7 @@ pub(super) fn check_file_binding(
     // an eviction removes a unit of a layout.
     let hard_links_agree: bool = match file.hard_links {
         HardLinkPolicy::Refuse => true,
-        HardLinkPolicy::Confined => {
+        HardLinkPolicy::Confined | HardLinkPolicy::Shared => {
             matches!(class, ActionClass::EvictRegenerableData) && file.rule.is_some()
         }
         HardLinkPolicy::Unrecognized(_) => return Err(PlanError::Unrecognized),
@@ -1094,6 +1095,14 @@ impl PlanContent {
             // Manager.
             if self.targets.iter().any(|target| {
                 matches!(&target.binding, TargetBinding::File(file) if !file.repositories.is_empty())
+            }) {
+                return Err(PlanError::Binding);
+            }
+            // The shared hard-link policy is for a manual eviction only: the
+            // removal of a name of an object with a name outside the target
+            // returns no storage.
+            if self.targets.iter().any(|target| {
+                matches!(&target.binding, TargetBinding::File(file) if file.hard_links == HardLinkPolicy::Shared)
             }) {
                 return Err(PlanError::Binding);
             }

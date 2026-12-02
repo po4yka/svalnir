@@ -189,3 +189,93 @@ fn a_name_added_to_a_single_file_during_an_eviction_stops_it() {
     assert_eq!(links(&outside), 2);
     assert!(tree.join("only.bin").exists());
 }
+
+/// Makes a store file `store/pkg.bin` outside the tree and `tree` with
+/// `plain.bin` and two names of the store file, `linked.bin` and
+/// `sub/second.bin`, as a package manager links a package from its store.
+/// Returns the path of the tree and of the store file.
+fn store_linked_tree(fixture: &Fixture) -> (PathBuf, PathBuf) {
+    let store: PathBuf = fixture.root.join("store");
+    fs::create_dir_all(&store).unwrap();
+    let stored: PathBuf = store.join("pkg.bin");
+    fs::write(&stored, [7_u8; LINKED_BYTES]).unwrap();
+    let tree: PathBuf = fixture.root.join("tree");
+    fs::create_dir_all(tree.join("sub")).unwrap();
+    fs::write(tree.join("plain.bin"), b"plain").unwrap();
+    fs::hard_link(&stored, tree.join("linked.bin")).unwrap();
+    fs::hard_link(&stored, tree.join("sub").join("second.bin")).unwrap();
+    (tree, stored)
+}
+
+fn allocated(path: &Path) -> u64 {
+    fs::symlink_metadata(path).unwrap().blocks() * 512
+}
+
+/// `EXE-05`: the shared policy removes the names in the tree, the store
+/// file keeps its content with fewer links, and its bytes are not removed
+/// bytes.
+#[test]
+fn a_shared_eviction_removes_the_names_in_the_tree_and_the_store_keeps_the_object() {
+    let fixture = Fixture::new();
+    let (tree, stored) = store_linked_tree(&fixture);
+    assert_eq!(links(&stored), 3);
+    let others: u64 =
+        allocated(&tree) + allocated(&tree.join("sub")) + allocated(&tree.join("plain.bin"));
+    let envelope = eviction(&fixture, HardLinkPolicy::Shared);
+
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+
+    assert_removed(&outcome);
+    assert!(!tree.exists());
+    assert_eq!(fs::read(&stored).unwrap(), vec![7_u8; LINKED_BYTES]);
+    assert_eq!(links(&stored), 1);
+    // The two names of the store file returned no storage: they are
+    // counted apart, and the removed bytes are those of the other entries.
+    assert_eq!(outcome.work.multiply_linked_entries, EntryCount::new(2));
+    assert_eq!(outcome.work.removed_allocated_bytes, Bytes::new(others));
+    assert_eq!(outcome.work.removed_entries, EntryCount::new(5));
+}
+
+#[test]
+fn the_confined_policy_still_refuses_the_tree_of_a_store() {
+    let fixture = Fixture::new();
+    let (tree, stored) = store_linked_tree(&fixture);
+    let envelope = eviction(&fixture, HardLinkPolicy::Confined);
+
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+
+    assert_skipped(
+        &outcome,
+        &ErrorFamily::Eligibility,
+        code::TARGET_HARD_LINKED,
+    );
+    assert!(tree.join("linked.bin").exists());
+    assert_eq!(links(&stored), 3);
+}
+
+#[test]
+fn a_name_added_after_the_measurement_stops_a_shared_eviction() {
+    let fixture = Fixture::new();
+    let (tree, stored) = store_linked_tree(&fixture);
+    let envelope = eviction(&fixture, HardLinkPolicy::Shared);
+    let (linked, added) = (tree.join("linked.bin"), fixture.root.join("late.bin"));
+    let late: PathBuf = added.clone();
+    let hook = once(
+        move |_path: &[u8]| fs::hard_link(&linked, &late).unwrap(),
+        Checkpoint::TreeEnumerated,
+    );
+
+    let outcome = run(
+        &fixture.executor_with(checkpoint_injection(hook)),
+        &fixture.roots(),
+        &envelope,
+    );
+
+    assert_ne!(outcome.result.effect, TargetEffect::Removed);
+    assert_eq!(failure_code(&outcome.result), code::TARGET_HARD_LINKED);
+    // No name of the file was removed.
+    assert!(tree.join("linked.bin").exists());
+    assert!(tree.join("sub").join("second.bin").exists());
+    assert_eq!(links(&stored), 4);
+    assert_eq!(fs::read(&added).unwrap(), vec![7_u8; LINKED_BYTES]);
+}

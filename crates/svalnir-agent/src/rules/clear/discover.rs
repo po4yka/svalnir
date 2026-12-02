@@ -296,6 +296,9 @@ impl ClearRule {
             allocated_bytes: Bytes::new(allocated),
             private_allocated_bytes: private.bytes,
             complete_family_shared_bytes: private.complete_family_shared_bytes,
+            // A unit of one file of a clear rule is refused when the file
+            // has another name.
+            linked_outside_bytes: Bytes::ZERO,
             files: EntryCount::new(1),
             directories: EntryCount::new(0),
             symlinks: EntryCount::new(0),

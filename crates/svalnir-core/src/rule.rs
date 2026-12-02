@@ -318,6 +318,12 @@ wire_enum! {
         /// object in the unit as its link count. A unit with a name outside
         /// it is refused.
         Confined => "confined",
+        /// For a manual eviction only: a unit is accepted also when a
+        /// hard-linked object has a name outside it, as a file that a
+        /// package manager linked from its store. Such an object adds 0 to
+        /// the reclaim estimate. A rule with such a layout has no automatic
+        /// eviction mode.
+        Shared => "shared",
     }
 }
 
@@ -551,6 +557,19 @@ impl RuleDeclaration {
                         .exclusions
                         .supported_object_types
                         .contains(&FileObjectType::RegularFile)
+                {
+                    return Err(RuleDeclarationError::HardLinks);
+                }
+            }
+            // The shared policy accepts a unit whose removal returns no
+            // storage of an object, so no automatic eviction may use it.
+            HardLinkPolicy::Shared => {
+                if self.deletion_method != DeletionMethod::BoundedUnlink
+                    || !self
+                        .exclusions
+                        .supported_object_types
+                        .contains(&FileObjectType::RegularFile)
+                    || self.modes.contains(&RuleMode::AutomaticEviction)
                 {
                     return Err(RuleDeclarationError::HardLinks);
                 }
@@ -1145,6 +1164,35 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_hard_link_policy_needs_a_rule_with_no_automatic_eviction() {
+        let shared = |mut declaration: RuleDeclaration| {
+            declaration.layouts[0].hard_links = HardLinkPolicy::Shared;
+            declaration
+        };
+        let mut automatic: RuleDeclaration = shared(declaration(LifecycleState::Proposed));
+        if !automatic.modes.contains(&RuleMode::AutomaticEviction) {
+            automatic.modes.push(RuleMode::AutomaticEviction);
+        }
+        assert_eq!(automatic.check(), Err(RuleDeclarationError::HardLinks));
+        let mut manual: RuleDeclaration = automatic.clone();
+        manual
+            .modes
+            .retain(|mode| *mode != RuleMode::AutomaticEviction);
+        assert_eq!(manual.check(), Ok(()));
+        assert_eq!(
+            manual.hard_link_policy("temporary-v1"),
+            HardLinkPolicy::Shared
+        );
+        let mut operation: RuleDeclaration = manual.clone();
+        operation.deletion_method = DeletionMethod::ProducerOperation;
+        assert_eq!(operation.check(), Err(RuleDeclarationError::HardLinks));
+        assert_eq!(
+            serde_json::to_value(HardLinkPolicy::Shared).unwrap(),
+            json!("shared")
+        );
+    }
+
+    #[test]
     fn the_confined_hard_link_policy_needs_a_bounded_unlink_of_regular_files() {
         let confined = |mut declaration: RuleDeclaration| {
             declaration.layouts[0].hard_links = HardLinkPolicy::Confined;
@@ -1173,7 +1221,7 @@ mod tests {
         assert_eq!(refusing.check(), Ok(()));
         // A policy that this build does not recognize is not a default.
         let mut unknown: RuleDeclaration = declaration(LifecycleState::Proposed);
-        unknown.layouts[0].hard_links = HardLinkPolicy::from_wire("shared");
+        unknown.layouts[0].hard_links = HardLinkPolicy::from_wire("borrowed");
         assert_eq!(unknown.check(), Err(RuleDeclarationError::Unrecognized));
         assert_eq!(
             serde_json::to_value(HardLinkPolicy::Confined).unwrap(),

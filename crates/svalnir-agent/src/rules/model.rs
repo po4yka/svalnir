@@ -527,6 +527,11 @@ pub struct UnitMeasurement {
     /// unit. Not a reclaim figure: a modified clone outside the unit or a
     /// snapshot can hold them. The estimate never uses them.
     pub complete_family_shared_bytes: PrivateBytes,
+    /// The allocated bytes of the hard-linked objects with a name outside
+    /// the unit, for a layout with the shared hard-link policy: the removal
+    /// of the names in the unit returns no storage of them. Not in the
+    /// estimate and not a reclaim figure. Zero for each other unit.
+    pub linked_outside_bytes: Bytes,
     /// The number of names below the unit that are regular files.
     pub files: EntryCount,
     /// The number of names below the unit that are directories.

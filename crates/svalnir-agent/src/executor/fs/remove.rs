@@ -288,6 +288,11 @@ pub(super) enum TreeHardLinks {
     /// each name of each such file in the tree, as the link count of the
     /// file gives it.
     Confined,
+    /// An eviction of a layout with the `shared` policy, of a manual plan:
+    /// the measurement counts the names as for [`Self::Confined`] and does
+    /// not refuse a name outside the tree. The removal removes the names in
+    /// the tree only, so such a file stays through its other name.
+    Shared,
 }
 
 impl TreeHardLinks {
@@ -497,7 +502,9 @@ impl Measure<'_> {
                 // The object counts one time, at its first name, as the
                 // measurement of the rule counts it. A symbolic link with
                 // more than one name too.
-                (TreeHardLinks::Confined, _) => self.link_names.note(metadata),
+                (TreeHardLinks::Confined | TreeHardLinks::Shared, _) => {
+                    self.link_names.note(metadata)
+                }
                 (_, Kind::File) => false,
                 _ => true,
             }
@@ -1112,7 +1119,14 @@ pub(super) fn remove_tree(
     // A hard-linked file of a confined tree with a name that the
     // measurement did not find in the tree: the removal of the names in the
     // tree would free no storage of the object. Nothing is removed.
-    if tree.hard_links == TreeHardLinks::Confined && !measure.link_names.are_confined() {
+    let names_accepted: bool = match tree.hard_links {
+        TreeHardLinks::Confined => measure.link_names.are_confined(),
+        // A name outside the tree is accepted; a link count that changed
+        // during the measurement is not.
+        TreeHardLinks::Shared => !measure.link_names.changed,
+        TreeHardLinks::Permit | TreeHardLinks::Refuse => true,
+    };
+    if !names_accepted {
         return Err(Refusal::skipped(Cause::eligibility(
             code::TARGET_HARD_LINKED,
         )));

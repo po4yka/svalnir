@@ -352,6 +352,20 @@ pub(crate) struct DiscoveryView {
     /// The selection of the preset, when the request has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) profile: Option<ProfileView>,
+    /// The sum of the allocated bytes of the hard-linked objects with a
+    /// name outside their unit, of the candidates with no blocker of a
+    /// layout with the shared hard-link policy (`docs/CLEANUP_RULES.md`
+    /// section 6). The removal of their names returns no storage, so they
+    /// are not in the estimate and are not a reclaim figure.
+    pub(crate) linked_outside_bytes: Bytes,
+}
+
+/// The sum of the bytes of the objects with a name outside their unit, of
+/// `candidates`.
+fn linked_outside<'a>(candidates: impl Iterator<Item = &'a EvictionCandidate>) -> Bytes {
+    Bytes::new(candidates.fold(0_u64, |sum, candidate| {
+        sum.saturating_add(candidate.discovered.measurement.linked_outside_bytes.get())
+    }))
 }
 
 /// The sum of the complete-family shared bytes of `candidates`, and the
@@ -465,6 +479,12 @@ impl DiscoveryView {
             complete_family_shared_bytes,
             complete_family_shared_unavailable,
             profile: None,
+            linked_outside_bytes: linked_outside(
+                discovery
+                    .candidates
+                    .iter()
+                    .filter(|candidate| candidate.discovered.blockers.is_empty()),
+            ),
         }
     }
 
@@ -496,6 +516,10 @@ impl DiscoveryView {
             self.complete_family_shared_unavailable,
         ) =
             family_shared(discovery.candidates.iter().filter(|candidate| {
+                candidate.discovered.blockers.is_empty() && !left_out(candidate)
+            }));
+        self.linked_outside_bytes =
+            linked_outside(discovery.candidates.iter().filter(|candidate| {
                 candidate.discovered.blockers.is_empty() && !left_out(candidate)
             }));
         self
@@ -547,6 +571,13 @@ impl DiscoveryView {
                 out,
                 "  Shared in complete clone families: {}   not in the estimate; a modified clone outside a unit or a local snapshot can keep these blocks",
                 human_bytes(self.complete_family_shared_bytes.get())
+            );
+        }
+        if self.linked_outside_bytes > Bytes::ZERO {
+            put_line!(
+                out,
+                "  Linked from outside the units: {}   not in the estimate; these files have another name, for example in the store of a package manager, which keeps them",
+                human_bytes(self.linked_outside_bytes.get())
             );
         }
         for root in &self.roots {

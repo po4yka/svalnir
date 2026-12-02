@@ -566,22 +566,36 @@ const CONFINED_HARD_LINK_OBJECTS: usize = 262_144;
 /// (`docs/CLEANUP_RULES.md` section 6, "Hard links in a unit").
 #[derive(Debug, Default)]
 struct LinkNames {
-    /// For each object: its link count at the first name, and the number
-    /// of its names that the measurement found.
-    objects: HashMap<FileObjectEvidence, (u64, u64)>,
+    /// For each object: its link count at the first name, the number of
+    /// its names that the measurement found, and its allocated bytes at the
+    /// first name.
+    objects: HashMap<FileObjectEvidence, (u64, u64, u64)>,
     /// A later name of an object had another link count than the first
     /// one: a name was added or removed during the measurement.
     changed: bool,
 }
 
 impl LinkNames {
-    /// Records one name of a hard-linked object.
-    fn note(&mut self, object: FileObjectEvidence, link_count: u64) {
-        let (links, found) = self.objects.entry(object).or_insert((link_count, 0));
+    /// Records one name of a hard-linked object with `allocated` bytes.
+    fn note(&mut self, object: FileObjectEvidence, link_count: u64, allocated: u64) {
+        let (links, found, _) = self
+            .objects
+            .entry(object)
+            .or_insert((link_count, 0, allocated));
         *found = found.saturating_add(1);
         if *links != link_count {
             self.changed = true;
         }
+    }
+
+    /// The allocated bytes of the objects with a name outside the unit:
+    /// more links than the names that the measurement found. `None` after
+    /// an overflow.
+    fn outside_bytes(&self) -> Option<u64> {
+        self.objects
+            .values()
+            .filter(|(links, found, _)| found < links)
+            .try_fold(0_u64, |sum, (_, _, bytes)| sum.checked_add(*bytes))
     }
 
     /// Whether the measurement found each name of each object in the unit,
@@ -589,7 +603,11 @@ impl LinkNames {
     /// names found means a name outside the unit; a link count that is
     /// smaller means a name was removed during the measurement.
     fn are_confined(&self) -> bool {
-        !self.changed && self.objects.values().all(|(links, found)| found == links)
+        !self.changed
+            && self
+                .objects
+                .values()
+                .all(|(links, found, _)| found == links)
     }
 }
 
@@ -618,8 +636,8 @@ struct UnitObserver<'a> {
     /// and rejects the unit itself.
     defer_repositories: bool,
     /// The names of the hard-linked objects, for a layout with the
-    /// confined hard-link policy. `None` for the refuse policy: a
-    /// hard-linked regular file rejects the unit.
+    /// confined or the shared hard-link policy. `None` for the refuse
+    /// policy: a hard-linked regular file rejects the unit.
     link_names: Option<LinkNames>,
 }
 
@@ -672,7 +690,11 @@ impl ScanObserver for UnitObserver<'_> {
         // reports each other one in its hard-link counts.
         if entry.kind != EntryKind::Directory && entry.link_count > 1 {
             match &mut self.link_names {
-                Some(names) => names.note(entry.object, entry.link_count),
+                Some(names) => names.note(
+                    entry.object,
+                    entry.link_count,
+                    entry.allocated_bytes.map_or(0, Bytes::get),
+                ),
                 None if entry.kind == EntryKind::File => {
                     self.reasons.insert(SkipReason::HardLinked);
                 }
@@ -804,9 +826,10 @@ fn measure_unit(
         return Ok(MeasuredUnit::only(Measured::Stopped(completion)));
     }
     let ceiling: WorkCharge = rule.budget.per_candidate;
-    // An unrecognized policy is not the confined policy: it refuses each
-    // hard-linked file.
-    let confined: bool = *hard_links == HardLinkPolicy::Confined;
+    // An unrecognized policy is neither the confined nor the shared policy:
+    // it refuses each hard-linked file.
+    let shared: bool = *hard_links == HardLinkPolicy::Shared;
+    let confined: bool = *hard_links == HardLinkPolicy::Confined || shared;
     let remaining: u64 = bounds.remaining_entries();
     // The unit itself is one item of the charge, so a unit with as many
     // names below it as the ceiling is over the ceiling.
@@ -880,6 +903,7 @@ fn measure_unit(
         work_bytes: observer.work_bytes,
         scan_limit,
         link_names: observer.link_names,
+        shared,
     };
     Ok(MeasuredUnit {
         measured: scan.conclude(unit, &ceiling),
@@ -920,9 +944,11 @@ struct FinishedScan<'a> {
     work_bytes: Option<u64>,
     /// The entry limit of the scan.
     scan_limit: u64,
-    /// The names of the hard-linked objects, for the confined hard-link
-    /// policy.
+    /// The names of the hard-linked objects, for the confined and the
+    /// shared hard-link policy.
     link_names: Option<LinkNames>,
+    /// Whether the layout has the shared hard-link policy.
+    shared: bool,
 }
 
 impl FinishedScan<'_> {
@@ -936,6 +962,7 @@ impl FinishedScan<'_> {
             work_bytes,
             scan_limit,
             link_names,
+            shared,
         } = self;
         match result.completion {
             ScanCompletion::Finished => {}
@@ -969,13 +996,19 @@ impl FinishedScan<'_> {
         // scanner counted the object one time in the totals, in the work
         // bytes, and in the private allocated bytes. A name that the scanner
         // did not track is a region, which rejects the unit below.
-        let hard_links_accepted: bool = match &link_names {
-            Some(names) => names.are_confined(),
-            None => !result.shared_storage.hard_linked_data_found(),
-        };
+        // With the shared policy, a name outside the unit is accepted for a
+        // manual eviction: the object adds 0 to the estimate, and its bytes
+        // are given apart. A link count that changed during the measurement
+        // still rejects the unit.
+        let (hard_links_accepted, linked_outside): (bool, Option<u64>) =
+            hard_link_outcome(link_names.as_ref(), shared, result);
         if !hard_links_accepted {
             reasons.insert(SkipReason::HardLinked);
         }
+        let Some(linked_outside) = linked_outside else {
+            reasons.insert(SkipReason::MeasurementIncomplete);
+            return Measured::Rejected(reasons);
+        };
         reasons.extend(
             result
                 .regions
@@ -997,8 +1030,11 @@ impl FinishedScan<'_> {
                 exclusive_storage_known: false,
                 files_allocated_below_logical: result.shared_storage.files_allocated_below_logical,
             },
+            // The private bytes count no object with a name outside the
+            // unit; the allocated bytes count it at its first name, so the
+            // estimate leaves it out.
             None => ReclaimEstimate {
-                bytes: totals.allocated_bytes,
+                bytes: Bytes::new(totals.allocated_bytes.get().saturating_sub(linked_outside)),
                 measure: SizeMeasure::AllocatedBytes,
                 exclusive_storage_known: false,
                 files_allocated_below_logical: result.shared_storage.files_allocated_below_logical,
@@ -1025,6 +1061,7 @@ impl FinishedScan<'_> {
             allocated_bytes: totals.allocated_bytes,
             private_allocated_bytes: private,
             complete_family_shared_bytes: result.private_allocation.complete_family_shared_bytes,
+            linked_outside_bytes: Bytes::new(linked_outside),
             files: totals.files,
             directories: totals.directories,
             symlinks: totals.symlinks,
@@ -1032,6 +1069,24 @@ impl FinishedScan<'_> {
             estimate,
             measured_at: result.finished.wall,
         })
+    }
+}
+
+/// Whether the hard-linked objects of a unit are accepted, and the bytes of
+/// the objects with a name outside the unit (`None` after an overflow). The
+/// shared policy accepts such a name, the confined policy needs each name in
+/// the unit, and with no tracking (the refuse policy) the scan must have
+/// found no hard-linked data. A link count that changed during the
+/// measurement is not accepted.
+fn hard_link_outcome(
+    link_names: Option<&LinkNames>,
+    shared: bool,
+    result: &ScanResult,
+) -> (bool, Option<u64>) {
+    match link_names {
+        Some(names) if shared => (!names.changed, names.outside_bytes()),
+        Some(names) => (names.are_confined(), Some(0)),
+        None => (!result.shared_storage.hard_linked_data_found(), Some(0)),
     }
 }
 
@@ -1588,18 +1643,43 @@ mod link_names_tests {
     fn each_name_found_confines_the_objects() {
         let mut names = LinkNames::default();
         assert!(names.are_confined());
-        names.note(object(10), 2);
+        names.note(object(10), 2, 4096);
         assert!(!names.are_confined(), "one name of two");
-        names.note(object(10), 2);
-        names.note(object(11), 3);
-        names.note(object(11), 3);
-        names.note(object(11), 3);
+        names.note(object(10), 2, 4096);
+        names.note(object(11), 3, 4096);
+        names.note(object(11), 3, 4096);
+        names.note(object(11), 3, 4096);
         assert!(names.are_confined());
         // A third name of the first object that the unit does not have.
         let mut outside = LinkNames::default();
-        outside.note(object(10), 3);
-        outside.note(object(10), 3);
+        outside.note(object(10), 3, 4096);
+        outside.note(object(10), 3, 4096);
         assert!(!outside.are_confined());
+    }
+
+    #[test]
+    fn the_bytes_of_the_objects_with_a_name_outside_are_counted_one_time() {
+        let mut names = LinkNames::default();
+        // Both names of the first object are in the unit.
+        names.note(object(10), 2, 4096);
+        names.note(object(10), 2, 4096);
+        // The second object has one name of two in the unit, and the third
+        // one name of three.
+        names.note(object(11), 2, 8192);
+        names.note(object(12), 3, 16_384);
+        assert_eq!(names.outside_bytes(), Some(8192 + 16_384));
+        assert!(!names.are_confined());
+        assert!(!names.changed);
+    }
+
+    #[test]
+    fn the_shared_policy_rejects_a_link_count_that_changed() {
+        let mut names = LinkNames::default();
+        names.note(object(10), 2, 4096);
+        assert!(!names.changed);
+        // A name was added during the measurement.
+        names.note(object(10), 3, 4096);
+        assert!(names.changed);
     }
 
     #[test]
@@ -1608,15 +1688,15 @@ mod link_names_tests {
         // the two names differ, also when the names found equal the newer
         // count.
         let mut added = LinkNames::default();
-        added.note(object(10), 2);
-        added.note(object(10), 3);
-        added.note(object(10), 3);
+        added.note(object(10), 2, 4096);
+        added.note(object(10), 3, 4096);
+        added.note(object(10), 3, 4096);
         assert!(!added.are_confined());
         // A name was removed: more names found than the link count.
         let mut removed = LinkNames::default();
-        removed.note(object(10), 2);
-        removed.note(object(10), 2);
-        removed.note(object(10), 2);
+        removed.note(object(10), 2, 4096);
+        removed.note(object(10), 2, 4096);
+        removed.note(object(10), 2, 4096);
         assert!(!removed.are_confined());
     }
 }

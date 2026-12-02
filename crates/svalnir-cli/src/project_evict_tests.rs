@@ -296,7 +296,7 @@ fn an_evict_plan_has_the_eligible_units_and_its_apply_removes_only_them() {
     );
     let discovery = &result["discovery"];
     assert_eq!(discovery["rule"]["id"], RULE);
-    assert_eq!(discovery["rule"]["revision"], "r9");
+    assert_eq!(discovery["rule"]["revision"], "r10");
     assert_eq!(discovery["complete"], true, "{discovery}");
     assert_eq!(discovery["project_roots"][0]["kind"], "search");
     assert_eq!(discovery["project_roots"][0]["source"]["kind"], "argument");
@@ -1481,4 +1481,47 @@ mod presets {
         );
         assert_eq!(other.error_code(), "option_not_accepted");
     }
+}
+
+/// `EXE-05`: a `node_modules` unit whose file is a hard link of a file in a
+/// store outside the unit (the layout `node-modules` has the `shared`
+/// policy) is planned and removed by a manual eviction through the
+/// coordinator. The store keeps the content with one link less, and the
+/// removed bytes have nothing of that file.
+#[test]
+fn a_shared_unit_linked_from_a_store_is_removed_and_the_store_keeps_the_file() {
+    let world = World::manual();
+    let project: PathBuf = world.node_project("app");
+    world.write("Library/pnpm/store/pkg.bin", &[9_u8; 16_384]);
+    let stored: PathBuf = world.home.join("Library/pnpm/store/pkg.bin");
+    let linked: PathBuf = project.join("node_modules/left-pad/pkg.bin");
+    std::fs::hard_link(&stored, &linked).unwrap();
+    assert_eq!(link_count(&stored), 2);
+    let (plan_id, result) = world.planned();
+    assert_eq!(
+        target_paths(&result),
+        [text(&project.join("node_modules"))],
+        "{result}"
+    );
+    // The plan gives the bytes of the store file apart from the estimate.
+    let allocated: u64 = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(&stored).unwrap().blocks() * 512
+    };
+    assert_eq!(
+        result["discovery"]["linked_outside_bytes"],
+        allocated.to_string(),
+        "{result}"
+    );
+    let applied = world.apply(&plan_id);
+    assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+    assert!(!project.join("node_modules").exists());
+    assert_eq!(std::fs::read(&stored).unwrap(), vec![9_u8; 16_384]);
+    assert_eq!(link_count(&stored), 1);
+    let operation: Value = applied.result()["operation"].clone();
+    let removed: u64 = operation["work"]["removed_allocated_bytes"]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| panic!("{operation}"));
+    assert!(removed < allocated, "{operation}");
 }

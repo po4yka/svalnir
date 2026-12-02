@@ -35,6 +35,7 @@ use super::trash::{SystemTrash, TrashBackend, TrashFailure, TrashReply, TrashReq
 fn tree_hard_links(class: &ActionClass, policy: &HardLinkPolicy) -> TreeHardLinks {
     match (class, policy) {
         (ActionClass::EvictRegenerableData, HardLinkPolicy::Confined) => TreeHardLinks::Confined,
+        (ActionClass::EvictRegenerableData, HardLinkPolicy::Shared) => TreeHardLinks::Shared,
         (ActionClass::EvictRegenerableData, _) => TreeHardLinks::Refuse,
         _ => TreeHardLinks::Permit,
     }

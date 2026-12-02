@@ -149,8 +149,10 @@ pub const PROJECT_RULE_ID: &str = "project.dependency-directory";
 /// (`repository_between_project_and_unit`). Revision `r8` gives the layout
 /// `cargo-target` the confined hard-link policy
 /// ([`CONFINED_HARD_LINK_LAYOUTS`]). Revision `r9` adds eleven layouts of
-/// JavaScript and web tools (backlog task `RULE-03`).
-pub const PROJECT_RULE_REVISION: &str = "r9";
+/// JavaScript and web tools (backlog task `RULE-03`). Revision `r10` gives
+/// the layouts of [`SHARED_HARD_LINK_LAYOUTS`] the shared hard-link policy
+/// (backlog task `EXE-05`).
+pub const PROJECT_RULE_REVISION: &str = "r10";
 
 /// The layouts with the confined hard-link policy (`docs/CLEANUP_RULES.md`
 /// section 6, "Hard links in a unit"): the documentation of the producer
@@ -163,6 +165,28 @@ pub const PROJECT_RULE_REVISION: &str = "r9";
 ///   hard links from the files of the previous session directory to the
 ///   new one.
 pub const CONFINED_HARD_LINK_LAYOUTS: &[&str] = &["cargo-target"];
+
+/// The layouts with the shared hard-link policy (`docs/CLEANUP_RULES.md`
+/// section 6, "Hard links in a unit"): the layouts whose producer links the
+/// files of the unit from a store or a cache outside it (the reclaim basis
+/// "linked into projects"). A manual eviction accepts a unit of such a
+/// layout with an object whose name is outside the unit; the rule has no
+/// automatic eviction mode. The unmarked layouts of these names keep the
+/// refuse policy.
+///
+/// - `node-modules`: pnpm and Bun link package files from their store,
+///   with hard links where a clone is not available.
+/// - `python-venv`, `python-venv-plain`, `tox`, `nox`, `pixi`: uv, and the
+///   tools that make an environment with it, can link the files of a
+///   package from the cache of uv with hard links.
+pub const SHARED_HARD_LINK_LAYOUTS: &[&str] = &[
+    "node-modules",
+    "python-venv",
+    "python-venv-plain",
+    "tox",
+    "nox",
+    "pixi",
+];
 
 const MINUTE: u64 = 60_000_000_000;
 const DAY: u64 = 86_400_000_000_000;
@@ -229,6 +253,8 @@ fn declaration(table: &[ProjectLayout]) -> Result<RuleDeclaration, RegistryError
                 lifecycle: LifecycleState::Proposed,
                 hard_links: if CONFINED_HARD_LINK_LAYOUTS.contains(&layout) {
                     HardLinkPolicy::Confined
+                } else if SHARED_HARD_LINK_LAYOUTS.contains(&layout) {
+                    HardLinkPolicy::Shared
                 } else {
                     HardLinkPolicy::Refuse
                 },

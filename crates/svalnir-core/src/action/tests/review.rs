@@ -722,16 +722,19 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
 fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
     let plan = seal(file_content(&ActionClass::EvictRegenerableData));
     let value = serde_json::to_value(&plan).unwrap();
-    assert_eq!(value["content"]["schema_version"], json!(12));
+    assert_eq!(value["content"]["schema_version"], json!(13));
     assert_eq!(
         value["content"]["targets"][0]["binding"]["layout"],
         json!("layout-v1")
     );
-    // A stored plan of version 11, before the submodule kinds, is refused by
-    // its number with no other change.
-    let mut earlier = value.clone();
-    earlier["content"]["schema_version"] = json!(11);
-    assert!(serde_json::from_value::<Plan>(earlier).is_err());
+    // A stored plan of version 11 (before the submodule kinds) and of
+    // version 12 (before the shared hard-link policy) is refused by its
+    // number with no other change.
+    for version in [11, 12] {
+        let mut earlier = value.clone();
+        earlier["content"]["schema_version"] = json!(version);
+        assert!(serde_json::from_value::<Plan>(earlier).is_err());
+    }
 
     // The exact form of version 1: no root path, no root object, and no
     // layout. The plan is not decoded.

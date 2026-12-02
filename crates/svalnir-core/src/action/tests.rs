@@ -525,7 +525,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(12));
+        assert_eq!(value["content"]["schema_version"], json!(13));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -769,9 +769,40 @@ fn only_a_rule_target_of_an_eviction_binds_the_confined_hard_link_policy() {
     // A policy that this build does not recognize is not a default.
     let content = with_hard_links(
         &ActionClass::EvictRegenerableData,
-        HardLinkPolicy::from_wire("shared"),
+        HardLinkPolicy::from_wire("borrowed"),
     );
     assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Unrecognized);
+}
+
+#[test]
+fn the_shared_hard_link_policy_is_for_a_manual_eviction_only() {
+    let plan = seal(with_hard_links(
+        &ActionClass::EvictRegenerableData,
+        HardLinkPolicy::Shared,
+    ));
+    let value = serde_json::to_value(&plan).unwrap();
+    assert_eq!(
+        value["content"]["targets"][0]["binding"]["hard_links"],
+        json!("shared")
+    );
+    assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
+    // Another class binds no shared policy.
+    for class in [ActionClass::MoveToTrash, ActionClass::DeleteSelectedFiles] {
+        let content = with_hard_links(&class, HardLinkPolicy::Shared);
+        assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
+    }
+    // An automatic plan never binds it.
+    let mut content = with_hard_links(&ActionClass::EvictRegenerableData, HardLinkPolicy::Shared);
+    content.trigger = automatic(TriggerClass::DiskPressure);
+    content.principal.role = ClientRole::Agent;
+    content.authority.action_grants = vec![grant_ref()];
+    assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
+    // The same automatic plan with the confined policy seals.
+    let mut content = with_hard_links(&ActionClass::EvictRegenerableData, HardLinkPolicy::Confined);
+    content.trigger = automatic(TriggerClass::DiskPressure);
+    content.principal.role = ClientRole::Agent;
+    content.authority.action_grants = vec![grant_ref()];
+    assert!(Plan::seal(content).is_ok());
 }
 
 #[test]

@@ -403,7 +403,7 @@ The candidates of the disk guard come from the discovery of each rule that `appr
 
 A discovery runs on a worker thread of the agent, so the evaluation of the memory guard does not wait for it. A plan is made only from a set that an examination of the known candidates made not more than `decision_sample_max_age` before the decision.
 
-The agent does not keep the candidates across a restart. Thus an agent that starts while a volume is below `reclaim_below`, and an agent whose volume goes from above `warn_below` to below `reclaim_below` between two samples, has no known candidate: the disk guard reports that it has no eligible target, and it evicts nothing until a sample is in the warning band with no open disk incident. Whether the guard starts one bounded discovery in that state is not decided.
+The agent does not keep the candidates across a restart. Thus an agent that starts while a volume is below `reclaim_below`, and an agent whose volume goes from above `warn_below` to below `reclaim_below` between two samples, has no known candidate: the disk guard reports that it has no eligible target, and it evicts nothing until a sample is in the warning band with no open disk incident. Owner decision of 2026-12-02: in that state, the guard starts one bounded discovery for each disk incident, with the bounds of a discovery in the warning band, and it makes a plan only from the examination of that result. This build does not have it (`REL-07` of [BACKLOG.md](BACKLOG.md)).
 
 The approved roots of an automatic operation are the roots of the same rules, as the agent resolves them from the rule declarations immediately before it applies a plan ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 4).
 

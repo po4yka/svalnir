@@ -78,6 +78,26 @@ The owner answered the open points of the plan after the first wave. A task that
 - `DEV-08`: the deployment target of the artifacts is the current major release of macOS now, not only at the release.
 - `WT-03`, `SES-12`, and `DEV-04`: see their "Decision" lines.
 
+## Owner decisions of 2026-12-02
+
+The owner answered the open points of the analysis of the remaining work. Each decision that needs work has a task in the area `REL` or the task `SES-13`.
+
+- Promotion of `xcode.inactive-derived-data`: the procedure runs in the account of the owner, with no dedicated account, and evicts no unit of a project that is not a fixture. This replaces the decision of 2026-12-01 about the account. For D-22, step 15 also makes a reserve project for steps 17 and 18 (`REL-01`).
+- Supported environment: the first release declares each Mac with Apple Silicon and macOS 27. The physical evidence comes from the Mac of the owner (`REL-02`).
+- G-04 is `excluded` from the first-release scope: the release has one user, and no host account is made for a second user (`docs/VALIDATION.md` section 9).
+- Evidence files of a host run are tracked in `docs/evidence/RUN/`, with the paths, the names, and the identifiers of the host replaced (`REL-03`).
+- Stored versions: the versions of the first release are the base. Before the release, there is no migration from a development version; after the release, each change of a stored format has a migration and a test of VAL-16. A command sets aside a state directory that a build refuses (`REL-04`).
+- Performance budgets: a session proposes them from measurements, and they apply after the owner approves them (`REL-05`).
+- Packaging: the binaries archive keeps the four executables. A second job of the release workflow, in a protected environment, signs and notarizes (`REL-06`).
+- Disk guard: when the guard has no candidate below `reclaim_below`, it starts one bounded discovery for each disk incident (`REL-07`).
+- An acknowledgment of an operation resolves the unknown outcome of its incident for a rearm (`REL-08`).
+- The agent keeps one earlier log file, `agent.log.1` (`REL-09`).
+- `xcode.inactive-derived-data`: the revision that is promoted keeps the property that the other units of a project wait for a new build database after the eviction of `Build/Intermediates.noindex`.
+- Stop and cancel: a membership check before each signal; both clients write the stop fence when the agent does not answer a cancel; a wait of 10 s in both clients; `--timeout` bounds the whole wait; the waits of a stop in the GUI use a monotonic clock (`REL-10`).
+- More than 64 leftovers: several plans, each with its own approval (`SES-13`).
+- Milestone 4: the code of its P2 tasks starts now, beside the release work, which comes first. Each new rule stays `proposed`.
+- `REL-11` to `REL-14` (fuzzing, the crash-boundary matrix, the upgrade tests, and the keyboard and labels of the client) come from the analysis of the remaining work. They have no owner decision of their own.
+
 ## Areas
 
 | Prefix | Area | Tasks |
@@ -96,11 +116,12 @@ The owner answered the open points of the plan after the first wave. A task that
 | `WT` | Git worktrees | 5 |
 | `RULE` | Rule catalog | 25 |
 | `AGT` | Coding agents and the MCP server | 8 |
-| `SES` | Coding-agent sessions | 12 |
+| `SES` | Coding-agent sessions | 13 |
 | `GUI` | Client interface | 9 |
 | `DEV` | Engineering practice and release | 9 |
+| `REL` | First-release decisions and evidence | 14 |
 
-Total: 154 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave them. By priority: 33 P1, 60 P2, 61 P3. By milestone: 43 in Milestone 3, 87 in Milestone 4, 24 after the first release. No task waits for an owner decision.
+Total: 169 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave 154 of them; the owner decisions of 2026-12-02 and the analysis of the remaining work gave 15 more. By priority: 46 P1, 62 P2, 61 P3. By milestone: 58 in Milestone 3, 87 in Milestone 4, 24 after the first release. No task waits for an owner decision.
 
 ## Recommended first wave
 
@@ -1526,6 +1547,16 @@ P3 · L · M4 · merges 1
 - **Accept**: Policy simulation with recorded observations: no pressure gives no action; pressure selects the idle session first.
 - **Depends**: `SES-03`, `SES-05`.
 
+### SES-13 — Several plans for more than 64 leftovers
+
+P2 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: A selection of more than 64 leftovers becomes several plans, each with its own approval.
+- **Behavior**: `processes stop --closed-sessions` with more than 64 leftovers makes plans of at most 64 process targets in a fixed order (by session, then by process ID) and asks for each plan in turn. A refusal of one plan makes no later plan. With `--yes`, each plan is applied in turn, and the JSON result lists each plan and its operation.
+- **Changes**: `svalnir-agent` (`client`), `svalnir-cli`. Specification first: `docs/INTERFACES.md` section 4 (row `processes stop`).
+- **Accept**: A test with an injected inventory of 130 leftovers gives three plans of 64, 64, and 2 targets; a refusal of the second plan makes no third plan; no process gets a signal in the test.
+- **Depends**: `SES-06`.
+
 ## GUI: Client interface
 
 ### GUI-01 — Protection controls for an executable in the window
@@ -1698,3 +1729,132 @@ P2 · S · M3 · merges 0
 - **Changes**: `docs/CLEANUP_RULES.md`, and each document that the search finds.
 - **Accept**: The consistency check of the specifications; the search shows no occurrence that contradicts the new sentence.
 
+## REL: First-release decisions and evidence
+
+Each task of this area is in Milestone 3: it gives a release gate its evidence or applies an owner decision of 2026-12-02. A task that changes behavior changes the owning specification first.
+
+### REL-01 — Promotion procedure in the account of the owner
+
+P1 · M · M3 · merges 0
+
+- **Decision (2026-12-02)**: The procedure for `xcode.inactive-derived-data` runs in the account of the owner, with no dedicated account, and evicts no unit of a project that is not a fixture. Steps 17 and 18 get a reserve project (D-22).
+- **Behavior**: `docs/VALIDATION.md` section 13 and `scripts/xcode-promotion-run.sh` change. Before each eviction step, the script adds a path exclusion (`config exclusions add`) for each directory of the `DerivedData` root that is not the directory of a fixture project, and it stops when it cannot read the root. Step 15 also makes a reserve project with an aged unit; an exclusion protects it at step 16, and the script releases it before step 17. The script removes only its own exclusions, at the end and after an error. A marker of the run replaces the marker of the dedicated account.
+- **Changes**: `scripts/xcode-promotion-run.sh`, `docs/VALIDATION.md` section 13. No crate changes.
+- **Accept**: ShellCheck; a test of the exclusion step and of the release step against a fixture `DerivedData` directory lists each excluded path; an independent review of the script finds no step that can evict a directory that is not a fixture.
+- **Safety**: The run removes files in the account of the owner, so only the owner starts it. An exclusion only adds protection.
+
+### REL-02 — Record of the supported environment
+
+P1 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: Each Mac with Apple Silicon and macOS 27; the physical evidence comes from the Mac of the owner.
+- **Behavior**: A specification change. `docs/VALIDATION.md` section 8 gets a table: the macOS release, the SDK, the Xcode version, the Rust toolchain of `rust-toolchain.toml`, the `gpui-kit` revision, the architecture, the distribution channel (the archives and the installer package), and the model of the host of each record.
+- **Changes**: `docs/VALIDATION.md`; `CONTRIBUTING.md` where it names the same values.
+- **Accept**: The consistency check of the specifications.
+
+### REL-03 — Tracked evidence files
+
+P1 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: The evidence files of a host run are tracked in `docs/evidence/RUN/`.
+- **Behavior**: A directory for each host run with its logs, JSON results, and screenshots. A script replaces the home directory, the user name, the host name, and the hardware identifiers in each text file before it is added, and it refuses an image that it cannot examine unless the owner approves it. `scripts/check.sh` fails for a run directory above its size limit (a proposal of 20 MiB) and for a text file with a path of the home directory of the host. Section 12 of `docs/VALIDATION.md` names the directory, and each later record of section 14 refers to its files.
+- **Changes**: `scripts/`, `scripts/check.sh`, `docs/VALIDATION.md` sections 12 and 14, `CONTRIBUTING.md`.
+- **Accept**: The check fails for a fixture file above the limit and for a fixture file with a home path; the redaction script replaces each listed value in a fixture log.
+
+### REL-04 — Base versions and the set-aside of a state directory
+
+P1 · M · M3 · merges 0
+
+- **Decision (2026-12-02)**: The stored versions of the first release are the base, with no migration from a development version. A command sets aside a state directory that a build refuses.
+- **Behavior**: A command (proposed name `svalnir state set-aside`) renames a state directory of a version that the build does not read to a name beside it with the version and the date. It refuses while a process holds the coordinator lock or the agent is registered and running, and it removes nothing. The version error of the agent, of the CLI, and of the GUI names the command, and `doctor` shows it. The release checklist records the base version of each stored format.
+- **Changes**: `svalnir-agent` (`client`), `svalnir-cli`, `svalnir-gui` (the error text). Specification first: `docs/INTERFACES.md`, `docs/ARCHITECTURE.md` section 14.
+- **Accept**: Tests with a fixture state directory of another version: the command moves it and removes nothing; it refuses while a test process holds the lock and when no state directory exists; the version error names the command.
+
+### REL-05 — Performance budgets for approval
+
+P1 · M · M3 · merges 0
+
+- **Decision (2026-12-02)**: A session proposes the budgets from measurements; they apply after the owner approves them.
+- **Behavior**: Measure on the Mac of the owner, with fixtures only: the idle CPU time and the footprint of the agent for one hour, the scan duration of the fixture trees of `svalnir-bench`, and the frame time and the response of the screens of the window. Update `docs/validation/val-15-budget-proposal.md` with the measurements and the proposed limits with their margin. After the approval, `docs/VALIDATION.md` section 10 has the limits, and the VAL-15 cases compare with them.
+- **Changes**: `docs/validation/val-15-budget-proposal.md`, `docs/VALIDATION.md` section 10, `svalnir-bench` when a measurement is missing.
+- **Accept**: A measurement record for each metric with its scope, unit, workload, statistic, duration, and build; the owner decision is recorded.
+- **Safety**: The measurement reads no real user data beyond the read-only observation of the agent and changes no system setting.
+
+### REL-06 — Signing job of the release workflow
+
+P1 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: A second job of the release workflow, in a protected environment that holds the certificate, signs and notarizes the artifacts of the build job.
+- **Behavior**: The build job of `.github/workflows/release.yml` uploads the artifacts with their ad-hoc signature. A second job in a protected environment imports the Developer ID certificate into a temporary keychain, signs, notarizes, and staples through `scripts/package.sh`, runs `scripts/check-artifacts.sh`, and uploads the signed artifacts. With no certificate in the environment, the job ends with a notice and the ad-hoc artifacts stay. The binaries archive keeps the four executables.
+- **Changes**: `.github/workflows/release.yml`, `scripts/package.sh` (a step that signs existing artifacts), `packaging/README.md`, `CONTRIBUTING.md`.
+- **Accept**: The workflow lint; a run with no certificate gives the ad-hoc artifacts and the notice. A run with the certificate needs the Developer ID.
+
+### REL-07 — One bounded discovery below `reclaim_below`
+
+P1 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: When the disk guard has no candidate below `reclaim_below` or in an open disk incident, it starts one bounded discovery for each disk incident.
+- **Behavior**: The discovery has the bounds of a discovery in the warning band and runs on the worker thread. A plan is made only from the examination of its result. The guard starts no second discovery in the same incident.
+- **Changes**: `svalnir-agent` (`runtime`, `controller`). Specification first: `docs/POLICY_SPEC.md` section 9 (the decision is there), `docs/INTERFACES.md` section 4.
+- **Accept**: Fixture tests: an agent that starts below `reclaim_below` runs one discovery and evicts a fixture candidate of a test lifecycle state; a later sample in the same incident starts no discovery; the evaluation of the memory guard does not wait for the discovery.
+
+### REL-08 — An acknowledgment resolves the unknown outcome of an incident
+
+P1 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: An acknowledgment of an operation also resolves the unknown outcome of its incident for a rearm.
+- **Behavior**: `operations acknowledge` and the Acknowledge control of History record the decision of the user in the controller record of the incident of the operation. A rearm is then possible. The operation keeps its result `UnknownOutcome`, and its leases are released as now.
+- **Changes**: `svalnir-agent` (`controller`, `coordinator`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/POLICY_SPEC.md` section 14, `docs/INTERFACES.md` section 4.
+- **Accept**: A test: a rearm is refused with `incident_outcome_unknown`, the acknowledgment is recorded, and a rearm is then admitted; `history` shows the acknowledgment.
+
+### REL-09 — An earlier file of the agent log
+
+P2 · S · M3 · merges 0
+
+- **Decision (2026-12-02)**: The agent keeps one earlier log file.
+- **Behavior**: The agent opens its log file itself. At 8 MiB it renames the file to `agent.log.1`, which replaces an earlier one, and opens a new file, so at most 16 MiB of log stays. `agent uninstall` keeps both files, and `doctor --report` includes the redacted end of both.
+- **Changes**: `svalnir-agent` (`runtime`, the renderer of the `LaunchAgent` definition), `svalnir-cli`. Specification first: `docs/INTERFACES.md` section 4.
+- **Accept**: A test with a small limit: two renames keep one `agent.log.1`; the next host run examines the limit under `launchd`.
+
+### REL-10 — The same stop and cancel in the two clients
+
+P1 · M · M3 · merges 0
+
+- **Decision (2026-12-02)**: A membership check before each signal; both clients write the stop fence when the agent does not answer a cancel; a wait of 10 s in both clients; `--timeout` bounds the whole wait; the waits of a stop in the GUI use a monotonic clock.
+- **Behavior**: As the five points of `docs/INTERFACES.md` section 4 say.
+- **Changes**: `svalnir-agent` (`executor`, `client`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md` section 4, `DESIGN.md` (the Not answered state of a cancel).
+- **Accept**: Tests: a member that leaves the instance between the plan and the signal gets no signal and has a reason; a cancel of the GUI with an agent that does not answer writes the fence; each client waits 10 s; `--timeout 3` ends in 3 s and the scheduling time; an injected wall clock that goes back does not make a wait of the GUI longer.
+
+### REL-11 — Fuzzing for VAL-14
+
+P1 · M · M3 · merges 0
+
+- **Behavior**: Run each target of `fuzz/` for a bounded time with its seeds, and record the result in `docs/VALIDATION.md` (VAL-14). Correct each crash and add its input to the seeds. Add a target for each decoder of untrusted input that has none, which the review of the decoders lists.
+- **Changes**: `fuzz/`, the crate of each correction, `docs/VALIDATION.md`.
+- **Accept**: A record for each target with the time, the revision, and the result; a regression test for each correction.
+
+### REL-12 — Crash-boundary tests for VAL-07
+
+P1 · L · M3 · merges 0
+
+- **Behavior**: Tests that stop a child coordinator process at each boundary of the matrix of `docs/VALIDATION.md` section 7, through a fault point of the `test-support` build, and then show that a restart reconciles the operation as the matrix says.
+- **Changes**: `svalnir-agent` (fault points behind the feature `test-support`), its tests, `docs/VALIDATION.md`.
+- **Accept**: One test for each row of the matrix; a release build has no fault point.
+- **Safety**: The tests use temporary directories and disposable children only.
+
+### REL-13 — Upgrade tests for VAL-16
+
+P1 · M · M3 · merges 0
+
+- **Behavior**: Tests of the upgrade steps of `docs/ARCHITECTURE.md` section 14: a state of another version is refused by the agent, the CLI, and the GUI, which write nothing; a paused agent with a pending plan and an `UnknownOutcome` operation keeps the pause and the leases across the replacement of the binaries; an older build refuses a newer state.
+- **Changes**: the tests of `svalnir-agent` and `svalnir-cli`, `docs/VALIDATION.md`.
+- **Accept**: The tests pass; the record of VAL-16 names them.
+- **Depends**: `REL-04`.
+
+### REL-14 — Keyboard, focus, and labels of the client
+
+P1 · M · M3 · merges 0
+
+- **Behavior**: Each control of the seven screens, of the dialogs, and of the menu bar item has an accessible label, can be reached with the keyboard in a fixed focus order, and shows its focus, as `DESIGN.md` says. A review lists each gap, and the task corrects it.
+- **Changes**: `svalnir-gui`, `DESIGN.md` when a pattern is missing.
+- **Accept**: C-GUI screenshots of the focus in the two themes; a test for each focus order that the tests of `gpui-kit` can drive. VoiceOver and Increase Contrast on a host stay with the owner.

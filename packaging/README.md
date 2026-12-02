@@ -102,6 +102,8 @@ Each signature has the hardened runtime (`--options runtime`) and the entitlemen
 
 The `developer-id` and notarization steps were not run: the project has no Developer ID.
 
+Owner decisions of 2026-12-02: the binaries archive keeps the four executables, and a second job of the release workflow, in a protected environment that holds the certificate, signs and notarizes the artifacts of the build job. The workflow does not have that job (`REL-06` of [docs/BACKLOG.md](../docs/BACKLOG.md)).
+
 ## Reproducible content
 
 For one commit, one toolchain, and one build host, two runs of `scripts/package.sh` make the same bytes:

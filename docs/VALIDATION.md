@@ -267,6 +267,8 @@ Use physical supported hardware for claims that virtualization cannot establish.
 
 The nightly workflow runs the tests on GitHub-hosted virtual machines and writes the macOS version, the runner image, and the Xcode version to each job summary; see [CONTRIBUTING.md](../CONTRIBUTING.md#ci-and-releases). These runs are not evidence for a claim that needs physical hardware.
 
+Owner decision of 2026-12-02: the first release declares each Mac with Apple Silicon and the current major macOS release (macOS 27). The physical evidence comes from one Mac, the host of the owner, and each record names its model. `REL-02` records the SDK, the Xcode version, the Rust toolchain, the GPUI revision, and the distribution channel.
+
 ## 9. Release gates and traceability
 
 Test-family coverage does not imply a gate has passed. These are the only release gates. Section 6 of [THREAT_MODEL.md](THREAT_MODEL.md) states the security evidence that the gates must contain and maps each security area to the families and gates below.
@@ -288,6 +290,8 @@ First-release acceptance additionally requires a complete installed workflow: en
 Record any signed fixture build that substitutes observations as a distinct artifact from the shipped build. Its passing workflow validates the controlled decision/execution path, not native pressure detection. The shipped artifacts also require their actual collector, identity, permission, and executor checks; production must not expose a pressure-injection bypass to satisfy the test.
 
 The first release has no privileged helper (owner decision of 2026-11-19). The cases of a family that need the helper, for example the helper ceilings of VAL-08, the `PrivilegeGrant` cases of VAL-09, and the host lease broker cases of VAL-12, are `excluded` from the first-release scope and apply to the release that adds the helper. Each family and each gate keeps its identifier.
+
+The first release has one user (owner decision of 2026-12-02). G-04 is `excluded` from the first-release scope: no case of VAL-08, VAL-09, or VAL-12 with a second user or a signed peer runs for it, and no host account is made for it. The gate keeps its identifier and applies to the release that adds the helper or that declares more than one user.
 
 At least a useful reviewed automatic cleanup subset and a validated force backend must pass their applicable gates. An observation-only build is an internal milestone. Optional unvalidated integrations remain visibly disabled and do not borrow evidence from another adapter.
 
@@ -457,7 +461,7 @@ The `lifecycle_target` of the record is the last stage whose cases passed, when 
 
 ### Host procedure for `xcode.inactive-derived-data`
 
-Only the project owner starts this procedure, on a host that the owner selects. It removes files on that host, so no contributor, automated agent, or test runner runs it without that decision. The procedure uses a dedicated user account, so that the `DerivedData` root has only disposable projects: the rule does not tell a disposable project from a real one.
+Only the project owner starts this procedure, on a host that the owner selects. It removes files on that host, so no contributor, automated agent, or test runner runs it without that decision. The procedure uses a dedicated user account, so that the `DerivedData` root has only disposable projects: the rule does not tell a disposable project from a real one. Owner decision of 2026-12-02: the procedure runs in the account of the owner, with no dedicated account, and it evicts no unit of a project that is not a fixture. `REL-01` of [BACKLOG.md](BACKLOG.md) changes the steps below and `scripts/xcode-promotion-run.sh`, which still describe a dedicated account.
 
 **Preparation**
 
@@ -499,7 +503,7 @@ The layout `derived-data-orphan-v1` has its own record (record identity `VAL-05/
 
 **Automatic eviction (`automatic_eviction_validated`)**
 
-Step 19 makes new units, so wait 14 days again before step 20 (D-22 of section 14). Step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have an eligible unit only when step 15 or an earlier plan left one; how these steps get a unit of their own is open (D-22).
+Step 19 makes new units, so wait 14 days again before step 20 (D-22 of section 14). Step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have an eligible unit only when step 15 or an earlier plan left one; the owner decision of 2026-12-02 gives them a reserve project (D-22), which `REL-01` adds to the steps.
 
 20. Read the available capacity of the data volume with `svalnir status --format json`. Write a configuration with the disk guard enabled, `volumes = ["startup-data"]`, `approved_rules = ["xcode.inactive-derived-data"]`, `warn_below` 10 GiB above the available capacity, `reclaim_below` 5 GiB below it, and the other thresholds in the relation that [POLICY_SPEC.md](POLICY_SPEC.md) section 3 gives. Apply it, and run `svalnir policy enable disk-guard --accept-permanent-eviction`.
 21. Start the agent in a terminal, with no service: `svalnir-agent --foreground --state-dir "$SVALNIR_STATE_DIR"`. Do not run `agent install`. Expected, from `svalnir agent status --format json`: the disk guard is in the advisory band, and nothing is removed. Wait for two sample intervals, so that the discovery ran.
@@ -891,7 +895,7 @@ The run found five defects:
 | D-19 | The age of a unit of `xcode.inactive-derived-data` is the newest modification time and status change time (`ctime`) of its content, and `touch` sets the `ctime` to now. So the `touch` method of step 12 of the procedure of section 13 cannot make a unit old enough, and no fixture that a host run makes can be a candidate. This change corrects step 12 and the owner checklist: the age is a wait of 14 days |
 | D-20 | A process of the user whose executable file was removed or replaced (here two `rtk` processes and `watchman`; `proc_pidpath` gives `ENOENT`) makes the process inventory of the rule incomplete, so `xcode.inactive-derived-data` gives `activity_unknown` for each unit while such a process runs. This agreed with the text of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 11, and it blocks the rule on a developer host where a package manager replaced a running tool. Corrected by commit `7df32d9` under the owner decision of 2026-12-01, with regression tests and no new host run: for such a process, the producer inventory and the use check read the text image of the process (the first memory region that maps a file with the execute permission, `PROC_PIDREGIONPATHINFO`); the producer inventory takes the executable name from its path, and the use check compares it by identity ([CLEANUP_RULES.md](CLEANUP_RULES.md) sections 6 and 11). The process makes the evidence unknown only when its text image cannot be read, has no path (producer inventory), or has a link at a path that the check cannot verify (use check). The process inventory of `project.dependency-directory` and of `homebrew.cleanup` (section 12 of the same document) does not have this correction: such a process still makes their activity unknown |
 | D-21 | The urgent dialog closed before the timeout of 60 s in five of seven observed shows (after 1 s, 1 s, 2 s, and 11 s, and one after at most 39 s), with no click of the run; one of the five was from the same debug agent started directly, so `launchd` is not the cause. One show stayed 60 s, and one closed within 63 s with no finer reading. The code calls `CFUserNotificationDisplayNotice` with 60 s and does not cancel it; the show that stayed 60 s had no input at the host. The cause is not established; input of the person at the host is possible. The shows of run 4 stayed 60 s. Examined in the code after the run, with no change of behavior: the agent makes one call for each admitted urgent notice, keeps no reference to the dialog, calls no cancel, and showed one post for each show; the dialog of the agent started directly closed while that agent ran on for 96 s. So the code has no cause, and the probable cause is input at the host, which the dialog receives when it takes the key focus. [INTERFACES.md](INTERFACES.md) section 4 (row "System notifications") records what the code guarantees and what it cannot. A host run with no input during each show can establish the cause |
-| D-22 | The procedure of section 13 for `xcode.inactive-derived-data` uses up its aged units: step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have no plan, and step 19 builds each project again, so no unit is 14 days old at steps 20 to 23. The independent review of the script of case R5-8 found it. The script stops after step 19 for a second wait of 14 days, and notes a step 17 or 18 with no plan; how the procedure gets a unit for steps 17 and 18 is open |
+| D-22 | The procedure of section 13 for `xcode.inactive-derived-data` uses up its aged units: step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have no plan, and step 19 builds each project again, so no unit is 14 days old at steps 20 to 23. The independent review of the script of case R5-8 found it. The script stops after step 19 for a second wait of 14 days, and notes a step 17 or 18 with no plan; owner decision of 2026-12-02: step 15 also makes a reserve project with an aged unit, which a path exclusion protects at step 16 and which the procedure releases before step 17 (`REL-01`) |
 
 ### What the records support
 
@@ -906,15 +910,15 @@ Each gate of section 9 stays unverified. A record with `passed` is evidence for 
 They are not evidence for:
 
 - G-01: no policy decision ran against native critical pressure or a disk incident with a candidate; the decisions of run 5 had a fixture application budget and a disk incident with no candidate.
-- G-04 (VAL-08, VAL-09, VAL-12): no signed peer, no grant, and one user.
-- G-08 and VAL-15: no budget is approved, so the measurements are characterization.
+- G-04 (VAL-08, VAL-09, VAL-12): `excluded` from the first-release scope (owner decision of 2026-12-02, section 9); no signed peer, no grant, and one user.
+- G-08 and VAL-15: no budget is approved, so the measurements are characterization. A session proposes the budgets from measurements, and they apply after the owner approves them (owner decision of 2026-12-02, `REL-05`).
 - VAL-07: no crash at a journal or action boundary.
 - VAL-16: no signed installed artifact.
 - Automatic eviction: each rule is `proposed`, and the fixture build of run 5 found no candidate on the host (D-19, D-20). Automatic application control of an installed agent: the stop of run 5 was from an agent started directly.
 - The keyboard operation, the focus, the accessible labels, Increase Contrast, VoiceOver, and Reduce Motion as a system setting of the GPUI client; the menu bar item in the dark menu bar and with Increase Contrast; the urgent dialog of a release build, of a signed installed agent, or of an incident of the controller; and the corrections of D-12 and D-14 to D-17 (run 5 saw the correction of D-13).
 - Sleep and wake, a crash and restart, a disabled login item, and a non-local root.
 
-The evidence files are not tracked. Whether a record with untracked evidence meets section 12 ("Evidence references must resolve to retained logs") is a decision of the project owner.
+The evidence files of runs 1 to 5 are not tracked. Owner decision of 2026-12-02: the evidence files of a later host run are tracked in `docs/evidence/RUN/`, with the paths, the names, and the identifiers of the host replaced, and with a size limit for each run (`REL-03`).
 
 ## References
 

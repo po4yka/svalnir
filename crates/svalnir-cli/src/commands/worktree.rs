@@ -239,7 +239,8 @@ pub(crate) fn requested(arguments: &CleanPlanArgs) -> bool {
         && arguments.duplicates.is_none()
 }
 
-/// The checks of `clean apply` for the plan of a linked Git worktree: a
+/// The checks of `clean apply` for the uninstall plan of an application
+/// ([`super::apps::check_apply`]) and for the plan of a linked Git worktree: a
 /// coding agent has no request for it in this build
 /// (`docs/CLEANUP_RULES.md` section 12, "Removal mode"), and a plan for a
 /// worktree with work needs `--with-work`; `--yes` does not replace it.
@@ -253,6 +254,8 @@ pub(crate) fn check_apply(
     arguments: &crate::cli::CleanApplyArgs,
     applied_before: bool,
 ) -> Result<(), ErrorBody> {
+    // An uninstall plan is never for a coding agent.
+    super::apps::check_apply(plan, arguments)?;
     let Some(worktree) = plan.worktree.as_ref().filter(|_| !applied_before) else {
         return Ok(());
     };

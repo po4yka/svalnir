@@ -227,6 +227,7 @@ pub(crate) fn uninstall(
             owner: None,
             repository_warnings: Vec::new(),
             worktree: None,
+            duplicates: None,
             note: UNINSTALL_NOTE,
         },
         application: ApplicationView {

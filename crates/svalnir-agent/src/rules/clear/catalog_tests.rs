@@ -66,6 +66,7 @@ impl Home {
             user_exclusions: Vec::new(),
             cache_locations: Vec::new(),
             system_root: self.path.join("system"),
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         };
         let registry: ReviewedRules =
             ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap();
@@ -552,6 +553,7 @@ fn a_hook_repository_of_pre_commit_is_refused_by_the_repository_check() {
         user_exclusions: Vec::new(),
         cache_locations: Vec::new(),
         system_root: home.path.join("system"),
+        full_disk_access: crate::scan::FullDiskAccess::Unknown,
     };
     let registry: ReviewedRules =
         ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap();

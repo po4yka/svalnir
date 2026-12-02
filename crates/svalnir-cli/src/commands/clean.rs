@@ -952,7 +952,6 @@ pub(crate) fn apply(
     // entries. A plan that was applied before is only reported: its
     // entries are not at their paths now.
     super::worktree::check_apply(&stored.plan, arguments, applied_before)?;
-    super::apps::check_apply(&stored.plan, arguments)?;
     if arguments.coding_agent
         && !applied_before
         && matches!(

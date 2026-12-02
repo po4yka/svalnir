@@ -7,8 +7,8 @@ use super::mode::PlanMode;
 use super::reason::Omission;
 use crate::action::{
     DuplicateBinding, ErrorFamily, ExecutorRole, PLAN_SCHEMA_VERSION, Plan, PlanContent, PlanError,
-    PlanLimits, PlanTarget, PlannedStep, Principal, Trigger, UninstallBinding, Validity, WorkCharge,
-    WorktreeBinding,
+    PlanLimits, PlanTarget, PlannedStep, Principal, Trigger, UninstallBinding, Validity,
+    WorkCharge, WorktreeBinding,
 };
 use crate::authority::{ActionGrantRef, AuthorityBinding};
 use crate::config::{Protections, ValidatedConfig};

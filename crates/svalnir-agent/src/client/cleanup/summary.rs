@@ -698,6 +698,41 @@ fn add_models(inputs: &SummaryInputs<'_>, record: &mut RuleRecord, cancel: &Canc
     }
 }
 
+/// The rows of `git.linked-worktree`.
+fn add_worktrees(
+    inputs: &SummaryInputs<'_>,
+    record: &mut RuleRecord,
+    cancel: &CancellationToken,
+) -> Result<(), RuleFailure> {
+    let registry: &ReviewedRules = inputs.registry;
+    let roots: ProjectRoots = inputs.project_roots(false)?;
+    let inspection =
+        super::inspect_worktrees(registry, inputs.config, inputs.host, &roots.roots, cancel);
+    record.roots = inspection
+        .roots
+        .iter()
+        .map(|root| RootRecord {
+            path: root.path.clone(),
+            problem: search_root_problem(&root.outcome),
+        })
+        .collect();
+    for repository in &inspection.repositories {
+        if repository.truncated {
+            record.complete = false;
+        }
+        for worktree in &repository.worktrees {
+            let Some(path) = &worktree.path else {
+                continue;
+            };
+            record.units.push(match repository.refused {
+                Some(reason) => UnitRecord::refused(path, reason),
+                None => UnitRecord::new(path),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Inspects `rule` into `record`.
 fn inspect_rule(
     inputs: &SummaryInputs<'_>,
@@ -743,32 +778,7 @@ fn inspect_rule(
         return Ok(());
     }
     if id == registry.worktrees().rule().reference.id.as_str() {
-        let roots: ProjectRoots = inputs.project_roots(false)?;
-        let inspection =
-            super::inspect_worktrees(registry, inputs.config, inputs.host, &roots.roots, cancel);
-        record.roots = inspection
-            .roots
-            .iter()
-            .map(|root| RootRecord {
-                path: root.path.clone(),
-                problem: search_root_problem(&root.outcome),
-            })
-            .collect();
-        for repository in &inspection.repositories {
-            if repository.truncated {
-                record.complete = false;
-            }
-            for worktree in &repository.worktrees {
-                let Some(path) = &worktree.path else {
-                    continue;
-                };
-                record.units.push(match repository.refused {
-                    Some(reason) => UnitRecord::refused(path, reason),
-                    None => UnitRecord::new(path),
-                });
-            }
-        }
-        return Ok(());
+        return add_worktrees(inputs, record, cancel);
     }
     if id == crate::rules::models::MODEL_STORE_RULE_ID {
         add_models(inputs, record, cancel);

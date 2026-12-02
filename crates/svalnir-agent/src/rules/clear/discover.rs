@@ -16,6 +16,7 @@ use svalnir_core::policy::ActivityFact;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::Fact;
+use svalnir_core::rule::version::VersionStanding;
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
 use super::{ClearRule, ClearSpec, UnitForm};
@@ -101,7 +102,16 @@ impl ClearRule {
         } else {
             list_root(&root, &collector.bounds, None).map_err(DiscoveryError::RootUnavailable)?
         };
-        for name in names {
+        // The standing of each name of a versioned installation: the
+        // active version and the kept versions are not units. A listing
+        // that a bound cut can only miss newer versions, so a version that
+        // the cut list shows as superseded is superseded.
+        let standings: Option<Vec<VersionStanding>> =
+            super::version_standings(self.spec, &root.path, &names);
+        for (index, name) in names.into_iter().enumerate() {
+            let standing: Option<VersionStanding> = standings
+                .as_ref()
+                .and_then(|standings| standings.get(index).copied());
             if !collector.has_candidate_room() {
                 completion = DiscoveryCompletion::CandidateLimitReached;
                 break;
@@ -110,7 +120,8 @@ impl ClearRule {
                 completion = stopped;
                 break;
             }
-            let (assessment, stopped) = self.assess(input, &root, name, &mut collector)?;
+            let (assessment, stopped) =
+                self.assess(input, &root, (name, standing), &mut collector)?;
             if let Some(stopped) = stopped {
                 completion = stopped;
                 break;
@@ -126,7 +137,7 @@ impl ClearRule {
         &self,
         input: &ClearDiscoveryInput<'_>,
         root: &RootView,
-        name: PathBuf,
+        (name, standing): (PathBuf, Option<VersionStanding>),
         collector: &mut Collector<'_>,
     ) -> Result<(Assessment, Option<DiscoveryCompletion>), DiscoveryError> {
         let spec: &ClearSpec = self.spec;
@@ -159,6 +170,10 @@ impl ClearRule {
                 assessment.eligibility.protocols_valid = Fact::NotSatisfied;
             }
             assessment.reasons.insert(reason);
+            return Ok((assessment, None));
+        }
+        // A versioned installation: only a superseded version is a unit.
+        if refuse_standing(&mut assessment, standing) {
             return Ok((assessment, None));
         }
         assessment.eligibility.rule_supports_layout = Fact::Satisfied;
@@ -370,6 +385,65 @@ impl ClearRule {
     }
 }
 
+/// Records the reason of a child of a versioned installation that is not a
+/// superseded version, and gives `true` for such a child.
+fn refuse_standing(assessment: &mut Assessment, standing: Option<VersionStanding>) -> bool {
+    let Some(reason) = standing.and_then(standing_refusal) else {
+        return false;
+    };
+    if reason == SkipReason::VersionUnknown {
+        assessment.eligibility.rule_supports_layout = Fact::NotSatisfied;
+    } else {
+        assessment.eligibility.no_exclusion_overlap = Fact::NotSatisfied;
+    }
+    assessment.reasons.insert(reason);
+    true
+}
+
+/// The reason that a child with the standing `standing` of a versioned
+/// installation is not a unit, or `None` for a superseded version.
+fn standing_refusal(standing: VersionStanding) -> Option<SkipReason> {
+    match standing {
+        VersionStanding::Superseded => None,
+        VersionStanding::Active => Some(SkipReason::ActiveVersion),
+        VersionStanding::Kept => Some(SkipReason::KeptVersion),
+        VersionStanding::NoVersion => Some(SkipReason::VersionUnknown),
+    }
+}
+
+/// The check of the standing of the unit `relative` of a versioned
+/// installation before its step: the names of the root and the active
+/// version are read again. `None` for a superseded version and for a rule
+/// with no versioned installation.
+fn recheck_version(spec: &ClearSpec, root: &Path, relative: &Path) -> Option<UnitRecheck> {
+    super::versioned_of(spec.id)?;
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Some(UnitRecheck::Unknown("unit_versions_not_readable"));
+    };
+    let mut names: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return Some(UnitRecheck::Unknown("unit_versions_not_readable"));
+        };
+        if names.len() >= super::MAX_EXPANSION_ENTRIES {
+            return Some(UnitRecheck::Unknown("unit_versions_not_readable"));
+        }
+        names.push(PathBuf::from(entry.file_name()));
+    }
+    let standings: Vec<VersionStanding> = super::version_standings(spec, root, &names)?;
+    let standing: VersionStanding = names
+        .iter()
+        .position(|name| name.as_path() == relative)
+        .and_then(|index| standings.get(index).copied())
+        .unwrap_or(VersionStanding::NoVersion);
+    match standing {
+        VersionStanding::Superseded => None,
+        VersionStanding::Active => Some(UnitRecheck::Refused("unit_active_version")),
+        VersionStanding::Kept => Some(UnitRecheck::Refused("unit_kept_version")),
+        VersionStanding::NoVersion => Some(UnitRecheck::Refused("unit_version_unknown")),
+    }
+}
+
 /// Whether the child `relative` of a root is a child that `spec` keeps.
 fn is_kept(spec: &ClearSpec, relative: &Path) -> bool {
     spec.keep
@@ -397,9 +471,10 @@ fn form_refusal(
         (ObjectKind::SymbolicLink, _) => Some(SkipReason::SymbolicLink),
         (ObjectKind::Other, _) => Some(SkipReason::UnsupportedObject),
         (ObjectKind::Directory | ObjectKind::RegularFile, UnitForm::Any)
-        | (ObjectKind::Directory, UnitForm::MavenArtifact)
+        | (ObjectKind::Directory, UnitForm::MavenArtifact | UnitForm::Directory)
         | (ObjectKind::RegularFile, UnitForm::RegularFile) => None,
-        (ObjectKind::Directory, UnitForm::RegularFile | UnitForm::FileSuffix(_)) => {
+        (ObjectKind::Directory, UnitForm::RegularFile | UnitForm::FileSuffix(_))
+        | (ObjectKind::RegularFile, UnitForm::MavenArtifact | UnitForm::Directory) => {
             Some(SkipReason::UnsupportedLayout)
         }
         (ObjectKind::RegularFile, UnitForm::FileSuffix(suffixes)) => {
@@ -428,8 +503,7 @@ fn form_refusal(
         (
             ObjectKind::Directory | ObjectKind::RegularFile,
             UnitForm::GemFile | UnitForm::ZipFile,
-        )
-        | (ObjectKind::RegularFile, UnitForm::MavenArtifact) => Some(SkipReason::UnsupportedLayout),
+        ) => Some(SkipReason::UnsupportedLayout),
     }
 }
 
@@ -516,6 +590,11 @@ fn recheck_shape(spec: &ClearSpec, principal: Uid, root: &Path, path: &Path) -> 
     }
     if snapshot.owner != principal {
         return UnitRecheck::Refused("unit_owner");
+    }
+    // The active version is read again: a link that moved to the unit
+    // after the plan refuses the step.
+    if let Some(refused) = recheck_version(spec, root, relative) {
+        return refused;
     }
     if spec.units == UnitForm::MavenArtifact && !super::is_artifact_directory(path) {
         return UnitRecheck::Refused("unit_layout_changed");

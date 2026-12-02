@@ -187,10 +187,10 @@ fn the_registry_has_nineteen_rules_and_each_layout_is_proposed() {
     // `container.build-cache` and for
     // `models.store-inventory`, and one for `homebrew.cleanup` and for
     // `git.linked-worktree`, and the layout
-    // of the scope root of each of the ten rules with an owner operation.
+    // of the scope root of each of the eleven rules with an owner operation.
     // A clear rule has one layout, and `xcode.inactive-derived-data` has a
     // second layout for an orphan project directory.
-    assert_eq!(statuses.len(), 146 + clear);
+    assert_eq!(statuses.len(), 147 + clear);
     for status in &statuses {
         assert_eq!(status.lifecycle, LifecycleState::Proposed);
         assert_eq!(status.permitted_modes.len(), 0);

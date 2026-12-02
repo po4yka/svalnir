@@ -15,7 +15,10 @@ use svalnir_agent::protection::ProtectedLocations;
 use svalnir_agent::rules::caches::{
     CacheInspection, CacheMeasurement, InspectionHost, InspectionLimits, RootOutcome, UnitOutcome,
 };
-use svalnir_agent::rules::clear::{ClearRootEntry, RootSource as ClearRootSource};
+use svalnir_agent::rules::clear::{
+    ClearRootEntry, RootSource as ClearRootSource, VersionMark, XCODE_DEVICE_SUPPORT_RULE_ID,
+    device_support_marks,
+};
 use svalnir_agent::rules::models::{
     BlobBytes, MODEL_STORE_RULE_ID, ModelStoreInspection, StoreOutcome,
 };
@@ -27,7 +30,7 @@ use svalnir_agent::rules::projects::{
 };
 use svalnir_agent::rules::worktrees::{Evidence, WorktreeInspection};
 use svalnir_agent::rules::{
-    DiscoveryHost, EvictionDiscovery, ReviewedRules, SharedEnvironment, SkipReason,
+    DiscoveryHost, EvictionDiscovery, ReviewedRules, RootResult, SharedEnvironment, SkipReason,
 };
 use svalnir_agent::scan::{CancellationToken, PrivateBytes};
 use svalnir_core::config::ValidatedConfig;
@@ -55,7 +58,7 @@ pub(crate) fn option_not_accepted() -> ErrorBody {
         "option_not_accepted",
         ErrorFamily::Request,
         ErrorStage::Arguments,
-        "`--root`, `--no-mise`, `--include-active`, `--allow-unmarked`, and `--min-size` are options of `--mode evict --rule project.dependency-directory`, and `clean inspect` takes `--root` and `--no-mise` for the rules that search projects and `--allow-unmarked` for `project.dependency-directory`; the command made no change",
+        "`--root`, `--no-mise`, `--include-active`, `--allow-unmarked`, and `--min-size` are options of `--mode evict --rule project.dependency-directory`, `--device` is an option of `--mode owner --rule simulator.devices`, and `clean inspect` takes `--root` and `--no-mise` for the rules that search projects and `--allow-unmarked` for `project.dependency-directory`; the command made no change",
     )
     .with_fields(&[
         "root",
@@ -63,6 +66,7 @@ pub(crate) fn option_not_accepted() -> ErrorBody {
         "include_active",
         "allow_unmarked",
         "min_size",
+        "device",
     ])
 }
 
@@ -86,6 +90,11 @@ pub(crate) fn check_plan_options(arguments: &crate::cli::CleanPlanArgs) -> Resul
     let worktree_rule: bool = arguments.mode == crate::cli::CleanMode::Trash
         && arguments.rule.as_deref() == Some(super::worktree::WORKTREE_RULE_ID);
     if (arguments.worktree.path.is_some() || arguments.worktree.with_work) && !worktree_rule {
+        return Err(option_not_accepted());
+    }
+    let device_rule: bool = arguments.mode == crate::cli::CleanMode::Owner
+        && arguments.rule.as_deref() == Some("simulator.devices");
+    if arguments.device.is_some() && !device_rule {
         return Err(option_not_accepted());
     }
     Ok(())
@@ -222,6 +231,10 @@ struct ClearUnitView {
     /// The reasons that the unit is not eligible now. Empty for a unit
     /// that each check accepts.
     blockers: Vec<SkipReason>,
+    /// The version mark of a unit of `xcode.device-support` among the
+    /// units of its platform folder. A report only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark: Option<VersionMark>,
 }
 
 /// The inspection of a clear rule (`docs/CLEANUP_RULES.md` section 12,
@@ -247,6 +260,9 @@ struct ClearInspectView {
     kept: &'static str,
     /// The consequence of a removal.
     regeneration: &'static str,
+    /// Whether the rule has the inspection mode only (`xcode.archives`): no
+    /// plan can have its units.
+    inspection_only: bool,
 }
 
 impl ClearInspectView {
@@ -255,7 +271,7 @@ impl ClearInspectView {
         discovery: &EvictionDiscovery,
         resolved_roots: Vec<ClearRootEntry>,
     ) -> Self {
-        let units: Vec<ClearUnitView> = discovery
+        let mut units: Vec<ClearUnitView> = discovery
             .candidates
             .iter()
             .map(|candidate| ClearUnitView {
@@ -267,8 +283,28 @@ impl ClearInspectView {
                     .measurement
                     .complete_family_shared_bytes,
                 blockers: candidate.discovered.blockers.clone(),
+                mark: None,
             })
             .collect();
+        if rule.spec().id == XCODE_DEVICE_SUPPORT_RULE_ID {
+            // The skipped units of each root count for the newest version
+            // too: a skipped unit is still a version of its folder.
+            let skipped: Vec<PathBuf> = discovery
+                .roots
+                .iter()
+                .filter_map(|report| match (&report.path, &report.result) {
+                    (Some(root), RootResult::Examined { skipped, .. }) => Some(
+                        skipped
+                            .iter()
+                            .map(|unit| root.join(unit.relative_entry.to_path_buf()))
+                            .collect::<Vec<PathBuf>>(),
+                    ),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            mark_versions(&mut units, &skipped);
+        }
         let eligible_estimated_bytes: Bytes = Bytes::new(
             discovery
                 .candidates
@@ -292,6 +328,7 @@ impl ClearInspectView {
             discovery: DiscoveryView::new(rule.rule().reference.clone(), discovery),
             kept: rule.spec().kept,
             regeneration: rule.spec().regeneration,
+            inspection_only: svalnir_agent::rules::clear::is_inspection_only(rule.spec()),
         }
     }
 
@@ -319,13 +356,14 @@ impl ClearInspectView {
             if unit.blockers.is_empty() {
                 put_line!(
                     out,
-                    "  Unit: {}   {} allocated, {}",
+                    "  Unit: {}   {} allocated, {}{}",
                     unit.path.display_label(),
                     human_bytes(unit.allocated_bytes),
                     private_label(
                         unit.private_allocated_bytes,
                         unit.complete_family_shared_bytes
-                    )
+                    ),
+                    mark_label(unit.mark)
                 );
             } else {
                 let reasons: Vec<String> = unit
@@ -339,9 +377,10 @@ impl ClearInspectView {
                     .collect();
                 put_line!(
                     out,
-                    "  Unit: {}   not eligible now: {}",
+                    "  Unit: {}   not eligible now: {}{}",
                     unit.path.display_label(),
-                    reasons.join(", ")
+                    reasons.join(", "),
+                    mark_label(unit.mark)
                 );
             }
         }
@@ -355,12 +394,52 @@ impl ClearInspectView {
             human_bytes(self.eligible_estimated_bytes.get())
         );
         put_line!(out, "  Kept: {}", self.kept);
-        put_line!(out, "  After a removal: {}", self.regeneration);
+        if self.inspection_only {
+            put_line!(out, "  Why: {}", self.regeneration);
+        } else {
+            put_line!(out, "  After a removal: {}", self.regeneration);
+        }
         self.discovery.render(out);
     }
 }
 
+/// The text of a version mark in the text output.
+fn mark_label(mark: Option<VersionMark>) -> &'static str {
+    match mark {
+        None => "",
+        Some(VersionMark::Newest) => "   newest of its platform",
+        Some(VersionMark::OlderThanNewest) => "   older than the newest of its platform",
+        Some(VersionMark::VersionUnknown) => "   version unknown",
+    }
+}
+
+/// Gives each unit its version mark among the units and the skipped units
+/// `skipped` of the same platform folder (the directory above the unit).
+fn mark_versions(units: &mut [ClearUnitView], skipped: &[PathBuf]) {
+    let name_of = |path: &Path| -> String {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    let paths: Vec<PathBuf> = units.iter().map(|unit| unit.path.to_path_buf()).collect();
+    for (index, path) in paths.iter().enumerate() {
+        let folder: Option<&Path> = path.parent();
+        // The names of the folder: this unit first, then the others.
+        let mut names: Vec<String> = vec![name_of(path)];
+        names.extend(
+            paths
+                .iter()
+                .chain(skipped)
+                .filter(|other| *other != path && other.parent() == folder)
+                .map(|other| name_of(other)),
+        );
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        units[index].mark = device_support_marks(&names).first().copied();
+    }
+}
+
 const NOTE: &str = "An inspection gives no candidate and removes nothing. Each layout of this build is `proposed`.";
+
+const INSPECTION_ONLY_NOTE: &str = "An inspection gives no authority and removes nothing. This rule has the inspection mode only: no plan can have its units.";
 
 const CLEAR_NOTE: &str = "An inspection gives no authority and removes nothing. A clear rule is manual only: `clean plan --mode evict --include-clear` plans its units when its layout is validated. Each layout of this build is `proposed`.";
 
@@ -722,8 +801,12 @@ impl InspectView {
     /// The view of the inspection of a clear rule.
     fn set_clear(&mut self, clear: ClearInspectView) {
         self.kind = "clear";
+        self.note = if clear.inspection_only {
+            INSPECTION_ONLY_NOTE
+        } else {
+            CLEAR_NOTE
+        };
         self.clear = Some(clear);
-        self.note = CLEAR_NOTE;
     }
 }
 

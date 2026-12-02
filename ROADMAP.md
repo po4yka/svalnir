@@ -40,7 +40,7 @@ The first items of this milestone have this order (owner decision of 2026-11-20)
 
 1. The incremental catalog from FSEvents, with a full reconciliation when the event history has a gap ([ARCHITECTURE.md](docs/ARCHITECTURE.md)). This item moved to the first release.
 2. Rules for project dependency and build directories ([CLEANUP_RULES.md](docs/CLEANUP_RULES.md) section 10).
-3. Simulator, container build cache, and Homebrew cleanup through the owner tool, as producer-supported operations.
+3. Simulator, container build cache, and Homebrew cleanup through the owner tool, as producer-supported operations. Owner decision of 2026-11-30: Svalnir runs two fixed `simctl` commands of `simulator.devices` as owner operations (`xcrun simctl delete unavailable` and `xcrun simctl delete UDID` for one device that is shut down) and the usage query of a container engine as a read ([CLEANUP_RULES.md](docs/CLEANUP_RULES.md) sections 9 and 12). Both are in code and not validated on a host.
 4. A read-only report of the capacity that the scanned categories do not explain ([RESOURCE_MODEL.md](docs/RESOURCE_MODEL.md) section 7).
 5. A history of the available capacity and an estimate of the time to a threshold.
 6. The listening ports and the working directory in the detail of one process ([RESOURCE_MODEL.md](docs/RESOURCE_MODEL.md) section 11).

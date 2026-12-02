@@ -66,7 +66,7 @@ pub use guard::{
 };
 pub use specs::{
     GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE, MISE_INSTALLS, NPM_CACHE, PIP_CACHE,
-    PNPM_STORE, PRODUCER_SPECS, UV_CACHE, YARN_CACHE,
+    PNPM_STORE, PRODUCER_SPECS, SIMULATOR_DEVICES, UV_CACHE, YARN_CACHE,
 };
 
 use super::caches::config::{ConfigValue, paths_of, read_source};
@@ -122,6 +122,9 @@ pub enum Part {
     ScopeRoot,
     /// The absolute path of the home directory.
     Home,
+    /// The last component of the scope root: the identity of a selected
+    /// child ([`SelectedCommand`]).
+    ScopeRootName,
 }
 
 impl Part {
@@ -130,8 +133,57 @@ impl Part {
             Self::Literal(text) => ParameterPart::Literal(text.to_owned()),
             Self::ScopeRoot => ParameterPart::ScopeRoot,
             Self::Home => ParameterPart::HomeDirectory,
+            Self::ScopeRootName => ParameterPart::ScopeRootName,
         }
     }
+}
+
+/// The form of the name of a selected child of the scope root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameForm {
+    /// The identity of a simulator device: 36 upper-case hexadecimal
+    /// digits and hyphens in the groups 8-4-4-4-12.
+    DeviceIdentity,
+}
+
+impl NameForm {
+    /// Whether `name` has this form.
+    #[must_use]
+    pub fn accepts(self, name: &str) -> bool {
+        match self {
+            Self::DeviceIdentity => super::owner_tools::is_udid(name),
+        }
+    }
+}
+
+/// A second command of a rule, on one child of the scope root that the
+/// user selects by its name (`docs/CLEANUP_RULES.md` section 9). The scope
+/// root of a plan of this command is the selected child, so the plan
+/// measures that child and the coordinator checks its marker and its guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedCommand {
+    /// The kind of the command. It is not the kind of the main command.
+    pub kind: OwnerOperationKind,
+    /// The bound of the command.
+    pub bound: OwnerOperationBound,
+    /// Why the review gave the bound.
+    pub bound_reason: &'static str,
+    /// The layout of a selected child. The declaration of the rule has it.
+    pub layout: &'static str,
+    /// The arguments after the name of the executable. The scope root is
+    /// the selected child.
+    pub arguments: &'static [Part],
+    /// The form of the name of a selected child.
+    pub name_form: NameForm,
+    /// The markers of a selected child: it must have one of them at the
+    /// plan, at admission, and before the step.
+    pub markers: &'static [Marker],
+    /// The guard of a selected child.
+    pub guard: Guard,
+    /// The expected effect statement.
+    pub effect: &'static str,
+    /// The consequence of the command.
+    pub regeneration: &'static str,
 }
 
 /// Where the rule declaration of a rule of this module comes from.
@@ -160,10 +212,29 @@ pub enum Guard {
     /// No system `brew.env` file of Homebrew changes the effect of the
     /// command ([`homebrew_system_env`]).
     HomebrewSystemEnv,
+    /// The selected simulator device is shut down: its `device.plist`
+    /// names the identity of its directory and has the state 1
+    /// ([`simulator_device_shutdown`]).
+    SimulatorDeviceShutdown,
 }
 
 /// The stable code of a scope root with no marker of its producer.
 pub const OWNER_SCOPE_UNMARKED: &str = "owner_scope_unmarked";
+
+/// The stable code of a scope root that is not the one fixed place of the
+/// scope root of its rule.
+pub const OWNER_SCOPE_NOT_FIXED_ROOT: &str = "owner_scope_not_fixed_root";
+
+/// The one place of the scope root of `spec` below `home`, when the rule
+/// has no configuration source, no default below another source, and no
+/// configured location: `simulator.devices` acts on the default device set
+/// of the user, which `simctl` uses with no option.
+fn fixed_scope_root(spec: &ProducerSpec, home: &Path) -> Option<PathBuf> {
+    (spec.root.sources.is_empty()
+        && spec.default_below.is_none()
+        && spec.location == LocationForm::NotAccepted)
+        .then(|| home.join(spec.root.default))
+}
 
 /// The stable code of a guard that refuses the operation.
 pub const OWNER_GUARD_REFUSED: &str = "owner_guard_refused";
@@ -235,6 +306,9 @@ pub struct ProducerSpec {
     /// when a fixed argument or variable of its command names the scope
     /// root, and the configured location is then the scope root.
     pub location: LocationForm,
+    /// A second command on one selected child of the scope root, or
+    /// `None`.
+    pub selected: Option<&'static SelectedCommand>,
 }
 
 fn location(location: Location) -> Result<ExecutableLocation, RegistryError> {
@@ -261,12 +335,25 @@ fn declaration(
         rule,
         executables,
         interpreters,
-        commands: vec![OwnerCommand {
+        commands: std::iter::once(OwnerCommand {
             kind: spec.kind,
             arguments: spec.arguments.iter().map(|part| part.parameter()).collect(),
             bound: spec.bound,
             expected_effect: spec.effect.to_owned(),
-        }],
+        })
+        .chain(spec.selected.map(|selected| {
+            OwnerCommand {
+                kind: selected.kind,
+                arguments: selected
+                    .arguments
+                    .iter()
+                    .map(|part| part.parameter())
+                    .collect(),
+                bound: selected.bound,
+                expected_effect: selected.effect.to_owned(),
+            }
+        }))
+        .collect(),
         environment: spec
             .environment
             .iter()
@@ -392,6 +479,15 @@ fn extended_declaration(
     if !declaration.roots.contains(&root) {
         declaration.roots.push(root);
     }
+    // The layout of a selected child is a layout of the base rule.
+    if let Some(selected) = spec.selected
+        && !declaration
+            .layouts
+            .iter()
+            .any(|support| support.layout == selected.layout)
+    {
+        return Err(RegistryError::Declaration("the layout of a selected child"));
+    }
     Ok(declaration)
 }
 
@@ -477,6 +573,10 @@ pub struct ProducerBindRequest<'a> {
     pub max_executable_bytes: u64,
     /// The bounds of the measurement of the scope.
     pub scope_limits: ScopeLimits,
+    /// The name of the child of the scope root for the selected command of
+    /// the rule ([`ProducerSpec::selected`]). `None` binds the main
+    /// command.
+    pub selected: Option<&'a str>,
 }
 
 /// The binding of one rule, with the scope root that it binds.
@@ -504,6 +604,9 @@ pub enum ProducerBindError {
     Guard(GuardOutcome),
     /// The binding of the command failed.
     Bind(OwnerBindError),
+    /// The rule has no selected command, or the selected name does not have
+    /// the form of the rule.
+    SelectionNotValid,
 }
 
 /// One rule with an owner operation: its checked rule declaration, its
@@ -584,8 +687,9 @@ impl ProducerRule {
             other => other.clone(),
         };
         let mut declaration: RuleDeclaration = (*self.rule).clone();
+        let selected: Option<&str> = self.spec.selected.map(|selected| selected.layout);
         for support in &mut declaration.layouts {
-            if support.layout == self.spec.layout {
+            if support.layout == self.spec.layout || Some(support.layout.as_str()) == selected {
                 support.lifecycle = manual.clone();
             }
         }
@@ -723,10 +827,50 @@ impl ProducerRule {
         }
     }
 
+    /// The scope of the selected command on the child `name` of the scope
+    /// root: the child has each check of a scope root and a marker of
+    /// `command`, and the scope root has a marker of the producer.
+    #[must_use]
+    pub fn selected_scope(
+        &self,
+        host: &InspectionHost<'_>,
+        command: &SelectedCommand,
+        name: &str,
+    ) -> ScopeReport {
+        let parent: ScopeReport = self.scope(host);
+        let (Some(parent_bound), Some(home)) = (&parent.bound, host.locations.home_directory())
+        else {
+            return parent;
+        };
+        let path: PathBuf = parent_bound.binding.path.join(name);
+        let Ok(mounts) = MountTable::read() else {
+            return ScopeReport {
+                resolution: parent.resolution,
+                path: Some(path),
+                outcome: RootOutcome::Refused("root_locality_unknown"),
+                bound: None,
+            };
+        };
+        let (outcome, bound) =
+            match check_scope_root(self.spec.exclusions, &path, host, home, &mounts) {
+                Ok(_) if !marked_with(command.markers, &path, host.principal) => {
+                    (RootOutcome::Refused(OWNER_SCOPE_UNMARKED), None)
+                }
+                Ok(bound) => (RootOutcome::Examined, Some(bound)),
+                Err(outcome) => (outcome, None),
+            };
+        ScopeReport {
+            resolution: parent.resolution,
+            path: Some(path),
+            outcome,
+            bound,
+        }
+    }
+
     /// The result of the guard of the rule.
     #[must_use]
     pub fn guard(&self, home: &Path, principal: Uid) -> GuardOutcome {
-        guard_of(self.spec, home, principal)
+        guard_of(self.spec.guard, home, home, principal)
     }
 
     /// Whether the scope root at `root` has a marker of the producer.
@@ -837,17 +981,39 @@ impl ProducerRule {
         cancel: &CancellationToken,
         clock: &dyn ScanClock,
     ) -> Result<ProducerBinding, ProducerBindError> {
-        let is_clear: bool = matches!(self.spec.kind, OwnerOperationKind::Clear);
+        let selected: Option<(&SelectedCommand, &str)> = match request.selected {
+            None => None,
+            Some(name) => match self.spec.selected {
+                Some(command) if command.name_form.accepts(name) => Some((command, name)),
+                _ => return Err(ProducerBindError::SelectionNotValid),
+            },
+        };
+        let (kind, layout): (OwnerOperationKind, &str) = selected
+            .map_or((self.spec.kind, self.spec.layout), |(command, _)| {
+                (command.kind, command.layout)
+            });
+        let is_clear: bool = matches!(kind, OwnerOperationKind::Clear);
         if is_clear && !request.include_clear {
             return Err(ProducerBindError::ClearNotIncluded);
         }
-        let scope: ScopeReport = self.scope(&request.host);
+        let scope: ScopeReport = match selected {
+            None => self.scope(&request.host),
+            Some((command, name)) => self.selected_scope(&request.host, command, name),
+        };
         let (Some(bound), Some(home)) =
             (scope.bound.clone(), request.host.locations.home_directory())
         else {
             return Err(ProducerBindError::NoScope(Box::new(scope)));
         };
-        let guard: GuardOutcome = self.guard(home, request.host.principal);
+        let guard: GuardOutcome = match selected {
+            None => self.guard(home, request.host.principal),
+            Some((command, _)) => guard_of(
+                command.guard,
+                home,
+                &bound.binding.path,
+                request.host.principal,
+            ),
+        };
         if !guard.permits() {
             return Err(ProducerBindError::Guard(guard));
         }
@@ -857,10 +1023,10 @@ impl ProducerRule {
         let binding: OwnerOperationBinding = bind_owner_operation(
             &OwnerBindRequest {
                 declaration: &self.operation,
-                kind: self.spec.kind,
+                kind,
                 clear_opt_in: is_clear,
                 scope: &approved,
-                layout: self.spec.layout,
+                layout,
                 home_directory: home,
                 principal: request.host.principal,
                 max_executable_bytes: request.max_executable_bytes,
@@ -889,10 +1055,12 @@ fn declaration_for(
     declaration(spec, rule.reference.clone(), executables, interpreters)
 }
 
-/// The result of the guard of `spec`.
-fn guard_of(spec: &ProducerSpec, home: &Path, principal: Uid) -> GuardOutcome {
-    match spec.guard {
+/// The result of the guard `guard` for the home directory `home` and the
+/// scope root `root`.
+fn guard_of(guard: Guard, home: &Path, root: &Path, principal: Uid) -> GuardOutcome {
+    match guard {
         Guard::None => GuardOutcome::None,
+        Guard::SimulatorDeviceShutdown => simulator_device_shutdown(root, principal),
         Guard::MiseTrackedConfigs => mise_tracked_configs(home, principal),
         Guard::HomebrewSystemEnv => {
             match (
@@ -915,9 +1083,37 @@ fn guard_of(spec: &ProducerSpec, home: &Path, principal: Uid) -> GuardOutcome {
 /// Whether the scope root at `root` has a marker of the producer of
 /// `spec`. A spec with no marker binds no scope.
 fn marked(spec: &ProducerSpec, root: &Path, principal: Uid) -> bool {
-    spec.markers
+    marked_with(spec.markers, root, principal)
+}
+
+/// Whether `root` has one of `markers`. An empty list binds no scope.
+fn marked_with(markers: &[Marker], root: &Path, principal: Uid) -> bool {
+    markers
         .iter()
         .any(|marker| has_marker(root, *marker, principal))
+}
+
+/// The stable reason of a simulator device that is not shut down.
+pub const DEVICE_NOT_SHUT_DOWN: &str = "device_not_shut_down";
+
+/// The guard of the deletion of one simulator device: the `device.plist`
+/// of the device directory `device` names the identity of the directory
+/// and has the state 1 (shut down). A booted device, a device in another
+/// state, and a file that cannot be read refuse the operation.
+#[must_use]
+pub fn simulator_device_shutdown(device: &Path, principal: Uid) -> GuardOutcome {
+    use super::owner_tools::DeviceState;
+    match super::owner_tools::device_state(device, principal) {
+        Ok(DeviceState::Shutdown) => GuardOutcome::Passed { files: 1 },
+        Ok(_) => GuardOutcome::Refused {
+            reason: DEVICE_NOT_SHUT_DOWN,
+            path: device.join("device.plist"),
+        },
+        Err(reason) => GuardOutcome::Refused {
+            reason,
+            path: device.join("device.plist"),
+        },
+    }
 }
 
 /// The checks of the scope root of an owner operation of the rule `rule`
@@ -932,7 +1128,7 @@ fn marked(spec: &ProducerSpec, root: &Path, principal: Uid) -> bool {
 /// [`location_refusal`], [`OWNER_SCOPE_UNMARKED`], [`OWNER_GUARD_REFUSED`], or
 /// [`HOMEBREW_ENV_OVERRIDES`].
 pub fn scope_evidence(
-    rule: &RuleRef,
+    (rule, kind): (&RuleRef, OwnerOperationKind),
     root: &Path,
     (home, locations): (&Path, &crate::protection::ProtectedLocations),
     principal: Uid,
@@ -943,10 +1139,50 @@ pub fn scope_evidence(
     else {
         return Ok(());
     };
+    // A rule whose scope root has one fixed place (no configuration source
+    // and no configured location) acts only on that place: the producer
+    // finds its data there by itself, so a plan of another directory would
+    // check one directory and act on another.
+    let fixed_root: Option<PathBuf> = fixed_scope_root(spec, home);
+    // The selected command acts on one child of the scope root: the child
+    // has the name form, the markers, and the guard of that command, and
+    // the directory above it has a marker of the producer.
+    if let Some(selected) = spec.selected.filter(|selected| selected.kind == kind) {
+        if fixed_root
+            .as_deref()
+            .is_some_and(|fixed| root.parent() != Some(fixed))
+        {
+            return Err(OWNER_SCOPE_NOT_FIXED_ROOT);
+        }
+        let mounts = MountTable::read().map_err(|_| "root_locality_unknown")?;
+        if let Some(code) = location_refusal(root, home, locations, &mounts) {
+            return Err(code);
+        }
+        let name_accepted: bool = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| selected.name_form.accepts(name));
+        if !name_accepted {
+            return Err(OWNER_SCOPE_UNMARKED);
+        }
+        let parent_marked: bool = root
+            .parent()
+            .is_some_and(|parent| marked(spec, parent, principal));
+        if !parent_marked || !marked_with(selected.markers, root, principal) {
+            return Err(OWNER_SCOPE_UNMARKED);
+        }
+        return match guard_of(selected.guard, home, root, principal) {
+            GuardOutcome::None | GuardOutcome::Passed { .. } => Ok(()),
+            GuardOutcome::Refused { reason, .. } => Err(guard_code(reason)),
+        };
+    }
     // The checks of a location, as at the plan: a `.git` entry or a project
     // marker that a directory above the root got after the plan refuses the
     // step. They examine the locality first, so no probe reaches a network
     // filesystem.
+    if fixed_root.as_deref().is_some_and(|fixed| root != fixed) {
+        return Err(OWNER_SCOPE_NOT_FIXED_ROOT);
+    }
     let mounts = MountTable::read().map_err(|_| "root_locality_unknown")?;
     if let Some(code) = location_refusal(root, home, locations, &mounts) {
         return Err(code);
@@ -954,7 +1190,7 @@ pub fn scope_evidence(
     if !marked(spec, root, principal) {
         return Err(OWNER_SCOPE_UNMARKED);
     }
-    match guard_of(spec, home, principal) {
+    match guard_of(spec.guard, home, root, principal) {
         GuardOutcome::None | GuardOutcome::Passed { .. } => Ok(()),
         GuardOutcome::Refused { reason, .. } => Err(guard_code(reason)),
     }
@@ -965,6 +1201,8 @@ pub fn scope_evidence(
 pub fn guard_code(reason: &'static str) -> &'static str {
     if reason == HOMEBREW_ENV_OVERRIDES {
         HOMEBREW_ENV_OVERRIDES
+    } else if reason == DEVICE_NOT_SHUT_DOWN {
+        DEVICE_NOT_SHUT_DOWN
     } else {
         OWNER_GUARD_REFUSED
     }

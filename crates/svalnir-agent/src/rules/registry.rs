@@ -159,6 +159,9 @@ impl ReviewedRules {
             if registry.owner_tools.homebrew().reference.id.as_str() == id {
                 registry.owner_tools = registry.owner_tools.with_homebrew(producer.rule().clone());
             }
+            if registry.owner_tools.simulator().reference.id.as_str() == id {
+                registry.owner_tools = registry.owner_tools.with_simulator(producer.rule().clone());
+            }
         }
         registry
     }

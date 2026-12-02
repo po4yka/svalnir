@@ -110,7 +110,7 @@ const UDID: &str = "0A1B2C3D-4E5F-6A7B-8C9D-0E1F2A3B4C5D";
 const OTHER_UDID: &str = "11111111-2222-3333-4444-555555555555";
 
 /// The XML `device.plist` of a device.
-fn device_plist(udid: &str, state: i64) -> String {
+pub(crate) fn device_plist(udid: &str, state: i64) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UDID</key>\n\t<string>{udid}</string>\n\t<key>deviceType</key>\n\t<string>com.apple.CoreSimulator.SimDeviceType.iPhone-15</string>\n\t<key>isDeleted</key>\n\t<false/>\n\t<key>name</key>\n\t<string>iPhone &amp; Test</string>\n\t<key>runtime</key>\n\t<string>com.apple.CoreSimulator.SimRuntime.iOS-17-0</string>\n\t<key>state</key>\n\t<integer>{state}</integer>\n</dict>\n</plist>\n"
     )
@@ -140,7 +140,7 @@ fn each_owner_tool_rule_is_proposed_with_the_inspection_mode_only() {
     for rule in registry.owner_tools().rules() {
         // `homebrew.cleanup` has a new revision with the mode of its owner
         // operation (`rules::producers`).
-        if rule.reference.id.as_str() == "homebrew.cleanup" {
+        if ["homebrew.cleanup", "simulator.devices"].contains(&rule.reference.id.as_str()) {
             assert_eq!(rule.modes, [RuleMode::Inspection, RuleMode::ManualEviction]);
         } else {
             assert_eq!(rule.modes, [RuleMode::Inspection]);
@@ -161,10 +161,17 @@ fn each_owner_tool_rule_is_proposed_with_the_inspection_mode_only() {
     for state in [manual_action_validated(), automatic_eviction_validated()] {
         let registry: ReviewedRules = ReviewedRules::with_fixture_lifecycle(&state).unwrap();
         for rule in registry.owner_tools().rules() {
-            // Only the layout of the scope root of the owner operation of
-            // `homebrew.cleanup` has the fixture state.
+            // Only the layouts that an owner operation binds have the
+            // fixture state: the scope root of `homebrew.cleanup`, and the
+            // device set and one device of `simulator.devices`.
             for layout in &rule.layouts {
-                if layout.layout != "homebrew-cache-root" {
+                let owner_layout: bool = [
+                    "homebrew-cache-root",
+                    "coresimulator-device-set",
+                    "coresimulator-device",
+                ]
+                .contains(&layout.layout.as_str());
+                if !owner_layout {
                     assert_eq!(layout.lifecycle, LifecycleState::Proposed);
                 }
             }
@@ -558,7 +565,8 @@ fn a_cellar_that_is_a_symbolic_link_is_not_followed() {
 fn the_declarations_name_each_root_and_the_object_type_of_a_unit() {
     let registry: ReviewedRules = ReviewedRules::new().unwrap();
     let rules = registry.owner_tools();
-    assert_eq!(rules.simulator().roots.len(), 3);
+    // Revision `r2` adds the scope root of its owner operations.
+    assert_eq!(rules.simulator().roots.len(), 4);
     assert_eq!(
         rules.container().exclusions.supported_object_types,
         [FileObjectType::RegularFile]

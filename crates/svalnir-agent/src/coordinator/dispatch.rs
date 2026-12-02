@@ -863,7 +863,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             return Some((code::OWNER_BINDING_MISMATCH, ErrorFamily::Evidence));
         };
         crate::rules::producers::scope_evidence(
-            &owner.rule,
+            (&owner.rule, owner.operation),
             &owner.root_path.to_path_buf(),
             (home, &locations),
             owner.owner,

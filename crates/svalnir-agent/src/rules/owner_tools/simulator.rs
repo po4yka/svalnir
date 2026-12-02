@@ -194,7 +194,7 @@ pub struct SimulatorInspection {
 
 /// Whether `name` has the form of a device identity: 36 characters of
 /// upper-case hexadecimal digits and hyphens.
-fn is_udid(name: &str) -> bool {
+pub(crate) fn is_udid(name: &str) -> bool {
     name.len() == 36
         && name.char_indices().all(|(index, character)| {
             if [8, 13, 18, 23].contains(&index) {
@@ -381,9 +381,32 @@ fn describe(
             };
         }
     };
+    let Some(values) = device_values(&bytes) else {
+        return DeviceOutcome::UnsupportedLayout;
+    };
+    let text = |key: &str| text_value(&values, key);
+    // The file names the device that its directory names.
+    if text("UDID").as_deref() != Some(device.udid.as_str()) {
+        return DeviceOutcome::UnsupportedLayout;
+    }
+    device.name = text("name");
+    device.runtime = text("runtime");
+    device.device_type = text("deviceType");
+    device.state = state_value(&values);
+    match measure_unit(path, limits, cancel, clock, ReclaimBasis::ClonedStorage) {
+        Some(measurement) => DeviceOutcome::Measured(measurement),
+        None => DeviceOutcome::Refused {
+            reason: "unit_not_readable",
+        },
+    }
+}
+
+/// The scalar values of the root dictionary of a `device.plist`. `None`
+/// for a file in another form.
+fn device_values(bytes: &[u8]) -> Option<Vec<(String, Scalar)>> {
     // CoreSimulator writes the file as XML; the binary form is also
     // accepted.
-    let values: Option<Vec<(String, Scalar)>> = parse_scalar_dictionary(&bytes)
+    parse_scalar_dictionary(bytes)
         .map(|entries| {
             entries
                 .into_iter()
@@ -400,24 +423,20 @@ fn describe(
                 })
                 .collect()
         })
-        .or_else(|| parse_dictionary(&bytes));
-    let Some(values) = values else {
-        return DeviceOutcome::UnsupportedLayout;
-    };
-    let text = |key: &str| {
-        values.iter().find_map(|(name, value)| match value {
-            Scalar::Text(text) if name == key => Some(text.clone()),
-            _ => None,
-        })
-    };
-    // The file names the device that its directory names.
-    if text("UDID").as_deref() != Some(device.udid.as_str()) {
-        return DeviceOutcome::UnsupportedLayout;
-    }
-    device.name = text("name");
-    device.runtime = text("runtime");
-    device.device_type = text("deviceType");
-    device.state = values
+        .or_else(|| parse_dictionary(bytes))
+}
+
+/// The text value `key` of `values`.
+fn text_value(values: &[(String, Scalar)], key: &str) -> Option<String> {
+    values.iter().find_map(|(name, value)| match value {
+        Scalar::Text(text) if name == key => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// The state of a device from the value `state` of `values`.
+fn state_value(values: &[(String, Scalar)]) -> DeviceState {
+    values
         .iter()
         .find_map(|(name, value)| match value {
             Scalar::Integer(1) if name == "state" => Some(DeviceState::Shutdown),
@@ -425,13 +444,46 @@ fn describe(
             Scalar::Integer(other) if name == "state" => Some(DeviceState::Other(*other)),
             _ => None,
         })
-        .unwrap_or(DeviceState::Unknown);
-    match measure_unit(path, limits, cancel, clock, ReclaimBasis::ClonedStorage) {
-        Some(measurement) => DeviceOutcome::Measured(measurement),
-        None => DeviceOutcome::Refused {
-            reason: "unit_not_readable",
-        },
+        .unwrap_or(DeviceState::Unknown)
+}
+
+/// The state of the simulator device in the directory `device`, from its
+/// `device.plist`, for the guard of the owner operation that deletes one
+/// device (`docs/CLEANUP_RULES.md` section 9). The name of the directory
+/// must have the form of a device identity, and the file must be a plain
+/// file of `principal` that names the same identity.
+///
+/// # Errors
+///
+/// Returns a stable reason: `device_identity_not_valid` for a directory
+/// name of another form, `device_plist_absent`, `device_plist_denied`,
+/// `device_plist_not_readable`, or `device_plist_not_valid` for a file in
+/// another form or with another identity.
+pub(crate) fn device_state(
+    device: &Path,
+    principal: svalnir_core::process::Uid,
+) -> Result<DeviceState, &'static str> {
+    let Some(udid) = device.file_name().and_then(|name| name.to_str()) else {
+        return Err("device_identity_not_valid");
+    };
+    if !is_udid(udid) {
+        return Err("device_identity_not_valid");
     }
+    let bytes: Vec<u8> = match read_record(
+        &device.join("device.plist"),
+        MAX_DEVICE_PLIST_BYTES,
+        principal,
+    ) {
+        RecordRead::Read { bytes, .. } => bytes,
+        RecordRead::Absent => return Err("device_plist_absent"),
+        RecordRead::Denied => return Err("device_plist_denied"),
+        RecordRead::Invalid => return Err("device_plist_not_readable"),
+    };
+    let values: Vec<(String, Scalar)> = device_values(&bytes).ok_or("device_plist_not_valid")?;
+    if text_value(&values, "UDID").as_deref() != Some(udid) {
+        return Err("device_plist_not_valid");
+    }
+    Ok(state_value(&values))
 }
 
 /// The result of the directory `directory` of runtime bundles.

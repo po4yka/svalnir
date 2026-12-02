@@ -395,7 +395,16 @@ fn selected_rule<'a>(
 ) -> Result<&'a Rule, ErrorBody> {
     let name: &str = arguments.rule.as_deref().unwrap_or_default();
     cleanup::evict_rule(registry, name, arguments.include_clear).map_err(|error| match error {
-        RuleSelectionError::UnknownRule | RuleSelectionError::OwnerOperationNotAvailable => {
+        RuleSelectionError::InspectionOnly => ErrorBody::new(
+            "rule_inspection_only",
+            ErrorFamily::Request,
+            ErrorStage::Arguments,
+            "the rule has the inspection mode only and no removal mode, so no lifecycle state permits a plan of it; use `svalnir clean inspect --rule RULE_ID`; the command made no change",
+        )
+        .with_fields(&["rule", "mode"]),
+        RuleSelectionError::UnknownRule
+        | RuleSelectionError::OwnerOperationNotAvailable
+        | RuleSelectionError::SelectionNotValid => {
             ErrorBody::new(
                 "unknown_rule",
                 ErrorFamily::Request,

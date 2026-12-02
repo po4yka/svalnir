@@ -50,6 +50,12 @@ mod catalog_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod xcode_tests;
+
+#[cfg(test)]
+mod version_tests;
+
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
@@ -58,6 +64,10 @@ use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{RuleId, RuleRevisionId};
 use svalnir_core::policy::RebuildCost;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
+use svalnir_core::rule::version::{
+    ActiveLink, ActiveVersion, Version, VersionNameForm, VersionStanding, VersionedInstallation,
+    standings,
+};
 use svalnir_core::rule::{
     ActivityCheck, ActivityProtocol, AgeBasis, ApprovedRoot, DeletionMethod, HardLinkPolicy,
     LayoutSupport, LifecycleState, OwnerAttribution, Retention, RootBase, Rule, RuleBudget,
@@ -159,6 +169,239 @@ pub const MODEL_UNREFERENCED_BLOBS_RULE_ID: &str = "models.unreferenced-blobs";
 /// The identity of the rule for the scratch files of Claude Code.
 pub const CLAUDE_CODE_SCRATCH_RULE_ID: &str = "claude-code.scratch";
 
+/// The identity of the rule for the device support folders of Xcode.
+pub const XCODE_DEVICE_SUPPORT_RULE_ID: &str = "xcode.device-support";
+/// The identity of the rule for the cache directory of Xcode.
+pub const XCODE_CACHE_RULE_ID: &str = "xcode.cache";
+/// The identity of the rule for the module cache of the `DerivedData` root.
+pub const XCODE_MODULE_CACHE_RULE_ID: &str = "xcode.module-cache";
+/// The identity of the rule for the compilation cache of the
+/// `DerivedData` root.
+pub const XCODE_COMPILATION_CACHE_RULE_ID: &str = "xcode.compilation-cache";
+/// The identity of the rule for the preview and Interface Builder support
+/// devices of Xcode.
+pub const XCODE_PREVIEW_SUPPORT_RULE_ID: &str = "xcode.preview-support";
+/// The identity of the rule for the documentation cache of Xcode.
+pub const XCODE_DOCUMENTATION_CACHE_RULE_ID: &str = "xcode.documentation-cache";
+/// The identity of the rule for the cache directory of the simulator.
+pub const SIMULATOR_CACHES_RULE_ID: &str = "simulator.caches";
+/// The identity of the inspection of the archives of Xcode.
+pub const XCODE_ARCHIVES_RULE_ID: &str = "xcode.archives";
+
+/// The identity of the rule for the old Gradle wrapper distributions.
+pub const GRADLE_WRAPPER_DISTS_RULE_ID: &str = "gradle.wrapper-dists";
+/// The identity of the rule for the old versions of the Android `NDK`.
+pub const ANDROID_NDK_RULE_ID: &str = "android.ndk";
+/// The identity of the rule for the caches of older `JetBrains` IDE versions.
+pub const JETBRAINS_CACHES_RULE_ID: &str = "jetbrains.caches";
+/// The identity of the rule for the old versions of Claude Code.
+pub const CLAUDE_CODE_VERSIONS_RULE_ID: &str = "claude-code.versions";
+
+/// The versioned installation of each rule of this module that has one
+/// (`docs/CLEANUP_RULES.md` section 12, "Superseded versions").
+const VERSIONED: [(&str, VersionedInstallation); 4] = [
+    (
+        GRADLE_WRAPPER_DISTS_RULE_ID,
+        VersionedInstallation {
+            names: VersionNameForm::Affixed {
+                prefix: "gradle-",
+                suffixes: &["-bin", "-all"],
+            },
+            keep_newest: 2,
+            active: None,
+        },
+    ),
+    (
+        ANDROID_NDK_RULE_ID,
+        VersionedInstallation {
+            names: VersionNameForm::Whole,
+            keep_newest: 1,
+            active: None,
+        },
+    ),
+    (
+        JETBRAINS_CACHES_RULE_ID,
+        VersionedInstallation {
+            names: VersionNameForm::ProductThenVersion,
+            keep_newest: 1,
+            active: None,
+        },
+    ),
+    (
+        CLAUDE_CODE_VERSIONS_RULE_ID,
+        VersionedInstallation {
+            names: VersionNameForm::Whole,
+            keep_newest: 1,
+            // `~/.local/bin/claude`, three levels above
+            // `~/.local/share/claude/versions`.
+            active: Some(ActiveLink {
+                up: 3,
+                link: "bin/claude",
+            }),
+        },
+    ),
+];
+
+/// The versioned installation of the rule `id`, when it has one.
+#[must_use]
+pub fn versioned_of(id: &str) -> Option<&'static VersionedInstallation> {
+    VERSIONED
+        .iter()
+        .find(|(rule, _)| *rule == id)
+        .map(|(_, versioned)| versioned)
+}
+
+/// The active version of a versioned installation, as the root shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveState {
+    /// No link is declared, or the link does not exist.
+    None,
+    /// The child of the root with this name.
+    Named(String),
+    /// The link exists and its target cannot be resolved, or the link is
+    /// not a symbolic link.
+    Unknown,
+}
+
+impl ActiveState {
+    /// The form of [`standings`].
+    #[must_use]
+    pub fn as_version(&self) -> ActiveVersion<'_> {
+        match self {
+            Self::None => ActiveVersion::None,
+            Self::Named(name) => ActiveVersion::Named(name),
+            Self::Unknown => ActiveVersion::Unknown,
+        }
+    }
+}
+
+/// The active version below `root` of `versioned`: the child of the root
+/// that the target of the active link is or is in, with the symbolic links
+/// of the target and of the root resolved. A link whose target is outside
+/// the root names no version of the root.
+#[must_use]
+pub fn active_state(versioned: &VersionedInstallation, root: &Path) -> ActiveState {
+    let Some(link) = versioned.active else {
+        return ActiveState::None;
+    };
+    let Some(base) = root.ancestors().nth(link.up) else {
+        return ActiveState::Unknown;
+    };
+    let path: PathBuf = base.join(link.link);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ActiveState::None,
+        Err(_) => return ActiveState::Unknown,
+        Ok(metadata) if !metadata.file_type().is_symlink() => return ActiveState::Unknown,
+        Ok(_) => {}
+    }
+    let (Ok(target), Ok(root)) = (std::fs::canonicalize(&path), std::fs::canonicalize(root)) else {
+        return ActiveState::Unknown;
+    };
+    match target.strip_prefix(&root) {
+        Ok(relative) => relative
+            .components()
+            .next()
+            .and_then(|component| component.as_os_str().to_str())
+            .map_or(ActiveState::Unknown, |name| {
+                ActiveState::Named(name.to_owned())
+            }),
+        Err(_) => ActiveState::None,
+    }
+}
+
+/// The standing of each name of `names`, the children of the root `root`
+/// of the rule `spec`, or `None` when the rule has no versioned
+/// installation. A name that is not UTF-8 has no version.
+#[must_use]
+pub fn version_standings(
+    spec: &ClearSpec,
+    root: &Path,
+    names: &[PathBuf],
+) -> Option<Vec<VersionStanding>> {
+    let versioned: &VersionedInstallation = versioned_of(spec.id)?;
+    let active: ActiveState = active_state(versioned, root);
+    // Only a child that can be a unit counts as a version: a symbolic
+    // link, an object of another form, or a directory with no marker entry
+    // (for example the empty directory of a failed download) is no
+    // version, so it does not push a working version out of the kept
+    // count.
+    let texts: Vec<&str> = names
+        .iter()
+        .map(|name| {
+            let counts: bool = version_child_counts(spec, &root.join(name));
+            match name.to_str() {
+                Some(text) if counts => text,
+                _ => "\u{0}",
+            }
+        })
+        .collect();
+    Some(standings(versioned, &texts, active.as_version()))
+}
+
+/// Whether the child at `path` of a versioned installation of `spec` has
+/// the form of a unit of the rule and, for a rule whose marker is an entry
+/// in a child, that entry.
+fn version_child_counts(spec: &ClearSpec, path: &Path) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let form: bool = match spec.units {
+        UnitForm::Directory | UnitForm::MavenArtifact => metadata.is_dir(),
+        UnitForm::Any => metadata.is_dir() || metadata.is_file(),
+        UnitForm::GemFile | UnitForm::ZipFile | UnitForm::RegularFile | UnitForm::FileSuffix(_) => {
+            metadata.is_file()
+        }
+    };
+    let marked: bool = match spec.marker {
+        RootMarker::ChildHolds(name) => std::fs::symlink_metadata(path.join(name))
+            .is_ok_and(|entry| entry.is_dir() || entry.is_file()),
+        _ => true,
+    };
+    form && marked
+}
+
+/// Whether the rule of `spec` has the inspection mode only
+/// ([`ClearSpec::eviction`] is false): no layout of it can permit a
+/// removal, also with a fixture lifecycle state.
+#[must_use]
+pub const fn is_inspection_only(spec: &ClearSpec) -> bool {
+    !spec.eviction
+}
+
+/// The mark of one unit of `xcode.device-support` among the units of its
+/// platform folder. It is a report and gives no authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionMark {
+    /// The unit has the highest version of its platform folder.
+    Newest,
+    /// The unit has a version lower than the highest one of its folder.
+    OlderThanNewest,
+    /// The name of the unit has no version.
+    VersionUnknown,
+}
+
+/// The mark of each name of `names`, which are the version directories of
+/// one platform folder of `xcode.device-support`, in their sequence. The
+/// version of a name is its first part, between spaces, with only digits
+/// and `.` ([`Version::first_numeric_part`]).
+#[must_use]
+pub fn device_support_marks(names: &[&str]) -> Vec<VersionMark> {
+    let versions: Vec<Option<Version>> = names
+        .iter()
+        .map(|name| Version::first_numeric_part(name))
+        .collect();
+    let newest: Option<&Version> = versions.iter().flatten().max();
+    versions
+        .iter()
+        .map(|version| match (version, newest) {
+            (Some(version), Some(newest)) if version == newest => VersionMark::Newest,
+            (Some(_), _) => VersionMark::OlderThanNewest,
+            (None, _) => VersionMark::VersionUnknown,
+        })
+        .collect()
+}
+
 /// The largest number of roots of one rule after the expansion of the
 /// components `*`. The expansion stops at this bound, and the report says
 /// that it is not complete.
@@ -176,6 +419,8 @@ pub const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 pub enum UnitForm {
     /// A directory or a regular file.
     Any,
+    /// A directory. Each other child is skipped with `unsupported_layout`.
+    Directory,
     /// A regular file whose name ends with `.gem`. Each other child is
     /// skipped with `unsupported_layout`.
     GemFile,
@@ -254,6 +499,12 @@ pub enum RootMarker {
     ChildFile(&'static [&'static str]),
     /// A directory beside the root with one of these names.
     SiblingAny(&'static [&'static str]),
+    /// A child directory of the root that holds an entry of this name
+    /// that is not a symbolic link.
+    ChildHolds(&'static str),
+    /// An entry of the root with one of these names, a regular file or a
+    /// directory, not a symbolic link.
+    AnyEntry(&'static [&'static str]),
 }
 
 /// The largest number of children of a root that the marker check reads.
@@ -264,6 +515,10 @@ const MAX_MARKER_ENTRIES: usize = 256;
 pub fn has_marker(marker: RootMarker, root: &Path) -> bool {
     let is_directory =
         |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir());
+    let is_entry = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_dir() || metadata.is_file())
+    };
     let children = |path: &Path| -> Vec<std::fs::DirEntry> {
         std::fs::read_dir(path).map_or_else(
             |_| Vec::new(),
@@ -303,6 +558,10 @@ pub fn has_marker(marker: RootMarker, root: &Path) -> bool {
                         .is_ok_and(|metadata| metadata.is_file())
                 })
         }),
+        RootMarker::ChildHolds(name) => children(root)
+            .iter()
+            .any(|child| is_directory(&child.path()) && is_entry(&child.path().join(name))),
+        RootMarker::AnyEntry(names) => names.iter().any(|name| is_entry(&root.join(name))),
     }
 }
 
@@ -1348,9 +1607,363 @@ pub const MODEL_UNREFERENCED_BLOBS: ClearSpec = ClearSpec {
     regeneration: "A blob that no manifest or revision names is not used by a model. A model is large and slow to download again: a person who adds a manifest or a revision by hand later needs the blob again from its registry.",
 };
 
+/// The executables of Xcode: the names of
+/// [`crate::rules::xcode::XCODE_PRODUCER_EXECUTABLES`], which the rules of
+/// the Xcode family take as their process evidence.
+const XCODE: &[&str] = &[
+    "Xcode",
+    "xcodebuild",
+    "XCBBuildService",
+    "SWBBuildService",
+    "swift-build",
+    "SourceKitService",
+    "sourcekit-lsp",
+    "xctest",
+    "XCTRunner",
+];
+
+/// [`XCODE`] and the debugger, which reads the symbols of a device support
+/// folder.
+const XCODE_DEBUGGER: &[&str] = &[
+    "Xcode",
+    "xcodebuild",
+    "XCBBuildService",
+    "SWBBuildService",
+    "swift-build",
+    "SourceKitService",
+    "sourcekit-lsp",
+    "xctest",
+    "XCTRunner",
+    "lldb",
+    "lldb-rpc-server",
+    "debugserver",
+];
+
+/// [`XCODE`] and the compilers, which read and write the module cache and
+/// the compilation cache.
+const XCODE_COMPILERS: &[&str] = &[
+    "Xcode",
+    "xcodebuild",
+    "XCBBuildService",
+    "SWBBuildService",
+    "swift-build",
+    "SourceKitService",
+    "sourcekit-lsp",
+    "xctest",
+    "XCTRunner",
+    "swift-frontend",
+    "swiftc",
+    "clang",
+];
+
+/// [`XCODE`] and the processes of the simulator and of the previews.
+const XCODE_SIMULATOR: &[&str] = &[
+    "Xcode",
+    "xcodebuild",
+    "XCBBuildService",
+    "SWBBuildService",
+    "swift-build",
+    "SourceKitService",
+    "sourcekit-lsp",
+    "xctest",
+    "XCTRunner",
+    "Simulator",
+    "launchd_sim",
+    // The executable name of the simulator service of the user.
+    "com.apple.CoreSimulator.CoreSimulatorService",
+    "XCPreviewAgent",
+    "ibtoold",
+];
+
+/// The executables of the `JetBrains` IDEs, as the file names in
+/// `Contents/MacOS` of each application.
+const JETBRAINS: &[&str] = &[
+    "idea",
+    "pycharm",
+    "webstorm",
+    "goland",
+    "clion",
+    "rider",
+    "rubymine",
+    "phpstorm",
+    "datagrip",
+    "dataspell",
+    "rustrover",
+    "aqua",
+    "studio",
+];
+
+/// The rule `gradle.wrapper-dists`.
+pub const GRADLE_WRAPPER_DISTS: ClearSpec = ClearSpec {
+    id: GRADLE_WRAPPER_DISTS_RULE_ID,
+    producer: "gradle",
+    location: LocationForm::NotAccepted,
+    layout: "gradle-wrapper-dists-v1",
+    roots: &[".gradle/wrapper/dists"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildNameContains("gradle-"),
+    processes: JAVA,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The two newest distributions of each type (`-bin` and `-all`), each directory whose name has no version, and the other folders of `~/.gradle` stay.",
+    regeneration: "A project whose wrapper names a removed distribution downloads it again at its next build and needs the server of the distribution.",
+};
+
+/// The rule `android.ndk`.
+pub const ANDROID_NDK: ClearSpec = ClearSpec {
+    id: ANDROID_NDK_RULE_ID,
+    producer: "android-sdk",
+    location: LocationForm::NotAccepted,
+    layout: "android-ndk-versions-v1",
+    roots: &["Library/Android/sdk/ndk"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildHolds("source.properties"),
+    processes: &["java", "studio", "adb"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The newest NDK version, each directory whose name has no version, and the other packages of the SDK stay.",
+    regeneration: "A project whose `ndkVersion` names a removed version downloads it again through the SDK manager at its next build.",
+};
+
+/// The rule `jetbrains.caches`.
+pub const JETBRAINS_CACHES: ClearSpec = ClearSpec {
+    id: JETBRAINS_CACHES_RULE_ID,
+    producer: "jetbrains",
+    location: LocationForm::NotAccepted,
+    layout: "jetbrains-version-caches-v1",
+    roots: &["Library/Caches/JetBrains"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildHolds("caches"),
+    processes: JETBRAINS,
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The cache directory of the newest version of each IDE, each directory whose name has no version, and the settings of each version in `~/Library/Application Support/JetBrains` stay.",
+    regeneration: "An older IDE version that starts again makes its caches and indexes again, which takes some minutes.",
+};
+
+/// The rule `claude-code.versions`.
+pub const CLAUDE_CODE_VERSIONS: ClearSpec = ClearSpec {
+    id: CLAUDE_CODE_VERSIONS_RULE_ID,
+    producer: "claude-code",
+    location: LocationForm::NotAccepted,
+    layout: "claude-code-versions-v1",
+    roots: &[".local/share/claude/versions"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::None,
+    // The version form of each unit attributes it.
+    marker: RootMarker::None,
+    // A native version runs with its version as its file name, so this
+    // name finds only a `claude` of another kind of install; the use check
+    // protects the running version.
+    processes: &["claude"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The version that `~/.local/bin/claude` names, the newest version, and each entry whose name has no version stay.",
+    regeneration: "The updater downloads a version again only when it installs it; a removed old version is not needed by the active one.",
+};
+
+/// The rule `xcode.device-support`.
+pub const XCODE_DEVICE_SUPPORT: ClearSpec = ClearSpec {
+    id: XCODE_DEVICE_SUPPORT_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-device-support-v1",
+    roots: &[
+        "Library/Developer/Xcode/iOS DeviceSupport",
+        "Library/Developer/Xcode/watchOS DeviceSupport",
+        "Library/Developer/Xcode/tvOS DeviceSupport",
+        "Library/Developer/Xcode/visionOS DeviceSupport",
+        "Library/Developer/Xcode/macOS DeviceSupport",
+    ],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildHolds("Symbols"),
+    processes: XCODE_DEBUGGER,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The platform folders and each child of a platform folder that is not a directory stay.",
+    regeneration: "When a device of a removed OS version connects for development again, Xcode copies its symbols again, which takes some minutes; debugging and symbolication on that version wait for the copy.",
+};
+
+/// The rule `xcode.cache`.
+pub const XCODE_CACHE: ClearSpec = ClearSpec {
+    id: XCODE_CACHE_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-cache-v1",
+    roots: &["Library/Caches/com.apple.dt.Xcode"],
+    configuration: None,
+    keep: &["Cache.db", "Cache.db-shm", "Cache.db-wal"],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::AnyEntry(&["Cache.db", "fsCachedData"]),
+    processes: XCODE,
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The files of the URL cache database (`Cache.db`, `Cache.db-shm`, `Cache.db-wal`) and each child that is not a directory stay.",
+    regeneration: "Xcode downloads a removed cache entry again when it needs it.",
+};
+
+/// The rule `xcode.module-cache`.
+pub const XCODE_MODULE_CACHE: ClearSpec = ClearSpec {
+    id: XCODE_MODULE_CACHE_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-module-cache-v1",
+    roots: &["Library/Developer/Xcode/DerivedData/ModuleCache.noindex"],
+    configuration: None,
+    // The marker stays, so a cleared root keeps its marker.
+    keep: &["Session.modulevalidation"],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::None,
+    marker: RootMarker::AnyEntry(&["Session.modulevalidation"]),
+    processes: XCODE_COMPILERS,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`Session.modulevalidation`, the project directories, and the other shared entries of the DerivedData root stay.",
+    regeneration: "The next build of each project compiles its Clang and Swift modules again, so it takes longer.",
+};
+
+/// The rule `xcode.compilation-cache`.
+pub const XCODE_COMPILATION_CACHE: ClearSpec = ClearSpec {
+    id: XCODE_COMPILATION_CACHE_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-compilation-cache-v1",
+    roots: &["Library/Developer/Xcode/DerivedData/CompilationCache.noindex"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("ModuleCache.noindex"),
+    processes: XCODE_COMPILERS,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The project directories and the other shared entries of the DerivedData root stay.",
+    regeneration: "The next build of each project compiles again the outputs that the cache held, so it takes longer.",
+};
+
+/// The rule `xcode.preview-support`.
+pub const XCODE_PREVIEW_SUPPORT: ClearSpec = ClearSpec {
+    id: XCODE_PREVIEW_SUPPORT_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-preview-devices-v1",
+    roots: &[
+        "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
+        "Library/Developer/Xcode/UserData/IB Support/Simulator Devices",
+    ],
+    configuration: None,
+    keep: &["device_set.plist"],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildHolds("device.plist"),
+    processes: XCODE_SIMULATOR,
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`device_set.plist` and each child that is not a directory stay; the simulator devices of the user in `~/Library/Developer/CoreSimulator/Devices` are outside the roots.",
+    regeneration: "Xcode makes a preview device again for the next preview, so the first preview takes longer. Data that a preview stored in its device is lost.",
+};
+
+/// The rule `xcode.documentation-cache`.
+pub const XCODE_DOCUMENTATION_CACHE: ClearSpec = ClearSpec {
+    id: XCODE_DOCUMENTATION_CACHE_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-documentation-cache-v1",
+    roots: &["Library/Developer/Xcode/DocumentationCache"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("UserData"),
+    processes: XCODE,
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The other folders of `~/Library/Developer/Xcode` stay.",
+    regeneration: "Xcode downloads the documentation again when a person opens it.",
+};
+
+/// The rule `simulator.caches`.
+pub const SIMULATOR_CACHES: ClearSpec = ClearSpec {
+    id: SIMULATOR_CACHES_RULE_ID,
+    producer: "coresimulator",
+    location: LocationForm::NotAccepted,
+    layout: "coresimulator-caches-v1",
+    roots: &["Library/Developer/CoreSimulator/Caches"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Any,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("Devices"),
+    processes: XCODE_SIMULATOR,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The simulator devices and the runtimes stay.",
+    regeneration: "The next boot of a simulator of each runtime makes its shared cache again, which takes some minutes.",
+};
+
+/// The inspection `xcode.archives`. It has no removal mode: an archive
+/// holds the dSYM files of a build that was given to users, and no build
+/// makes the same archive again.
+pub const XCODE_ARCHIVES: ClearSpec = ClearSpec {
+    id: XCODE_ARCHIVES_RULE_ID,
+    producer: "xcode",
+    location: LocationForm::NotAccepted,
+    layout: "xcode-archives-v1",
+    roots: &["Library/Developer/Xcode/Archives"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("UserData"),
+    processes: XCODE,
+    rebuild_cost: RebuildCost::High,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each archive stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "No build makes an archive again: it holds the dSYM files of a build that was given to users.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
-pub const CLEAR_SPECS: [ClearSpec; 27] = [
+pub const CLEAR_SPECS: &[ClearSpec] = &[
     CARGO_REGISTRY,
     GRADLE_CACHES,
     MAVEN_REPOSITORY,
@@ -1378,6 +1991,18 @@ pub const CLEAR_SPECS: [ClearSpec; 27] = [
     PRE_COMMIT_REPOSITORIES,
     MODEL_UNREFERENCED_BLOBS,
     CLAUDE_CODE_SCRATCH,
+    XCODE_DEVICE_SUPPORT,
+    XCODE_CACHE,
+    XCODE_MODULE_CACHE,
+    XCODE_COMPILATION_CACHE,
+    XCODE_PREVIEW_SUPPORT,
+    XCODE_DOCUMENTATION_CACHE,
+    SIMULATOR_CACHES,
+    XCODE_ARCHIVES,
+    GRADLE_WRAPPER_DISTS,
+    ANDROID_NDK,
+    JETBRAINS_CACHES,
+    CLAUDE_CODE_VERSIONS,
 ];
 
 const MINUTE: u64 = 60_000_000_000;

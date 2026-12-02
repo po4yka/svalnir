@@ -108,6 +108,12 @@ pub enum RuleSelectionError {
     /// The rule removes data that a project can use now, and the request
     /// has no consent to it.
     ClearNotIncluded,
+    /// The rule has the inspection mode only: no lifecycle state can permit
+    /// a plan of it.
+    InspectionOnly,
+    /// The rule has no command on a selected child, or the name of the
+    /// selected child does not have the form of the rule.
+    SelectionNotValid,
 }
 
 impl RuleSelectionError {
@@ -119,6 +125,8 @@ impl RuleSelectionError {
             Self::OwnerOperationNotAvailable => "owner_operation_not_available",
             Self::ModeNotValidated => "rule_mode_not_validated",
             Self::ClearNotIncluded => "clear_not_included",
+            Self::InspectionOnly => "rule_inspection_only",
+            Self::SelectionNotValid => "owner_selection_not_valid",
         }
     }
 }
@@ -128,14 +136,19 @@ impl RuleSelectionError {
 /// for the `owner` mode: an eviction removes no scope root as a whole.
 #[must_use]
 pub fn permits_evict(registry: &ReviewedRules, rule: &Rule) -> bool {
-    let owner_layout: Option<&str> = registry
-        .producer(rule.reference.id.as_str())
-        .map(|producer| producer.spec().layout);
+    let producer = registry.producer(rule.reference.id.as_str());
+    let owner_layout: Option<&str> = producer.map(|producer| producer.spec().layout);
+    // The layout of a selected child of an owner operation (one simulator
+    // device) is for the `owner` mode too.
+    let selected_layout: Option<&str> = producer
+        .and_then(|producer| producer.spec().selected)
+        .map(|selected| selected.layout);
     // The rule implements the mode: `git.linked-worktree` has a layout
     // that a test build validates for manual action, and no eviction mode.
     rule.modes.contains(&RuleMode::ManualEviction)
         && rule.layouts.iter().any(|layout| {
             Some(layout.layout.as_str()) != owner_layout
+                && Some(layout.layout.as_str()) != selected_layout
                 && layout.permits(&RuleMode::ManualEviction)
         })
 }
@@ -153,7 +166,9 @@ pub fn permits_owner(producer: &ProducerRule) -> bool {
 /// rule, or a rule whose owner command has the kind `clear`.
 #[must_use]
 pub fn needs_clear_consent(registry: &ReviewedRules, id: &str) -> bool {
-    registry.clear_rule(id).is_some()
+    registry
+        .clear_rule(id)
+        .is_some_and(|clear| !crate::rules::clear::is_inspection_only(clear.spec()))
         || registry
             .producer(id)
             .is_some_and(|producer| matches!(producer.spec().kind, OwnerOperationKind::Clear))
@@ -177,6 +192,12 @@ pub fn evict_rule<'a>(
         .into_iter()
         .find(|candidate| candidate.reference.id.as_str() == name)
         .ok_or(RuleSelectionError::UnknownRule)?;
+    if registry
+        .clear_rule(name)
+        .is_some_and(|clear| crate::rules::clear::is_inspection_only(clear.spec()))
+    {
+        return Err(RuleSelectionError::InspectionOnly);
+    }
     if !permits_evict(registry, found) {
         return Err(RuleSelectionError::ModeNotValidated);
     }
@@ -198,6 +219,25 @@ pub fn owner_rule<'a>(
     name: &str,
     include_clear: bool,
 ) -> Result<&'a ProducerRule, RuleSelectionError> {
+    owner_rule_selected(registry, name, include_clear, None)
+}
+
+/// [`owner_rule`] for the command on the selected child `selected` of the
+/// scope root, when `selected` is `Some` ([`ProducerSpec::selected`]): the
+/// rule has that command, the name has its form, and the consent covers
+/// its kind.
+///
+/// # Errors
+///
+/// Returns the reason in the order of the checks.
+///
+/// [`ProducerSpec::selected`]: crate::rules::producers::ProducerSpec::selected
+pub fn owner_rule_selected<'a>(
+    registry: &'a ReviewedRules,
+    name: &str,
+    include_clear: bool,
+    selected: Option<&str>,
+) -> Result<&'a ProducerRule, RuleSelectionError> {
     let Some(rule) = registry.producer(name) else {
         let known: bool = registry
             .rules()
@@ -212,7 +252,14 @@ pub fn owner_rule<'a>(
     if !permits_owner(rule) {
         return Err(RuleSelectionError::ModeNotValidated);
     }
-    if matches!(rule.spec().kind, OwnerOperationKind::Clear) && !include_clear {
+    let kind: OwnerOperationKind = match selected {
+        None => rule.spec().kind,
+        Some(child) => match rule.spec().selected {
+            Some(command) if command.name_form.accepts(child) => command.kind,
+            _ => return Err(RuleSelectionError::SelectionNotValid),
+        },
+    };
+    if matches!(kind, OwnerOperationKind::Clear) && !include_clear {
         return Err(RuleSelectionError::ClearNotIncluded);
     }
     Ok(rule)
@@ -530,6 +577,7 @@ pub fn owner_bind_request<'a>(
         include_clear,
         max_executable_bytes: MAX_PRODUCER_EXECUTABLE_BYTES,
         scope_limits: ScopeLimits::default(),
+        selected: None,
     }
 }
 
@@ -918,6 +966,35 @@ mod tests {
             owner_rule(&fixture, "project.dependency-directory", true).err(),
             Some(RuleSelectionError::OwnerOperationNotAvailable)
         );
+        // `simulator.devices`: the prune needs no consent, the deletion of
+        // one device needs it and a device identity, and the layouts of the
+        // owner operations give no `evict` mode.
+        assert!(owner_rule(&fixture, "simulator.devices", false).is_ok());
+        let device: &str = "6D2C1E9A-0B3F-4D4E-9A51-2C7B8E3F1A20";
+        assert_eq!(
+            owner_rule_selected(&fixture, "simulator.devices", false, Some(device)).err(),
+            Some(RuleSelectionError::ClearNotIncluded)
+        );
+        assert!(owner_rule_selected(&fixture, "simulator.devices", true, Some(device)).is_ok());
+        assert_eq!(
+            owner_rule_selected(&fixture, "simulator.devices", true, Some("../x")).err(),
+            Some(RuleSelectionError::SelectionNotValid)
+        );
+        assert_eq!(
+            owner_rule_selected(&fixture, "go.build-cache", true, Some(device)).err(),
+            Some(RuleSelectionError::SelectionNotValid)
+        );
+        assert_eq!(
+            evict_rule(&fixture, "simulator.devices", true).err(),
+            Some(RuleSelectionError::ModeNotValidated)
+        );
+        // `xcode.archives` has the inspection mode only.
+        assert_eq!(
+            evict_rule(&fixture, "xcode.archives", true).err(),
+            Some(RuleSelectionError::InspectionOnly)
+        );
+        assert!(!needs_clear_consent(&fixture, "xcode.archives"));
+        assert!(needs_clear_consent(&fixture, "xcode.device-support"));
     }
 
     #[test]

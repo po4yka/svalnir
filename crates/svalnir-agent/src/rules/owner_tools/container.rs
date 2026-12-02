@@ -10,9 +10,10 @@
 //! disk image is never a unit: it holds persistent volumes and the images
 //! in use (`docs/CLEANUP_RULES.md` section 5).
 //!
-//! The inspection reads the metadata of the disk image only. It runs no
-//! `docker` command: the executable and its plug-ins are in directories
-//! that the user can change, and the command talks to the engine.
+//! The inspection reads the metadata of the disk image only. Revision `r2`
+//! adds an optional usage report of the engine ([`super::engine`]): one
+//! fixed read query of a `docker` executable that passes the trust rule of
+//! the owner-operation executables.
 
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ use svalnir_core::policy::ProtectionFact;
 use svalnir_core::quantity::Bytes;
 use svalnir_core::rule::{LayoutSupport, RuleRef};
 
+use super::engine::{EngineTool, EngineUsage, engine_usage};
 use super::{OwnerToolHost, OwnerToolRules};
 use crate::platform::volume::{MountTable, MountTableSource};
 use crate::rules::unit::{ObjectKind, WalkStop, walk_local};
@@ -102,6 +104,10 @@ pub struct ContainerInspection {
     /// The disk image of each engine, in the sequence of
     /// [`CONTAINER_ENGINES`].
     pub disks: Vec<ContainerDisk>,
+    /// The usage report of the engine, when the caller asked for it
+    /// ([`OwnerToolRules::inspect_container_with_engine`]). Each figure is a
+    /// figure of the engine.
+    pub engine: Option<EngineUsage>,
 }
 
 impl OwnerToolRules {
@@ -148,7 +154,27 @@ impl OwnerToolRules {
             rule: rule.reference.clone(),
             layouts: rule.layouts.clone(),
             disks,
+            engine: None,
         }
+    }
+
+    /// [`OwnerToolRules::inspect_container`] with the usage report of the
+    /// engine from the first trusted executable of `tool`. The report runs
+    /// one read query of the engine with a short deadline; it starts no
+    /// engine and changes nothing.
+    pub fn inspect_container_with_engine(
+        &self,
+        host: OwnerToolHost<'_>,
+        tool: &EngineTool,
+    ) -> ContainerInspection {
+        let mut inspection: ContainerInspection = self.inspect_container(host);
+        inspection.engine = Some(match host.locations.home_directory() {
+            Some(home) => engine_usage(tool, home, host.principal),
+            None => EngineUsage::Unavailable {
+                reason: "home_unknown",
+            },
+        });
+        inspection
     }
 }
 

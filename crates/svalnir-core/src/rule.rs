@@ -13,6 +13,7 @@
 //! `producer_operation`.
 
 pub mod owner;
+pub mod version;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

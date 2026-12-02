@@ -1077,7 +1077,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             // again: the plan can be up to its lifetime old
             // (`docs/CLEANUP_RULES.md` section 9).
             if let Err(code) = crate::rules::producers::scope_evidence(
-                &owner.rule,
+                (&owner.rule, owner.operation),
                 &owner.root_path.to_path_buf(),
                 (home, &locations),
                 owner.owner,

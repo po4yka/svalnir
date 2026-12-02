@@ -34,15 +34,15 @@ use crate::rules::xcode::ProducerProcesses;
 use crate::scan::CancellationToken;
 
 /// A home directory and a state directory in a temporary directory.
-struct Home {
+pub(super) struct Home {
     _directory: TempDir,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     state: PathBuf,
-    principal: Uid,
+    pub(super) principal: Uid,
 }
 
 impl Home {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         use std::os::unix::fs::MetadataExt as _;
 
         let directory: TempDir = tempfile::tempdir().unwrap();
@@ -60,14 +60,14 @@ impl Home {
         }
     }
 
-    fn write(&self, relative: &str, content: &[u8]) -> PathBuf {
+    pub(super) fn write(&self, relative: &str, content: &[u8]) -> PathBuf {
         let path: PathBuf = self.path.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, content).unwrap();
         path
     }
 
-    fn host(&self) -> DiscoveryHost {
+    pub(super) fn host(&self) -> DiscoveryHost {
         DiscoveryHost {
             principal: self.principal,
             locations: ProtectedLocations::resolve(Some(&self.path), Some(&self.state)),
@@ -78,17 +78,17 @@ impl Home {
     }
 }
 
-fn manual_registry() -> ReviewedRules {
+pub(super) fn manual_registry() -> ReviewedRules {
     ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap()
 }
 
 /// An environment 30 days after the time of the host: each fixture unit is
 /// then older than the quiet time of the rules.
-fn month_later() -> FixtureEnvironment {
+pub(super) fn month_later() -> FixtureEnvironment {
     FixtureEnvironment::days_later(30)
 }
 
-fn discover(
+pub(super) fn discover(
     registry: &ReviewedRules,
     home: &Home,
     rule: &str,
@@ -112,7 +112,7 @@ fn discover(
     )
 }
 
-fn manual(home: &Home, rule: &str) -> EvictionDiscovery {
+pub(super) fn manual(home: &Home, rule: &str) -> EvictionDiscovery {
     discover(
         &manual_registry(),
         home,
@@ -123,7 +123,7 @@ fn manual(home: &Home, rule: &str) -> EvictionDiscovery {
 }
 
 /// The candidate paths of a discovery, relative to the home directory.
-fn candidates(home: &Home, discovery: &EvictionDiscovery) -> Vec<String> {
+pub(super) fn candidates(home: &Home, discovery: &EvictionDiscovery) -> Vec<String> {
     let mut paths: Vec<String> = discovery
         .candidates
         .iter()
@@ -146,7 +146,11 @@ fn candidates(home: &Home, discovery: &EvictionDiscovery) -> Vec<String> {
 }
 
 /// The reasons of the skipped unit `relative` of the root `root`.
-fn skip_reasons(discovery: &EvictionDiscovery, root: &Path, relative: &str) -> Vec<SkipReason> {
+pub(super) fn skip_reasons(
+    discovery: &EvictionDiscovery,
+    root: &Path,
+    relative: &str,
+) -> Vec<SkipReason> {
     discovery
         .roots
         .iter()
@@ -169,7 +173,7 @@ fn skip_reasons(discovery: &EvictionDiscovery, root: &Path, relative: &str) -> V
 fn each_clear_rule_is_proposed_and_has_no_automatic_mode() {
     let registry: ReviewedRules = ReviewedRules::new().unwrap();
     assert_eq!(registry.clear().all().len(), CLEAR_SPECS.len());
-    for spec in &CLEAR_SPECS {
+    for spec in CLEAR_SPECS {
         let rule = registry.clear_rule(spec.id).unwrap().rule();
         assert!(is_clear_rule(spec.id));
         assert!(
@@ -675,7 +679,7 @@ fn the_expansion_of_a_root_pattern_is_bounded_and_skips_links() {
 
 #[test]
 fn each_default_root_of_each_rule_is_below_the_home_directory() {
-    for spec in &CLEAR_SPECS {
+    for spec in CLEAR_SPECS {
         let (roots, _) = resolve(
             spec,
             Path::new("/Users/test"),
@@ -1101,7 +1105,7 @@ fn the_location_table_of_the_configuration_agrees_with_the_rules() {
         // A rule with an owner operation acts on one scope root.
         assert_eq!(limit == 1, super::spec_of(id).is_none(), "{id}");
     }
-    for spec in &CLEAR_SPECS {
+    for spec in CLEAR_SPECS {
         let listed: bool = CACHE_LOCATION_RULES.iter().any(|(id, _)| *id == spec.id);
         assert_eq!(
             listed,

@@ -79,6 +79,10 @@ pub enum ParameterPart {
     ScopeRoot,
     /// The absolute path of the home directory of the user.
     HomeDirectory,
+    /// The last component of the path of the scope root, as the identity
+    /// of a simulator device in its directory name. A scope root with no
+    /// last component gives an empty text, which no binding accepts.
+    ScopeRootName,
 }
 
 /// One command of a declaration.
@@ -176,7 +180,9 @@ fn is_confined_path(path: &LosslessPath, absolute: bool) -> bool {
 fn is_valid_part(part: &ParameterPart) -> bool {
     match part {
         ParameterPart::Literal(text) => text.len() <= MAX_OWNER_TEXT_BYTES && !text.contains('\0'),
-        ParameterPart::ScopeRoot | ParameterPart::HomeDirectory => true,
+        ParameterPart::ScopeRoot | ParameterPart::HomeDirectory | ParameterPart::ScopeRootName => {
+            true
+        }
     }
 }
 
@@ -269,6 +275,12 @@ impl ParameterPart {
             Self::Literal(text) => text.clone(),
             Self::ScopeRoot => values.scope_root.to_owned(),
             Self::HomeDirectory => values.home_directory.to_owned(),
+            Self::ScopeRootName => values
+                .scope_root
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 }
@@ -415,6 +427,11 @@ mod tests {
         assert_eq!(environment[0].name, "HOME");
         assert_eq!(environment[0].value, "/Users/user");
         assert!(declaration.command(OwnerOperationKind::Clear).is_none());
+        assert_eq!(
+            ParameterPart::ScopeRootName.resolve(&values),
+            "tool",
+            "the last component of the scope root"
+        );
     }
 
     type Change = Box<dyn Fn(&mut OwnerOperationDeclaration)>;

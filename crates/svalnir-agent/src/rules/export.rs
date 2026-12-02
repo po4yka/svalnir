@@ -78,6 +78,8 @@ pub enum MarkerForm {
     UnitIsDirectory,
     /// A child of the root whose name has the text `path`.
     ChildNameContains,
+    /// A regular file or a directory at `path`.
+    Entry,
 }
 
 /// One form of a marker.
@@ -388,6 +390,22 @@ fn clear_markers(layout: &str, marker: RootMarker) -> Vec<MarkerRequirement> {
             layout,
             names.iter().map(|name| directory(name)).collect(),
         )],
+        RootMarker::ChildHolds(name) => vec![requirement(
+            MarkerPlace::Root,
+            layout,
+            vec![alternative(
+                MarkerForm::Entry,
+                Some(&format!("CHILD/{name}")),
+            )],
+        )],
+        RootMarker::AnyEntry(names) => vec![requirement(
+            MarkerPlace::Root,
+            layout,
+            names
+                .iter()
+                .map(|name| alternative(MarkerForm::Entry, Some(name)))
+                .collect(),
+        )],
         RootMarker::NuGetPackage => vec![requirement(
             MarkerPlace::Root,
             layout,
@@ -429,8 +447,9 @@ fn project_markers(layout: &ProjectLayout) -> Vec<MarkerRequirement> {
     requirements
 }
 
-/// The arguments of a command as one text, with `ROOT` and `HOME` for the
-/// typed parameters.
+/// The arguments of a command as one text, with `ROOT`, `HOME`, and
+/// `ROOT_NAME` (the last component of the scope root) for the typed
+/// parameters.
 #[must_use]
 pub fn command_line(arguments: &[ParameterPart]) -> String {
     arguments
@@ -439,6 +458,7 @@ pub fn command_line(arguments: &[ParameterPart]) -> String {
             ParameterPart::Literal(text) => text.as_str(),
             ParameterPart::ScopeRoot => "ROOT",
             ParameterPart::HomeDirectory => "HOME",
+            ParameterPart::ScopeRootName => "ROOT_NAME",
         })
         .collect::<Vec<&str>>()
         .join(" ")

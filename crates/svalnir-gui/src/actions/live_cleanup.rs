@@ -526,17 +526,30 @@ fn inspect_clear(
     cancel: &CancellationToken,
 ) -> RuleInspection {
     let rule: &Rule = clear.rule();
+    // An inspection-only rule (`xcode.archives`) has no plan and no consent.
+    let inspection_only: bool = svalnir_agent::rules::clear::is_inspection_only(clear.spec());
     let mut inspection: RuleInspection = empty_inspection(
         rule,
-        RuleFamily::Clear,
-        Some(PlanKind::Evict),
-        cleanup::permits_evict(registry, rule),
+        if inspection_only {
+            RuleFamily::Xcode
+        } else {
+            RuleFamily::Clear
+        },
+        (!inspection_only).then_some(PlanKind::Evict),
+        !inspection_only && cleanup::permits_evict(registry, rule),
     );
-    inspection.needs_clear = true;
-    inspection.notes = vec![
-        format!("Kept: {}", clear.spec().kept),
-        format!("After a removal: {}", clear.spec().regeneration),
-    ];
+    inspection.needs_clear = !inspection_only;
+    inspection.notes = if inspection_only {
+        vec![
+            format!("Kept: {}", clear.spec().kept),
+            format!("Why: {}", clear.spec().regeneration),
+        ]
+    } else {
+        vec![
+            format!("Kept: {}", clear.spec().kept),
+            format!("After a removal: {}", clear.spec().regeneration),
+        ]
+    };
     let id: &str = rule.reference.id.as_str();
     let Some((discovery, roots)) = cleanup::inspect_clear(
         registry,
@@ -1070,6 +1083,7 @@ fn owner_bind_refusal(error: &ProducerBindError) -> ActionState {
         }
         ProducerBindError::Guard(_) => ActionState::refused("owner_guard_refused"),
         ProducerBindError::Bind(error) => ActionState::refused(error.as_str()),
+        ProducerBindError::SelectionNotValid => ActionState::refused("owner_selection_not_valid"),
     }
 }
 
@@ -1469,7 +1483,7 @@ mod tests {
         let xcode = snapshot
             .rules
             .iter()
-            .find(|rule| rule.family == RuleFamily::Xcode)
+            .find(|rule| rule.rule == "xcode.inactive-derived-data")
             .unwrap_or_else(|| panic!("no xcode rule"));
         assert!(
             xcode

@@ -206,7 +206,7 @@ fn each_new_clear_rule_is_proposed_and_manual_only() {
         );
     }
     // Only the scratch files of a tool have the minimum age of a week.
-    for spec in &CLEAR_SPECS {
+    for spec in CLEAR_SPECS {
         let week: bool = spec.minimum_age == super::QUIET_WEEK;
         assert_eq!(week, spec.id == "claude-code.scratch", "{}", spec.id);
     }

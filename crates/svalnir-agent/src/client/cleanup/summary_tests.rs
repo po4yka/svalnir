@@ -131,7 +131,6 @@ fn each_registered_rule_has_one_row_and_a_failure_does_not_stop_the_others() {
     for rule in [
         "xcode.inactive-derived-data",
         "svalnir.expired-temporary",
-        "simulator.devices",
         "container.build-cache",
     ] {
         assert_eq!(
@@ -140,6 +139,11 @@ fn each_registered_rule_has_one_row_and_a_failure_does_not_stop_the_others() {
             "{rule}"
         );
     }
+    // `simulator.devices` has the owner operations of revision `r2`, so its
+    // row is the inspection of the main command.
+    let simulator = row(&summary, "simulator.devices");
+    assert_ne!(simulator.status, InspectionStatus::NotAvailable);
+    assert_eq!(simulator.kind, RuleKind::OwnerPrune);
     // A released build: each rule is `proposed`.
     assert!(summary.rows.iter().all(|row| row.lifecycle == "proposed"));
     assert!(

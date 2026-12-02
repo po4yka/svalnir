@@ -532,6 +532,11 @@ pub struct CleanPlanArgs {
     /// each group. Only with `--mode trash`.
     #[arg(long, value_name = "RESULT_ID")]
     pub duplicates: Option<String>,
+    /// The simulator device to delete: its identity (UDID), the name of its
+    /// directory. Only `--mode owner --rule simulator.devices` accepts it,
+    /// with `--include-clear`; the device must be shut down.
+    #[arg(long, value_name = "UDID")]
+    pub device: Option<String>,
 }
 
 /// The options of the plan of one linked Git worktree.

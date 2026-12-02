@@ -210,19 +210,33 @@ fn owner_command_differences(document: &str, registered: &Registered<'_>) -> Vec
         .filter(|(_, rule)| rule.owner_operation.is_some())
         .map(|(id, _)| *id)
         .collect();
+    // A rule with more than one command has one row for each command, in
+    // the sequence of the declaration.
+    let mut ids: Vec<String> = Vec::new();
     for row in &owner_rows {
         let id: String = code(&row[0]);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    for id in &ids {
+        let rows: Vec<&Vec<String>> = owner_rows
+            .iter()
+            .filter(|row| code(&row[0]) == *id)
+            .collect();
         let Some(rule) = registered.get(id.as_str()) else {
             found.push(format!("`{id}` has an owner command and is not registered"));
             continue;
         };
         with_operation.remove(id.as_str());
-        if code(&row[1]) != rule.revision {
-            found.push(format!(
-                "the owner command of `{id}` names revision `{}`, and the registry has `{}`",
-                code(&row[1]),
-                rule.revision
-            ));
+        for row in &rows {
+            if code(&row[1]) != rule.revision {
+                found.push(format!(
+                    "the owner command of `{id}` names revision `{}`, and the registry has `{}`",
+                    code(&row[1]),
+                    rule.revision
+                ));
+            }
         }
         let Some(operation) = &rule.owner_operation else {
             found.push(format!("`{id}` has no owner operation in the registry"));
@@ -245,11 +259,13 @@ fn owner_command_differences(document: &str, registered: &Registered<'_>) -> Vec
                 )
             })
             .collect();
-        let documented_command: (String, String, String) =
-            (code(&row[2]), code(&row[3]), code(&row[5]));
-        if commands != [documented_command.clone()] {
+        let documented: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|row| (code(&row[2]), code(&row[3]), code(&row[5])))
+            .collect();
+        if commands != documented {
             found.push(format!(
-                "`{id}` has the commands {commands:?} and the document gives {documented_command:?}"
+                "`{id}` has the commands {commands:?} and the document gives {documented:?}"
             ));
         }
     }

@@ -293,7 +293,12 @@ pub fn rule_kind(registry: &ReviewedRules, rule: &Rule) -> RuleKind {
             OwnerOperationKind::Prune => RuleKind::OwnerPrune,
         };
     }
-    if registry.clear_rule(id).is_some() {
+    // An inspection-only rule of the clear module has no removal mode, so
+    // it is not a clear rule for the user.
+    if registry
+        .clear_rule(id)
+        .is_some_and(|clear| !crate::rules::clear::is_inspection_only(clear.spec()))
+    {
         return RuleKind::Clear;
     }
     if rule

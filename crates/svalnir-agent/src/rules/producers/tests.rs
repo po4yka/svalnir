@@ -100,6 +100,7 @@ impl Home {
             include_clear,
             max_executable_bytes: 1 << 20,
             scope_limits: ScopeLimits::default(),
+            selected: None,
         }
     }
 }
@@ -126,8 +127,13 @@ fn each_declaration_is_complete_and_has_fixed_arguments() {
         assert_eq!(operation.check(), Ok(()), "{}", spec.id);
         assert_eq!(operation.rule, producer.rule().reference, "{}", spec.id);
         // One command of the kind of the rule, with the bound of the
-        // review.
-        assert_eq!(operation.commands.len(), 1, "{}", spec.id);
+        // review, and one more for a selected child.
+        assert_eq!(
+            operation.commands.len(),
+            1 + usize::from(spec.selected.is_some()),
+            "{}",
+            spec.id
+        );
         let command = operation.command(spec.kind).unwrap();
         assert_eq!(command.bound, spec.bound, "{}", spec.id);
         // Each argument is literal text or the scope root: no value of
@@ -248,9 +254,14 @@ fn a_fixture_lifecycle_permits_only_the_manual_owner_operation() {
             layout.layout
         );
         assert!(!layout.permits(&RuleMode::AutomaticEviction));
-        // The other layouts of a cache rule keep their state.
+        // The other layouts of a cache rule keep their state, except the
+        // layout of a selected child, which an owner operation binds.
+        let selected: Option<&str> = producer.spec().selected.map(|selected| selected.layout);
         for other in &producer.rule().layouts {
-            if other.layout != layout.layout {
+            if Some(other.layout.as_str()) == selected {
+                assert!(other.permits(&RuleMode::ManualEviction));
+                assert!(!other.permits(&RuleMode::AutomaticEviction));
+            } else if other.layout != layout.layout {
                 assert_eq!(other.lifecycle, LifecycleState::Proposed);
             }
         }
@@ -616,9 +627,14 @@ fn each_spec_names_the_scope_root_to_its_producer() {
             .iter()
             .any(|(_, value)| *value == Part::ScopeRoot);
         // `mise.installs` acts on the default data directory of mise,
-        // which is its root with the fixed environment.
+        // which is its root with the fixed environment, and
+        // `simctl delete unavailable` on the default device set of the
+        // user, which `simctl` uses with no option.
         assert!(
-            in_arguments || in_environment || spec.id == "mise.installs",
+            in_arguments
+                || in_environment
+                || spec.id == "mise.installs"
+                || spec.id == "simulator.devices",
             "{}",
             spec.id
         );
@@ -805,12 +821,22 @@ fn the_checks_at_admission_read_the_marker_and_the_guards_again() {
         .reference
         .clone();
     assert_eq!(
-        scope_evidence(&rule, &root, (&home.path, &home.locations), home.principal),
+        scope_evidence(
+            (&rule, OwnerOperationKind::Prune),
+            &root,
+            (&home.path, &home.locations),
+            home.principal
+        ),
         Ok(())
     );
     fs::remove_file(root.join("CACHEDIR.TAG")).unwrap();
     assert_eq!(
-        scope_evidence(&rule, &root, (&home.path, &home.locations), home.principal),
+        scope_evidence(
+            (&rule, OwnerOperationKind::Prune),
+            &root,
+            (&home.path, &home.locations),
+            home.principal
+        ),
         Err(OWNER_SCOPE_UNMARKED)
     );
     // A rule that is not of this module, as the fixture rule, passes.
@@ -821,7 +847,12 @@ fn the_checks_at_admission_read_the_marker_and_the_guards_again() {
         .reference
         .clone();
     assert_eq!(
-        scope_evidence(&other, &root, (&home.path, &home.locations), home.principal),
+        scope_evidence(
+            (&other, OwnerOperationKind::Prune),
+            &root,
+            (&home.path, &home.locations),
+            home.principal
+        ),
         Ok(())
     );
 }
@@ -930,6 +961,7 @@ fn a_configured_location_is_the_scope_root_of_an_owner_rule() {
         include_clear: false,
         max_executable_bytes: 1 << 20,
         scope_limits: ScopeLimits::default(),
+        selected: None,
     };
     let bound = uv
         .bind(&request, &CancellationToken::new(), &WallScanClock)
@@ -1084,7 +1116,14 @@ fn the_checks_at_admission_read_the_location_again() {
         .clone();
     let root: PathBuf = home.path.join("work/cache");
     fs::create_dir_all(root.join(".auto_prune")).unwrap();
-    let check = || scope_evidence(&rule, &root, (&home.path, &home.locations), home.principal);
+    let check = || {
+        scope_evidence(
+            (&rule, OwnerOperationKind::Prune),
+            &root,
+            (&home.path, &home.locations),
+            home.principal,
+        )
+    };
     assert_eq!(check(), Ok(()));
     // A project marker that appears between the plan and the step.
     fs::write(home.path.join("work/Package.swift"), b"").unwrap();
@@ -1094,4 +1133,249 @@ fn the_checks_at_admission_read_the_location_again() {
     // A Git directory that appears between the plan and the step.
     fs::create_dir(home.path.join("work/.git")).unwrap();
     assert_eq!(check(), Err("configuration_in_work_tree"));
+}
+
+// ---------------------------------------------------------------------
+// `simulator.devices` (backlog task `RULE-11`)
+// ---------------------------------------------------------------------
+
+const DEVICE: &str = "6D2C1E9A-0B3F-4D4E-9A51-2C7B8E3F1A20";
+
+/// A device set with the marker `device_set.plist` and one device in the
+/// state `state`, and the fake `xcrun` of the tools directory.
+fn device_set(home: &Home, state: i64) -> PathBuf {
+    write_owner_script(&home.tools, "xcrun", "exit 0").unwrap();
+    let set: PathBuf = home.path.join("Library/Developer/CoreSimulator/Devices");
+    fs::create_dir_all(set.join(DEVICE).join("data")).unwrap();
+    fs::write(set.join("device_set.plist"), b"<plist/>").unwrap();
+    write_device(&set.join(DEVICE), state);
+    set
+}
+
+fn write_device(device: &Path, state: i64) {
+    let udid: &str = device.file_name().unwrap().to_str().unwrap();
+    fs::write(
+        device.join("device.plist"),
+        crate::rules::owner_tools::tests::device_plist(udid, state),
+    )
+    .unwrap();
+}
+
+fn bind_device(
+    rule: &ProducerRule,
+    home: &Home,
+    include_clear: bool,
+    device: &str,
+) -> Result<super::ProducerBinding, ProducerBindError> {
+    let request = ProducerBindRequest {
+        selected: Some(device),
+        ..home.request(include_clear)
+    };
+    rule.bind(&request, &CancellationToken::new(), &WallScanClock)
+}
+
+#[test]
+fn the_simulator_rule_has_two_commands_on_two_scopes() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    let simulator = registry.producer("simulator.devices").unwrap();
+    assert_eq!(
+        simulator.rule().reference.revision.as_str(),
+        EXTENDED_RULE_REVISION
+    );
+    let operation = simulator.operation();
+    let prune = operation.command(OwnerOperationKind::Prune).unwrap();
+    assert_eq!(
+        prune.arguments,
+        [
+            ParameterPart::Literal("simctl".to_owned()),
+            ParameterPart::Literal("delete".to_owned()),
+            ParameterPart::Literal("unavailable".to_owned()),
+        ]
+    );
+    let clear = operation.command(OwnerOperationKind::Clear).unwrap();
+    assert_eq!(clear.arguments[2], ParameterPart::ScopeRootName);
+    assert_eq!(clear.bound, OwnerOperationBound::Unbounded);
+    assert_eq!(prune.bound, OwnerOperationBound::Unbounded);
+    // The executable is the one fixed system path.
+    assert_eq!(operation.executables.len(), 1);
+    assert_eq!(
+        operation.executables[0].path.as_utf8(),
+        Some("/usr/bin/xcrun")
+    );
+    // The registry has one revision of the identity, also for the
+    // inspection of the owner tools.
+    assert_eq!(
+        registry.owner_tools().simulator().reference,
+        simulator.rule().reference
+    );
+}
+
+#[test]
+fn the_prune_binds_the_marked_device_set() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let set: PathBuf = device_set(&home, 1);
+    let simulator = registry.producer("simulator.devices").unwrap();
+    let bound = bind(simulator, &home, false).unwrap();
+    assert_eq!(bound.binding.operation, OwnerOperationKind::Prune);
+    assert_eq!(bound.binding.root_path.to_path_buf(), set);
+    assert_eq!(bound.binding.arguments, ["simctl", "delete", "unavailable"]);
+    assert_eq!(bound.binding.layout, "coresimulator-device-set");
+    assert!(binding_agrees(
+        &bound.binding,
+        simulator.operation(),
+        &home.path
+    ));
+    // With no marker, no scope.
+    fs::remove_file(set.join("device_set.plist")).unwrap();
+    assert!(matches!(
+        bind(simulator, &home, false),
+        Err(ProducerBindError::NoScope(_))
+    ));
+}
+
+#[test]
+fn the_deletion_of_one_device_binds_its_directory_and_admission_makes_it_again() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let set: PathBuf = device_set(&home, 1);
+    let simulator = registry.producer("simulator.devices").unwrap();
+    // The kind `clear` needs the consent.
+    assert_eq!(
+        bind_device(simulator, &home, false, DEVICE),
+        Err(ProducerBindError::ClearNotIncluded)
+    );
+    let bound = bind_device(simulator, &home, true, DEVICE).unwrap();
+    let binding = bound.binding;
+    assert_eq!(binding.operation, OwnerOperationKind::Clear);
+    assert!(binding.clear_opt_in);
+    assert_eq!(binding.root_path.to_path_buf(), set.join(DEVICE));
+    assert_eq!(binding.arguments, ["simctl", "delete", DEVICE]);
+    assert_eq!(binding.layout, "coresimulator-device");
+    assert!(binding.measured.complete);
+    // Admission makes the same command from the declaration and the
+    // scope root of the plan.
+    assert!(binding_agrees(&binding, simulator.operation(), &home.path));
+    // A plan whose argument names another device than its scope root does
+    // not agree.
+    let mut other = binding.clone();
+    other.arguments[2] = "0A1B2C3D-0B3F-4D4E-9A51-2C7B8E3F1A20".to_owned();
+    assert!(!binding_agrees(&other, simulator.operation(), &home.path));
+    // The checks at admission and before the step pass for a device that
+    // is shut down.
+    let rule = simulator.rule().reference.clone();
+    let check = || {
+        scope_evidence(
+            (&rule, OwnerOperationKind::Clear),
+            &set.join(DEVICE),
+            (&home.path, &home.locations),
+            home.principal,
+        )
+    };
+    assert_eq!(check(), Ok(()));
+    // A device that booted after the plan is refused at admission and
+    // before the step.
+    write_device(&set.join(DEVICE), 3);
+    assert_eq!(check(), Err(super::DEVICE_NOT_SHUT_DOWN));
+    // A device set that lost its marker refuses the step too.
+    write_device(&set.join(DEVICE), 1);
+    fs::remove_file(set.join("device_set.plist")).unwrap();
+    assert_eq!(check(), Err(OWNER_SCOPE_UNMARKED));
+    fs::write(set.join("device_set.plist"), b"<plist/>").unwrap();
+    // A plan of a copy of the device set at another place is refused: the
+    // command acts on the default device set, not on the copy.
+    let copy: PathBuf = home.path.join("copy/Devices");
+    fs::create_dir_all(copy.join(DEVICE)).unwrap();
+    fs::write(copy.join("device_set.plist"), b"<plist/>").unwrap();
+    write_device(&copy.join(DEVICE), 1);
+    for (kind, root) in [
+        (OwnerOperationKind::Clear, copy.join(DEVICE)),
+        (OwnerOperationKind::Prune, copy.clone()),
+    ] {
+        assert_eq!(
+            scope_evidence(
+                (&rule, kind),
+                &root,
+                (&home.path, &home.locations),
+                home.principal,
+            ),
+            Err(super::OWNER_SCOPE_NOT_FIXED_ROOT),
+            "{kind:?}"
+        );
+    }
+    // The default device set itself passes for the prune.
+    assert_eq!(
+        scope_evidence(
+            (&rule, OwnerOperationKind::Prune),
+            &set,
+            (&home.path, &home.locations),
+            home.principal,
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_booted_or_unreadable_device_and_a_bad_identity_give_no_binding() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let set: PathBuf = device_set(&home, 3);
+    let simulator = registry.producer("simulator.devices").unwrap();
+    // A booted device.
+    assert!(matches!(
+        bind_device(simulator, &home, true, DEVICE),
+        Err(ProducerBindError::Guard(GuardOutcome::Refused {
+            reason: super::DEVICE_NOT_SHUT_DOWN,
+            ..
+        }))
+    ));
+    // A `device.plist` that names another device.
+    fs::write(
+        set.join(DEVICE).join("device.plist"),
+        crate::rules::owner_tools::tests::device_plist("0A1B2C3D-0B3F-4D4E-9A51-2C7B8E3F1A20", 1),
+    )
+    .unwrap();
+    assert!(matches!(
+        bind_device(simulator, &home, true, DEVICE),
+        Err(ProducerBindError::Guard(GuardOutcome::Refused {
+            reason: "device_plist_not_valid",
+            ..
+        }))
+    ));
+    // A name that is not a device identity: lower case, a path, and the
+    // parent directory.
+    for name in [
+        "6d2c1e9a-0b3f-4d4e-9a51-2c7b8e3f1a20",
+        "../Devices",
+        "6D2C1E9A-0B3F-4D4E-9A51-2C7B8E3F1A2",
+        "",
+    ] {
+        assert_eq!(
+            bind_device(simulator, &home, true, name),
+            Err(ProducerBindError::SelectionNotValid),
+            "{name}"
+        );
+    }
+    // A rule with no selected command refuses a selection.
+    write_owner_script(&home.tools, "go", "exit 0").unwrap();
+    let go = registry.producer("go.build-cache").unwrap();
+    assert_eq!(
+        bind_device(go, &home, true, DEVICE),
+        Err(ProducerBindError::SelectionNotValid)
+    );
+}
+
+#[test]
+fn a_device_directory_that_is_a_symbolic_link_is_not_a_scope() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let set: PathBuf = device_set(&home, 1);
+    let real: PathBuf = home.path.join("elsewhere");
+    fs::rename(set.join(DEVICE), &real).unwrap();
+    symlink(&real, set.join(DEVICE)).unwrap();
+    let simulator = registry.producer("simulator.devices").unwrap();
+    assert!(matches!(
+        bind_device(simulator, &home, true, DEVICE),
+        Err(ProducerBindError::NoScope(_))
+    ));
 }

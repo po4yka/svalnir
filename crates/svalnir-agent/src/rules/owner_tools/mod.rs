@@ -7,10 +7,13 @@
 //! whose effect Svalnir cannot bound (`xcrun simctl delete`, `docker
 //! builder prune`, `brew cleanup`), so it stays a manual owner workflow:
 //! the inspection attributes the data from the documented on-disk layout
-//! and gives the exact command that a person can run. This build runs no
-//! producer tool, also no read-only query: `simctl list` starts the
-//! simulator service, and the `docker` and `brew` executables are in
-//! directories that the user can change.
+//! and gives the exact command that a person can run. The inspections run
+//! no `simctl` or `brew` command: `simctl list` starts the simulator
+//! service, and the `brew` executable is in a directory that the user can
+//! change. Revision `r2` of `container.build-cache` has one optional read
+//! query of `docker` ([`engine`]), and revision `r2` of `simulator.devices`
+//! and of `homebrew.cleanup` have owner operations in
+//! [`super::producers`].
 //!
 //! A rule of this module finds no candidate, has no discovery for an
 //! eviction, and removes nothing. Simulator contents, persistent container
@@ -21,11 +24,15 @@ mod bplist;
 #[cfg(feature = "test-support")]
 pub use self::bplist::fuzz_binary_plist;
 mod container;
+pub mod engine;
 mod homebrew;
 mod simulator;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+#[cfg(test)]
+mod engine_tests;
 
 use std::path::PathBuf;
 
@@ -52,13 +59,19 @@ pub use simulator::{
     DeviceOutcome, DeviceState, RuntimeLocation, RuntimeLocationOutcome, RuntimeLocationReport,
     SimulatorDevice, SimulatorInspection, SimulatorLocations, SimulatorRuntime,
 };
+pub(crate) use simulator::{device_state, is_udid};
 
 use super::projects::ProcessEvidence;
 use super::registry::RegistryError;
 use crate::protection::ProtectedLocations;
 
-/// The revision of each rule of this module.
+/// The revision of each rule of this module, except
+/// `container.build-cache`.
 pub const OWNER_TOOL_RULE_REVISION: &str = "r1";
+
+/// The revision of `container.build-cache`. Revision `r2` adds the usage
+/// report of the engine ([`engine`]).
+pub const CONTAINER_RULE_REVISION: &str = "r2";
 
 /// The identity of the rule for simulator devices and runtimes.
 pub const SIMULATOR_RULE_ID: &str = "simulator.devices";
@@ -162,8 +175,12 @@ fn declaration(spec: &OwnerToolSpec) -> Result<RuleDeclaration, RegistryError> {
         reference: RuleRef {
             id: RuleId::new(spec.id)
                 .map_err(|_| RegistryError::Declaration("the rule identity"))?,
-            revision: RuleRevisionId::new(OWNER_TOOL_RULE_REVISION)
-                .map_err(|_| RegistryError::Declaration("the rule revision"))?,
+            revision: RuleRevisionId::new(if spec.id == CONTAINER_RULE_ID {
+                CONTAINER_RULE_REVISION
+            } else {
+                OWNER_TOOL_RULE_REVISION
+            })
+            .map_err(|_| RegistryError::Declaration("the rule revision"))?,
         },
         owner: RuleOwner {
             producer: spec.producer.to_owned(),
@@ -252,6 +269,17 @@ impl OwnerToolRules {
             simulator: self.simulator.clone(),
             container: self.container.clone(),
             homebrew: rule,
+        }
+    }
+
+    /// The rules with `rule` in place of the declaration of
+    /// `simulator.devices`: the revision with an owner operation of
+    /// [`crate::rules::producers`].
+    pub(super) fn with_simulator(&self, rule: Rule) -> Self {
+        Self {
+            simulator: rule,
+            container: self.container.clone(),
+            homebrew: self.homebrew.clone(),
         }
     }
 

@@ -11,7 +11,7 @@
 use svalnir_core::action::{OwnerOperationBound, OwnerOperationKind};
 use svalnir_core::policy::RebuildCost;
 
-use super::{Guard, Part, ProducerBase, ProducerSpec};
+use super::{Guard, NameForm, Part, ProducerBase, ProducerSpec, SelectedCommand};
 use crate::rules::caches::{
     ConfigFormat, ConfigSource, ExclusionSpec, GO, HOMEBREW, Location, LocationForm, Marker, PNPM,
     RootSpec, UV, YARN,
@@ -169,6 +169,7 @@ pub const MISE_CACHE: ProducerSpec = ProducerSpec {
     ],
     lookup: "The root is the default of macOS. Plonge runs `mise cache path`; Svalnir runs no query and gives the root to mise in `MISE_CACHE_DIR`.",
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `mise.installs`.
@@ -202,6 +203,7 @@ pub const MISE_INSTALLS: ProducerSpec = ProducerSpec {
     markers: &[Marker::File(".mise-installs.toml")],
     lookup: "The root is the default of the data directory of mise, which mise uses with the fixed environment of the command. Plonge reads `mise doctor --json`; Svalnir runs no query.",
     location: LocationForm::NotAccepted,
+    selected: None,
 };
 
 /// The rule `uv.cache`, revision 2.
@@ -247,6 +249,7 @@ pub const UV_CACHE: ProducerSpec = ProducerSpec {
     }],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `pnpm.content-store`, revision 2.
@@ -292,6 +295,7 @@ pub const PNPM_STORE: ProducerSpec = ProducerSpec {
     ],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `go.build-cache`, revision 2.
@@ -328,6 +332,7 @@ pub const GO_BUILD: ProducerSpec = ProducerSpec {
     }],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `go.module-cache`.
@@ -363,6 +368,7 @@ pub const GO_MODULES: ProducerSpec = ProducerSpec {
     markers: &[Marker::ChildDirectory("cache/download")],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `homebrew.cleanup`, revision 2.
@@ -402,6 +408,7 @@ pub const HOMEBREW_CLEANUP: ProducerSpec = ProducerSpec {
     markers: &[Marker::ChildDirectory("downloads")],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `npm.content-cache`.
@@ -451,6 +458,7 @@ pub const NPM_CACHE: ProducerSpec = ProducerSpec {
     markers: &[Marker::ChildDirectory("_cacache")],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `yarn.cache`, revision 2: the global cache of Yarn 1.
@@ -492,6 +500,7 @@ pub const YARN_CACHE: ProducerSpec = ProducerSpec {
     markers: &[Marker::ChildDirectory("v6")],
     lookup: FROM_FILES,
     location: LocationForm::Itself,
+    selected: None,
 };
 
 /// The rule `pip.cache`.
@@ -539,10 +548,73 @@ pub const PIP_CACHE: ProducerSpec = ProducerSpec {
     ],
     lookup: "The root is the default of macOS: the keys of `pip.conf` are in sections, which Svalnir does not read, and the command gives `--isolated`. Plonge runs `pip cache dir`; Svalnir runs no query.",
     location: LocationForm::Itself,
+    selected: None,
+};
+
+/// The device set of the simulator devices of the user.
+const SIMULATOR_DEVICES_ROOT: RootSpec = RootSpec {
+    sources: &[],
+    default: "Library/Developer/CoreSimulator/Devices",
+    disabled_value: None,
+    units: &[],
+};
+
+/// The why of the bound of each command of `simulator.devices`.
+const SIMULATOR_BOUND: &str = "`simctl` asks the simulator service of the user (`CoreSimulatorService`) to delete the devices. The binding covers `xcrun` only: `simctl`, the service, and the Xcode that `xcode-select` selects are code that the binding does not have, and the service is not a process of the command.";
+
+/// The deletion of one selected device of `simulator.devices`.
+const SIMULATOR_DEVICE_DELETE: SelectedCommand = SelectedCommand {
+    kind: OwnerOperationKind::Clear,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: SIMULATOR_BOUND,
+    layout: "coresimulator-device",
+    arguments: &[
+        Part::Literal("simctl"),
+        Part::Literal("delete"),
+        Part::ScopeRootName,
+    ],
+    name_form: NameForm::DeviceIdentity,
+    markers: &[Marker::File("device.plist")],
+    guard: Guard::SimulatorDeviceShutdown,
+    effect: "The simulator service deletes the one selected device, which is shut down: its directory, its apps, its data, and its settings.",
+    regeneration: "The apps, data, and settings of the device are gone. A person makes a new device with Xcode or `xcrun simctl create`.",
+};
+
+/// The rule `simulator.devices` in revision `r2`.
+pub const SIMULATOR_DEVICES: ProducerSpec = ProducerSpec {
+    id: "simulator.devices",
+    producer: "coresimulator",
+    base: ProducerBase::OwnerTool,
+    layout: "coresimulator-device-set",
+    kind: OwnerOperationKind::Prune,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: SIMULATOR_BOUND,
+    root: &SIMULATOR_DEVICES_ROOT,
+    exclusions: &[],
+    executables: &[Location::Absolute("/usr/bin/xcrun")],
+    interpreters: &[],
+    arguments: &[
+        Part::Literal("simctl"),
+        Part::Literal("delete"),
+        Part::Literal("unavailable"),
+    ],
+    environment: &[HOME, SYSTEM_PATH],
+    deadline_seconds: 120,
+    effect: "The simulator service deletes each device of the user whose runtime is not installed, with its apps, data, and settings.",
+    regeneration: "A deleted device and its apps, data, and settings are gone. Its runtime is not installed, so the device could not boot.",
+    whole_cache: true,
+    default_below: None,
+    guard: Guard::None,
+    // Another `simctl` command can change the device set.
+    processes: &["simctl"],
+    markers: &[Marker::File("device_set.plist")],
+    lookup: "The root is the default device set of the user. Svalnir runs no `simctl list`: it starts the simulator service of the user, which is more than a read of the disk. The plan of one device is made from its `device.plist`.",
+    location: LocationForm::NotAccepted,
+    selected: Some(&SIMULATOR_DEVICE_DELETE),
 };
 
 /// The rules of this module, in the sequence of the report.
-pub const PRODUCER_SPECS: [ProducerSpec; 10] = [
+pub const PRODUCER_SPECS: [ProducerSpec; 11] = [
     MISE_CACHE,
     MISE_INSTALLS,
     UV_CACHE,
@@ -553,4 +625,5 @@ pub const PRODUCER_SPECS: [ProducerSpec; 10] = [
     NPM_CACHE,
     YARN_CACHE,
     PIP_CACHE,
+    SIMULATOR_DEVICES,
 ];

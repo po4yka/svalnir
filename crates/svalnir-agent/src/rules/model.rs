@@ -361,19 +361,33 @@ pub enum SkipReason {
     /// or a Git directory (`HEAD`, `objects`, and `refs`), at some depth
     /// (`docs/CLEANUP_RULES.md` section 6, "Repositories in a unit").
     NestedRepository,
+    /// The unit is the active version of a versioned installation, or the
+    /// active version is not known (`docs/CLEANUP_RULES.md` section 12,
+    /// "Superseded versions").
+    ActiveVersion,
+    /// The unit is one of the newest versions of its group that a versioned
+    /// installation keeps.
+    KeptVersion,
+    /// The name of the unit has no version of the form of the versioned
+    /// installation.
+    VersionUnknown,
 }
 
 impl SkipReason {
     /// The stable category of the reason.
     pub const fn category(self) -> SkipCategory {
         match self {
-            Self::UnsupportedLayout | Self::RecordInvalid => SkipCategory::UnsupportedLayout,
+            Self::UnsupportedLayout | Self::RecordInvalid | Self::VersionUnknown => {
+                SkipCategory::UnsupportedLayout
+            }
             Self::ProtectedData
             | Self::NotRegenerable
             | Self::RegenerabilityUnknown
             | Self::SourceNotLocal
             | Self::ExclusionOverlap
-            | Self::NestedRepository => SkipCategory::ProtectedData,
+            | Self::NestedRepository
+            | Self::ActiveVersion
+            | Self::KeptVersion => SkipCategory::ProtectedData,
             Self::WrongOwner | Self::SharedOwnership => SkipCategory::UnknownOwnership,
             Self::ActiveProducer | Self::UnitInUse => SkipCategory::ActiveProducer,
             Self::ActivityUnknown

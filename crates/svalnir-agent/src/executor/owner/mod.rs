@@ -27,6 +27,7 @@ mod family;
 mod measure;
 mod model;
 mod native;
+mod query;
 mod supervise;
 mod verify;
 
@@ -41,6 +42,7 @@ pub use model::{
     OwnerStepOutcome, code,
 };
 pub use native::ResponsibilitySymbols;
+pub use query::{QueryFailure, QueryOutput, ReadQuery, run_read_query};
 pub use verify::{
     ExecutableKind, ExecutableProblem, examine_executable, examine_program, executable_kind,
 };

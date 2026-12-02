@@ -75,6 +75,20 @@ pub(crate) struct OwnerView {
 impl OwnerView {
     fn new(rule: &ProducerRule, bound: &ProducerBinding) -> Self {
         let binding = &bound.binding;
+        // The command on a selected child (one simulator device) has its
+        // own texts, and its scope is that child as a whole.
+        let selected = rule.spec().selected.filter(|selected| {
+            selected.kind == binding.operation && binding.operation != rule.spec().kind
+        });
+        let (whole_cache, regeneration, bound_reason): (bool, &'static str, &'static str) =
+            selected.map_or(
+                (
+                    rule.spec().whole_cache,
+                    rule.spec().regeneration,
+                    rule.spec().bound_reason,
+                ),
+                |selected| (false, selected.regeneration, selected.bound_reason),
+            );
         Self {
             kind: binding.operation,
             interpreter: binding
@@ -87,10 +101,10 @@ impl OwnerView {
                 .map_or_else(Vec::new, |interpreter| interpreter.arguments.clone()),
             environment: binding.environment.clone(),
             deadline: binding.command_deadline,
-            whole_cache: rule.spec().whole_cache,
+            whole_cache,
             guard: bound.guard.clone(),
-            regeneration: rule.spec().regeneration,
-            bound_reason: rule.spec().bound_reason,
+            regeneration,
+            bound_reason,
         }
     }
 
@@ -132,8 +146,14 @@ fn selected_rule<'a>(
     registry: &'a ReviewedRules,
     name: &str,
     include_clear: bool,
+    device: Option<&str>,
 ) -> Result<&'a ProducerRule, ErrorBody> {
-    cleanup::owner_rule(registry, name, include_clear).map_err(|error| match error {
+    cleanup::owner_rule_selected(registry, name, include_clear, device).map_err(|error| match error {
+        RuleSelectionError::SelectionNotValid => selection_error(),
+        RuleSelectionError::InspectionOnly => rule_error(
+            "rule_inspection_only",
+            "the rule has the inspection mode only; the command made no change",
+        ),
         RuleSelectionError::OwnerOperationNotAvailable => rule_error(
             "owner_operation_not_available",
             "the rule has no owner operation in this build; the command made no change",
@@ -159,9 +179,21 @@ fn selected_rule<'a>(
     })
 }
 
+/// The error of a `--device` that the rule does not take.
+fn selection_error() -> ErrorBody {
+    ErrorBody::new(
+        "owner_selection_not_valid",
+        ErrorFamily::Request,
+        ErrorStage::Arguments,
+        "`--device` takes the identity of one simulator device (36 upper-case hexadecimal digits and hyphens), and only `--mode owner --rule simulator.devices` accepts it; the command made no change",
+    )
+    .with_fields(&["device"])
+}
+
 /// The error of a rule that gives no binding.
 fn bind_error(error: &ProducerBindError) -> ErrorBody {
     match error {
+        ProducerBindError::SelectionNotValid => selection_error(),
         ProducerBindError::ClearNotIncluded => ErrorBody::new(
             "clear_not_included",
             ErrorFamily::Request,
@@ -372,6 +404,7 @@ pub(crate) fn plan(
         &registry,
         arguments.rule.as_deref().unwrap_or_default(),
         arguments.include_clear,
+        arguments.device.as_deref(),
     )?;
 
     let host: Host = Host::open()?;
@@ -386,16 +419,21 @@ pub(crate) fn plan(
     let principal = session::current_uid();
     let discovery_host: DiscoveryHost =
         DiscoveryHost::manual(principal, locations.clone(), &config);
-    let request = cleanup::owner_bind_request(
+    let mut request = cleanup::owner_bind_request(
         principal,
         &locations,
         &discovery_host.user_exclusions,
         &discovery_host.cache_locations,
         arguments.include_clear,
     );
+    request.selected = arguments.device.as_deref();
     let result: Result<ProducerBinding, ProducerBindError> = bind(rule, &request, environment);
     if environment.interrupt.is_requested() {
-        let view: PlanView = interrupted_view(rule.spec().kind, &now);
+        let kind = match (arguments.device.as_ref(), rule.spec().selected) {
+            (Some(_), Some(selected)) => selected.kind,
+            _ => rule.spec().kind,
+        };
+        let view: PlanView = interrupted_view(kind, &now);
         invocation.emit(Kind::Report, &view, PlanView::render)?;
         return Ok(ExitStatus::Interrupted);
     }

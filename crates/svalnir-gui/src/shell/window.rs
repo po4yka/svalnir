@@ -591,7 +591,7 @@ pub const fn topics_of(screen: Screen) -> &'static [Topic] {
         Screen::Overview => &[Topic::Controller, Topic::Trash],
         Screen::Storage => &[Topic::Controller, Topic::Trash, Topic::History],
         Screen::Memory => &[Topic::Memory, Topic::Processes, Topic::Controller],
-        Screen::Applications => &[Topic::Processes, Topic::Controller],
+        Screen::Applications => &[Topic::Processes, Topic::Sessions, Topic::Controller],
         Screen::Automation => &[Topic::Automation, Topic::Controller],
         Screen::History => &[Topic::History],
         Screen::Diagnostics => &[Topic::Diagnostics],

@@ -21,6 +21,7 @@ use crate::{
     },
     screens::overview::pressure_pill,
     theme::tokens::{self, Tokens, to_hsla},
+    ui::action_button::{ActionButton, ButtonVariant},
     ui::copy_value::{CopyButton, with_copy},
     ui::{
         data_state::UNAVAILABLE_TEXT, pill::StatusPill, provenance::ProvenanceLine,
@@ -309,13 +310,44 @@ fn quantities_card(
     card(header, body)
 }
 
+/// The "Details…" button of a process row: it opens the process detail
+/// (`GUI-01`, `GUI-09`).
+fn details_button(row: &ProcessRow, entity: &Entity<AppModel>) -> ActionButton {
+    let opener: Entity<AppModel> = entity.clone();
+    let (pid, process_name): (i32, String) = (
+        row.pid,
+        row.name.clone().unwrap_or_else(|| "process".to_owned()),
+    );
+    let start_time: Option<u64> = row.start_time;
+    ActionButton::new(
+        SharedString::from(format!("memory-process-detail-{}", row.pid)),
+        "Details…",
+    )
+    .accessible_label(format!("Details… of {process_name}, process {pid}"))
+    .variant(ButtonVariant::Quiet)
+    .on_click(move |_, window, cx| {
+        super::detail::open_detail(
+            &opener,
+            crate::actions::detail::DetailSubject::Process {
+                pid,
+                start_time,
+                name: process_name.clone(),
+            },
+            window,
+            cx,
+        );
+    })
+}
+
 fn process_table(
     snapshot: &ProcessesSnapshot,
+    entity: &Entity<AppModel>,
     stale: bool,
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
     let rows = snapshot.processes.iter().map(|row| {
+        let details = details_button(row, entity);
         let label: String = process_label(row);
         let name: SharedString = row
             .name
@@ -376,6 +408,7 @@ fn process_table(
                 2,
                 true,
             ))
+            .child(cell(details, 2, false))
     });
     Table::new()
         .small()
@@ -388,7 +421,8 @@ fn process_table(
                     .child(head("Application or job", 3, false, tokens))
                     .child(head("Footprint", 2, true, tokens))
                     .child(head("Growth", 2, true, tokens))
-                    .child(head("Resident", 2, true, tokens)),
+                    .child(head("Resident", 2, true, tokens))
+                    .child(head("Detail", 2, false, tokens)),
             ),
         )
         .child(TableBody::new().children(rows))
@@ -397,6 +431,7 @@ fn process_table(
 
 fn processes_card(
     processes: &Shown<ProcessesSnapshot>,
+    entity: &Entity<AppModel>,
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
@@ -415,7 +450,13 @@ fn processes_card(
                     tokens,
                 ));
             } else {
-                body = body.child(process_table(value, stale_age.is_some(), mono, tokens));
+                body = body.child(process_table(
+                    value,
+                    entity,
+                    stale_age.is_some(),
+                    mono,
+                    tokens,
+                ));
             }
             body = body.child(caption(
                 "memory-processes-summary",
@@ -512,7 +553,10 @@ impl Render for MemoryScreen {
                 CardWidth::Share,
                 incident_card(&controller, now, &mono, tokens),
             ),
-            (CardWidth::Full, processes_card(&processes, &mono, tokens)),
+            (
+                CardWidth::Full,
+                processes_card(&processes, &self.model, &mono, tokens),
+            ),
         ];
         screen("Memory", cards, self.activation, cx.reduce_motion())
     }
@@ -562,6 +606,7 @@ mod tests {
     #[test]
     fn the_label_of_a_process_with_no_footprint_has_the_reason() {
         let mut row = ProcessRow {
+            start_time: None,
             pid: 7,
             name: Some("sync-agent".to_owned()),
             group: None,

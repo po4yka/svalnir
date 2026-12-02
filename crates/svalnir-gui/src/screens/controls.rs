@@ -9,9 +9,12 @@
 //! a click on the backdrop does not.
 
 use crate::{
-    actions::{Action, ActionState, Proposal, Slot, StopProposal, live::policy_label},
+    actions::{
+        Action, ActionState, Proposal, SessionStop, Slot, StopProposal, StopScope,
+        live::policy_label,
+    },
     data::store::{AppModel, PruneDraft},
-    screens::common::{body_line, caption, until},
+    screens::common::{body_line, caption, problem_lines, until},
     theme::tokens::{self, Tokens, to_hsla},
     ui::copy_value::{CopyButton, with_copy},
     ui::focus::Revealer,
@@ -25,7 +28,9 @@ use gpui_kit::{
     AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
-    component::{ActiveTheme as _, WindowExt as _, dialog::Dialog, h_flex, v_flex},
+    component::{
+        ActiveTheme as _, WindowExt as _, checkbox::Checkbox, dialog::Dialog, h_flex, v_flex,
+    },
     div, point, px,
 };
 use std::{sync::Arc, time::SystemTime};
@@ -516,6 +521,236 @@ pub fn open_stop(
             }
         }
     });
+}
+
+/// The object sentence and the consequence sentence of a stop of
+/// coding-agent session processes.
+#[must_use]
+pub fn session_stop_sentences(proposal: &StopProposal) -> (String, &'static str) {
+    let count: usize = proposal.targets.len();
+    let processes: &str = if count == 1 { "process" } else { "processes" };
+    match proposal.scope {
+        StopScope::EndSession { .. } => (
+            format!(
+                "The plans end {} by hand: they bind {count} {processes}, the agent of the session and its attached processes, each with the identity evidence below. A process that starts later is not in the plans, and a process whose evidence changed is not signaled.",
+                proposal.name
+            ),
+            "Quit asks each process to exit. Force quit ends each process at once. The work in progress of the session and unsaved data of the processes are lost. A stop has no undo.",
+        ),
+        _ => (
+            format!(
+                "The plans bind {count} {processes}: leftovers of closed coding-agent sessions, each with the identity evidence below. The agent reads the session facts and the identity of each one again before its signal.",
+            ),
+            "Quit asks each process to exit. Force quit ends each process at once. Unsaved data of the processes can be lost. A stop has no undo.",
+        ),
+    }
+}
+
+/// The label of the quit or the force-quit button of a stop of session
+/// processes, for example "Quit 2 leftovers" or "Force quit the session
+/// alpha".
+#[must_use]
+pub fn session_stop_label(proposal: &StopProposal, force: bool) -> String {
+    let verb: &str = if force { "Force quit" } else { "Quit" };
+    if let StopScope::EndSession { .. } = proposal.scope {
+        return format!("{verb} {}", proposal.name);
+    }
+    let count: usize = proposal.targets.len();
+    format!(
+        "{verb} {count} {}",
+        if count == 1 { "leftover" } else { "leftovers" }
+    )
+}
+
+/// Whether the stop buttons of `proposal` are on: the end of a session that
+/// can have work in progress needs the explicit consent of the user.
+#[must_use]
+pub const fn session_stop_permitted(proposal: &StopProposal, consent: bool) -> bool {
+    match proposal.scope {
+        StopScope::EndSession { busy: true } => consent,
+        _ => true,
+    }
+}
+
+/// Opens the stop confirmation of a stop of coding-agent session processes
+/// (`SES-08`, `SES-09`), and makes its plans in the background. The dialog
+/// lists the processes that the plans bind and names each process of the
+/// selection that they do not bind. The end of a session whose record does
+/// not say `idle` states that work in progress is lost and needs a checked
+/// consent before its buttons are on. While a stop confirmation is open,
+/// it opens no second one.
+pub fn open_session_stop(
+    model: &Entity<AppModel>,
+    stop: SessionStop,
+    title: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !model.update(cx, |model, cx| model.prepare_session_stop(&stop, cx)) {
+        return;
+    }
+    let key: String = stop.key();
+    let model: Entity<AppModel> = model.clone();
+    let scroll: ScrollHandle = ScrollHandle::new();
+    let focus: FocusHandle = cx.focus_handle().tab_stop(true);
+    let revealer: std::rc::Rc<std::cell::RefCell<Revealer>> = std::rc::Rc::default();
+    window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+        revealer.borrow_mut().step(&focus, &scroll, window, cx);
+        let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
+        let mono: SharedString = cx.theme().mono_font_family.clone();
+        let now: SystemTime = SystemTime::now();
+        let close_model: Entity<AppModel> = model.clone();
+        let dialog = dialog
+            .title(title.clone())
+            .overlay_closable(false)
+            .close_button(false)
+            .on_close(move |_, _, cx| {
+                close_model.update(cx, AppModel::close_stop);
+            });
+        let book = &model.read(cx).actions;
+        let consent: bool = book.busy_consent;
+        let proposal: Option<Proposal> = book
+            .stop
+            .as_ref()
+            .filter(|(open, _)| *open == key)
+            .map(|(_, proposal)| proposal.clone());
+        match proposal {
+            None | Some(Proposal::Preparing) => dialog
+                .child(body_line(
+                    "confirm-preparing",
+                    "Reading the processes and the sessions and making the plans. Nothing is recorded yet.",
+                    true,
+                    tokens,
+                ))
+                .footer(footer(vec![cancel_button(Some(model.clone()))])),
+            Some(Proposal::Failed(state)) => dialog
+                .child(action_status("confirm-failed", &state, tokens))
+                .footer(footer(vec![cancel_button(Some(model.clone()))])),
+            Some(Proposal::Ready(proposal)) if proposal.expired(now) => {
+                let again: Entity<AppModel> = model.clone();
+                let stop: SessionStop = stop.clone();
+                dialog
+                    .child(body_line(
+                        "confirm-expired",
+                        "The plans expired, so they cannot be sent. Make new plans from a new reading of the processes.",
+                        false,
+                        tokens,
+                    ))
+                    .footer(footer(vec![
+                        cancel_button(Some(model.clone())),
+                        ActionButton::new("confirm-again", "Make new plans")
+                            .variant(ButtonVariant::Secondary)
+                            .fit()
+                            .on_click(move |_, _, cx| {
+                                again.update(cx, |model, cx| model.renew_session_stop(&stop, cx));
+                            })
+                            .into_any_element(),
+                    ]))
+            }
+            Some(Proposal::Ready(proposal)) => {
+                let body: AnyElement = session_stop_body(
+                    &proposal,
+                    &model,
+                    consent,
+                    (&scroll, &focus),
+                    (&mono, tokens),
+                    now,
+                );
+                dialog
+                    .child(body)
+                    .footer(footer(session_stop_buttons(&proposal, &model, consent)))
+            }
+        }
+    });
+}
+
+/// The body of a ready stop confirmation of session processes: the object,
+/// the bound processes, the notes, the consequence, the busy consent, and
+/// the expiry.
+fn session_stop_body(
+    proposal: &StopProposal,
+    model: &Entity<AppModel>,
+    consent: bool,
+    (scroll, focus): (&ScrollHandle, &FocusHandle),
+    (mono, tokens): (&SharedString, &Tokens),
+    now: SystemTime,
+) -> AnyElement {
+    let (object, consequence) = session_stop_sentences(proposal);
+    let mut body = v_flex()
+        .gap(tokens::SPACE_2)
+        .child(body_line("confirm-object", object, false, tokens))
+        .child(target_list(proposal, scroll, focus, mono, tokens));
+    for (index, note) in proposal.notes.iter().enumerate() {
+        body = body.child(caption(
+            SharedString::from(format!("confirm-note-{index}")),
+            note.clone(),
+            tokens,
+        ));
+    }
+    body = body.child(body_line("confirm-consequence", consequence, false, tokens));
+    if let StopScope::EndSession { busy: true } = proposal.scope {
+        let consent_model: Entity<AppModel> = model.clone();
+        body = body
+            .children(problem_lines(
+                "confirm-busy",
+                &[
+                    "The session can have work in progress. Its work in progress is lost."
+                        .to_owned(),
+                ],
+                tokens,
+            ))
+            .child(
+                Checkbox::new("confirm-busy-consent")
+                    .label("End the session and lose its work in progress")
+                    .checked(consent)
+                    .on_click(move |value, _, cx| {
+                        let value: bool = *value;
+                        consent_model.update(cx, |model, cx| model.set_busy_consent(value, cx));
+                    }),
+            );
+    }
+    body.child(caption(
+        "confirm-expiry",
+        until(proposal.expires_at, now).map_or_else(
+            || "The plans expire now.".to_owned(),
+            |left| format!("The plans expire {left}."),
+        ),
+        tokens,
+    ))
+    .into_any_element()
+}
+
+/// The buttons of a ready stop confirmation of session processes: Cancel,
+/// then the quit and the force-quit buttons, which are off until the
+/// consent of a busy session is checked.
+fn session_stop_buttons(
+    proposal: &Arc<StopProposal>,
+    model: &Entity<AppModel>,
+    consent: bool,
+) -> Vec<AnyElement> {
+    let permitted: bool = session_stop_permitted(proposal, consent);
+    let button = |id: &'static str, force: bool, variant: ButtonVariant| {
+        let action = Action::Stop {
+            proposal: Arc::clone(proposal),
+            force,
+        };
+        let sender: Entity<AppModel> = model.clone();
+        ActionButton::new(id, session_stop_label(proposal, force))
+            .variant(variant)
+            .fit()
+            .disabled(!permitted)
+            .on_click(move |_, window, cx| {
+                let action: Action = action.clone();
+                sender.update(cx, |model, cx| model.run_action(action, cx));
+                window.close_dialog(cx);
+            })
+            .into_any_element()
+    };
+    vec![
+        cancel_button(Some(model.clone())),
+        button("confirm-ok", false, ButtonVariant::Secondary),
+        button("confirm-force", true, ButtonVariant::Danger),
+    ]
 }
 
 /// Opens a dialog with the full state line of `slot`, for a screen that

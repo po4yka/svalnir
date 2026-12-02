@@ -441,3 +441,107 @@ fn the_check_of_a_plan_bounds_the_targets_with_session_facts() {
     content.steps.pop();
     assert!(crate::action::Plan::seal(content).is_ok());
 }
+
+fn end_target(index: usize, process: &ProcessIdentity) -> crate::plan::SessionEndTarget<'_> {
+    crate::plan::SessionEndTarget {
+        target_id: TargetId::new(format!("target_{index}")).unwrap(),
+        process,
+        steps: StopStepIds {
+            graceful: StepId::new(format!("graceful_{index}")).unwrap(),
+            force: StepId::new(format!("force_{index}")).unwrap(),
+        },
+    }
+}
+
+fn build_end(fixture: &Fixture, targets: Vec<crate::plan::SessionEndTarget<'_>>) -> PlanOutcome {
+    crate::plan::build_session_end_plan(
+        &fixture.context(),
+        &crate::plan::SessionEndRequest {
+            targets,
+            protection: &PROTECTION,
+            strategy: StopStrategy::Graceful,
+            limits: limits(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_end_of_an_open_session_binds_each_process_with_no_session_facts() {
+    let fixture: Fixture = Fixture::new();
+    let agent = process("gen_agent", 4_400, "/Users/u/.local/bin/claude");
+    let server = process(
+        "gen_server",
+        4_401,
+        "/Users/u/project/node_modules/.bin/vite",
+    );
+    let outcome: PlanOutcome = build_end(
+        &fixture,
+        vec![end_target(0, &agent), end_target(1, &server)],
+    );
+    let plan = outcome.plan.as_ref().unwrap();
+    let bound: Vec<&ProcessIdentity> = plan
+        .targets
+        .iter()
+        .map(|target| match &target.binding {
+            TargetBinding::Process(binding) => {
+                // No sealed facts: the limit of the rule "System
+                // executable" never applies to the end of a session.
+                assert_eq!(binding.session, None);
+                &binding.process
+            }
+            _ => panic!("a process of a session is a target of one process"),
+        })
+        .collect();
+    assert_eq!(bound, vec![&agent, &server]);
+    assert_eq!(plan.trigger.class, TriggerClass::Manual);
+}
+
+#[test]
+fn the_end_of_an_open_session_keeps_each_hard_protection() {
+    let fixture: Fixture = Fixture::new();
+    let agent = process("gen_agent", 4_400, "/Users/u/.local/bin/claude");
+    let system = process("gen_python", 4_410, "/usr/bin/python3");
+    let outcome: PlanOutcome = build_end(
+        &fixture,
+        vec![end_target(0, &agent), end_target(1, &system)],
+    );
+    assert_eq!(outcome.plan.as_ref().unwrap().targets.len(), 1);
+    assert_eq!(outcome.preview.omitted.len(), 1);
+    assert_eq!(
+        outcome.preview.omitted[0].reasons,
+        vec![OmissionReason::HardProtected]
+    );
+}
+
+#[test]
+fn the_end_of_an_open_session_has_at_most_64_targets() {
+    let fixture: Fixture = Fixture::new();
+    let processes: Vec<ProcessIdentity> = (0..=MAX_LEFTOVER_TARGETS)
+        .map(|index| {
+            process(
+                &format!("gen_{index}"),
+                5_000 + i32::try_from(index).unwrap(),
+                "/Users/u/project/bin/tool",
+            )
+        })
+        .collect();
+    let targets = processes
+        .iter()
+        .enumerate()
+        .map(|(index, process)| end_target(index, process))
+        .collect();
+    let refused = crate::plan::build_session_end_plan(
+        &fixture.context(),
+        &crate::plan::SessionEndRequest {
+            targets,
+            protection: &PROTECTION,
+            strategy: StopStrategy::Graceful,
+            limits: limits(),
+        },
+    );
+    assert!(matches!(
+        refused,
+        Err(PlanBuildError::TooManyEntries { .. })
+    ));
+}

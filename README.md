@@ -338,9 +338,10 @@ The CLI will use **`clap` with its derive API**, plus `clap_complete` for shell 
 | `svalnir memory status` | Show pressure, memory composition, and growth signals |
 | `svalnir swap status` | Show global swap usage and recent activity |
 | `svalnir processes top` | Rank applications or processes by a selected metric |
-| `svalnir processes show --target ID` | Explain a target and its policy eligibility |
+| `svalnir processes show --target ID [--command-line]` | Explain a target and its policy eligibility; `--command-line` also shows its full command line, read on request and not stored |
 | `svalnir processes stop --target ID` | Request termination of a verified target |
 | `svalnir processes stop --group INSTANCE_ID` | Request termination of the verified members of one application or managed-job instance |
+| `svalnir processes stop --end-session SESSION_ID [--allow-busy]` | End one open coding-agent session by hand: its agent and its attached processes; a session that can have work in progress needs `--allow-busy` |
 | `svalnir operations show/wait/cancel/acknowledge` | Query an admitted operation, wait for its result, stop its later steps, or acknowledge an unknown outcome and release its leases |
 | `svalnir agent install/status/pause/resume/uninstall` | Manage Svalnir's own background service |
 | `svalnir policy list/show/rules/enable/disable/simulate/rearm` | Inspect and manage standing policies and incident allowance, and print the rule declarations of the registry |

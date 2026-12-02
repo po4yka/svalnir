@@ -710,6 +710,10 @@ impl DataSource for FixtureSource {
         fixture_records::processes(self.scenario)
     }
 
+    fn sessions(&self) -> Result<super::sessions::SessionsSnapshot, String> {
+        super::sessions::fixture(self.scenario, SystemTime::now())
+    }
+
     fn automation(&self) -> AutomationSnapshot {
         fixture_records::automation(self.scenario)
     }

@@ -1503,6 +1503,7 @@ P2 · M · M4 · merges 1
 - **Safety**: The file is read with a size bound and no link followed. The format belongs to another tool and can change: an unknown form gives "unavailable".
 - **Accept**: Fixture home with a valid record, a stale record of another generation, and a malformed file.
 - **Depends**: `SES-03`.
+- **State**: In code on 2026-12-02, not validated on a host: the record source of Claude Code (`AgentEntry::record`: the folder `.claude/sessions` and the form `claude_code_v1`, seen on 2026-12-02 and not documented), the parser `svalnir_core::session::parse_record` (four fields: the session ID, the working directory, the status `busy`, `idle`, another text, or absent, and the time of the status; a record of another process ID or start time is `stale`, each other form `malformed`), the reader `platform::process::read_session_record` and `session_records` (no link followed below the home directory, a regular file of the user, at most 64 KiB), the project name (the last component of the working directory), and the fields `record` and `project` of `processes sessions`. The record does not change the attribution, because the marker reading gives no session identifier. Tests: core table tests with fixture records (valid, stale, malformed, too large) and agent tests with a fixture home (valid, stale, malformed, absent, a link at the file and at the folder, too large). No transcript content is read.
 
 ### SES-06 — Stop the leftovers of closed sessions from the CLI
 
@@ -1525,6 +1526,7 @@ P2 · L · M4 · merges 1
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (Applications).
 - **Accept**: C-GUI screenshots with fixtures for each state and for "unavailable".
 - **Depends**: `SES-03`; `SES-05` for the status fields.
+- **State**: In code on 2026-12-02, not validated on a host: the card "Coding-agent sessions" of Applications (`screens::sessions`, `data::sessions`, topic `Sessions`), one inset for each session in the order closed, open with the longest idle first, unknown, with the project name or the working directory, the state, the record status, the processes with their footprint, the leftovers that a stop does not stop with their reason, and the fixtures for each state, no session, and no reading. Model tests cover the order, the titles, and the labels.
 
 ### SES-08 — Stop controls for closed sessions in the window
 
@@ -1535,6 +1537,7 @@ P2 · M · M4 · merges 1
 - **Safety**: The requests go through the queue of the journal and need an agent as the holder of the coordinator lock.
 - **Accept**: Model tests: with no agent the control is refused and nothing is written.
 - **Depends**: `SES-06`, `SES-07`.
+- **State**: In code on 2026-12-02, not validated on a host: "Stop leftovers…" on a closed card and "Stop all leftovers…" in the header open the stop dialog with the quit plan and the force-quit plan of the first batch of the selection (`actions::live_sessions`, with `client::select_leftovers`, `client::leftover_capacity`, and `client::build_leftover_stop`); the dialog names each leftover that the plans do not bind and the leftovers of a later plan; one stop confirmation at a time across groups and sessions. Test: with no agent, the preparation of each selection and the send of a plan are `Unavailable` (no agent), nothing is written, and a disposable child gets no signal.
 
 ### SES-09 — End an open session by hand
 
@@ -1545,6 +1548,7 @@ P2 · M · M4 · merges 1
 - **Safety**: Manual only. No timer and no schedule ends a session.
 - **Accept**: Disposable processes for an idle and a busy fixture session.
 - **Depends**: `SES-05`, `SES-06`.
+- **State**: In code on 2026-12-02, not validated on a host: `processes stop --end-session SESSION_ID` with `--allow-busy` (`client::session_end`: `select_session_end` and `build_session_end`, core `build_session_end_plan`; process targets with no sealed session facts, so each hard protection applies with no limit), the question with the status of the record and the statement that work in progress is lost, and "End session…" on an open card of the window with a checked consent for a session whose record does not say `idle`. The status is read at the plan, not again before a signal. Tests with disposable children: an idle session ends with one plan for the agent and its attached process and verified exits; a busy session is refused with `session_busy` and no plan, and ends with `--allow-busy`; the question states the loss; an agent that macOS attributes to an application gives `session_agent_not_target`, and no process gets a signal; an earlier declined plan of a session that became busy is refused with `session_busy` and not applied; closed, invalid, and missing sessions are refused. The process detail of the window identifies a process by its PID and its start time. Core tests: no session facts, each hard protection, at most 64 targets.
 
 ### SES-10 — Result summary of a session stop
 
@@ -1598,6 +1602,7 @@ P2 · M · M4 · merges 1
 - **Changes**: `svalnir-gui`, `svalnir-agent` (`client`). Specification first: `docs/POLICY_SPEC.md`, `DESIGN.md`.
 - **Safety**: A hard protection has no remove control and shows its reason.
 - **Accept**: Fixture configuration: add and remove give a validated revision; a hard-protected row has no control.
+- **State**: In code on 2026-12-02, not validated on a host: "Details…" on each process row of Memory and each group row of Applications opens the process detail (`screens::detail`, `actions::detail`, `actions::live_detail`) with each executable, its hard protection, the covering entries of `[protections].protected_executable_paths` (`svalnir_core::plan::executable_protections`), and "Protect this executable" or "Remove protection" (`Action::Protect`, with `config::add_protected_executable` and `remove_protected_executable` and the activation of `config apply`). Tests: the core edit keeps the rest of the document and refuses a repeated add and a missing remove; a live port test makes a validated revision for an add and for a remove; a hard-protected row has no control and gives its reason. No CLI command edits this list in this build.
 
 ### GUI-02 — Copy control for detail values
 
@@ -1669,6 +1674,7 @@ P2 · S · M4 · merges 0
 - **Changes**: `svalnir-agent` (`ProcessCollector`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md`, `docs/THREAT_MODEL.md` (the statement on raw process arguments).
 - **Safety**: The value is not stored, not written to a log, the journal, or a diagnostics export, and is not a policy input. The MCP server does not return it.
 - **Accept**: A disposable child process shows its arguments with the option and not without it; the log and the journal of the test have no argument text.
+- **State**: In code on 2026-12-02, not validated on a host: `ProcessCollector::collect_command_line` (identity checks before and after the read, no environment string, `permission_denied` for another user, a `Debug` form with no argument text), `processes show --command-line` (`command_line` in the result only with the option), and "Show command line" in the process detail of the window, which keeps the line only while the dialog is open. Test with a disposable child: the arguments show with the option and not without it, and no file of the state directory of the test has the argument text. The MCP server has no process tool, so it returns no command line.
 
 ## DEV: Engineering practice and release
 

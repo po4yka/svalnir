@@ -8,6 +8,7 @@ pub mod live;
 pub(crate) mod live_records;
 pub mod model;
 pub mod records;
+pub mod sessions;
 pub mod store;
 
 use crate::actions::{
@@ -63,6 +64,18 @@ pub trait DataSource: Send + Sync + Debug {
     ///
     /// Returns the reason when no reading is possible at all.
     fn processes(&self) -> Result<ProcessesSnapshot, String>;
+
+    /// Reads the coding-agent sessions of the current user: one session
+    /// snapshot with the marker names of each process, the attribution, and
+    /// the session record of each open session (`SES-07`). The read keeps
+    /// no environment string and no value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when no reading is possible at all.
+    fn sessions(&self) -> Result<sessions::SessionsSnapshot, String> {
+        Err("this source has no session reading".to_owned())
+    }
 
     /// Reads the authority record of the journal: the revision, the guards
     /// with their grants, and the pause.

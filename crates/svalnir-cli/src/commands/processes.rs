@@ -36,7 +36,7 @@ use svalnir_core::quantity::{Bytes, CounterValue, Nanoseconds};
 use svalnir_core::time::WallTime;
 
 use super::{CommandFailure, Invocation};
-use crate::cli::{ProcessSort, ProcessesTopArgs, TargetRef};
+use crate::cli::{ProcessSort, ProcessesShowArgs, ProcessesTopArgs};
 use crate::host::ScopeCoverage;
 use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind, NextAction};
 use crate::text::{
@@ -430,8 +430,58 @@ pub(crate) struct ShowView {
     foreground: &'static str,
     metrics: MetricsView,
     context: ContextView,
+    /// With `--command-line` only: the command line of the target
+    /// generation, read at the time of the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_line: Option<CommandLineView>,
     application: Option<ApplicationView>,
     policy_eligibility: EligibilityView,
+}
+
+/// The statement about the command line in each result that has it.
+const COMMAND_LINE_NOTE: &str = "The command line was read on request for this one process generation. It is shown only: Svalnir does not store it, log it, or use it as a policy input.";
+
+/// The command line of the target generation (`--command-line`).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CommandLineView {
+    /// Each argument as a display label, `argv[0]` first; `null` when the
+    /// command line is not available.
+    arguments: Option<Vec<String>>,
+    /// The argument area is longer than the bound of the read.
+    truncated: bool,
+    /// The reason the command line is not available.
+    unavailable: Option<String>,
+    note: &'static str,
+    /// The line for the text form, with quotes where a shell reads an
+    /// argument differently.
+    #[serde(skip)]
+    display: String,
+}
+
+impl CommandLineView {
+    pub(crate) fn new(
+        read: Result<
+            svalnir_agent::platform::process::CommandLine,
+            svalnir_core::observation::UnavailableReason,
+        >,
+    ) -> Self {
+        match read {
+            Ok(line) => Self {
+                arguments: Some(line.labels()),
+                truncated: line.truncated,
+                unavailable: None,
+                note: COMMAND_LINE_NOTE,
+                display: line.display(),
+            },
+            Err(reason) => Self {
+                arguments: None,
+                truncated: false,
+                unavailable: Some(reason.as_str().to_owned()),
+                note: COMMAND_LINE_NOTE,
+                display: String::new(),
+            },
+        }
+    }
 }
 
 /// The context of the target generation.
@@ -514,6 +564,7 @@ impl ShowView {
                 max_ports: DEFAULT_MAX_PORTS,
                 note: CONTEXT_NOTE,
             },
+            command_line: None,
             application,
             policy_eligibility: EligibilityView {
                 evaluated: false,
@@ -528,6 +579,7 @@ impl ShowView {
         self.render_identity(&mut out);
         self.render_measurements(&mut out);
         self.render_context(&mut out);
+        self.render_command_line(&mut out);
         if let Some(application) = &self.application {
             out.push_str("Application instance\n");
             field(&mut out, "Instance", 14, application.instance_id.as_str());
@@ -636,6 +688,39 @@ impl ShowView {
         out.push_str(
             "  Footprint and resident size are different quantities. A large footprint alone is not a reason to stop a process.\n",
         );
+    }
+
+    /// The view with the command line of the target generation.
+    pub(crate) fn with_command_line(mut self, view: CommandLineView) -> Self {
+        self.command_line = Some(view);
+        self
+    }
+
+    fn render_command_line(&self, out: &mut String) {
+        let Some(view) = &self.command_line else {
+            return;
+        };
+        out.push_str("Command line\n");
+        match (&view.arguments, &view.unavailable) {
+            (Some(_), _) => {
+                put_line!(out, "  {}", view.display);
+                if view.truncated {
+                    put_line!(
+                        out,
+                        "  truncated: the argument area is longer than the bound of the read"
+                    );
+                }
+            }
+            (None, reason) => {
+                field(
+                    out,
+                    "Unavailable",
+                    14,
+                    &escape(reason.as_deref().unwrap_or("unknown")),
+                );
+            }
+        }
+        put_line!(out, "  {COMMAND_LINE_NOTE}");
     }
 
     fn render_context(&self, out: &mut String) {
@@ -762,12 +847,23 @@ fn collect(
     Err(crate::host::unsupported_platform("processes"))
 }
 
+/// The readings of `processes show`: the inventory, the context of the
+/// target generation, and, with `--command-line`, its command line.
+type ShowReading = (
+    ProcessSnapshot,
+    Result<ProcessContext, String>,
+    Option<
+        Result<
+            svalnir_agent::platform::process::CommandLine,
+            svalnir_core::observation::UnavailableReason,
+        >,
+    >,
+);
+
 /// Reads the process inventory one time and the context of the target
 /// generation in it.
 #[cfg(target_os = "macos")]
-fn collect_with_context(
-    target: &str,
-) -> Result<(ProcessSnapshot, Result<ProcessContext, String>), ErrorBody> {
+fn collect_with_context(target: &str, command_line: bool) -> Result<ShowReading, ErrorBody> {
     use svalnir_agent::platform::process::ContextLimits;
 
     use crate::host::{Host, collector_unavailable};
@@ -787,13 +883,13 @@ fn collect_with_context(
     let context: Result<ProcessContext, String> = collector
         .collect_context(&record.identity, limits)
         .map_err(|error| error.to_string());
-    Ok((snapshot, context))
+    // The command line only on request, from the same collector.
+    let line = command_line.then(|| collector.collect_command_line(&record.identity));
+    Ok((snapshot, context, line))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn collect_with_context(
-    _target: &str,
-) -> Result<(ProcessSnapshot, Result<ProcessContext, String>), ErrorBody> {
+fn collect_with_context(_target: &str, _command_line: bool) -> Result<ShowReading, ErrorBody> {
     Err(crate::host::unsupported_platform("processes"))
 }
 
@@ -817,14 +913,18 @@ pub(crate) fn top(
 }
 
 pub(crate) fn show(
-    arguments: &TargetRef,
+    arguments: &ProcessesShowArgs,
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
+    let target: &str = &arguments.target.target;
     // The target text is checked before the inventory is read.
-    parse_target(&arguments.target)?;
-    let (snapshot, context) = collect_with_context(&arguments.target)?;
-    let record: &ProcessRecord = find_target(&snapshot, &arguments.target)?;
-    let view = ShowView::new(&snapshot, record, context);
+    parse_target(target)?;
+    let (snapshot, context, command_line) = collect_with_context(target, arguments.command_line)?;
+    let record: &ProcessRecord = find_target(&snapshot, target)?;
+    let mut view = ShowView::new(&snapshot, record, context);
+    if let Some(read) = command_line {
+        view = view.with_command_line(CommandLineView::new(read));
+    }
     invocation.emit(Kind::Snapshot, &view, ShowView::render)?;
     Ok(ExitStatus::Success)
 }

@@ -511,6 +511,15 @@ An exact manual selection may remove appropriate user-owned personal files throu
 - A remove takes only a path that the user added. A personal folder of the default list has no remove control, and a remove that would leave a personal folder with no protection that it had, also through a different spelling of the folder, is refused (`default_protection`); to permit a manual cleanup inside one, the user activates a configuration as the paragraph on the default of `excluded_paths` says.
 - Each change is a new configuration document: the text of the revision in effect (or the built-in template when no revision is in effect) with the one change, with each other key, comment, and format kept. The document goes through the validation and the activation of `config apply`, with the revision that the editor read as the expected revision, so a concurrent change of the revision refuses the change (`revision_conflict`). A path that the configuration grammar refuses is refused with its reason (`invalid_exclusion_path`), and nothing is activated.
 
+### Executable protection controls
+
+The process detail of the GPUI client ([DESIGN.md](../DESIGN.md) §7), which "Details…" of a process row of Memory and of a group row of Applications opens, shows each executable of the process or of the verified members of the group with its hard protection and each entry of `[protections].protected_executable_paths` that covers it: the executable is at the entry or below it (backlog task `GUI-01`; in code, not validated on a host). These rules apply:
+
+- "Protect this executable" adds the exact executable path as one entry. It is offered only for an absolute path of valid UTF-8 text that no entry covers, and only when the catalog of hard protections gives `NotProtected` for the process or the group.
+- "Remove protection" removes one entry that covers the executable, also when the entry is a folder above it, so the label names the entry. A hard protection is not an entry of this list: a row with a hard protection, or with a hard protection that is not known, has no protect and no remove control and shows the reason of the catalog.
+- Each change is a new configuration document, as for the path exclusions editor above: the text of the revision in effect, or the template with no revision, with the one entry added or removed, through the validation and the activation of `config apply` with the expected revision. An add of an entry that the list has (`already_present`) and a remove of an entry that it does not have (`not_present`) are refused and write nothing. With no agent, the window writes the revision directly, as the CLI does.
+- The change applies to the plans that a builder makes after it and to each admission, as each change of `[protections]` does. It does not change a plan that the coordinator admitted.
+
 ## 13. Journal failure, restart, and lost budgets
 
 Permanent filesystem mutation requires durable intent and dispatch consumption. Process intervention also requires durability by default.

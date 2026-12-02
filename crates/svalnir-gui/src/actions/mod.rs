@@ -22,10 +22,13 @@
 //! (`client::create_state_directory`); no other action makes them.
 
 pub mod cleanup;
+pub mod detail;
 pub mod fixture;
 pub mod fixture_cleanup;
 pub mod live;
 mod live_cleanup;
+mod live_detail;
+mod live_sessions;
 
 use crate::data::model::OperationPhase;
 use crate::ui::pill::Tone;
@@ -63,6 +66,10 @@ pub enum Slot {
     GuardedFolders,
     /// The deletion of the local history of History.
     HistoryPrune,
+    /// The protect and remove controls of one executable path of
+    /// `[protections].protected_executable_paths` (`GUI-01`), by its path
+    /// text.
+    Protection(String),
 }
 
 /// What the user asks for. Each value has the identities that the user
@@ -147,6 +154,16 @@ pub enum Action {
         /// The time before which the records go.
         before: svalnir_core::time::WallTime,
     },
+    /// Add an executable path to `[protections].protected_executable_paths`,
+    /// or remove one entry of it (`GUI-01`): a new configuration document of
+    /// the revision in effect that differs in that one entry, validated and
+    /// activated as `config apply` does.
+    Protect {
+        /// The path text of the configuration grammar.
+        path: String,
+        /// `true` adds the path; `false` removes the entry.
+        add: bool,
+    },
 }
 
 impl Action {
@@ -165,6 +182,7 @@ impl Action {
             Self::Exclude { path, .. } => Slot::Exclusion(path.clone()),
             Self::GuardedFolders { .. } => Slot::GuardedFolders,
             Self::PruneHistory { .. } => Slot::HistoryPrune,
+            Self::Protect { path, .. } => Slot::Protection(path.clone()),
         }
     }
 
@@ -190,6 +208,8 @@ impl Action {
             Self::Exclude { add: false, .. } => "Remove exclusion",
             Self::GuardedFolders { .. } => "Save the choice of folders",
             Self::PruneHistory { .. } => "Delete history",
+            Self::Protect { add: true, .. } => "Protect",
+            Self::Protect { add: false, .. } => "Remove protection",
         }
     }
 }
@@ -245,6 +265,65 @@ impl StopTarget {
     }
 }
 
+/// What a stop dialog stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopScope {
+    /// The verified members of one application or job instance.
+    Group,
+    /// The leftovers of closed coding-agent sessions (`SES-08`).
+    Leftovers,
+    /// The hand end of one open coding-agent session (`SES-09`). `busy`:
+    /// the session record does not say `idle`, so the session can have
+    /// work in progress, and the dialog needs the explicit consent of the
+    /// user before it sends a plan.
+    EndSession {
+        /// The record does not say `idle`.
+        busy: bool,
+    },
+}
+
+/// A stop of coding-agent session processes that the window asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionStop {
+    /// The leftovers of one closed set (`ses-KIND-closed`), or of each
+    /// closed set (`None`, "Stop all leftovers").
+    Leftovers {
+        /// The closed set, or `None` for each one.
+        session: Option<String>,
+    },
+    /// The hand end of one open session.
+    End {
+        /// The session identity `ses-KIND-PID-START`.
+        session: String,
+        /// The title of its card, for the dialog.
+        title: String,
+    },
+}
+
+impl SessionStop {
+    /// The key of the stop dialog and of the state of its control.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::Leftovers {
+                session: Some(session),
+            } => format!("leftovers:{session}"),
+            Self::Leftovers { session: None } => "leftovers:all".to_owned(),
+            Self::End { session, .. } => format!("end:{session}"),
+        }
+    }
+
+    /// The object of the dialog, for its title and its buttons.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self {
+            Self::Leftovers { session: None } => "all leftovers".to_owned(),
+            Self::Leftovers { .. } => "the leftovers".to_owned(),
+            Self::End { title, .. } => format!("the session {title}"),
+        }
+    }
+}
+
 /// The two stop plans of one application group, made from one process
 /// reading, and the processes that they bind. Nothing is recorded until
 /// the user confirms one plan.
@@ -263,6 +342,12 @@ pub struct StopProposal {
     pub quit: Option<Arc<Plan>>,
     /// The force-quit plan. `None` for a fixture.
     pub force: Option<Arc<Plan>>,
+    /// What the plans stop.
+    pub scope: StopScope,
+    /// One sentence for each process of the selection that the plans do
+    /// not bind, with its reason, and for the leftovers that need a later
+    /// plan.
+    pub notes: Vec<String>,
 }
 
 impl StopProposal {
@@ -741,6 +826,26 @@ pub fn reason_of(code: &str) -> &'static str {
             "The operation journal is of a different version of Svalnir, which this build does not read or change. Run `svalnir state set-aside` to set the state directory aside"
         }
         "process_reading_unavailable" => "The processes of this user cannot be read",
+        "process_not_found" => "The reading has no process with this process ID now",
+        "session_not_closed" => {
+            "The session is open or its state is not known. Only the leftovers of a closed session are stopped"
+        }
+        "no_leftover" => {
+            "The new reading has no leftover of the selection. Read the sessions again"
+        }
+        "session_not_open" => "The session is not open",
+        "session_not_found" => {
+            "The new reading has no open session of this identity: its agent exited. Read the sessions again"
+        }
+        "session_busy" => {
+            "The session can have work in progress, and the end was not confirmed for it"
+        }
+        "session_agent_not_target" => {
+            "The agent of the session is not a target, so no plan ends the session"
+        }
+        "session_too_large" => {
+            "The selection has more processes than one plan binds in the lifetime of a manual plan"
+        }
         UNEXPECTED_COMPLETION => {
             "The agent answered with a result of a different kind, so its effect is not known here. See History"
         }
@@ -771,6 +876,42 @@ pub trait ActionPort: Send + Sync + Debug {
     ///
     /// Returns the state of a refusal or of an unavailable agent.
     fn prepare_stop(&self, instance: &str, name: &str) -> Result<StopProposal, ActionState>;
+
+    /// Makes the two stop plans of a stop of coding-agent session processes
+    /// from one process reading and one session report, with the functions
+    /// that `processes stop` uses: the leftovers of closed sessions, or the
+    /// agent and the attached processes of one open session. Nothing is
+    /// recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the state of a refusal or of an unavailable agent.
+    fn prepare_session_stop(&self, stop: &SessionStop) -> Result<StopProposal, ActionState> {
+        let _ = stop;
+        Err(ActionState::refused("plan_not_buildable"))
+    }
+
+    /// Reads the detail of one process or of one group on request: its
+    /// executables, their hard protection, and the configured protections
+    /// that cover them (`GUI-01`). Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns the state when no detail can be read.
+    fn process_detail(
+        &self,
+        subject: &detail::DetailSubject,
+    ) -> Result<detail::ProcessDetail, ActionState> {
+        let _ = subject;
+        Err(ActionState::refused("process_reading_unavailable"))
+    }
+
+    /// Reads the command line of the process generation `pid` with the
+    /// start time `start_time` now (`GUI-09`). The value is shown only.
+    fn command_line(&self, pid: i32, start_time: u64) -> detail::CommandLineState {
+        let _ = (pid, start_time);
+        detail::CommandLineState::Unavailable("This source reads no command line.".to_owned())
+    }
 
     /// The phase and the operation-state name of the operation
     /// `operation`, when the journal has it.
@@ -894,6 +1035,10 @@ pub struct ActionBook {
     /// The number of the latest preparation of stop plans. A result of an
     /// earlier preparation is not kept.
     stop_request: u64,
+    /// The explicit consent of the user to end a session that can have
+    /// work in progress (`SES-09`). Each new stop dialog starts with no
+    /// consent.
+    pub busy_consent: bool,
 }
 
 impl ActionBook {
@@ -933,6 +1078,7 @@ impl ActionBook {
         }
         self.stop_request = self.stop_request.wrapping_add(1);
         self.stop = Some((instance.to_owned(), Proposal::Preparing));
+        self.busy_consent = false;
         Some(self.stop_request)
     }
 
@@ -943,6 +1089,7 @@ impl ActionBook {
         match &mut self.stop {
             Some((open, proposal)) if open == instance => {
                 *proposal = Proposal::Preparing;
+                self.busy_consent = false;
                 self.stop_request = self.stop_request.wrapping_add(1);
                 Some(self.stop_request)
             }
@@ -1166,6 +1313,8 @@ mod tests {
 
     fn proposal(expires_at: SystemTime) -> Arc<StopProposal> {
         Arc::new(StopProposal {
+            scope: StopScope::Group,
+            notes: Vec::new(),
             instance: "app-1".to_owned(),
             name: "Editor".to_owned(),
             targets: vec![StopTarget {

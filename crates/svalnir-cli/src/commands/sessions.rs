@@ -25,8 +25,8 @@ use svalnir_core::observation::Observation;
 use svalnir_core::process::{Pid, ProcessAssociation};
 use svalnir_core::quantity::Bytes;
 use svalnir_core::session::{
-    AgentKind, AgentLiveness, AttributedProcess, ProcessKey, Session, SessionAttribution,
-    SessionMarkers, SessionReport, SessionState,
+    AgentKind, AgentLiveness, AttributedProcess, ProcessKey, RecordReading, Session,
+    SessionAttribution, SessionMarkers, SessionReport, SessionState, project_name,
 };
 use svalnir_core::time::WallTime;
 
@@ -88,7 +88,16 @@ struct SessionView {
     kind: AgentKind,
     state: SessionState,
     agent: Option<AgentView>,
+    /// The session record of the agent of an open session
+    /// (`docs/RESOURCE_MODEL.md` section 11, "Session record"); `null` for
+    /// a closed or an unknown set.
+    record: Option<RecordReading>,
+    /// The last component of the working directory of the record.
+    project: Option<String>,
     processes: Vec<ProcessView>,
+    /// The agent process generation, for the records.
+    #[serde(skip)]
+    agent_key: Option<ProcessKey>,
 }
 
 /// The liveness of the agent of one kind.
@@ -238,6 +247,9 @@ impl SessionsView {
                         label: record.and_then(ProcessRecord::display_label),
                     }
                 }),
+                record: None,
+                project: None,
+                agent_key: session.agent,
                 processes: session
                     .processes
                     .iter()
@@ -269,6 +281,20 @@ impl SessionsView {
             leftover_note: LEFTOVER_NOTE,
             coverage,
         }
+    }
+
+    /// The view with the session record of the agent of each open session.
+    pub(crate) fn with_records(mut self, records: &BTreeMap<ProcessKey, RecordReading>) -> Self {
+        for session in &mut self.sessions {
+            let Some(reading) = session.agent_key.and_then(|key| records.get(&key)) else {
+                continue;
+            };
+            session.project = reading
+                .record()
+                .and_then(|record| project_name(&record.working_directory));
+            session.record = Some(reading.clone());
+        }
+        self
     }
 
     pub(crate) fn render(&self) -> String {
@@ -309,6 +335,9 @@ impl SessionsView {
                 session.state.as_str(),
                 agent
             );
+            if let Some(record) = &session.record {
+                put_line!(out, "  {}", record_text(record, session.project.as_deref()));
+            }
             if session.processes.is_empty() {
                 put_line!(out, "  No process with a marker.");
                 continue;
@@ -372,6 +401,29 @@ impl SessionsView {
     }
 }
 
+/// The line of the session record of an open session.
+fn record_text(reading: &RecordReading, project: Option<&str>) -> String {
+    match reading {
+        RecordReading::NoSource => "No session record source for this agent.".to_owned(),
+        RecordReading::Absent => "No session record.".to_owned(),
+        RecordReading::Unavailable { reason } => {
+            format!("Session record not available ({}).", reason.code())
+        }
+        RecordReading::Present { record } => {
+            let since: String = record
+                .status_since
+                .map_or_else(String::new, |time| format!(" since {time}"));
+            format!(
+                "Project {}, status {}{since}, directory {}, session ID {}.",
+                project.map_or_else(|| "-".to_owned(), escape),
+                escape(record.status.text()),
+                record.working_directory.display_label(),
+                escape(&record.session_id)
+            )
+        }
+    }
+}
+
 /// The line of a leftover that a stop of leftovers does not stop: one that
 /// macOS attributes to an application, and one that the inventory of this
 /// invocation does not have.
@@ -422,11 +474,13 @@ fn render_context(out: &mut String, pid: Pid, context: &ContextView) {
     );
 }
 
-/// The readings of one invocation: the inventory, the session report, and,
-/// with `--context`, the context of each listed process.
+/// The readings of one invocation: the inventory, the session report, the
+/// session record of each open session, and, with `--context`, the context
+/// of each listed process.
 type Reading = (
     ProcessSnapshot,
     SessionReport,
+    BTreeMap<ProcessKey, RecordReading>,
     Option<BTreeMap<ProcessKey, Result<ProcessContext, String>>>,
 );
 
@@ -444,6 +498,8 @@ fn collect(filter: SessionStateFilter, context: bool) -> Result<Reading, ErrorBo
         .collect()
         .map_err(|error| collector_unavailable(&error.to_string()))?;
     let report: SessionReport = svalnir_agent::observe::session_report(collector.source());
+    let home = svalnir_agent::platform::account::verify_process_home().ok();
+    let records = svalnir_agent::platform::process::session_records(&report, home.as_deref());
     let contexts = context.then(|| {
         let limits = ContextLimits {
             max_descriptors: DEFAULT_MAX_DESCRIPTORS,
@@ -460,7 +516,7 @@ fn collect(filter: SessionStateFilter, context: bool) -> Result<Reading, ErrorBo
             })
             .collect()
     });
-    Ok((snapshot, report, contexts))
+    Ok((snapshot, report, records, contexts))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -472,8 +528,9 @@ pub(crate) fn sessions(
     arguments: &ProcessesSessionsArgs,
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
-    let (snapshot, report, contexts) = collect(arguments.state, arguments.context)?;
-    let view = SessionsView::new(&snapshot, &report, arguments.state, contexts.as_ref());
+    let (snapshot, report, records, contexts) = collect(arguments.state, arguments.context)?;
+    let view = SessionsView::new(&snapshot, &report, arguments.state, contexts.as_ref())
+        .with_records(&records);
     invocation.emit(Kind::Snapshot, &view, SessionsView::render)?;
     Ok(super::resources::snapshot_status(&view.coverage))
 }
@@ -759,5 +816,61 @@ mod tests {
             None,
         );
         assert_ne!(view.coverage.required_scope, "complete");
+    }
+
+    /// `SES-05`: the record of the agent of an open session shows with its
+    /// project name and status, and a stale record shows its reason.
+    #[test]
+    fn an_open_session_shows_its_record_and_project() {
+        use svalnir_core::session::{
+            RecordReading, RecordUnavailable, SessionRecord, SessionState, SessionStatus,
+        };
+        let snapshot = process_snapshot();
+        let report: SessionReport = report();
+        let agent: ProcessKey = report
+            .sessions
+            .iter()
+            .find(|session| session.state == SessionState::Open)
+            .and_then(|session| session.agent)
+            .unwrap_or_else(|| panic!("the fixture has an open session"));
+        let mut records: BTreeMap<ProcessKey, RecordReading> = BTreeMap::new();
+        records.insert(
+            agent,
+            RecordReading::Present {
+                record: SessionRecord {
+                    session_id: "abc-1".to_owned(),
+                    working_directory: LosslessPath::from_bytes("/Users/u/p/alpha").unwrap(),
+                    status: SessionStatus::Idle,
+                    status_since: None,
+                },
+            },
+        );
+        let view = SessionsView::new(&snapshot, &report, SessionStateFilter::Open, None)
+            .with_records(&records);
+        let json: serde_json::Value = serde_json::to_value(&view).unwrap();
+        let session = &json["sessions"][0];
+        assert_eq!(session["project"], "alpha", "{json}");
+        assert_eq!(session["record"]["state"], "present", "{json}");
+        assert_eq!(
+            session["record"]["record"]["status"]["status"], "idle",
+            "{json}"
+        );
+        let text: String = view.render();
+        assert!(text.contains("Project alpha, status idle"), "{text}");
+        records.insert(
+            agent,
+            RecordReading::Unavailable {
+                reason: RecordUnavailable::Stale,
+            },
+        );
+        let stale = SessionsView::new(&snapshot, &report, SessionStateFilter::Open, None)
+            .with_records(&records);
+        assert!(
+            stale
+                .render()
+                .contains("Session record not available (stale)."),
+            "{}",
+            stale.render()
+        );
     }
 }

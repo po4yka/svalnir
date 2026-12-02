@@ -51,6 +51,7 @@
 //! through `ProcessAssociation::verified_membership`.
 
 mod candidates;
+mod command_line;
 mod context;
 mod derived;
 mod inventory;
@@ -62,6 +63,8 @@ mod native;
 pub use self::native::fuzz_procargs;
 mod rank;
 mod session;
+#[cfg(unix)]
+mod session_record;
 mod source;
 mod uses;
 
@@ -95,6 +98,7 @@ pub use candidates::{
     MAX_CONTROL_PLANE_ANCESTORS, application_candidates, control_plane,
     control_plane_of_this_process, instance_count,
 };
+pub use command_line::{CommandLine, MAX_COMMAND_LINE_BYTES};
 pub use context::{
     AddressFamily, ContextLimits, DEFAULT_MAX_DESCRIPTORS, DEFAULT_MAX_PORTS,
     LISTENING_TCP_PORTS_METRIC, ListeningPort, ListeningPorts, ProcessContext,
@@ -118,6 +122,8 @@ pub use rank::{RankMetric, RankValue, RankedProcess, Ranking, rank_processes};
 pub use session::{
     SESSION_MARKER_METRIC, launchd_domain_markers, read_session_markers, session_snapshot,
 };
+#[cfg(unix)]
+pub use session_record::{read_session_record, session_records};
 pub use source::{
     ProcessSource, QueryFailure, RawArguments, RawListeningSocket, RawListeningSockets, RawPaths,
     RawProcessInfo, RawUsage, RawVnode, RunningApplication, SocketFamily, Timebase, VnodeObject,

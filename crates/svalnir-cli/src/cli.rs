@@ -717,7 +717,7 @@ pub enum ProcessesCommand {
     /// Rank applications or processes by a selected metric.
     Top(ProcessesTopArgs),
     /// Explain a target and its policy eligibility.
-    Show(TargetRef),
+    Show(ProcessesShowArgs),
     /// Request termination of a verified target.
     Stop(ProcessesStopArgs),
     /// List the coding-agent sessions and the processes that they started.
@@ -778,6 +778,17 @@ pub struct TargetRef {
     pub target: String,
 }
 
+/// Options of `processes show`.
+#[derive(Debug, Args)]
+pub struct ProcessesShowArgs {
+    #[command(flatten)]
+    pub target: TargetRef,
+    /// Also read the full command line of the process generation now. The
+    /// value is shown only; it is not stored or logged.
+    #[arg(long)]
+    pub command_line: bool,
+}
+
 /// What `processes stop` stops: one process generation, the verified
 /// members of one application or managed-job instance, or the leftovers of
 /// closed coding-agent sessions.
@@ -801,6 +812,11 @@ pub struct StopSubject {
     /// The leftovers of each closed coding-agent session.
     #[arg(long)]
     pub closed_sessions: bool,
+    /// End one open coding-agent session by hand: its agent process
+    /// generation and its attached processes, the `session_id`
+    /// `ses-KIND-PID-START` of `svalnir processes sessions`.
+    #[arg(long, value_name = "SESSION_ID")]
+    pub end_session: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -816,6 +832,10 @@ pub struct ProcessesStopArgs {
     /// Force termination if the target is still present after the grace period.
     #[arg(long)]
     pub force_after_timeout: bool,
+    /// With `--end-session`: end a session whose record does not say
+    /// `idle`. Its work in progress is lost.
+    #[arg(long, requires = "end_session")]
+    pub allow_busy: bool,
     #[command(flatten)]
     pub apply: ApplyOptions,
 }

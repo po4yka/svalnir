@@ -268,7 +268,7 @@ impl Readings {
 
 /// The reason the evidence of the PID is not that of `identity`, or `None`
 /// when it is.
-fn generation_mismatch(
+pub(super) fn generation_mismatch(
     identity: &ProcessIdentity,
     info: Result<RawProcessInfo, QueryFailure>,
 ) -> Option<UnavailableReason> {

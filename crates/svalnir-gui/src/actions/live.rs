@@ -50,8 +50,8 @@ use svalnir_core::{
     action::{ClientRole, Plan, PlanApproval, ResourceEffect, StopFence, TargetBinding},
     authority::Generation,
     config::{
-        ExclusionScope, GuardedFolder, ValidatedConfig, add_exclusion, remove_exclusion,
-        set_guarded_folders,
+        ExclusionScope, GuardedFolder, ValidatedConfig, add_exclusion, add_protected_executable,
+        remove_exclusion, remove_protected_executable, set_guarded_folders,
     },
     file::LosslessPath,
     grant::{
@@ -606,6 +606,20 @@ impl ActionPort for LivePort {
                         .map(|(state, written)| route.annotate(state, written))
                 })
             }
+            Action::Protect { path, add } => {
+                self.authority_gate().and_then(|(journal_file, route)| {
+                    let mut journal: OperationJournal = open_or_create(&journal_file)?;
+                    let stored: StoredAuthority = read_authority(&journal)?;
+                    let (_, wall) = clocks()?;
+                    protect(
+                        &mut journal,
+                        &stored,
+                        (path, *add),
+                        (observe::current_uid(), wall),
+                    )
+                    .map(|(state, written)| route.annotate(state, written))
+                })
+            }
             Action::PruneHistory { before } => self.prune_history(*before),
             _ => self.queued_action(action),
         };
@@ -694,6 +708,8 @@ impl ActionPort for LivePort {
             return Err(ActionState::refused("plan_not_buildable"));
         }
         Ok(StopProposal {
+            scope: crate::actions::StopScope::Group,
+            notes: Vec::new(),
             instance: instance.to_owned(),
             name: name.to_owned(),
             targets,
@@ -701,6 +717,46 @@ impl ActionPort for LivePort {
             quit: Some(quit),
             force: Some(force),
         })
+    }
+
+    fn prepare_session_stop(&self, stop: &super::SessionStop) -> Result<StopProposal, ActionState> {
+        let path: PathBuf = self.gate()?;
+        super::live_sessions::prepare(&path, stop)
+    }
+
+    fn process_detail(
+        &self,
+        subject: &super::detail::DetailSubject,
+    ) -> Result<super::detail::ProcessDetail, ActionState> {
+        // The configuration in effect, when a journal has one: the detail
+        // is read-only and needs no agent.
+        let config: Option<ValidatedConfig> = self
+            .state_directory
+            .as_deref()
+            .map(journal_path)
+            .and_then(|path| {
+                observe::open_existing_journal_read_only(&path)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|journal| {
+                let stored: StoredAuthority = read_authority(&journal).ok()?;
+                client::active_config(&journal, &stored.state)
+                    .ok()
+                    .map(|active| active.config)
+            });
+        let host: Host = Host::open().map_err(|_| ActionState::Unavailable(Unavailable::Clock))?;
+        let snapshot: ProcessSnapshot = collect_processes(&host)
+            .map_err(|_| ActionState::refused("process_reading_unavailable"))?;
+        Ok(super::live_detail::detail(
+            &snapshot,
+            subject,
+            config.as_ref(),
+        ))
+    }
+
+    fn command_line(&self, pid: i32, start_time: u64) -> super::detail::CommandLineState {
+        super::live_detail::command_line(pid, start_time)
     }
 
     fn admission_state(&self, request: &str) -> Option<ActionState> {
@@ -908,7 +964,7 @@ fn open_or_create(path: &Path) -> Result<OperationJournal, ActionState> {
         .map_err(|error| journal_refusal(&error))
 }
 
-fn read_authority(journal: &OperationJournal) -> Result<StoredAuthority, ActionState> {
+pub(super) fn read_authority(journal: &OperationJournal) -> Result<StoredAuthority, ActionState> {
     observe::read_authority(journal, observe::current_uid()).map_err(|error| match error {
         AuthorityReadError::DifferentUser => ActionState::refused("wrong_principal"),
         AuthorityReadError::Journal(OperationJournalError::Decode { .. }) => {
@@ -923,7 +979,7 @@ fn clocks() -> Result<(EvaluationClock, WallTime), ActionState> {
     clocks_of(&host)
 }
 
-fn clocks_of(host: &Host) -> Result<(EvaluationClock, WallTime), ActionState> {
+pub(super) fn clocks_of(host: &Host) -> Result<(EvaluationClock, WallTime), ActionState> {
     client::control_time(host.context()).map_err(|_| ActionState::Unavailable(Unavailable::Clock))
 }
 
@@ -1005,7 +1061,7 @@ fn admission_of(completion: RequestCompletion, now: Instant) -> ActionState {
 }
 
 /// The refusal of a failed open of an existing journal.
-fn existing_journal_refusal(error: &observe::ExistingJournalError) -> ActionState {
+pub(super) fn existing_journal_refusal(error: &observe::ExistingJournalError) -> ActionState {
     match error {
         observe::ExistingJournalError::Open(error) => journal_refusal(error),
         _ => ActionState::refused("journal_unavailable"),
@@ -1013,7 +1069,7 @@ fn existing_journal_refusal(error: &observe::ExistingJournalError) -> ActionStat
 }
 
 /// The refusal of a journal failure.
-fn journal_refusal(error: &OperationJournalError) -> ActionState {
+pub(super) fn journal_refusal(error: &OperationJournalError) -> ActionState {
     ActionState::refused(match error {
         OperationJournalError::Busy(_) => "journal_busy",
         OperationJournalError::QueueFull { .. } => "queue_full",
@@ -1054,7 +1110,7 @@ fn operation_id(text: &str) -> Result<OperationId, ActionState> {
 
 /// The processes that `plan` binds, with the identity evidence of the plan
 /// and the names of the snapshot.
-fn plan_targets(plan: &Plan, snapshot: &ProcessSnapshot) -> Vec<StopTarget> {
+pub(super) fn plan_targets(plan: &Plan, snapshot: &ProcessSnapshot) -> Vec<StopTarget> {
     plan.targets
         .iter()
         .filter_map(|target| target.binding.processes())
@@ -1252,6 +1308,44 @@ fn exclude(
     )
 }
 
+/// Adds or removes one entry of `[protections].protected_executable_paths`
+/// (`GUI-01`): a new document of the revision in effect that differs in that
+/// one entry, validated and activated with the shared activation of the
+/// agent library, as an exclusion is. Each refusal has the code of the CLI.
+fn protect(
+    journal: &mut OperationJournal,
+    stored: &StoredAuthority,
+    (path, add): (&str, bool),
+    (principal, wall): (svalnir_core::process::Uid, WallTime),
+) -> Result<(ActionState, bool), ActionState> {
+    let (base, expected) = exclusion_base(journal, stored)?;
+    let edited = if add {
+        add_protected_executable(&base, path)
+    } else {
+        remove_protected_executable(&base, path)
+    };
+    let text: String = edited.map_err(|error| ActionState::Refused {
+        code: error.code().to_owned(),
+        reason: capitalized(&error.to_string()),
+    })?;
+    let sentence: String = if add {
+        format!("Protected {path}")
+    } else {
+        format!("The protection is removed for {path}")
+    };
+    activate_document(
+        journal,
+        stored,
+        (&text, expected),
+        (principal, wall),
+        |revision| {
+            format!(
+                "{sentence}: revision {revision} is in effect with the new list of protected executables."
+            )
+        },
+    )
+}
+
 /// Writes the choice of `[scan].guarded_folders` (`ACC-04`): a new document
 /// of the revision in effect, validated and activated as an exclusion is.
 fn choose_folders(
@@ -1387,6 +1481,70 @@ mod tests {
     /// `ACC-04`: the window writes the choice of the guarded folders as a
     /// new revision through the activation of `config apply`, and a scan
     /// reads it from the revision in effect.
+    /// The entries of `[protections].protected_executable_paths` of the
+    /// revision in effect of the journal at `path`.
+    fn protected_executables(path: &Path) -> Vec<String> {
+        let journal = observe::open_existing_journal_read_only(path)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .unwrap_or_else(|| panic!("no journal"));
+        let stored: StoredAuthority =
+            read_authority(&journal).unwrap_or_else(|state| panic!("{state:?}"));
+        client::active_config(&journal, &stored.state)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .config
+            .protections()
+            .protected_executable_paths
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// `GUI-01`: an add and a remove of a protected executable each give a
+    /// new validated revision in effect that differs in that one entry.
+    #[test]
+    fn a_protection_of_an_executable_is_a_new_validated_revision() {
+        let (directory, path) = state_directory();
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        let added = port.submit(&Action::Protect {
+            path: "/Users/fixture/.local/bin/devserver".to_owned(),
+            add: true,
+        });
+        assert!(
+            accepted_detail(&added)
+                .starts_with("Protected /Users/fixture/.local/bin/devserver: revision "),
+            "{added:?}"
+        );
+        let first = stored_authority(&path).state.active.map_or_else(
+            || panic!("no revision"),
+            |active| active.revision.revision_id,
+        );
+        assert_eq!(
+            protected_executables(&path),
+            ["/Users/fixture/.local/bin/devserver"]
+        );
+        // The same entry again is refused with the code of the CLI, and no
+        // revision is made.
+        let again = port.submit(&Action::Protect {
+            path: "/Users/fixture/.local/bin/devserver".to_owned(),
+            add: true,
+        });
+        assert!(matches!(again, ActionState::Refused { .. }), "{again:?}");
+        let removed = port.submit(&Action::Protect {
+            path: "/Users/fixture/.local/bin/devserver".to_owned(),
+            add: false,
+        });
+        assert!(
+            accepted_detail(&removed).starts_with("The protection is removed for "),
+            "{removed:?}"
+        );
+        let second = stored_authority(&path).state.active.map_or_else(
+            || panic!("no revision"),
+            |active| active.revision.revision_id,
+        );
+        assert_ne!(first, second);
+        assert_eq!(protected_executables(&path), Vec::<String>::new());
+    }
+
     #[test]
     fn a_choice_of_the_guarded_folders_is_a_new_revision_in_effect() {
         use svalnir_agent::client::storage::{FolderChoice, folder_choice_in_effect};
@@ -1465,6 +1623,62 @@ mod tests {
             generation: 1,
         });
         assert_eq!(rearm, ActionState::Unavailable(Unavailable::NoAgent));
+        assert_eq!(stored_authority(&path).revision, 0, "no record was written");
+        assert_eq!(
+            std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
+            before
+        );
+    }
+
+    /// `SES-08` and `SES-09`: with no agent, the stop of leftovers and the
+    /// end of a session make no plan, record nothing, and send nothing.
+    #[test]
+    fn no_agent_refuses_a_session_stop_and_writes_nothing() {
+        let (directory, path) = state_directory();
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        let before = std::fs::metadata(&path).map(|metadata| metadata.len()).ok();
+        for stop in [
+            super::super::SessionStop::Leftovers { session: None },
+            super::super::SessionStop::Leftovers {
+                session: Some("ses-claude_code-closed".to_owned()),
+            },
+            super::super::SessionStop::End {
+                session: "ses-claude_code-4242-1".to_owned(),
+                title: "alpha".to_owned(),
+            },
+        ] {
+            let prepared = port.prepare_session_stop(&stop);
+            assert!(
+                matches!(
+                    prepared,
+                    Err(ActionState::Unavailable(Unavailable::NoAgent))
+                ),
+                "{prepared:?}"
+            );
+        }
+        // A plan of a session stop that a dialog showed earlier is not sent
+        // either. The child gets no signal.
+        let mut child: Child = Child::start();
+        let plan: Plan = stop_plan(&mut child, "plan-leftovers-1", Duration::ZERO);
+        let proposal = Arc::new(StopProposal {
+            instance: "leftovers:all".to_owned(),
+            name: "all leftovers".to_owned(),
+            targets: Vec::new(),
+            expires_at: SystemTime::now() + Duration::from_secs(600),
+            quit: Some(Arc::new(plan)),
+            force: None,
+            scope: crate::actions::StopScope::Leftovers,
+            notes: Vec::new(),
+        });
+        let state = port.submit(&Action::Stop {
+            proposal,
+            force: false,
+        });
+        assert_eq!(state, ActionState::Unavailable(Unavailable::NoAgent));
+        assert!(
+            child.0.try_wait().ok().flatten().is_none(),
+            "the child got a signal"
+        );
         assert_eq!(stored_authority(&path).revision, 0, "no record was written");
         assert_eq!(
             std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
@@ -1950,6 +2164,8 @@ mod tests {
         let lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
             .unwrap_or_else(|error| panic!("{error}"));
         let proposal = Arc::new(StopProposal {
+            scope: crate::actions::StopScope::Group,
+            notes: Vec::new(),
             instance: "test".to_owned(),
             name: "sleep".to_owned(),
             targets: Vec::new(),
@@ -2005,6 +2221,8 @@ mod tests {
         let port = LivePort::new(Some(directory.path().to_owned()));
         // A proposal with no plan cannot be sent.
         let proposal = Arc::new(StopProposal {
+            scope: crate::actions::StopScope::Group,
+            notes: Vec::new(),
             instance: "app-1".to_owned(),
             name: "Editor".to_owned(),
             targets: Vec::new(),
@@ -2077,6 +2295,8 @@ mod tests {
         let plan = stop_plan(&mut child, "plan-test-stale", Duration::from_secs(600));
         let plan_id = plan.plan_id.clone();
         let proposal = Arc::new(StopProposal {
+            scope: crate::actions::StopScope::Group,
+            notes: Vec::new(),
             instance: "test".to_owned(),
             name: "sleep".to_owned(),
             targets: Vec::new(),
@@ -2152,6 +2372,8 @@ mod tests {
                 .saturating_sub(plan.validity.created_at.get()),
         );
         let proposal = Arc::new(StopProposal {
+            scope: crate::actions::StopScope::Group,
+            notes: Vec::new(),
             instance: "test".to_owned(),
             name: "sleep".to_owned(),
             targets: Vec::new(),

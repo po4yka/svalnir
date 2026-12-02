@@ -107,6 +107,9 @@ pub(crate) enum StopKey {
     /// The leftovers of a closed set of sessions: its session identity, or
     /// `closed` for the leftovers of each closed session.
     Sessions(String),
+    /// The hand end of one open session: its session identity
+    /// `ses-KIND-PID-START`.
+    EndSession(String),
 }
 
 impl StopKey {
@@ -119,6 +122,7 @@ impl StopKey {
             Self::Process(target) => format!("stop-{target}"),
             Self::Group(instance) => format!("stop-group-{instance}"),
             Self::Sessions(selection) => format!("stop-sessions-{selection}"),
+            Self::EndSession(session) => format!("stop-end-{session}"),
         }
     }
 }

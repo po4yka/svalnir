@@ -476,6 +476,25 @@ pub(crate) struct SessionReading(
     pub(crate) Arc<dyn Fn(&mut svalnir_core::session::SessionReport) + Send + Sync>,
 );
 
+/// The session record of an agent in a test, in place of the record below
+/// the home directory.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct SessionRecordReading(
+    pub(crate)  Arc<
+        dyn Fn(svalnir_core::session::ProcessKey) -> svalnir_core::session::RecordReading
+            + Send
+            + Sync,
+    >,
+);
+
+#[cfg(test)]
+impl Debug for SessionRecordReading {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SessionRecordReading")
+    }
+}
+
 #[cfg(test)]
 impl Debug for SessionReading {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -532,6 +551,9 @@ pub(crate) struct TestSeams {
     /// A change of the session report of `processes stop`. `None`: the
     /// reading of the host, unchanged.
     pub(crate) session_reading: Option<SessionReading>,
+    /// The session record of an agent for `processes stop --end-session`.
+    /// `None`: the record below the home directory.
+    pub(crate) session_record: Option<SessionRecordReading>,
     /// The home directory, the account names, and the host names that a
     /// problem report redacts. `None`: the identity of the process.
     pub(crate) host_identity: Option<svalnir_agent::client::report::HostIdentity>,
@@ -750,6 +772,36 @@ impl Seams {
         }
         #[cfg(not(test))]
         let _ = report;
+    }
+
+    /// The session record of the agent `agent` of `kind`: the record of a
+    /// test, or the record below `home`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the values of the test"
+        )
+    )]
+    pub(crate) fn session_record(
+        &self,
+        home: Option<&Path>,
+        kind: svalnir_core::session::AgentKind,
+        agent: svalnir_core::session::ProcessKey,
+    ) -> svalnir_core::session::RecordReading {
+        #[cfg(test)]
+        if let Some(SessionRecordReading(read)) = &self.test.session_record {
+            return read(agent);
+        }
+        #[cfg(unix)]
+        {
+            svalnir_agent::platform::process::read_session_record(home, kind, agent)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (home, kind, agent);
+            svalnir_core::session::RecordReading::NoSource
+        }
     }
 
     /// The identity that a problem report redacts: the home directory,

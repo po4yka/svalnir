@@ -133,6 +133,7 @@ const fn is_authority(action: &Action) -> bool {
             | Action::Disable { .. }
             | Action::Exclude { .. }
             | Action::GuardedFolders { .. }
+            | Action::Protect { .. }
     )
 }
 
@@ -249,6 +250,135 @@ impl ActionPort for FixturePort {
         }
     }
 
+    fn process_detail(
+        &self,
+        subject: &super::detail::DetailSubject,
+    ) -> Result<super::detail::ProcessDetail, ActionState> {
+        use super::detail::{DetailSubject, ExecutableRow, ProcessDetail};
+        use crate::data::records::Protection;
+        let processes = FixtureSource::new(self.scenario)
+            .processes()
+            .map_err(|_| ActionState::refused("process_reading_unavailable"))?;
+        Ok(match subject {
+            DetailSubject::Process { pid, name, .. } => {
+                // The fixture has a configured protection for the folder of
+                // `node`, so its detail offers "Remove protection".
+                let folder: &str = "/Users/fixture/.local/bin";
+                let path: String = format!("{folder}/{name}");
+                ProcessDetail {
+                    generation: Some((*pid, 1_794_830_400_000_000)),
+                    executables: vec![ExecutableRow {
+                        label: path.clone(),
+                        path: Some(path),
+                        hard: Protection::NotProtected,
+                        configured: if name == "node" {
+                            vec![folder.to_owned()]
+                        } else {
+                            Vec::new()
+                        },
+                    }],
+                    note: None,
+                }
+            }
+            DetailSubject::Group { instance, name } => {
+                let hard: Protection = processes
+                    .applications
+                    .iter()
+                    .find(|row| row.instance == *instance)
+                    .map_or(Protection::NotProtected, |row| row.protection);
+                let path: String = format!("/Applications/{name}.app/Contents/MacOS/{name}");
+                ProcessDetail {
+                    generation: None,
+                    executables: vec![ExecutableRow {
+                        label: path.clone(),
+                        path: Some(path),
+                        hard,
+                        configured: Vec::new(),
+                    }],
+                    note: None,
+                }
+            }
+        })
+    }
+
+    fn command_line(&self, _pid: i32, _start_time: u64) -> super::detail::CommandLineState {
+        if self.scenario == FixtureScenario::Unavailable {
+            return super::detail::CommandLineState::Unavailable(
+                "The command line is not available: permission denied.".to_owned(),
+            );
+        }
+        super::detail::CommandLineState::Read {
+            line: "/Users/fixture/.local/bin/node server.js --port 5173 '--name=fixture app'"
+                .to_owned(),
+            truncated: false,
+        }
+    }
+
+    fn prepare_session_stop(&self, stop: &super::SessionStop) -> Result<StopProposal, ActionState> {
+        use crate::data::sessions::SessionCard;
+        use svalnir_core::session::SessionState;
+        if self.script == ActionScript::Unavailable {
+            return Err(ActionState::Unavailable(Unavailable::NoAgent));
+        }
+        let sessions = FixtureSource::new(self.scenario)
+            .sessions()
+            .map_err(|_| ActionState::refused("process_reading_unavailable"))?;
+        let process_target = |pid: i32, name: Option<&str>| {
+            let name: String = name.unwrap_or("process").to_owned();
+            let mut target: StopTarget = fixture_target(pid, name.clone(), &name);
+            target.executable = Some(format!("/Users/fixture/Projects/bin/{name}"));
+            target.signature = None;
+            target
+        };
+        let mut notes: Vec<String> = Vec::new();
+        let mut targets: Vec<StopTarget> = Vec::new();
+        let scope: super::StopScope = match stop {
+            super::SessionStop::Leftovers { session } => {
+                let cards: Vec<&SessionCard> = sessions
+                    .cards
+                    .iter()
+                    .filter(|card| card.state == SessionState::Closed)
+                    .filter(|card| session.as_ref().is_none_or(|id| *id == card.id))
+                    .collect();
+                for row in cards.iter().flat_map(|card| card.processes.iter()) {
+                    if row.stoppable() {
+                        targets.push(process_target(row.pid, row.name.as_deref()));
+                    } else if let Some(reason) = row.not_stopped_reason() {
+                        notes.push(format!("PID {}: {reason}; no plan binds it.", row.pid));
+                    }
+                }
+                if targets.is_empty() {
+                    return Err(ActionState::refused("no_leftover"));
+                }
+                super::StopScope::Leftovers
+            }
+            super::SessionStop::End { session, .. } => {
+                let card: &SessionCard = sessions
+                    .cards
+                    .iter()
+                    .find(|card| card.id == *session && card.state == SessionState::Open)
+                    .ok_or_else(|| ActionState::refused("session_not_found"))?;
+                if let Some(agent) = card.agent {
+                    targets.push(process_target(agent, Some("claude")));
+                }
+                for row in &card.processes {
+                    targets.push(process_target(row.pid, row.name.as_deref()));
+                }
+                super::StopScope::EndSession { busy: card.busy() }
+            }
+        };
+        Ok(StopProposal {
+            instance: stop.key(),
+            name: stop.name(),
+            targets,
+            expires_at: SystemTime::now() + PLAN_LIFETIME,
+            quit: None,
+            force: None,
+            scope,
+            notes,
+        })
+    }
+
     fn prepare_stop(&self, instance: &str, name: &str) -> Result<StopProposal, ActionState> {
         if self.script == ActionScript::Unavailable {
             return Err(ActionState::Unavailable(Unavailable::NoAgent));
@@ -288,6 +418,8 @@ impl ActionPort for FixturePort {
             ));
         }
         Ok(StopProposal {
+            scope: crate::actions::StopScope::Group,
+            notes: Vec::new(),
             instance: instance.to_owned(),
             name: name.to_owned(),
             targets,

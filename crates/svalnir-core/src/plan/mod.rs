@@ -76,11 +76,14 @@ pub use explain::{
 };
 pub use mode::{CleanupMode, PlanMode, StopKind, mode_of};
 pub use owner::{OwnerPlanRequest, build_owner_plan};
-pub use protections::{ExcludedPaths, ProcessProtection, process_protection};
+pub use protections::{
+    ExcludedPaths, ProcessProtection, executable_protections, process_protection,
+};
 pub use reason::{Omission, OmissionReason};
 pub use stop::{
-    LeftoverStopRequest, LeftoverTarget, StopLimits, StopRequest, StopStepIds, StopStrategy,
-    build_leftover_stop_plan, build_stop_plan,
+    LeftoverStopRequest, LeftoverTarget, SessionEndRequest, SessionEndTarget, StopLimits,
+    StopRequest, StopStepIds, StopStrategy, build_leftover_stop_plan, build_session_end_plan,
+    build_stop_plan,
 };
 pub use uninstall::{UninstallPlanRequest, UninstallTarget, build_uninstall_plan};
 pub use worktree::{WorktreePlanRequest, WorktreeTarget, build_worktree_plan};

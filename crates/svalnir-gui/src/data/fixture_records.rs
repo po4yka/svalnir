@@ -198,6 +198,7 @@ pub(super) fn processes(scenario: FixtureScenario) -> Result<ProcessesSnapshot, 
         .iter()
         .map(|(pid, name, group, footprint, resident)| ProcessRow {
             pid: *pid,
+            start_time: None,
             name: Some((*name).to_owned()),
             group: group.map(str::to_owned),
             footprint: footprint.map_or_else(

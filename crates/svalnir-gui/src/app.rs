@@ -101,6 +101,9 @@ Options:
   --no-status-item     Add no item to the menu bar. The client then quits
                        when its last window closes
   --about              Open the About dialog at launch
+  --open-dialog NAME   With --fixture only: open a dialog at launch, for a
+                       screenshot: leftovers, end-session, end-busy,
+                       detail, detail-group, or command-line
   --scroll-end         Scroll the screen to its end at launch, for a
                        screenshot of its last cards
   --tab COUNT          Press Tab COUNT times (1 to 200) after the window
@@ -174,6 +177,9 @@ pub struct LaunchOptions {
     pub send_stop: bool,
     /// Whether the About dialog opens at launch.
     pub about: bool,
+    /// The dialog of a session stop or of the process detail that opens at
+    /// launch, for a screenshot. Fixture only.
+    pub open_dialog: Option<LaunchDialog>,
     /// Whether the screen scrolls to its end at launch.
     pub scroll_end: bool,
     /// The Tab presses at launch after the window settles (0 is none).
@@ -361,6 +367,16 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             }
             "--open-stop" => options.open_stop = true,
             "--about" => options.about = true,
+            "--open-dialog" => {
+                let name: String = args
+                    .next()
+                    .ok_or_else(|| "`--open-dialog` needs a name".to_owned())?;
+                options.open_dialog = Some(LaunchDialog::from_name(&name).ok_or_else(|| {
+                    format!(
+                        "unknown dialog `{name}`; use leftovers, end-session, end-busy, detail, detail-group, or command-line"
+                    )
+                })?);
+            }
             "--scroll-end" => options.scroll_end = true,
             "--tab" => {
                 let count: String = args
@@ -496,6 +512,117 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
 /// Opens the stop confirmation of the first group of the fixture
 /// `scenario` that the catalog does not protect, for a screenshot of the
 /// dialog. The fixture path records nothing.
+/// A dialog that opens at launch for a screenshot (`--open-dialog`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchDialog {
+    /// "Stop all leftovers".
+    Leftovers,
+    /// The end of the idle session `harbor-api` of the fixture.
+    EndSession,
+    /// The end of the busy session `svalnir` of the fixture.
+    EndBusy,
+    /// The process detail of `node` of the fixture.
+    Detail,
+    /// The process detail of the Finder group of the fixture, which the
+    /// catalog protects.
+    DetailGroup,
+    /// The process detail of `node` with its command line.
+    CommandLine,
+}
+
+impl LaunchDialog {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "leftovers" => Self::Leftovers,
+            "end-session" => Self::EndSession,
+            "end-busy" => Self::EndBusy,
+            "detail" => Self::Detail,
+            "detail-group" => Self::DetailGroup,
+            "command-line" => Self::CommandLine,
+            _ => return None,
+        })
+    }
+}
+
+/// Opens `dialog` after the first reads of the window. Fixture only.
+fn open_launch_dialog(
+    handle: AnyWindowHandle,
+    view: &Entity<MainWindow>,
+    dialog: LaunchDialog,
+    cx: &mut App,
+) {
+    use crate::actions::{SessionStop, detail::DetailSubject};
+    let model: Entity<AppModel> = view.read(cx).model().clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            // design-lint: allow(the start delay of a screenshot run, not motion)
+            .timer(std::time::Duration::from_millis(1200))
+            .await;
+        let opened = handle.update(cx, |_, window, cx| {
+            let end = |session: &str, title: &str| SessionStop::End {
+                session: session.to_owned(),
+                title: title.to_owned(),
+            };
+            match dialog {
+                LaunchDialog::Leftovers => crate::screens::controls::open_session_stop(
+                    &model,
+                    SessionStop::Leftovers { session: None },
+                    "Stop all leftovers".to_owned(),
+                    window,
+                    cx,
+                ),
+                LaunchDialog::EndSession => crate::screens::controls::open_session_stop(
+                    &model,
+                    end("ses-claude_code-3120-1796100000000000", "harbor-api"),
+                    "End the session harbor-api".to_owned(),
+                    window,
+                    cx,
+                ),
+                LaunchDialog::EndBusy => crate::screens::controls::open_session_stop(
+                    &model,
+                    end("ses-claude_code-3900-1796106000000000", "svalnir"),
+                    "End the session svalnir".to_owned(),
+                    window,
+                    cx,
+                ),
+                LaunchDialog::Detail | LaunchDialog::CommandLine => {
+                    crate::screens::detail::open_detail(
+                        &model,
+                        DetailSubject::Process {
+                            pid: 412,
+                            start_time: None,
+                            name: "node".to_owned(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                LaunchDialog::DetailGroup => crate::screens::detail::open_detail(
+                    &model,
+                    DetailSubject::Group {
+                        instance: "fixture-com.apple.finder".to_owned(),
+                        name: "com.apple.finder".to_owned(),
+                    },
+                    window,
+                    cx,
+                ),
+            }
+        });
+        if opened.is_err() {
+            tracing::debug!("the window closed before the dialog opened");
+            return;
+        }
+        if dialog == LaunchDialog::CommandLine {
+            cx.background_executor()
+                // design-lint: allow(the start delay of a screenshot run, not motion)
+                .timer(std::time::Duration::from_millis(600))
+                .await;
+            model.update(cx, AppModel::read_command_line);
+        }
+    })
+    .detach();
+}
+
 fn open_fixture_stop(
     handle: AnyWindowHandle,
     view: &Entity<MainWindow>,
@@ -685,6 +812,9 @@ fn apply_launch_actions(
             }
         })
         .detach();
+    }
+    if let (Some(dialog), Some(_)) = (options.open_dialog, options.fixture) {
+        open_launch_dialog(handle, view, dialog, cx);
     }
     if options.about {
         let model: Entity<AppModel> = view.read(cx).model().clone();
@@ -1267,6 +1397,7 @@ mod tests {
                 open_stop: true,
                 send_stop: true,
                 about: true,
+                open_dialog: None,
                 scroll_end: true,
                 tab: 0,
                 section: Some(Section::Cleanup),

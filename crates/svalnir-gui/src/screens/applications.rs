@@ -282,6 +282,28 @@ fn stop_cell(
         .items_start()
         .w_full()
         .min_w_0();
+    // The detail of the group: its executables with their protections.
+    let detail_opener: Entity<AppModel> = entity.clone();
+    let (detail_instance, detail_name) = (row.instance.clone(), row.name.clone());
+    column = column.child(
+        ActionButton::new(
+            SharedString::from(format!("applications-detail-{}", row.instance)),
+            "Details…",
+        )
+        .accessible_label(format!("Details… of {}", row.name))
+        .variant(ButtonVariant::Quiet)
+        .on_click(move |_, window, cx| {
+            super::detail::open_detail(
+                &detail_opener,
+                crate::actions::detail::DetailSubject::Group {
+                    instance: detail_instance.clone(),
+                    name: detail_name.clone(),
+                },
+                window,
+                cx,
+            );
+        }),
+    );
     if stop_offered(row.protection) {
         let opener: Entity<AppModel> = entity.clone();
         let (instance, name) = (row.instance.clone(), row.name.clone());
@@ -599,10 +621,17 @@ impl Render for ApplicationsScreen {
         let controller = shown(&model.controller, SystemTime::now(), |controller| {
             controller.captured_at
         });
+        let sessions = shown(&model.sessions, SystemTime::now(), |sessions| {
+            sessions.captured_at
+        });
         let cards: Vec<(CardWidth, AnyElement)> = vec![
             (
                 CardWidth::Full,
                 groups_card(&processes, &entity, model, &mono, tokens),
+            ),
+            (
+                CardWidth::Full,
+                super::sessions::sessions_card(&sessions, &entity, model, &mono, tokens),
             ),
             (
                 CardWidth::Share,

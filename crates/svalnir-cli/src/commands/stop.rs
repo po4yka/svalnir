@@ -30,9 +30,13 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use svalnir_agent::client::session_end::{
+    BusyConsent, SessionEndError, SessionEndPlan, SessionEndSelection, build_session_end,
+    select_session_end,
+};
 use svalnir_agent::client::{
-    self, LeftoverSelection, LeftoverSelectionError, LeftoverSelectionResult, LeftoverStopPlan,
-    ManualStopError, ManualStopPlan, SelectedLeftover,
+    self, AttributedLeftover, LeftoverSelection, LeftoverSelectionError, LeftoverSelectionResult,
+    LeftoverStopPlan, ManualStopError, ManualStopPlan, SelectedLeftover,
 };
 use svalnir_agent::journal::OperationJournal;
 use svalnir_agent::platform::process::{
@@ -78,6 +82,7 @@ const fn fields(key: &StopKey) -> &'static [&'static str] {
         StopKey::Process(_) => &["target"],
         StopKey::Group(_) => &["group"],
         StopKey::Sessions(_) => &["session", "closed_sessions"],
+        StopKey::EndSession(_) => &["end_session"],
     }
 }
 
@@ -94,6 +99,34 @@ fn stop_error(key: &StopKey, code: &'static str, family: ErrorFamily, message: &
 /// Parses `--target` or `--group`. The parser of the arguments permits
 /// exactly one of them.
 fn key_of(subject: &StopSubject) -> Result<StopKey, ErrorBody> {
+    if let Some(text) = &subject.end_session {
+        let others: bool = subject.target.is_some()
+            || subject.group.is_some()
+            || subject.session.is_some()
+            || subject.closed_sessions;
+        if others {
+            return Err(one_subject());
+        }
+        return match SessionId::from_str(text) {
+            Ok(id @ SessionId::Open { .. }) => Ok(StopKey::EndSession(id.to_string())),
+            Ok(_) => Err(ErrorBody::new(
+                "session_not_open",
+                ErrorFamily::Eligibility,
+                ErrorStage::Arguments,
+                "`--end-session` ends an open session, `ses-KIND-PID-START`; use `--session` or `--closed-sessions` for the leftovers of closed sessions; the command made no change",
+            )
+            .with_fields(&["end_session"])
+            .with_next_action(NextAction::CorrectRequest)),
+            Err(_) => Err(ErrorBody::new(
+                "invalid_session",
+                ErrorFamily::Request,
+                ErrorStage::Arguments,
+                "the session ID is not valid; use a `session_id` value of `svalnir processes sessions`; the command made no change",
+            )
+            .with_fields(&["end_session"])
+            .with_next_action(NextAction::CorrectRequest)),
+        };
+    }
     let sessions: bool = subject.session.is_some() || subject.closed_sessions;
     match (&subject.target, &subject.group) {
         (None, None) if subject.closed_sessions && subject.session.is_none() => {
@@ -257,8 +290,9 @@ fn candidate_of(
             };
             client::group_candidate(snapshot, &protection, instance).ok_or_else(group_not_found)
         }
-        // The leftovers have a plan of their own (`new_leftover_plan`).
-        StopKey::Sessions(_) => Err(session::identity_error()),
+        // The leftovers and the end of a session have plans of their own
+        // (`new_leftover_plan`, `new_session_end_plan`).
+        StopKey::Sessions(_) | StopKey::EndSession(_) => Err(session::identity_error()),
     }
 }
 
@@ -298,6 +332,7 @@ fn earlier_plan(
                 StopKey::Process(_) => "process",
                 StopKey::Group(_) => "group",
                 StopKey::Sessions(_) => "selection of leftovers",
+                StopKey::EndSession(_) => "session",
             }),
         )
         .with_plan(record.plan_id.as_str())
@@ -329,10 +364,12 @@ fn earlier_plan(
     // repeated group request is a new decision with a new reading, so a
     // member that came later is in the new plan. A process generation
     // cannot change, so a settled operation of `--target` is kept.
-    if matches!(target, StopKey::Group(_) | StopKey::Sessions(_))
-        && operation
-            .as_ref()
-            .is_some_and(|operation| operation.state().is_settled())
+    if matches!(
+        target,
+        StopKey::Group(_) | StopKey::Sessions(_) | StopKey::EndSession(_)
+    ) && operation
+        .as_ref()
+        .is_some_and(|operation| operation.state().is_settled())
     {
         return Ok(None);
     }
@@ -367,7 +404,7 @@ fn check_protection(key: &StopKey, protection: ProtectionFact) -> Result<(), Err
             ErrorFamily::Eligibility,
             match key {
                 StopKey::Process(_) => "a hard protection applies to the process: it is a system process, a process of Svalnir, this client or one of its ancestors, or a process of a different user; `--force` does not change a protection",
-                StopKey::Group(_) | StopKey::Sessions(_) => "a hard protection applies to a member of the group: a system process, a process of Svalnir, this client or one of its ancestors, or a process of a different user; one protected member protects the group; `svalnir processes show` gives each member; `--force` does not change a protection",
+                StopKey::Group(_) | StopKey::Sessions(_) | StopKey::EndSession(_) => "a hard protection applies to a member of the group: a system process, a process of Svalnir, this client or one of its ancestors, or a process of a different user; one protected member protects the group; `svalnir processes show` gives each member; `--force` does not change a protection",
             },
         )),
         ProtectionFact::Unknown => Err(stop_error(
@@ -376,7 +413,7 @@ fn check_protection(key: &StopKey, protection: ProtectionFact) -> Result<(), Err
             ErrorFamily::Evidence,
             match key {
                 StopKey::Process(_) => "the protection of the process is not known: it has no executable evidence, or the ancestors of this client are not known",
-                StopKey::Group(_) | StopKey::Sessions(_) => "the protection of a member of the group is not known: a member has no executable evidence, or the ancestors of this client are not known",
+                StopKey::Group(_) | StopKey::Sessions(_) | StopKey::EndSession(_) => "the protection of a member of the group is not known: a member has no executable evidence, or the ancestors of this client are not known",
             },
         )
         .with_next_action(NextAction::RefreshObservation)),
@@ -442,6 +479,7 @@ fn new_plan(
                     StopKey::Process(_) => "process",
                     StopKey::Group(_) => "group",
                     StopKey::Sessions(_) => "selection of leftovers",
+                    StopKey::EndSession(_) => "session",
                 },
                 if reasons.is_empty() {
                     "no reason recorded".to_owned()
@@ -563,6 +601,273 @@ fn new_leftover_plan(
     )
 }
 
+/// The processes of a stop of leftovers or of a session end that the plan
+/// does not bind, one text for each, and the status of the record of an
+/// ended session.
+fn unbound_and_status(
+    selected: Option<&Result<LeftoverSelectionResult<'_>, LeftoverSelectionError>>,
+    ended: Option<&Result<SessionEndSelection<'_>, SessionEndError>>,
+    bound: &[ProcessKey],
+) -> (Vec<String>, Option<String>) {
+    let mut not_bound: Vec<String> = selected
+        .and_then(|selected| selected.as_ref().ok())
+        .map_or_else(Vec::new, |selected| not_bound_lines(selected, bound));
+    let ended: Option<&SessionEndSelection<'_>> = ended.and_then(|ended| ended.as_ref().ok());
+    if let Some(ended) = ended {
+        not_bound.extend(unbound_lines(
+            &ended.attributed,
+            &ended.not_in_inventory,
+            bound,
+        ));
+    }
+    let status: Option<String> = ended.map(|ended| client::session_end::status_text(&ended.record));
+    (not_bound, status)
+}
+
+/// The selection of the hand end of the session of `key`, from a new
+/// session report and the session record of its agent. `None` for a key
+/// that is not an end of a session.
+fn read_session_end<'a>(
+    key: &StopKey,
+    environment: &Environment,
+    snapshot: &'a ProcessSnapshot,
+    allow_busy: bool,
+) -> Result<Option<Result<SessionEndSelection<'a>, SessionEndError>>, ErrorBody> {
+    let consent: BusyConsent = if allow_busy {
+        BusyConsent::Given
+    } else {
+        BusyConsent::No
+    };
+    let StopKey::EndSession(text) = key else {
+        return Ok(None);
+    };
+    let id: SessionId = SessionId::from_str(text).map_err(|_| session::identity_error())?;
+    let SessionId::Open { kind, agent } = id else {
+        return Ok(Some(Err(SessionEndError::NotOpen)));
+    };
+    let report: SessionReport = session_report(environment)?;
+    let record = environment
+        .seams
+        .session_record(environment.home.as_deref(), kind, agent);
+    Ok(Some(select_session_end(
+        snapshot, &report, id, record, consent,
+    )))
+}
+
+/// The refusal of a selection of the end of a session.
+fn session_end_error(key: &StopKey, error: &SessionEndError) -> ErrorBody {
+    match error {
+        SessionEndError::NotOpen => stop_error(
+            key,
+            error.code(),
+            ErrorFamily::Eligibility,
+            "the session is not open; `--end-session` ends an open session only",
+        ),
+        SessionEndError::NotFound => stop_error(
+            key,
+            error.code(),
+            ErrorFamily::Evidence,
+            "the reading of this invocation has no open session of this identity: its agent exited, or a fact is not known; `svalnir processes sessions --state open` gives the open sessions",
+        )
+        .with_next_action(NextAction::RefreshObservation),
+        SessionEndError::MayBeBusy { status } => stop_error(
+            key,
+            error.code(),
+            ErrorFamily::Eligibility,
+            &format!(
+                "the session can have work in progress (status: {}); add `--allow-busy` to end it, and its work in progress is lost",
+                crate::text::escape(status)
+            ),
+        )
+        .with_fields(&["end_session", "allow_busy"])
+        .with_next_action(NextAction::CorrectRequest),
+        SessionEndError::AgentNotTarget { reason } => stop_error(
+            key,
+            error.code(),
+            ErrorFamily::Eligibility,
+            &format!(
+                "the agent of the session is not a target, so no plan ends the session: {}",
+                crate::text::escape(reason)
+            ),
+        ),
+    }
+}
+
+/// Builds and records the plan of a hand end of one open session: one
+/// process target for the agent process generation and for each attached
+/// process that no protection leaves out, with no sealed session facts.
+fn new_session_end_plan(
+    journal: &mut OperationJournal,
+    environment: &Environment,
+    key: &StopKey,
+    selected: &Result<SessionEndSelection<'_>, SessionEndError>,
+    control_plane: Option<&[ControlPlaneProcess]>,
+    requested: &Shape,
+    now: &Now,
+) -> Result<StoredPlan, ErrorBody> {
+    let selected: &SessionEndSelection<'_> = selected
+        .as_ref()
+        .map_err(|error| session_end_error(key, error))?;
+    let not_bound: Vec<String> =
+        unbound_lines(&selected.attributed, &selected.not_in_inventory, &[]);
+    if selected.processes.is_empty() {
+        return Err(stop_error(
+            key,
+            "target_not_eligible",
+            ErrorFamily::Eligibility,
+            &format!(
+                "no process of the session is a permitted target: {}; such a process is a target only through its application instance",
+                not_bound.join("; ")
+            ),
+        ));
+    }
+    let authority = session::read_authority(journal)?;
+    let ActiveConfig { active, config, .. } = session::active_config(journal, &authority.state)?;
+    // One plan binds each process of the session: a session with more
+    // processes than one plan holds in the lifetime of a manual plan is
+    // refused with its own code.
+    // With no usable lifetime the builder reports its own cause.
+    let capacity: usize = manual_plan_lifetime(&config).map_or(MAX_LEFTOVER_TARGETS, |lifetime| {
+        client::leftover_capacity(requested.mode, requested.grace, lifetime)
+    });
+    if selected.processes.len() > capacity {
+        return Err(stop_error(
+            key,
+            "session_too_large",
+            ErrorFamily::Eligibility,
+            &format!(
+                "the session has {} processes, and one plan binds at most {capacity} of them in the lifetime of a manual plan",
+                selected.processes.len()
+            ),
+        ));
+    }
+    let plan_text: String = session::new_id("plan");
+    let plan_id: PlanId = PlanId::new(plan_text.clone()).map_err(|_| session::identity_error())?;
+    let home = environment
+        .home
+        .as_ref()
+        .and_then(|home| std::fs::canonicalize(home).ok())
+        .and_then(|home| svalnir_core::file::LosslessPath::from_path(&home).ok());
+    // The execution deadline covers the steps of each target, as for the
+    // leftovers.
+    let (strategy, limits) =
+        client::leftover_stop(requested.mode, requested.grace, selected.processes.len());
+    let outcome: PlanOutcome = build_session_end(&SessionEndPlan {
+        plan_id: &plan_text,
+        principal: &session::principal(),
+        active: &active,
+        config: &config,
+        clock: &now.clock,
+        created_wall: now.wall,
+        home_directory: home.as_ref(),
+        processes: &selected.processes,
+        protection: &ProtectionContext {
+            principal: session::current_uid(),
+            control_plane,
+        },
+        strategy,
+        limits,
+    })
+    .map_err(|error| match error {
+        ManualStopError::Identity => session::identity_error(),
+        ManualStopError::Build(error) => plan_error(&error),
+    })?;
+    let Some(plan) = outcome.plan.clone() else {
+        let mut reasons: Vec<String> = omitted_reasons(&outcome);
+        reasons.extend(not_bound);
+        return Err(stop_error(
+            key,
+            "target_not_eligible",
+            ErrorFamily::Eligibility,
+            &format!(
+                "no process of the session is a permitted target: {}; `--force` does not change a protection",
+                reasons.join("; ")
+            ),
+        ));
+    };
+    // A protection that leaves the agent out makes a plan that does not end
+    // the session: it is not offered.
+    if let Some(agent) = selected.processes.first()
+        && !client::session_end::agent_bound(&outcome, &agent.identity)
+    {
+        return Err(stop_error(
+            key,
+            "session_agent_not_target",
+            ErrorFamily::Eligibility,
+            &format!(
+                "a protection leaves out the agent of the session, so no plan ends the session: {}",
+                omitted_reasons(&outcome).join("; ")
+            ),
+        ));
+    }
+    record_plan(journal, environment, key, plan_id, plan, outcome, requested)
+}
+
+/// The readings from which a stop request takes its plan.
+struct PlanInputs<'r, 'a> {
+    key: &'r StopKey,
+    selected: Option<&'r Result<LeftoverSelectionResult<'a>, LeftoverSelectionError>>,
+    ended: Option<&'r Result<SessionEndSelection<'a>, SessionEndError>>,
+    snapshot: &'a ProcessSnapshot,
+    control_plane: Option<&'r [ControlPlaneProcess]>,
+    requested: &'r Shape,
+    now: &'r Now,
+}
+
+/// The plan of a stop request: the plan of an earlier request, or a new
+/// plan of the subject. The refusals of an end of a session hold also for
+/// an earlier plan of the same session: a stored plan is not applied when
+/// the new reading refuses the end, for example a session that became busy
+/// with no `--allow-busy`.
+fn plan_of(
+    journal: &mut OperationJournal,
+    environment: &Environment,
+    earlier: Option<StoredPlan>,
+    inputs: &PlanInputs<'_, '_>,
+) -> Result<StoredPlan, ErrorBody> {
+    let key: &StopKey = inputs.key;
+    if let Some(Err(error)) = inputs.ended {
+        return Err(session_end_error(key, error));
+    }
+    if let Some(stored) = earlier {
+        return Ok(stored);
+    }
+    if let Some(ended) = inputs.ended {
+        return new_session_end_plan(
+            journal,
+            environment,
+            key,
+            ended,
+            inputs.control_plane,
+            inputs.requested,
+            inputs.now,
+        );
+    }
+    if let Some(selected) = inputs.selected {
+        return new_leftover_plan(
+            journal,
+            environment,
+            key,
+            &LeftoverReading {
+                selected,
+                control_plane: inputs.control_plane,
+            },
+            inputs.requested,
+            inputs.now,
+        );
+    }
+    let candidate: ApplicationCandidate = candidate_of(key, inputs.snapshot, inputs.control_plane)?;
+    new_plan(
+        journal,
+        environment,
+        key,
+        &candidate,
+        inputs.control_plane,
+        inputs.requested,
+        inputs.now,
+    )
+}
+
 /// The leftovers of one plan of a stop of leftovers.
 struct LeftoverBatch<'b, 'a> {
     /// The leftovers that the plan binds, at most
@@ -659,8 +964,18 @@ pub(crate) fn not_bound_lines(
     selected: &LeftoverSelectionResult<'_>,
     bound: &[ProcessKey],
 ) -> Vec<String> {
-    let attributed = selected
-        .attributed
+    unbound_lines(&selected.attributed, &selected.not_in_inventory, bound)
+}
+
+/// One text for each process of a selection that no plan binds: one that
+/// macOS attributes to an application, and one of the report that the
+/// inventory does not have. A process generation of `bound` is not named.
+fn unbound_lines(
+    attributed: &[AttributedLeftover<'_>],
+    not_in_inventory: &[ProcessKey],
+    bound: &[ProcessKey],
+) -> Vec<String> {
+    let attributed = attributed
         .iter()
         .filter(|leftover| {
             !bound.contains(&ProcessKey {
@@ -681,8 +996,7 @@ pub(crate) fn not_bound_lines(
                 crate::text::escape(leftover.bundle_identifier)
             )
         });
-    let missing = selected
-        .not_in_inventory
+    let missing = not_in_inventory
         .iter()
         .filter(|key| !bound.contains(key))
         .map(|key| {
@@ -757,6 +1071,7 @@ fn summary_of(
     requested: &Shape,
     now: &Now,
     not_bound: &[String],
+    status: Option<&str>,
 ) -> Result<String, ErrorBody> {
     let mut summary: String = String::new();
     plan_view::render_question(
@@ -775,6 +1090,38 @@ fn summary_of(
             "This request sends {} to each process of the list above, the verified members of instance {instance}. Unsaved data of these processes can be lost.",
             kind_text(requested.strategy.kind())
         ),
+        StopKey::EndSession(id) => {
+            crate::text::put_line!(
+                summary,
+                "This request ends the open coding-agent session {id} by hand: it sends {} to each process of the list above, the agent process generation of the session and its attached processes. Each one is checked again before its signal. The work in progress of the session and unsaved data of these processes are lost.",
+                kind_text(requested.strategy.kind())
+            );
+            if let Some(status) = status {
+                crate::text::put_line!(
+                    summary,
+                    "The session record says: {}.",
+                    crate::text::escape(status)
+                );
+            }
+            let omitted: Vec<String> = stored
+                .document
+                .as_ref()
+                .map_or_else(Vec::new, |document| omitted_reasons(&document.outcome));
+            if !omitted.is_empty() {
+                crate::text::put_line!(
+                    summary,
+                    "Left out, with no signal: {}.",
+                    omitted.join("; ")
+                );
+            }
+            if !not_bound.is_empty() {
+                crate::text::put_line!(
+                    summary,
+                    "Not in the plan, with no signal: {}.",
+                    not_bound.join("; ")
+                );
+            }
+        }
         StopKey::Sessions(_) => {
             crate::text::put_line!(
                 summary,
@@ -854,6 +1201,10 @@ pub(crate) fn stop(
     // that the question names each leftover that no plan binds.
     let selected: Option<Result<LeftoverSelectionResult<'_>, LeftoverSelectionError>> =
         read_selection(&key, environment, &snapshot)?;
+    // The end of an open session reads the session and the record of its
+    // agent. A busy session needs `--allow-busy`.
+    let ended: Option<Result<SessionEndSelection<'_>, SessionEndError>> =
+        read_session_end(&key, environment, &snapshot, arguments.allow_busy)?;
     // More leftovers than one plan can bind: several plans, each with its
     // own approval.
     if earlier.is_none()
@@ -877,47 +1228,38 @@ pub(crate) fn stop(
             lock,
         );
     }
-    let stored: StoredPlan = if let Some(stored) = earlier {
-        stored
-    } else if let Some(selected) = &selected {
-        new_leftover_plan(
-            &mut journal,
-            environment,
-            &key,
-            &LeftoverReading {
-                selected,
-                control_plane: control_plane.as_deref(),
-            },
-            &requested,
-            &now,
-        )?
-    } else {
-        let candidate: ApplicationCandidate =
-            candidate_of(&key, &snapshot, control_plane.as_deref())?;
-        new_plan(
-            &mut journal,
-            environment,
-            &key,
-            &candidate,
-            control_plane.as_deref(),
-            &requested,
-            &now,
-        )?
-    };
+    let stored: StoredPlan = plan_of(
+        &mut journal,
+        environment,
+        earlier,
+        &PlanInputs {
+            key: &key,
+            selected: selected.as_ref(),
+            ended: ended.as_ref(),
+            snapshot: &snapshot,
+            control_plane: control_plane.as_deref(),
+            requested: &requested,
+            now: &now,
+        },
+    )?;
     // The leftovers of this reading that the plan does not bind. A plan of
     // an earlier request binds the processes of its own reading, so a
     // process that it binds is not named.
     let bound: Vec<ProcessKey> = bound_processes(&stored.plan);
-    let not_bound: Vec<String> = selected
-        .as_ref()
-        .and_then(|selected| selected.as_ref().ok())
-        .map_or_else(Vec::new, |selected| not_bound_lines(selected, &bound));
+    let (not_bound, status) = unbound_and_status(selected.as_ref(), ended.as_ref(), &bound);
     let authority = session::read_authority(&journal)?.state;
     drop(journal);
     // The plan and its stop record exist: a later request finds them.
     drop(lock);
     let plan: &Plan = &stored.plan;
-    let summary: String = summary_of(&key, &stored, &requested, &now, &not_bound)?;
+    let summary: String = summary_of(
+        &key,
+        &stored,
+        &requested,
+        &now,
+        &not_bound,
+        status.as_deref(),
+    )?;
     // A leftover that no plan binds is also a warning, so that a request
     // with `--yes` or JSON output names it.
     for line in &not_bound {
@@ -939,6 +1281,7 @@ pub(crate) fn stop(
                 StopKey::Process(_) => "the stop of the process",
                 StopKey::Group(_) => "the stop of the group",
                 StopKey::Sessions(_) => "the stop of the leftovers",
+                StopKey::EndSession(_) => "the end of the session",
             },
             require_agent: false,
             principal: session::principal(),
@@ -1319,6 +1662,7 @@ fn batch_plan(
         batches.requested,
         now,
         not_bound,
+        None,
     )?);
     Ok(Some((stored, summary, control_plane)))
 }

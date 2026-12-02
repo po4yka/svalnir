@@ -18,11 +18,18 @@
 mod attribution;
 #[cfg(test)]
 mod attribution_tests;
+mod record;
+#[cfg(test)]
+mod record_tests;
 
 pub use attribution::{
     AgentLiveness, AttributedProcess, MAX_PARENT_CHAIN, ProcessKey, Session, SessionAttribution,
     SessionId, SessionIdError, SessionProcess, SessionReport, SessionSnapshot, SessionState,
     attribute_sessions,
+};
+pub use record::{
+    MAX_RECORD_BYTES, RecordForm, RecordReading, RecordSource, RecordUnavailable, SessionRecord,
+    SessionStatus, parse_record, project_name,
 };
 
 use serde::{Deserialize, Serialize};
@@ -80,6 +87,10 @@ pub struct AgentEntry {
     pub interpreter_names: &'static [&'static str],
     /// The documentation that gives the names.
     pub source: &'static str,
+    /// The session record of the agent, when a source reads it
+    /// (`docs/RESOURCE_MODEL.md` section 11). `None`: no record is read for
+    /// the kind.
+    pub record: Option<RecordSource>,
 }
 
 /// The supported coding agents, in the order of [`AgentKind`].
@@ -95,6 +106,10 @@ pub const AGENT_TABLE: [AgentEntry; 2] = [
         command_names: &["claude"],
         interpreter_names: &["node"],
         source: "https://code.claude.com/docs/en/env-vars",
+        record: Some(RecordSource {
+            folder: &[".claude", "sessions"],
+            form: RecordForm::ClaudeCodeV1,
+        }),
     },
     AgentEntry {
         kind: AgentKind::GeminiCli,
@@ -103,6 +118,7 @@ pub const AGENT_TABLE: [AgentEntry; 2] = [
         command_names: &["gemini"],
         interpreter_names: &["node"],
         source: "https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/shell.md",
+        record: None,
     },
 ];
 

@@ -317,6 +317,81 @@ pub fn remove_exclusion(
     Ok(text)
 }
 
+/// The new document of `document` with the executable path `path` added to
+/// `[protections].protected_executable_paths` (`GUI-01`): a process whose
+/// executable is at or below the path is not a target of a manual or an
+/// automatic stop (`docs/POLICY_SPEC.md` section 12). The edit changes that
+/// one entry and keeps the comments and the layout of the rest of the
+/// document.
+///
+/// # Errors
+///
+/// Returns the reason when the path is not valid, the list has it, the
+/// document cannot be edited, or the new document is not valid.
+pub fn add_protected_executable(document: &str, path: &str) -> Result<String, ExclusionEditError> {
+    let added: ConfigPath = parse_path(path)?;
+    let mut edited: DocumentMut = document
+        .parse::<DocumentMut>()
+        .map_err(|error| ExclusionEditError::Document(error.to_string()))?;
+    let table: &mut Table = table_mut(&mut edited, &["protections"])?;
+    let key: &str = PROTECTED_EXECUTABLES_KEY;
+    if let Some(item) = table.get_mut(key) {
+        let array: &mut Array = item
+            .as_array_mut()
+            .ok_or_else(|| ExclusionEditError::Document(format!("`{key}` is not a list")))?;
+        let list: Vec<String> = texts(array, key)?;
+        if parsed(&list).iter().flatten().any(|known| *known == added) {
+            return Err(ExclusionEditError::AlreadyPresent);
+        }
+        array.push(path);
+    } else {
+        let array: Array = std::iter::once(path).collect();
+        table.insert(key, Item::Value(Value::Array(array)));
+    }
+    validated(edited.to_string())
+}
+
+/// The new document of `document` with the executable path `path` removed
+/// from `[protections].protected_executable_paths` (`GUI-01`): the first
+/// entry that is the same location, also in another spelling. The edit
+/// removes one entry only; another entry of the same location stays and
+/// keeps its protection. A hard protection is not in this list, so no edit
+/// removes one.
+///
+/// # Errors
+///
+/// Returns the reason when the path is not valid, is not in the list, the
+/// document cannot be edited, or the new document is not valid.
+pub fn remove_protected_executable(
+    document: &str,
+    path: &str,
+) -> Result<String, ExclusionEditError> {
+    let removed: ConfigPath = parse_path(path)?;
+    let mut edited: DocumentMut = document
+        .parse::<DocumentMut>()
+        .map_err(|error| ExclusionEditError::Document(error.to_string()))?;
+    let table: &mut Table = table_mut(&mut edited, &["protections"])?;
+    let key: &str = PROTECTED_EXECUTABLES_KEY;
+    let Some(item) = table.get_mut(key) else {
+        return Err(ExclusionEditError::NotPresent);
+    };
+    let array: &mut Array = item
+        .as_array_mut()
+        .ok_or_else(|| ExclusionEditError::Document(format!("`{key}` is not a list")))?;
+    let list: Vec<String> = texts(array, key)?;
+    let Some(index) = parsed(&list)
+        .iter()
+        .position(|known| known.as_ref() == Some(&removed))
+    else {
+        return Err(ExclusionEditError::NotPresent);
+    };
+    array.remove(index);
+    validated(edited.to_string())
+}
+
+/// The key of the protected executable paths in `[protections]`.
+const PROTECTED_EXECUTABLES_KEY: &str = "protected_executable_paths";
+
 #[cfg(test)]
 #[path = "exclusions_tests.rs"]
 mod tests;

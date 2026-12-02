@@ -73,6 +73,10 @@ impl Captured for MemorySnapshot {
 pub struct ProcessRow {
     /// The process ID at the time of the reading.
     pub pid: i32,
+    /// The start time of the process generation, in microseconds since the
+    /// Unix epoch, when the reading has it: with the process ID it tells a
+    /// reused process ID apart.
+    pub start_time: Option<u64>,
     /// The last component of the executable path, for display only.
     pub name: Option<String>,
     /// The bundle identifier or the job label of a verified membership.
@@ -1097,6 +1101,7 @@ mod tests {
     fn process(pid: i32, footprint: Measured<u64>) -> ProcessRow {
         ProcessRow {
             pid,
+            start_time: None,
             name: None,
             group: None,
             footprint,

@@ -118,6 +118,7 @@ struct InFlight {
     service: bool,
     memory: bool,
     processes: bool,
+    sessions: bool,
     automation: bool,
     controller: bool,
     history: bool,
@@ -133,6 +134,8 @@ pub enum Topic {
     Memory,
     /// The processes and their application groups.
     Processes,
+    /// The coding-agent sessions of the user (`SES-07`).
+    Sessions,
     /// The authority record.
     Automation,
     /// The controller record of the agent.
@@ -220,6 +223,17 @@ macro_rules! start_read {
     };
 }
 
+/// The detail of the open detail dialog.
+#[derive(Debug, Clone)]
+pub enum DetailState {
+    /// The detail is read on a background thread.
+    Reading,
+    /// The detail.
+    Ready(Arc<crate::actions::detail::ProcessDetail>),
+    /// No detail: the state says why.
+    Failed(ActionState),
+}
+
 /// The state of the inspection of the cleanup rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Inspection {
@@ -299,6 +313,20 @@ pub struct AppModel {
     pub memory: Loadable<MemorySnapshot>,
     /// The processes and their groups. `Loading` until a screen asks.
     pub processes: Loadable<ProcessesSnapshot>,
+    /// The coding-agent sessions. `Loading` until a screen asks.
+    pub sessions: Loadable<crate::data::sessions::SessionsSnapshot>,
+    /// The process detail dialog that is open (`GUI-01`, `GUI-09`): its
+    /// subject and its detail, read on request.
+    pub detail: Option<(crate::actions::detail::DetailSubject, DetailState)>,
+    /// The command line of the process of the open detail, read on request
+    /// (`GUI-09`). It is kept only while the dialog is open.
+    pub command_line: Option<crate::actions::detail::CommandLineState>,
+    /// The number of the latest read of the detail: a result of an earlier
+    /// read is not kept.
+    detail_request: u64,
+    /// The number of the latest read of the command line, apart from the
+    /// reads of the detail, so that one does not drop the other.
+    command_line_request: u64,
     /// The authority record. `Loading` until a screen asks.
     pub automation: Loadable<AutomationSnapshot>,
     /// The controller record of the agent. `Loading` until a screen asks.
@@ -448,6 +476,11 @@ impl AppModel {
             service: Loadable::Loading,
             memory: Loadable::Loading,
             processes: Loadable::Loading,
+            sessions: Loadable::Loading,
+            detail: None,
+            command_line: None,
+            detail_request: 0,
+            command_line_request: 0,
             automation: Loadable::Loading,
             controller: Loadable::Loading,
             history_records: Loadable::Loading,
@@ -815,6 +848,7 @@ impl AppModel {
                 .await;
             if this
                 .update(cx, |model, cx| {
+                    let protection: bool = matches!(slot, Slot::Protection(_));
                     let excluded: bool = matches!(slot, Slot::Exclusion(_));
                     let folders: bool = slot == Slot::GuardedFolders;
                     let accepted: bool = matches!(state, ActionState::Accepted { .. });
@@ -829,6 +863,11 @@ impl AppModel {
                     // list is read again.
                     if excluded {
                         model.read_exclusions(cx);
+                    }
+                    // A change of a protection makes a new revision: the
+                    // detail of the open dialog is read again.
+                    if protection {
+                        model.read_detail(cx);
                     }
                     cx.notify();
                 })
@@ -888,6 +927,161 @@ impl AppModel {
             }
         })
         .detach();
+    }
+
+    /// Opens the stop dialog of a stop of coding-agent session processes
+    /// (`SES-08`, `SES-09`) and makes its plans on a background thread.
+    /// Nothing is recorded until a confirmation. Returns `false` and does
+    /// nothing while a stop dialog is open.
+    pub fn prepare_session_stop(
+        &mut self,
+        stop: &crate::actions::SessionStop,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(request) = self.actions.open_stop(&stop.key()) else {
+            return false;
+        };
+        self.make_session_stop_plans(request, stop.clone(), cx);
+        true
+    }
+
+    /// Makes new plans in the open stop dialog of `stop`.
+    pub fn renew_session_stop(
+        &mut self,
+        stop: &crate::actions::SessionStop,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(request) = self.actions.renew_stop(&stop.key()) {
+            self.make_session_stop_plans(request, stop.clone(), cx);
+        }
+    }
+
+    /// Records the consent of the user to end a session that can have work
+    /// in progress, in the open stop dialog.
+    pub fn set_busy_consent(&mut self, consent: bool, cx: &mut Context<Self>) {
+        self.actions.busy_consent = consent;
+        cx.notify();
+    }
+
+    fn make_session_stop_plans(
+        &self,
+        request: u64,
+        stop: crate::actions::SessionStop,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = cx
+                .background_spawn(async move { port.prepare_session_stop(&stop) })
+                .await;
+            if this
+                .update(cx, |model, cx| {
+                    let proposal: Proposal = match result {
+                        Ok(proposal) => Proposal::Ready(Arc::new(proposal)),
+                        Err(state) => Proposal::Failed(state),
+                    };
+                    if model.actions.finish_stop(request, proposal) {
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                tracing::debug!("the model closed before the plans were made");
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the detail dialog of `subject` and reads its detail on a
+    /// background thread.
+    pub fn open_detail(
+        &mut self,
+        subject: crate::actions::detail::DetailSubject,
+        cx: &mut Context<Self>,
+    ) {
+        self.detail = Some((subject, DetailState::Reading));
+        self.command_line = None;
+        self.command_line_request = self.command_line_request.wrapping_add(1);
+        self.read_detail(cx);
+    }
+
+    /// Reads the detail of the open dialog again, for example after a
+    /// change of a protection.
+    fn read_detail(&mut self, cx: &mut Context<Self>) {
+        let Some((subject, _)) = &self.detail else {
+            return;
+        };
+        let subject = subject.clone();
+        self.detail_request = self.detail_request.wrapping_add(1);
+        let request: u64 = self.detail_request;
+        let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+        cx.notify();
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = cx
+                .background_spawn(async move { port.process_detail(&subject) })
+                .await;
+            if this
+                .update(cx, |model, cx| {
+                    if model.detail_request != request {
+                        return;
+                    }
+                    if let Some((_, state)) = &mut model.detail {
+                        *state = match result {
+                            Ok(detail) => DetailState::Ready(Arc::new(detail)),
+                            Err(state) => DetailState::Failed(state),
+                        };
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                tracing::debug!("the model closed before the detail was read");
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the command line of the process of the open detail now
+    /// (`GUI-09`). The value is shown in the dialog only.
+    pub fn read_command_line(&mut self, cx: &mut Context<Self>) {
+        let Some((_, DetailState::Ready(detail))) = &self.detail else {
+            return;
+        };
+        let Some((pid, start)) = detail.generation else {
+            return;
+        };
+        self.command_line = Some(crate::actions::detail::CommandLineState::Reading);
+        self.command_line_request = self.command_line_request.wrapping_add(1);
+        let request: u64 = self.command_line_request;
+        let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+        cx.notify();
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let line = cx
+                .background_spawn(async move { port.command_line(pid, start) })
+                .await;
+            if this
+                .update(cx, |model, cx| {
+                    if model.command_line_request == request && model.detail.is_some() {
+                        model.command_line = Some(line);
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                tracing::debug!("the model closed before the command line was read");
+            }
+        })
+        .detach();
+    }
+
+    /// Closes the detail dialog. The command line goes with it.
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.detail = None;
+        self.command_line = None;
+        self.detail_request = self.detail_request.wrapping_add(1);
+        self.command_line_request = self.command_line_request.wrapping_add(1);
+        cx.notify();
     }
 
     /// Closes the stop dialog. Its plans are not recorded.
@@ -1278,6 +1472,13 @@ impl AppModel {
                     |source: &dyn DataSource| source.processes(),
                     |model: &mut Self, result| model.processes = loaded(result)
                 ),
+                Topic::Sessions => start_read!(
+                    self,
+                    cx,
+                    sessions,
+                    |source: &dyn DataSource| source.sessions(),
+                    |model: &mut Self, result| model.sessions = loaded(result)
+                ),
                 Topic::Automation => start_read!(
                     self,
                     cx,
@@ -1424,6 +1625,7 @@ impl AppModel {
         age(&mut self.service, now, interval);
         age(&mut self.memory, now, interval);
         age(&mut self.processes, now, interval);
+        age(&mut self.sessions, now, interval);
         age(&mut self.automation, now, interval);
         age(&mut self.controller, now, interval);
         age(&mut self.history_records, now, interval);

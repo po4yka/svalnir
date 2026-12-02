@@ -114,7 +114,10 @@ struct Group<'a> {
 }
 
 /// The row of a hard protection with the entry or the cause that decided it.
-fn protection_row(identities: &[ProcessIdentity], context: &ProtectionContext<'_>) -> Protection {
+pub(crate) fn protection_row(
+    identities: &[ProcessIdentity],
+    context: &ProtectionContext<'_>,
+) -> Protection {
     match explain_hard_protection(identities, context) {
         HardProtectionExplanation::NotProtected => Protection::NotProtected,
         HardProtectionExplanation::Protected { entry, .. } => Protection::Protected {
@@ -295,6 +298,7 @@ fn process_rows(
         }
         processes.push(ProcessRow {
             pid: record.identity.pid.get(),
+            start_time: Some(record.identity.start_time.get()),
             name: record.display_label(),
             group: name.map(str::to_owned),
             footprint: observed_bytes(&record.metrics.footprint),
@@ -369,8 +373,17 @@ pub(super) fn processes(
 /// Reads the process snapshot of the current user, for the rows of a
 /// screen and for the plan of a stop.
 pub(crate) fn collect_processes(host: &Host) -> Result<ProcessSnapshot, String> {
+    process_collector(host)?
+        .collect()
+        .map_err(|error| error.to_string())
+}
+
+/// The process collector of the window, for one reading.
+pub(crate) fn process_collector(
+    host: &Host,
+) -> Result<ProcessCollector<DarwinProcessSource>, String> {
     let identity = host.context().identity();
-    let collector = ProcessCollector::new(
+    ProcessCollector::new(
         DarwinProcessSource::new(),
         ProcessContext {
             worker_id: identity.worker_id.clone(),
@@ -378,8 +391,7 @@ pub(crate) fn collect_processes(host: &Host) -> Result<ProcessSnapshot, String> 
             collector_epoch: identity.collector_epoch.clone(),
         },
     )
-    .map_err(|error| error.to_string())?;
-    collector.collect().map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())
 }
 
 /// Opens the journal of `state_directory` for reading. `Ok(None)`: no

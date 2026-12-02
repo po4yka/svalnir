@@ -213,3 +213,92 @@ fn the_choice_of_the_guarded_folders_is_validated_and_written() {
         );
     }
 }
+
+/// `GUI-01`: an add and a remove of a protected executable change that one
+/// entry, keep the rest of the document, and give a valid revision.
+#[test]
+fn a_protected_executable_is_added_and_removed_as_one_entry() {
+    let document: &str = "schema_version = 1\n\n# My protections.\n[protections]\nprotected_bundle_ids = [\"com.example.keep\"]\n";
+    let added: String =
+        add_protected_executable(document, "/Users/u/.local/bin/devserver").unwrap();
+    assert!(added.contains("# My protections."), "{added}");
+    let config_added: ValidatedConfig = config(&added);
+    let paths: Vec<String> = config_added
+        .protections()
+        .protected_executable_paths
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(paths, ["/Users/u/.local/bin/devserver"]);
+    assert_eq!(config_added.protections().protected_bundle_ids.len(), 1);
+    // The same entry again, in another spelling, is refused.
+    assert_eq!(
+        add_protected_executable(&added, "/Users/u//.local/bin/devserver/"),
+        Err(ExclusionEditError::AlreadyPresent)
+    );
+    let second: String = add_protected_executable(&added, "~/bin/tool").unwrap();
+    let removed: String =
+        remove_protected_executable(&second, "/Users/u/.local/bin/devserver").unwrap();
+    let paths: Vec<String> = config(&removed)
+        .protections()
+        .protected_executable_paths
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(paths, ["~/bin/tool"]);
+    assert_eq!(
+        remove_protected_executable(&removed, "/Users/u/.local/bin/devserver"),
+        Err(ExclusionEditError::NotPresent)
+    );
+    assert_eq!(
+        remove_protected_executable(TEMPLATE, "/bin/x"),
+        Err(ExclusionEditError::NotPresent)
+    );
+    assert!(matches!(
+        add_protected_executable(TEMPLATE, "relative/path"),
+        Err(ExclusionEditError::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn the_entries_that_cover_an_executable_are_the_entry_and_its_folders() {
+    let text: String = add_protected_executable(TEMPLATE, "/opt/tools").unwrap();
+    let text: String = add_protected_executable(&text, "~/bin/server").unwrap();
+    let text: String = add_protected_executable(&text, "/opt/other").unwrap();
+    let config: ValidatedConfig = config(&text);
+    let home = crate::file::LosslessPath::from_bytes(b"/Users/u".to_vec()).unwrap();
+    let path =
+        |text: &str| crate::file::LosslessPath::from_bytes(text.as_bytes().to_vec()).unwrap();
+    assert_eq!(
+        crate::plan::executable_protections(
+            config.protections(),
+            Some(&home),
+            &path("/opt/tools/bin/run")
+        ),
+        ["/opt/tools"]
+    );
+    assert_eq!(
+        crate::plan::executable_protections(
+            config.protections(),
+            Some(&home),
+            &path("/Users/u/bin/server")
+        ),
+        ["~/bin/server"]
+    );
+    assert_eq!(
+        crate::plan::executable_protections(
+            config.protections(),
+            None,
+            &path("/Users/u/bin/server")
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        crate::plan::executable_protections(
+            config.protections(),
+            Some(&home),
+            &path("/opt/toolsx/run")
+        ),
+        Vec::<String>::new()
+    );
+}

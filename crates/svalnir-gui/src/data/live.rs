@@ -437,6 +437,10 @@ impl DataSource for LiveSource {
         self.with_host(|host| live_records::processes(host, &self.previous_processes))
     }
 
+    fn sessions(&self) -> Result<super::sessions::SessionsSnapshot, String> {
+        self.with_host(super::sessions::read_sessions)
+    }
+
     fn automation(&self) -> AutomationSnapshot {
         live_records::automation(self.state_directory.as_deref(), self.client_clock())
     }

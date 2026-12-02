@@ -121,3 +121,21 @@ pub fn process_protection(
             && !executables_known,
     }
 }
+
+/// The entries of `[protections].protected_executable_paths` that cover
+/// `executable`: the executable is at one of them or below it. Each entry is
+/// its text in the configuration grammar. A `~/` entry with no known home
+/// directory covers nothing here.
+#[must_use]
+pub fn executable_protections(
+    protections: &Protections,
+    home: Option<&LosslessPath>,
+    executable: &LosslessPath,
+) -> Vec<String> {
+    protections
+        .protected_executable_paths
+        .iter()
+        .filter(|entry| PathSet::resolve(std::iter::once(*entry), home).covers(executable))
+        .map(ToString::to_string)
+        .collect()
+}

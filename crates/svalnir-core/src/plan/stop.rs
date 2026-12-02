@@ -446,15 +446,16 @@ pub struct LeftoverStopRequest<'a> {
 fn leftover_reasons(
     context: &PlanContext<'_>,
     protection: &ProtectionContext<'_>,
-    target: &LeftoverTarget<'_>,
+    process: &ProcessIdentity,
+    facts: Option<&SessionFacts>,
 ) -> Vec<OmissionReason> {
     use OmissionReason as Reason;
-    let process: &ProcessIdentity = target.process;
     let mut reasons: Vec<Reason> = Vec::new();
     let mut add = |reason: Reason| push_reason(&mut reasons, reason);
-    // A manual plan: the trigger of the plan that the context seals.
-    let limit: Option<LeftoverLimit> =
-        LeftoverLimit::for_target(&TriggerClass::Manual, Some(&target.facts));
+    // A manual plan: the trigger of the plan that the context seals. Only
+    // the sealed facts of a leftover give the limit of the rule "System
+    // executable"; a process with no facts has each rule of the catalog.
+    let limit: Option<LeftoverLimit> = LeftoverLimit::for_target(&TriggerClass::Manual, facts);
     match process_target_protection(process, protection, limit) {
         ProtectionFact::NotProtected => {}
         ProtectionFact::Protected => add(Reason::HardProtected),
@@ -494,18 +495,16 @@ fn leftover_reasons(
     reasons
 }
 
-/// Checks that each target has the facts of a leftover and that no two
-/// identities of the targets and their steps are equal.
-fn check_leftover_targets(targets: &[LeftoverTarget<'_>]) -> Result<(), PlanBuildError> {
+/// Checks that no two identities of the targets and their steps are equal.
+fn check_distinct_identities<'t>(
+    targets: impl Iterator<Item = (&'t TargetId, &'t StopStepIds)>,
+) -> Result<(), PlanBuildError> {
     let mut identities: BTreeSet<&str> = BTreeSet::new();
-    for target in targets {
-        if !target.facts.is_leftover() {
-            return Err(PlanBuildError::Plan(PlanError::Binding));
-        }
+    for (target_id, steps) in targets {
         let fresh: bool = [
-            target.target_id.as_str(),
-            target.steps.graceful.as_str(),
-            target.steps.force.as_str(),
+            target_id.as_str(),
+            steps.graceful.as_str(),
+            steps.force.as_str(),
         ]
         .into_iter()
         .all(|identity| identities.insert(identity));
@@ -514,6 +513,125 @@ fn check_leftover_targets(targets: &[LeftoverTarget<'_>]) -> Result<(), PlanBuil
         }
     }
     Ok(())
+}
+
+/// One process target of a multi-target stop plan.
+struct ProcessTargetInput<'t> {
+    target_id: &'t TargetId,
+    process: &'t ProcessIdentity,
+    facts: Option<&'t SessionFacts>,
+    steps: &'t StopStepIds,
+}
+
+/// Builds a stop plan with one process target for each input that no
+/// protection leaves out, after the checks of the count and of the
+/// durations.
+fn build_process_targets_plan(
+    context: &PlanContext<'_>,
+    protection: &ProtectionContext<'_>,
+    strategy: StopStrategy,
+    limits: &StopLimits,
+    inputs: &[ProcessTargetInput<'_>],
+    leftovers_only: bool,
+) -> Result<PlanOutcome, PlanBuildError> {
+    context.validity()?;
+    context.canonical_authority()?;
+    let count: usize = inputs.len();
+    if count > MAX_LEFTOVER_TARGETS {
+        return Err(PlanBuildError::TooManyEntries {
+            count,
+            limit: MAX_LEFTOVER_TARGETS,
+        });
+    }
+    check_durations(strategy, limits, context.lifetime)?;
+    // The coordinator runs the steps of the targets one after another and
+    // dispatches no step after the plan expired, so the execution deadline
+    // of all the targets ends before the plan expires.
+    if limits.execution_deadline >= context.lifetime {
+        return Err(PlanBuildError::Limits);
+    }
+    if protection.principal != context.principal.uid {
+        return Err(PlanBuildError::Principal);
+    }
+    // A plan of leftovers binds only the facts of a leftover.
+    if leftovers_only
+        && inputs
+            .iter()
+            .any(|input| !input.facts.is_some_and(SessionFacts::is_leftover))
+    {
+        return Err(PlanBuildError::Plan(PlanError::Binding));
+    }
+    check_distinct_identities(inputs.iter().map(|input| (input.target_id, input.steps)))?;
+    let kind: StopKind = strategy.kind();
+    let mode: PlanMode = PlanMode::Stop(kind);
+    let mut targets: Vec<PlanTarget> = Vec::new();
+    let mut steps: Vec<PlannedStep> = Vec::new();
+    let mut previews: Vec<TargetPreview> = Vec::new();
+    let mut omitted: Vec<Omission> = Vec::new();
+    for input in inputs {
+        let reasons: Vec<OmissionReason> =
+            leftover_reasons(context, protection, input.process, input.facts);
+        if !reasons.is_empty() {
+            omitted.push(Omission {
+                target_id: input.target_id.clone(),
+                path: None,
+                reasons,
+                charge: None,
+                estimate: SizeEstimate::default(),
+            });
+            continue;
+        }
+        let step = |step_id: &StepId, action_class: ActionClass| PlannedStep {
+            step_id: step_id.clone(),
+            action_class,
+            target_id: input.target_id.clone(),
+        };
+        let graceful: PlannedStep =
+            step(&input.steps.graceful, ActionClass::RequestApplicationExit);
+        let force: PlannedStep = step(&input.steps.force, ActionClass::ForceApplicationExit);
+        match kind {
+            StopKind::Graceful => steps.push(graceful),
+            StopKind::ForceAfterGrace => steps.extend([graceful, force]),
+            StopKind::ImmediateForce => steps.push(force),
+        }
+        targets.push(PlanTarget {
+            target_id: input.target_id.clone(),
+            binding: TargetBinding::Process(ProcessBinding {
+                process: input.process.clone(),
+                session: input.facts.cloned(),
+            }),
+        });
+        previews.push(TargetPreview {
+            target_id: input.target_id.clone(),
+            path: None,
+            estimate: SizeEstimate::default(),
+        });
+    }
+    let plan: Option<Plan> = if targets.is_empty() {
+        None
+    } else {
+        Some(context.seal(PlanParts {
+            targets,
+            steps,
+            limits: PlanLimits {
+                work: None,
+                execution_deadline: limits.execution_deadline,
+                grace: strategy.grace(),
+                verification_window: limits.verification_window,
+                escalation: kind.escalation(),
+            },
+        })?)
+    };
+    Ok(PlanOutcome {
+        mode,
+        plan,
+        preview: PlanPreview {
+            targets: previews,
+            batches: Vec::new(),
+            omitted,
+            preset: None,
+        },
+    })
 }
 
 /// Builds the plan of a manual stop of the leftovers of closed
@@ -550,93 +668,88 @@ pub fn build_leftover_stop_plan(
     context: &PlanContext<'_>,
     request: &LeftoverStopRequest<'_>,
 ) -> Result<PlanOutcome, PlanBuildError> {
-    context.validity()?;
-    context.canonical_authority()?;
-    let count: usize = request.targets.len();
-    if count > MAX_LEFTOVER_TARGETS {
-        return Err(PlanBuildError::TooManyEntries {
-            count,
-            limit: MAX_LEFTOVER_TARGETS,
-        });
-    }
-    check_durations(request.strategy, &request.limits, context.lifetime)?;
-    // The coordinator runs the steps of the targets one after another and
-    // dispatches no step after the plan expired, so the execution deadline
-    // of all the targets ends before the plan expires.
-    if request.limits.execution_deadline >= context.lifetime {
-        return Err(PlanBuildError::Limits);
-    }
-    if request.protection.principal != context.principal.uid {
-        return Err(PlanBuildError::Principal);
-    }
-    check_leftover_targets(&request.targets)?;
-    let kind: StopKind = request.strategy.kind();
-    let mode: PlanMode = PlanMode::Stop(kind);
-    let mut targets: Vec<PlanTarget> = Vec::new();
-    let mut steps: Vec<PlannedStep> = Vec::new();
-    let mut previews: Vec<TargetPreview> = Vec::new();
-    let mut omitted: Vec<Omission> = Vec::new();
-    for target in &request.targets {
-        let reasons: Vec<OmissionReason> = leftover_reasons(context, request.protection, target);
-        if !reasons.is_empty() {
-            omitted.push(Omission {
-                target_id: target.target_id.clone(),
-                path: None,
-                reasons,
-                charge: None,
-                estimate: SizeEstimate::default(),
-            });
-            continue;
-        }
-        let step = |step_id: &StepId, action_class: ActionClass| PlannedStep {
-            step_id: step_id.clone(),
-            action_class,
-            target_id: target.target_id.clone(),
-        };
-        let graceful: PlannedStep =
-            step(&target.steps.graceful, ActionClass::RequestApplicationExit);
-        let force: PlannedStep = step(&target.steps.force, ActionClass::ForceApplicationExit);
-        match kind {
-            StopKind::Graceful => steps.push(graceful),
-            StopKind::ForceAfterGrace => steps.extend([graceful, force]),
-            StopKind::ImmediateForce => steps.push(force),
-        }
-        targets.push(PlanTarget {
-            target_id: target.target_id.clone(),
-            binding: TargetBinding::Process(ProcessBinding {
-                process: target.process.clone(),
-                session: Some(target.facts.clone()),
-            }),
-        });
-        previews.push(TargetPreview {
-            target_id: target.target_id.clone(),
-            path: None,
-            estimate: SizeEstimate::default(),
-        });
-    }
-    let plan: Option<Plan> = if targets.is_empty() {
-        None
-    } else {
-        Some(context.seal(PlanParts {
-            targets,
-            steps,
-            limits: PlanLimits {
-                work: None,
-                execution_deadline: request.limits.execution_deadline,
-                grace: request.strategy.grace(),
-                verification_window: request.limits.verification_window,
-                escalation: kind.escalation(),
-            },
-        })?)
-    };
-    Ok(PlanOutcome {
-        mode,
-        plan,
-        preview: PlanPreview {
-            targets: previews,
-            batches: Vec::new(),
-            omitted,
-            preset: None,
-        },
-    })
+    let inputs: Vec<ProcessTargetInput<'_>> = request
+        .targets
+        .iter()
+        .map(|target| ProcessTargetInput {
+            target_id: &target.target_id,
+            process: target.process,
+            facts: Some(&target.facts),
+            steps: &target.steps,
+        })
+        .collect();
+    build_process_targets_plan(
+        context,
+        request.protection,
+        request.strategy,
+        &request.limits,
+        &inputs,
+        true,
+    )
+}
+
+/// One process of an open coding-agent session for the plan of a hand end
+/// of the session: the agent process generation or one of its attached
+/// processes.
+#[derive(Debug, Clone)]
+pub struct SessionEndTarget<'a> {
+    /// The identity of the target.
+    pub target_id: TargetId,
+    /// The process: its identity evidence from the inventory.
+    pub process: &'a ProcessIdentity,
+    /// The identities of the steps of the target.
+    pub steps: StopStepIds,
+}
+
+/// A request for the plan of a hand end of one open coding-agent session:
+/// one plan with one process target for the agent process generation and
+/// for each attached process, under one approval.
+#[derive(Debug, Clone)]
+pub struct SessionEndRequest<'a> {
+    /// The processes, the agent first, at most [`MAX_LEFTOVER_TARGETS`].
+    pub targets: Vec<SessionEndTarget<'a>>,
+    /// The facts of the control plane, for the catalog of hard
+    /// protections.
+    pub protection: &'a ProtectionContext<'a>,
+    /// The strategy of each target.
+    pub strategy: StopStrategy,
+    /// The durations and their bounds. The execution deadline covers the
+    /// steps of each target, which the coordinator runs one after another.
+    pub limits: StopLimits,
+}
+
+/// Builds the plan of a hand end of one open coding-agent session
+/// (`docs/INTERFACES.md` section 4, `processes stop --end-session`): one
+/// plan with one process target ([`TargetBinding::Process`]) for each
+/// process that no protection leaves out, with no sealed session facts, so
+/// each rule of the catalog of hard protections applies with no limit. The
+/// executor checks the identity evidence of each process again before its
+/// signal.
+///
+/// # Errors
+///
+/// Returns a [`PlanBuildError`] as [`build_leftover_stop_plan`] does, except
+/// the check of the facts of a leftover.
+pub fn build_session_end_plan(
+    context: &PlanContext<'_>,
+    request: &SessionEndRequest<'_>,
+) -> Result<PlanOutcome, PlanBuildError> {
+    let inputs: Vec<ProcessTargetInput<'_>> = request
+        .targets
+        .iter()
+        .map(|target| ProcessTargetInput {
+            target_id: &target.target_id,
+            process: target.process,
+            facts: None,
+            steps: &target.steps,
+        })
+        .collect();
+    build_process_targets_plan(
+        context,
+        request.protection,
+        request.strategy,
+        &request.limits,
+        &inputs,
+        false,
+    )
 }

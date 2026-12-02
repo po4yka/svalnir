@@ -204,6 +204,7 @@ fn file_content(class: &ActionClass) -> PlanContent {
         },
         validity: validity(),
         worktree: None,
+        duplicates: None,
     }
 }
 
@@ -523,7 +524,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(9));
+        assert_eq!(value["content"]["schema_version"], json!(10));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 

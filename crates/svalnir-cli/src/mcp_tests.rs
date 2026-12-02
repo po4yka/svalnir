@@ -249,6 +249,7 @@ fn the_handshake_lists_each_tool_with_a_closed_schema() {
             "disk",
             "scan",
             "report",
+            "duplicates",
             "inspect",
             "plan",
             "show",
@@ -339,7 +340,7 @@ fn a_modern_request_has_its_version_in_meta() {
     );
     let list = &response(&session, 2)["result"];
     assert_eq!(list["resultType"], "complete");
-    assert_eq!(list["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 9);
     for (id, requested) in [(3, json!("1900-01-01")), (4, Value::Null)] {
         let error = &response(&session, id)["error"];
         assert_eq!(error["code"], -32_022, "{error}");
@@ -429,6 +430,77 @@ fn the_plan_tool_cannot_give_the_consent_to_a_clear_rule() {
             .contains("has no argument `include_clear`"),
         "{result}"
     );
+}
+
+#[test]
+fn the_plan_tool_makes_no_duplicate_plan() {
+    let (environment, _directory) = environment();
+    let session = serve(
+        &environment,
+        &[
+            initialize(),
+            initialized(),
+            call(
+                2,
+                "plan",
+                &json!({"mode": "trash", "duplicates": "dup-1", "entries": ["/tmp/a"]}),
+            ),
+        ],
+    );
+    let result = &response(&session, 2)["result"];
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("has no argument `duplicates`"),
+        "{result}"
+    );
+}
+
+#[test]
+fn the_duplicates_tool_finds_the_groups_and_refuses_a_mixed_request() {
+    let (environment, directory) = environment();
+    let root: PathBuf = std::fs::canonicalize(directory.path())
+        .unwrap()
+        .join("copies");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["one.bin", "two.bin"] {
+        std::fs::write(root.join(name), vec![7_u8; 4096]).unwrap();
+    }
+    let session = serve(
+        &environment,
+        &[
+            initialize(),
+            initialized(),
+            call(
+                2,
+                "duplicates",
+                &json!({"path": root.to_str().unwrap(), "min_size": "1KiB"}),
+            ),
+            call(
+                3,
+                "duplicates",
+                &json!({"path": root.to_str().unwrap(), "result_id": "dup-1"}),
+            ),
+            call(
+                4,
+                "duplicates",
+                &json!({"result_id": "dup-1", "save": true}),
+            ),
+        ],
+    );
+    let found = &response(&session, 2)["result"];
+    assert_eq!(found["isError"], false, "{found}");
+    let groups = &found["structuredContent"]["response"]["result"]["groups"];
+    assert_eq!(groups.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(groups[0]["members"].as_array().unwrap().len(), 2);
+    for id in [3, 4] {
+        let refused = &response(&session, id)["result"];
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    // Both copies stay: the tool moves nothing.
+    assert!(root.join("one.bin").exists() && root.join("two.bin").exists());
 }
 
 #[test]

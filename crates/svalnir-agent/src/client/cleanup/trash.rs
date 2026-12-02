@@ -22,9 +22,9 @@ use svalnir_core::config::ValidatedConfig;
 use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
 use svalnir_core::id::{PlanId, PolicyRevisionId, RootId, StepId, TargetId};
 use svalnir_core::plan::{
-    CleanupEntry, CleanupLimits, CleanupRequest, ModeSelection, OmissionReason, PlanBuildError,
-    PlanContext, PlanExplanation, PlanOutcome, SelectionPreset, SizeEstimate, TargetExplanation,
-    build_cleanup_plan, manual_plan_lifetime,
+    CleanupEntry, CleanupLimits, CleanupRequest, DuplicateSelection, ModeSelection, OmissionReason,
+    PlanBuildError, PlanContext, PlanExplanation, PlanOutcome, SelectionPreset, SizeEstimate,
+    TargetExplanation, build_cleanup_plan, build_duplicate_plan, manual_plan_lifetime,
 };
 use svalnir_core::policy::EvaluationClock;
 use svalnir_core::process::Uid;
@@ -357,6 +357,28 @@ pub struct ScanPlanInputs<'a> {
 ///
 /// Returns the error of the plan builder.
 pub fn build_scan_plan(inputs: &ScanPlanInputs<'_>) -> Result<PlanOutcome, PlanBuildError> {
+    build(inputs, None)
+}
+
+/// Builds the sealed `trash` plan of copies of duplicate groups with the
+/// plan builder of the core ([`build_duplicate_plan`]), with the kept copy
+/// of each target sealed. `inputs.permanent` must be `false`. Nothing is
+/// recorded.
+///
+/// # Errors
+///
+/// Returns the error of the plan builder.
+pub fn build_duplicate_scan_plan(
+    inputs: &ScanPlanInputs<'_>,
+    selection: &DuplicateSelection<'_>,
+) -> Result<PlanOutcome, PlanBuildError> {
+    build(inputs, Some(selection))
+}
+
+fn build(
+    inputs: &ScanPlanInputs<'_>,
+    duplicates: Option<&DuplicateSelection<'_>>,
+) -> Result<PlanOutcome, PlanBuildError> {
     let lifetime: Nanoseconds =
         manual_plan_lifetime(inputs.config).ok_or(PlanBuildError::Lifetime)?;
     let context = PlanContext {
@@ -394,7 +416,10 @@ pub fn build_scan_plan(inputs: &ScanPlanInputs<'_>) -> Result<PlanOutcome, PlanB
             verification_window: super::VERIFICATION_WINDOW,
         },
     };
-    build_cleanup_plan(&context, &request)
+    match duplicates {
+        None => build_cleanup_plan(&context, &request),
+        Some(selection) => build_duplicate_plan(&context, &request, selection),
+    }
 }
 
 /// Why a plan of named entries is refused: a protection covers a named

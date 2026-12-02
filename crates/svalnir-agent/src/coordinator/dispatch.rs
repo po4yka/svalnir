@@ -930,6 +930,72 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         Ok(true)
     }
 
+    /// The check of a step of a duplicate plan (`docs/ACTION_CONTRACTS.md`
+    /// section 7, `MoveToTrash`, duplicate plan): the kept copy and the
+    /// target must have the sealed objects, sizes, and content digest, and
+    /// the target one link. A step with no sealed record is refused. The
+    /// reads stop between two blocks when the final check gives a stop
+    /// reason, and the check then fails. `None` permits the step.
+    fn duplicate_refusal(
+        &self,
+        active: &Active,
+        step: &PlannedStep,
+        file: &svalnir_core::action::FileBinding,
+        duplicates: &svalnir_core::action::DuplicateBinding,
+    ) -> Option<(&'static str, ErrorFamily)> {
+        let Some(sealed) = duplicates.target(&step.target_id) else {
+            return Some((
+                crate::duplicates::recheck::TARGET_CHANGED,
+                ErrorFamily::Eligibility,
+            ));
+        };
+        let path: PathBuf = file
+            .root_path
+            .to_path_buf()
+            .join(file.relative_entry.to_path_buf());
+        let halted = || self.final_check(active, step).is_some();
+        match self
+            .authority
+            .duplicate_recheck(&path, file.object.as_ref(), sealed, &halted)
+        {
+            UnitRecheck::Passed => None,
+            UnitRecheck::Refused(code) => Some((code, ErrorFamily::Eligibility)),
+            UnitRecheck::Unknown(code) => Some((code, ErrorFamily::Evidence)),
+            UnitRecheck::Absent => Some((UNIT_ABSENT, ErrorFamily::Evidence)),
+        }
+    }
+
+    /// The check of a step of a duplicate plan before its Trash call
+    /// ([`Self::duplicate_refusal`]). The target and its kept copy are read
+    /// again in full; the reads can take long, so the final check runs again
+    /// after them. `Some` ends the step: with the stop reason, or skipped
+    /// with the refusal. `None` permits the call, also for a plan with no
+    /// duplicate binding.
+    fn duplicate_step_end(
+        &mut self,
+        active: &mut Active,
+        step: &PlannedStep,
+        binding: &TargetBinding,
+        (charge, charged): (Option<WorkCharge>, bool),
+    ) -> Result<Option<StepEnd>, Fault> {
+        let (Some(duplicates), TargetBinding::File(file)) =
+            (active.plan.duplicates.as_ref(), binding)
+        else {
+            return Ok(None);
+        };
+        let refusal: Option<(&'static str, ErrorFamily)> =
+            self.duplicate_refusal(active, step, file, duplicates);
+        if let Some(reason) = self.final_check(active, step) {
+            self.end_without_call(active, step, charge, charged, reason.clone(), None)?;
+            return Ok(Some(StepEnd::Stop(reason, None)));
+        }
+        if let Some((code, family)) = refusal {
+            self.end_refused(active, step, (charge, charged), code, family)?;
+            return Ok(Some(StepEnd::Next));
+        }
+        Ok(None)
+    }
+
     /// The checks of `git.linked-worktree` before a step of the plan of one
     /// linked worktree (`docs/ACTION_CONTRACTS.md` section 7,
     /// `MoveToTrash`). The step of the directory needs the inspection of
@@ -1350,6 +1416,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             )?;
             return Ok(StepEnd::Next);
         };
+        if let Some(end) = self.duplicate_step_end(active, step, &binding, (charge, charged))? {
+            return Ok(end);
+        }
         if self.fresh_check_refused(
             active,
             step,

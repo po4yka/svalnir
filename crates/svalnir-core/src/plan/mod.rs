@@ -16,6 +16,7 @@
 //! | Item | Contents |
 //! | --- | --- |
 //! | [`build_cleanup_plan`] | A plan for the `trash`, `permanent`, or `evict` mode, with its batches and the entries that were left out |
+//! | [`build_duplicate_plan`] | A `trash` plan of copies of duplicate groups, with the kept copy of each target sealed |
 //! | [`build_stop_plan`] | A plan for one verified application or job instance |
 //! | [`build_owner_plan`] | A plan for one owner operation of a producer on one measured scope |
 //! | [`build_worktree_plan`] | A plan that moves one linked Git worktree to the Trash |
@@ -59,8 +60,9 @@ pub use apply::{
     bound_revisions, check_apply, check_approval, check_expiry, check_revisions,
 };
 pub use cleanup::{
-    BatchError, CleanupEntry, CleanupLimits, CleanupRequest, MAX_SELECTED_ENTRIES, ModeSelection,
-    RuleEvidence, SelectionPreset, build_cleanup_plan, split_batches,
+    BatchError, CleanupEntry, CleanupLimits, CleanupRequest, DuplicateSelection,
+    MAX_SELECTED_ENTRIES, ModeSelection, RuleEvidence, SelectionPreset, build_cleanup_plan,
+    build_duplicate_plan, split_batches,
 };
 pub use context::{
     PlanBatch, PlanBuildError, PlanContext, PlanOutcome, PlanPreview, SizeEstimate, TargetPreview,

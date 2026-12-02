@@ -106,6 +106,10 @@ pub use model::{
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use native::DirectoryListing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use native::MaterializationOff;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use walk::file_sharing;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use walk::{file_private_allocation, run_scan, run_scan_with_listing};
 
 /// The private allocated bytes of one regular file. This build has no

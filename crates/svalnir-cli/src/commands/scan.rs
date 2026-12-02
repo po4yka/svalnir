@@ -803,7 +803,7 @@ fn generate_scan_id() -> Result<ScanId, ErrorBody> {
     })
 }
 
-fn scan_error(error: &ScanError) -> ErrorBody {
+pub(crate) fn scan_error(error: &ScanError) -> ErrorBody {
     let (code, family, next_action): (&'static str, ErrorFamily, NextAction) = match error {
         ScanError::RootPath(_) | ScanError::RootNotDirectory | ScanError::LimitTooLarge { .. } => (
             "invalid_scan_root",

@@ -110,6 +110,9 @@ macro_rules! opaque_id {
 opaque_id! {
     /// Identity of one scan and its recorded inventory.
     ScanId;
+    /// Identity of one duplicate detection and its result
+    /// (`docs/RESOURCE_MODEL.md` section 8, "Duplicate files").
+    DuplicateResultId;
     /// Identity of one plan.
     PlanId;
     /// Identity of one admitted operation.

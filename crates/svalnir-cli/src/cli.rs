@@ -78,6 +78,12 @@ pub enum Command {
     Scan(ScanArgs),
     /// Inspect a recorded scan and the capacity of the startup data volume.
     Report(ReportArgs),
+    /// Find the groups of files with the same content, and show a saved
+    /// result. The command changes no file of the user.
+    Duplicates {
+        #[command(subcommand)]
+        command: DuplicatesCommand,
+    },
     /// Show the free and available space of the volume of the home directory.
     Disk(DiskArgs),
     /// Prepare, inspect, and apply a cleanup plan.
@@ -158,6 +164,10 @@ impl Command {
             Self::Status => "status",
             Self::Scan(_) => "scan",
             Self::Report(_) => "report",
+            Self::Duplicates { command } => match command {
+                DuplicatesCommand::Find(_) => "duplicates find",
+                DuplicatesCommand::Show(_) => "duplicates show",
+            },
             Self::Disk(_) => "disk",
             Self::Clean { command } => match command {
                 CleanCommand::Inspect(_) => "clean inspect",
@@ -281,6 +291,54 @@ pub struct ScanArgs {
     pub workers: Option<u32>,
     #[command(flatten)]
     pub review: FileReviewArgs,
+}
+
+/// The duplicate detection and its saved results.
+#[derive(Debug, Subcommand)]
+pub enum DuplicatesCommand {
+    /// Find the groups of regular files with the same content below a
+    /// directory, or among the large files of a saved scan. Each file is
+    /// opened for reading only; a hard-linked, dataless, protected, or
+    /// repository file is not examined.
+    Find(DuplicatesFindArgs),
+    /// Show a saved duplicate result.
+    Show(DuplicatesShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DuplicatesFindArgs {
+    /// The directory to examine.
+    pub path: Option<PathBuf>,
+    /// Examine the large files of this saved scan instead of a directory.
+    #[arg(long, value_name = "SCAN_ID")]
+    pub scan: Option<String>,
+    /// Examine only files with at least this logical size, for example
+    /// `10MiB`. The default is `1MiB`.
+    #[arg(long = "min-size", value_name = "SIZE", value_parser = positive_byte_size)]
+    pub min_size: Option<Bytes>,
+    /// Stop the detection after this duration, for example `10m`. The result
+    /// then has the completion `deadline_reached`.
+    #[arg(long = "max-duration", value_name = "DURATION", value_parser = positive_duration)]
+    pub max_duration: Option<Duration>,
+    /// Save the result in the state directory for `duplicates show` and for
+    /// `clean plan --duplicates`.
+    #[arg(long)]
+    pub save: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DuplicatesShowArgs {
+    /// The ID of a saved duplicate result.
+    pub result: String,
+}
+
+/// Parses a byte size above zero.
+fn positive_byte_size(text: &str) -> Result<Bytes, String> {
+    let bytes: Bytes = byte_size(text)?;
+    if bytes == Bytes::ZERO {
+        return Err("the size must be above zero".to_owned());
+    }
+    Ok(bytes)
 }
 
 /// The filters of the large-file review of `scan` and `report`. With a
@@ -469,6 +527,11 @@ pub struct CleanPlanArgs {
     pub min_size: Option<Bytes>,
     #[command(flatten)]
     pub worktree: WorktreeArgs,
+    /// Move copies of the groups of this saved duplicate result to the
+    /// Trash: each `--entry` names one copy, and the plan keeps one copy of
+    /// each group. Only with `--mode trash`.
+    #[arg(long, value_name = "RESULT_ID")]
+    pub duplicates: Option<String>,
 }
 
 /// The options of the plan of one linked Git worktree.

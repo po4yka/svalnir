@@ -56,6 +56,7 @@ use crate::rules::{
 };
 use crate::scan::CancellationToken;
 
+pub mod duplicates;
 pub mod exclusions;
 pub mod explain;
 pub mod summary;

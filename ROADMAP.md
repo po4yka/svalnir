@@ -34,7 +34,7 @@ Release acceptance requires:
 
 ## Milestone 4 — Deeper integrations
 
-Milestone 4 starts after Milestone 3 (owner decision of 2026-11-19). Owner decision of 2026-12-02: the code of the P2 tasks of Milestone 4 in [BACKLOG.md](docs/BACKLOG.md) starts now, beside the release work of Milestone 3, which comes first; each new rule stays `proposed`. Expand developer adapters, managed jobs, application storage maps, duplicate review, uninstall assistance, open-file diagnosis, APFS tooling, and optional event/network/energy modules. Each module must preserve the same identity, authorization, and outcome contracts.
+Milestone 4 starts after Milestone 3 (owner decision of 2026-11-19). Owner decision of 2026-12-02: the code of the P2 tasks of Milestone 4 in [BACKLOG.md](docs/BACKLOG.md) starts now, beside the release work of Milestone 3, which comes first; each new rule stays `proposed`. Expand developer adapters, managed jobs, application storage maps, duplicate review, uninstall assistance, open-file diagnosis, APFS tooling, and optional event/network/energy modules. Each module must preserve the same identity, authorization, and outcome contracts. Duplicate review: the read-only duplicate detection ([RESOURCE_MODEL.md](docs/RESOURCE_MODEL.md) section 8, "Duplicate files") and the manual Trash plan that keeps one copy of each group ([ACTION_CONTRACTS.md](docs/ACTION_CONTRACTS.md) section 7, `MoveToTrash`) are in code for the CLI and the MCP server (backlog tasks `DUP-01` and `DUP-02`), and are not validated on a host.
 
 The first items of this milestone have this order (owner decision of 2026-11-20):
 

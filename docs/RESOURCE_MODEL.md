@@ -355,6 +355,44 @@ macOS guards the data of some applications in the home directory with a privacy 
 
 The home directory is the home directory of the account record of the user, not `HOME`; when the record cannot be read, `svalnir scan` and the window use `HOME`. The names are compared with the case of ASCII letters ignored. The state of Full Disk Access comes from the capability probe of [section 13](#13-capabilities-and-source-support) (`privacy.full_disk_access`): a refused read of a protected location is "not granted", a read with no refusal is "granted", and no result is "unknown", which the scan treats as not granted. The probe reads only the protected locations of the probe, which macOS refuses with no prompt. This build has the gate in the scanner, in `svalnir scan`, and in the window scan of Storage, which are not validated on a host. A caller that measures a rule unit sets no gate. The gate also has the guarded folders that macOS guards with a consent prompt of each folder: `desktop` (Desktop), `documents` (Documents), and `downloads` (Downloads), which are the directories of these names in the home directory. A scan opens such a folder only when the choice of `[scan].guarded_folders` of the configuration in effect includes it ([POLICY_SPEC.md](POLICY_SPEC.md) section 3, "Guarded folders of a scan"); with no choice, each one is left out. The scan records a folder that the choice leaves out as a region with the cause `left_out` and the name of the folder in `area`, with or without Full Disk Access, as for a gated area: the region makes the coverage partial, and its content is not zero bytes. A scan root that is a guarded folder or a directory in one opens it: the user asked for that folder. The cause `left_out` is of the class `incomplete`, with the reason `not_collected`. This build has the choice in the scanner (`ConsentGate::left_out`), in `svalnir scan`, and in the window scan of Storage (backlog task `ACC-04`), which are not validated on a host.
 
+#### Duplicate files
+
+A duplicate detection finds the groups of regular files that have the same content (backlog task `DUP-01`; in code, not validated on a host). The detection is read-only. It opens each file for reading only and follows no symbolic link at the last name of a path. It changes no file outside the state directory. It runs on a worker thread, it has bounds, and the caller can cancel it.
+
+The source of the files is one of these:
+
+- A root directory that the user names. The detection walks the root with the scanner of this section: the walk stays on the device of the root, follows no symbolic link, does not read a dataless directory, and applies the consent gate and the guarded folders of "Consent-gated areas" above. Each region of the walk is a region of the result, and makes the result partial.
+- The large files of a saved scan (`largest_files`). The detection measures each file again. A file that is absent or that is a different object than at the scan is not a candidate.
+
+A file is a candidate only when each of these is true:
+
+- It is a regular file, and its logical size is at or above the minimum size (default 1 MiB, at least 1 byte).
+- Its link count is 1. The removal of one name of a hard-linked file returns no storage, so such a file is not a candidate.
+- It is not dataless: the detection does not start a download.
+- The catalog of protected file locations does not protect it. A protection that is not known also makes it not a candidate.
+- It is not in a Trash: no component of its path is `.Trash` or `.Trashes`. The Trash can be emptied, so a copy there is never the copy that stays.
+- No directory from its parent to `/` has the name `.git` or holds a `.git` entry: a file in a Git repository is not a candidate.
+
+A file that a path of `[protections].excluded_paths` covers is a candidate, because the scope is each file below the root, personal files also (owner decision of 2026-11-30). Its member record has `excluded_path` true. No plan moves such a file, and a plan can keep it as the remaining copy ([INTERFACES.md](INTERFACES.md) section 4, "`--mode trash --duplicates`").
+
+The detection has these stages:
+
+1. `candidates`: the detection collects the candidates and puts them in groups by logical size. A size with one candidate is not examined again.
+2. `samples`: the detection reads three samples of 16 KiB of each file (at the start, at the middle, and at the end) and calculates their SHA-256. A file of 48 KiB or less is read in full. Files with different sample digests are in different groups. A file that is not readable, or that changed after the walk measured it, is not examined again; the result counts it in `not_readable` or `changed`.
+3. `content`: the detection reads each file of a group that has two files or more after stage 2 in full and calculates its SHA-256. It reads no other file in full.
+4. `confirmation`: the detection compares the measurement of the open file before and after each read: the device, the inode, the link count, the logical size, the modification time, and the status change time. When one value of one file is different, or a file of a group is not readable, the group is not in the result; the result counts it in `groups_dropped`.
+
+A group is two files or more with the same logical size and the same SHA-256 of their full content. The accounting of a group is:
+
+- `logical_bytes`: the logical size of one file.
+- Each member has its allocated bytes, its private allocated bytes as the scan reads them (the start of this section), and `clone_family` true when it is a member of an APFS clone family.
+- `reclaim`: the bytes that a removal of each member except one returns, as the lower figure: the sum of the private allocated bytes of the members, minus the largest private allocated bytes of one member. The blocks of a clone are shared, so its private part is small or zero, and a group of clones has a reclaim of zero or near zero. `clones` is true when two members of the group have the same clone family. When the private bytes of one member are unavailable, the reclaim of the group is unavailable, with the cause; it is not zero.
+- A move to the Trash returns no storage before the Trash is emptied ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 7, `MoveToTrash`), so `reclaim` is the figure of a later removal from the Trash.
+
+The bounds of a detection are: the minimum size; the bound of the names of the walk (the `max_entries` of a scan); the largest number of candidates (default 1,000,000); the longest duration (no bound by default); the largest number of groups in the result (default 10,000), with the groups above it counted in `groups_omitted`; and the largest number of members of one group (default 1,000), with the members above it, in the sequence of their paths, counted in `members_omitted` of the group. The detection reads the cancellation flag before each name of the walk and between the blocks of each read. The `completion` of a result is `complete`, `partial` (the walk has a region), `limit_reached` (the bound of the candidates or of the names), `deadline_reached`, or `cancelled`. A detection that is cancelled or that reaches its longest duration gives no group, because no group completed stage 4; at the bound of the candidates or of the names, the detection examines the candidates that it collected.
+
+A result has a schema version (1, with no migration) and an identity. `svalnir duplicates find --save` stores it in the state directory ([INTERFACES.md](INTERFACES.md) section 4, "`duplicates`").
+
 ## 9. Host memory accounting
 
 Expose `memory.physical_bytes` separately from VM-state observations. The adapter obtains the applicable runtime VM page size and retains it with all page-derived measurements. Do not assume 4 KiB or 16 KiB from the machine architecture, and do not reuse filesystem block size.

@@ -103,6 +103,9 @@ pub(crate) struct PlanView {
     /// The confirmation of the plan of one linked Git worktree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) worktree: Option<super::worktree::WorktreeView>,
+    /// The kept copy of each target of a duplicate plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) duplicates: Option<super::duplicates::DuplicatesPlanView>,
     pub(crate) note: &'static str,
 }
 
@@ -157,6 +160,9 @@ impl PlanView {
         if let Some(worktree) = &self.worktree {
             worktree.render(&mut out);
         }
+        if let Some(duplicates) = &self.duplicates {
+            duplicates.render(&mut out);
+        }
         if let Some(operation_id) = &self.operation_id {
             put_line!(out, "\nApplied: operation {operation_id}");
         }
@@ -195,7 +201,7 @@ pub(crate) fn plan_error(error: &PlanBuildError) -> ErrorBody {
     )
 }
 
-fn scan_stale(detail: &str) -> ErrorBody {
+pub(crate) fn scan_stale(detail: &str) -> ErrorBody {
     ErrorBody::new(
         "scan_stale",
         ErrorFamily::Evidence,
@@ -209,7 +215,18 @@ fn scan_stale(detail: &str) -> ErrorBody {
 /// The cleanup root of a scan (`client::cleanup::trash::scan_root`), with
 /// the error codes of the CLI.
 fn root_record(scan: &ScanResult) -> Result<RootRecord, ErrorBody> {
-    let root: ScanRoot = scan_root(scan).map_err(|error| match error {
+    let root: ScanRoot = scan_root(scan).map_err(scan_root_error)?;
+    Ok(RootRecord {
+        root_id: root.root_id,
+        path: root.path,
+        object: root.object,
+        volume: root.volume,
+    })
+}
+
+/// The error of the CLI for a cleanup root that a plan cannot have.
+pub(crate) fn scan_root_error(error: ScanRootError) -> ErrorBody {
+    match error {
         ScanRootError::RootWithoutComponent => ErrorBody::new(
             "plan_not_buildable",
             ErrorFamily::Request,
@@ -225,13 +242,7 @@ fn root_record(scan: &ScanResult) -> Result<RootRecord, ErrorBody> {
             "the volume of the scan root has no identity that a plan can bind; the command made no change",
         ),
         ScanRootError::Identity => session::identity_error(),
-    })?;
-    Ok(RootRecord {
-        root_id: root.root_id,
-        path: root.path,
-        object: root.object,
-        volume: root.volume,
-    })
+    }
 }
 
 /// The root of each file target and of each owner-operation target of a
@@ -487,6 +498,9 @@ pub(crate) fn plan(
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
     super::inspect::check_plan_options(arguments)?;
+    if arguments.duplicates.is_some() {
+        return super::duplicates::plan(arguments, invocation);
+    }
     if arguments.mode == CleanMode::Owner {
         return super::owner::plan(arguments, invocation);
     }
@@ -577,17 +591,14 @@ pub(crate) fn plan(
         explanation,
         stale_entries: chosen.stale,
         operation_id: None,
-        cleanup_roots: if has_plan {
-            vec![root.path]
-        } else {
-            Vec::new()
-        },
+        cleanup_roots: has_plan.then_some(root.path).into_iter().collect(),
         has_plan_document: has_plan,
         plan_document: if has_plan { "used" } else { "absent" },
         discovery: None,
         owner: None,
         repository_warnings,
         worktree: None,
+        duplicates: None,
         note: if has_plan { PLAN_NOTE } else { EMPTY_PLAN_NOTE },
     };
     invocation.emit(Kind::Report, &view, PlanView::render)?;
@@ -805,6 +816,7 @@ pub(crate) fn show(
             .worktree
             .as_ref()
             .map(super::worktree::WorktreeView::of),
+        duplicates: super::duplicates::DuplicatesPlanView::of(&stored.plan),
         note: "This command changed nothing.",
     };
     invocation.emit(Kind::Report, &view, PlanView::render)?;

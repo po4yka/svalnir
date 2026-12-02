@@ -23,6 +23,7 @@ use super::budget::WorkCharge;
 use super::checked::{Check, Checked};
 use super::class::{ActionClass, TriggerClass};
 use super::client_name::ClientName;
+use super::duplicate::DuplicateBinding;
 use super::owner::{OwnerOperationBinding, check_owner_binding};
 use super::state::PlanState;
 use super::worktree::{WORKTREE_RULE_ID, WorktreeBinding};
@@ -61,7 +62,9 @@ use crate::time::{MonotonicNanos, WallTime};
 /// [`Principal`].
 /// Version 9 added the worktree binding of a plan that moves one linked Git
 /// worktree to the Trash ([`WorktreeBinding`]).
-pub const PLAN_SCHEMA_VERSION: u32 = 9;
+/// Version 10 added the duplicate binding of a plan that moves copies of
+/// duplicate groups to the Trash ([`DuplicateBinding`]).
+pub const PLAN_SCHEMA_VERSION: u32 = 10;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -645,6 +648,11 @@ pub struct PlanContent {
     /// `git.linked-worktree`). `None` for each other plan.
     #[serde(deserialize_with = "required_option::deserialize")]
     pub worktree: Option<WorktreeBinding>,
+    /// The sealed evidence of each target of a plan that moves copies of
+    /// duplicate groups to the Trash (`docs/ACTION_CONTRACTS.md` section 7,
+    /// `MoveToTrash`, duplicate plan). `None` for each other plan.
+    #[serde(deserialize_with = "required_option::deserialize")]
+    pub duplicates: Option<DuplicateBinding>,
 }
 
 /// The reason a plan content was rejected.
@@ -1150,6 +1158,67 @@ impl PlanContent {
         Ok(())
     }
 
+    /// Checks the duplicate binding (`docs/ACTION_CONTRACTS.md` section 7,
+    /// `MoveToTrash`, duplicate plan): a manual plan of `MoveToTrash` steps
+    /// with no worktree binding, whose targets are each one regular file
+    /// with no rule and with object evidence, and have one record each in
+    /// the binding, in the sequence of the targets. A kept copy has an
+    /// absolute path with no `.` and no `..` component, and it is not a
+    /// target of the plan: neither its object nor its path is that of a
+    /// target.
+    fn check_duplicates(&self) -> Result<(), PlanError> {
+        let Some(duplicates) = &self.duplicates else {
+            return Ok(());
+        };
+        if self.worktree.is_some() {
+            return Err(PlanError::Binding);
+        }
+        if !matches!(self.trigger.class, TriggerClass::Manual) {
+            return Err(PlanError::Trigger);
+        }
+        if duplicates.targets.len() != self.targets.len() {
+            return Err(PlanError::Count);
+        }
+        if self
+            .steps
+            .iter()
+            .any(|step| step.action_class != ActionClass::MoveToTrash)
+        {
+            return Err(PlanError::Steps);
+        }
+        let mut objects: BTreeSet<&FileObjectEvidence> = BTreeSet::new();
+        let mut paths: BTreeSet<Vec<u8>> = BTreeSet::new();
+        for (target, record) in self.targets.iter().zip(&duplicates.targets) {
+            let TargetBinding::File(file) = &target.binding else {
+                return Err(PlanError::Binding);
+            };
+            let Some(object) = file.object.as_ref() else {
+                return Err(PlanError::Binding);
+            };
+            let agrees: bool = record.target_id == target.target_id
+                && matches!(file.object_type, FileObjectType::RegularFile)
+                && file.rule.is_none()
+                && file.layout.is_none()
+                && file.repositories.is_empty()
+                && is_absolute_root(&record.kept.path);
+            if !agrees {
+                return Err(PlanError::Binding);
+            }
+            objects.insert(object);
+            let mut joined: Vec<u8> = file.root_path.as_bytes().to_vec();
+            joined.push(b'/');
+            joined.extend_from_slice(file.relative_entry.as_bytes());
+            paths.insert(joined);
+        }
+        let kept_is_target = duplicates.targets.iter().any(|record| {
+            objects.contains(&record.kept.object) || paths.contains(record.kept.path.as_bytes())
+        });
+        if kept_is_target {
+            return Err(PlanError::Binding);
+        }
+        Ok(())
+    }
+
     fn check_limits(&self, is_filesystem: bool, total: WorkCharge) -> Result<(), PlanError> {
         let limits = &self.limits;
         let zero = Nanoseconds::ZERO;
@@ -1263,7 +1332,8 @@ impl Check for PlanContent {
         if self.validity.created_at >= self.validity.expires_at {
             return Err(PlanError::Validity);
         }
-        self.check_worktree()
+        self.check_worktree()?;
+        self.check_duplicates()
     }
 }
 

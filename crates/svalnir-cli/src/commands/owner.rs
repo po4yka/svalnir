@@ -298,6 +298,7 @@ fn interrupted_view(kind: OwnerOperationKind, now: &Now) -> PlanView {
         owner: None,
         repository_warnings: Vec::new(),
         worktree: None,
+        duplicates: None,
         note: INTERRUPTED_NOTE,
     }
 }
@@ -430,6 +431,7 @@ pub(crate) fn plan(
         owner: Some(OwnerView::new(rule, &bound)),
         repository_warnings: Vec::new(),
         worktree: None,
+        duplicates: None,
         note: if has_plan {
             clean::PLAN_NOTE
         } else {

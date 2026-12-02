@@ -627,6 +627,7 @@ pub(crate) fn plan(
         owner: None,
         repository_warnings: Vec::new(),
         worktree: None,
+        duplicates: None,
         note: if interrupted {
             INTERRUPTED_NOTE
         } else if has_plan {

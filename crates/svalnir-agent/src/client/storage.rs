@@ -123,6 +123,32 @@ pub fn folder_choice_in_effect(state_directory: &Path) -> Result<FolderChoice, S
     }
 }
 
+/// The configuration of the revision in effect, read from an existing
+/// journal of `state_directory`, which this function never creates. No
+/// journal or no revision is `None`.
+///
+/// # Errors
+///
+/// Returns the reason when the journal or the text of the revision in
+/// effect cannot be read.
+pub fn config_in_effect(state_directory: &Path) -> Result<Option<ValidatedConfig>, String> {
+    let path = crate::runtime::journal_path(state_directory);
+    let journal = match crate::observe::open_existing_journal_read_only(&path) {
+        Ok(Some(journal)) => journal,
+        Ok(None) => return Ok(None),
+        Err(error) => return Err(format!("the journal cannot be read: {error}")),
+    };
+    let stored = crate::observe::read_authority(&journal, crate::observe::current_uid())
+        .map_err(|error| format!("the authority record cannot be read: {error}"))?;
+    match super::active_config(&journal, &stored.state) {
+        Ok(active) => Ok(Some(active.config)),
+        Err(super::ActiveConfigError::NoActiveRevision) => Ok(None),
+        Err(error) => Err(format!(
+            "the configuration in effect cannot be read: {error}"
+        )),
+    }
+}
+
 /// The options and the retention of the catalog store for a saved scan:
 /// the `[history]` limits of the configuration template, because a scan
 /// has no effective revision of its own (`docs/INTERFACES.md` section 4,

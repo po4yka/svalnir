@@ -485,6 +485,7 @@ fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRe
             created_wall: wall(100),
         },
         worktree: None,
+        duplicates: None,
     }
 }
 

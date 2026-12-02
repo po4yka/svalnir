@@ -1031,6 +1031,57 @@ fn build_scan(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     Ok(command)
 }
 
+fn build_duplicates(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
+    match (arguments.text("path")?, arguments.text("result_id")?) {
+        (None, Some(result)) => {
+            if arguments.flag("save")?
+                || arguments.text("min_size")?.is_some()
+                || arguments.text("max_duration")?.is_some()
+            {
+                return Err(
+                    "`result_id` reads a saved result and takes no `save`, `min_size`, or `max_duration`"
+                        .to_owned(),
+                );
+            }
+            Ok(vec![
+                "duplicates".to_owned(),
+                "show".to_owned(),
+                "--".to_owned(),
+                result.to_owned(),
+            ])
+        }
+        (Some(path), None) => {
+            let mut command: Vec<String> = vec!["duplicates".to_owned(), "find".to_owned()];
+            switch(&mut command, "save", arguments.flag("save")?);
+            if let Some(text) = arguments.text("min_size")? {
+                let size = parse_byte_size(text).map_err(|error| error.to_string())?;
+                if size.get() == 0 {
+                    return Err("`min_size` must be above zero".to_owned());
+                }
+                option(&mut command, "min-size", Some(text));
+            }
+            if let Some(text) = arguments.text("max_duration")? {
+                let duration: Duration = parse_duration(text).map_err(|error| error.to_string())?;
+                if duration.is_zero() {
+                    return Err(format!(
+                        "`max_duration` must be longer than zero, not `{}`",
+                        escape(text)
+                    ));
+                }
+                option(&mut command, "max-duration", Some(text));
+            }
+            if !std::path::Path::new(path).is_absolute() {
+                return Err("`path` must be an absolute path".to_owned());
+            }
+            // `--` ends the options, so a path that starts with `-` is a path.
+            command.push("--".to_owned());
+            command.push(path.to_owned());
+            Ok(command)
+        }
+        _ => Err("give exactly one of `path` and `result_id`".to_owned()),
+    }
+}
+
 fn build_report(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     let mut command: Vec<String> = vec!["report".to_owned()];
     option(&mut command, "scan", arguments.text("scan")?);
@@ -1169,7 +1220,7 @@ fn build_operations(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
 }
 
 /// The tools of the server. Each is one CLI command.
-static TOOLS: [Tool; 8] = [
+static TOOLS: [Tool; 9] = [
     Tool {
         name: "disk",
         title: "Disk space",
@@ -1215,6 +1266,26 @@ static TOOLS: [Tool; 8] = [
         destructive: false,
         idempotent: true,
         build: build_report,
+    },
+    Tool {
+        name: "duplicates",
+        title: "Find duplicate files",
+        description: "Find the groups of files with the same content below a directory, or show a saved result with `result_id`. This tool changes no user file: it reads each file and moves nothing. A group gives `reclaim`, the bytes that a removal of each copy except one returns after the Trash is emptied; APFS clones share their blocks and return almost nothing. Hard-linked, dataless, protected, and repository files are not examined. A member with `excluded_path` is in a path that the user protects. This server makes no plan of duplicates: the user can make one in a terminal with `svalnir clean plan --mode trash --duplicates RESULT_ID --entry PATH`.",
+        properties: || {
+            json!({
+                "path": text_property("The absolute path of the directory to examine."),
+                "result_id": text_property("The ID of a saved duplicate result to show, instead of `path`."),
+                "save": flag_property("Keep the result for a later `result_id` or a plan in a terminal."),
+                "min_size": text_property("Examine only files with at least this logical size, for example `10MiB`; default `1MiB`."),
+                "max_duration": text_property("Stop the detection after this duration, for example `10m`. The result then has the completion `deadline_reached`."),
+            })
+        },
+        required: &[],
+        // `save` writes a duplicate result of Svalnir.
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+        build: build_duplicates,
     },
     Tool {
         name: "inspect",

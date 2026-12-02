@@ -20,12 +20,12 @@ use super::paths::{
 };
 use super::reason::{Omission, OmissionReason, push_reason};
 use crate::action::{
-    AdmittedRepository, ErrorFamily, Escalation, ExecutorRole, FileBinding, FileObjectType,
-    MAX_PLAN_TARGETS, Plan, PlanContent, PlanLimits, PlanTarget, PlannedStep, TargetBinding,
-    WorkCharge,
+    AdmittedRepository, DuplicateBinding, DuplicateTarget, ErrorFamily, Escalation, ExecutorRole,
+    FileBinding, FileObjectType, MAX_PLAN_TARGETS, Plan, PlanContent, PlanError, PlanLimits,
+    PlanTarget, PlannedStep, TargetBinding, WorkCharge,
 };
 use crate::file::{FileObjectEvidence, LosslessPath};
-use crate::id::{MountId, RootId, RuleId, StepId, TargetId, VolumeId};
+use crate::id::{DuplicateResultId, MountId, RootId, RuleId, StepId, TargetId, VolumeId};
 use crate::policy::ProtectionFact;
 use crate::process::Uid;
 use crate::quantity::{EntryCount, Nanoseconds};
@@ -507,6 +507,46 @@ pub fn build_cleanup_plan(
     context: &PlanContext<'_>,
     request: &CleanupRequest<'_>,
 ) -> Result<PlanOutcome, PlanBuildError> {
+    build(context, request, None)
+}
+
+/// The kept copies of the targets of a duplicate plan
+/// ([`build_duplicate_plan`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DuplicateSelection<'a> {
+    /// The duplicate result that the user selected the targets from.
+    pub result_id: &'a DuplicateResultId,
+    /// One record for each entry of the request, by target identity.
+    pub targets: &'a [DuplicateTarget],
+}
+
+/// Builds the manual `MoveToTrash` plan of copies of duplicate groups
+/// (`docs/ACTION_CONTRACTS.md` section 7, `MoveToTrash`, duplicate plan):
+/// [`build_cleanup_plan`] in the `trash` mode, with the duplicate binding
+/// of each target in the plan sealed. An entry that a check leaves out has
+/// no record in the binding.
+///
+/// # Errors
+///
+/// Returns the errors of [`build_cleanup_plan`], and
+/// [`PlanBuildError::Plan(PlanError::Binding)`] when the mode is not `trash` or an entry of
+/// the plan has no record in `selection`.
+pub fn build_duplicate_plan(
+    context: &PlanContext<'_>,
+    request: &CleanupRequest<'_>,
+    selection: &DuplicateSelection<'_>,
+) -> Result<PlanOutcome, PlanBuildError> {
+    if !matches!(request.mode, ModeSelection::Trash) {
+        return Err(PlanBuildError::Plan(PlanError::Binding));
+    }
+    build(context, request, Some(selection))
+}
+
+fn build(
+    context: &PlanContext<'_>,
+    request: &CleanupRequest<'_>,
+    duplicates: Option<&DuplicateSelection<'_>>,
+) -> Result<PlanOutcome, PlanBuildError> {
     check_request(request)?;
     // An error of the lifetime or of the authority is an error also when
     // no entry is in the plan.
@@ -553,7 +593,32 @@ pub fn build_cleanup_plan(
         None
     } else {
         let rule: Option<&Rule> = checks.rule.as_ref().map(|checks| checks.rule);
-        let plan: Plan = context.seal(plan_parts(&included, mode, rule, &request.limits)?)?;
+        let parts: PlanParts = plan_parts(&included, mode, rule, &request.limits)?;
+        let plan: Plan = match duplicates {
+            None => context.seal(parts)?,
+            Some(selection) => {
+                // The binding has the sequence of the targets of the plan.
+                let records: Vec<DuplicateTarget> = parts
+                    .targets
+                    .iter()
+                    .map(|target| {
+                        selection
+                            .targets
+                            .iter()
+                            .find(|record| record.target_id == target.target_id)
+                            .cloned()
+                            .ok_or(PlanBuildError::Plan(PlanError::Binding))
+                    })
+                    .collect::<Result<_, _>>()?;
+                context.seal_with_duplicates(
+                    parts,
+                    DuplicateBinding {
+                        result_id: selection.result_id.clone(),
+                        targets: records,
+                    },
+                )?
+            }
+        };
         preview.batches =
             split_batches(&plan, &request.limits.batch).map_err(|_| PlanBuildError::Limits)?;
         Some(plan)

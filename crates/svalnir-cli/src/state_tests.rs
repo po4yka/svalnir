@@ -326,6 +326,10 @@ fn the_base_versions_agree_with_the_constants_of_the_build() {
             "Saved scan result",
             svalnir_agent::scan::SCAN_RESULT_SCHEMA_VERSION,
         ),
+        (
+            "Duplicate result",
+            svalnir_core::duplicate::DUPLICATE_RESULT_SCHEMA_VERSION,
+        ),
         ("Scan digest", svalnir_agent::scan::SCAN_DIGEST_VERSION),
         (
             "Status record of the agent",

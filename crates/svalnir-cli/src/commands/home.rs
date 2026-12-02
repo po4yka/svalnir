@@ -71,8 +71,11 @@ fn changes_state(command: &Command) -> bool {
         Command::Swap { command } => match command {
             SwapCommand::Status => false,
         },
+        // `duplicates find --save` verifies `HOME` before it makes the
+        // state directory, as `scan --save` does.
         Command::Status
         | Command::Scan { .. }
+        | Command::Duplicates { .. }
         | Command::Report { .. }
         | Command::Disk { .. }
         | Command::Monitor { .. }

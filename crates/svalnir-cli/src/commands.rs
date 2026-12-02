@@ -29,8 +29,9 @@ use clap::CommandFactory;
 use serde::Serialize;
 
 use crate::cli::{
-    AgentCommand, CleanCommand, CleanMode, Cli, CliCommand, Command, ConfigCommand, Format,
-    MemoryCommand, OperationsCommand, PolicyCommand, ProcessesCommand, StateCommand, SwapCommand,
+    AgentCommand, CleanCommand, CleanMode, Cli, CliCommand, Command, ConfigCommand,
+    DuplicatesCommand, Format, MemoryCommand, OperationsCommand, PolicyCommand, ProcessesCommand,
+    StateCommand, SwapCommand,
 };
 use crate::environment::Environment;
 use crate::interrupt::Interrupt;
@@ -51,6 +52,8 @@ mod coding_agent;
 pub(crate) mod config;
 pub(crate) mod disk;
 pub(crate) mod doctor;
+#[cfg(unix)]
+pub(crate) mod duplicates;
 pub(crate) mod evict;
 #[cfg(unix)]
 pub(crate) mod exclusions;
@@ -282,6 +285,14 @@ fn dispatch_read_only(
         } => sessions::sessions(arguments, invocation),
         Command::Scan(arguments) => scan::scan(arguments, invocation),
         Command::Report(arguments) => scan::report(arguments, invocation),
+        #[cfg(unix)]
+        Command::Duplicates {
+            command: DuplicatesCommand::Find(arguments),
+        } => duplicates::find(arguments, invocation),
+        #[cfg(unix)]
+        Command::Duplicates {
+            command: DuplicatesCommand::Show(arguments),
+        } => duplicates::show(arguments, invocation),
         Command::Disk(arguments) => disk::run(arguments, invocation),
         Command::Mcp => crate::mcp::serve_process(invocation),
         Command::Doctor(arguments) => doctor::run(arguments, invocation),

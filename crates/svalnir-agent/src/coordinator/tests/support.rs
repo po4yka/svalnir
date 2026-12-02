@@ -1225,6 +1225,7 @@ pub(super) fn base_content(plan: &str, now: u64) -> PlanContent {
             created_wall: wall(now),
         },
         worktree: None,
+        duplicates: None,
     }
 }
 

@@ -6,8 +6,8 @@ use thiserror::Error;
 use super::mode::PlanMode;
 use super::reason::Omission;
 use crate::action::{
-    ErrorFamily, ExecutorRole, PLAN_SCHEMA_VERSION, Plan, PlanContent, PlanError, PlanLimits,
-    PlanTarget, PlannedStep, Principal, Trigger, Validity, WorkCharge, WorktreeBinding,
+    DuplicateBinding, ErrorFamily, ExecutorRole, PLAN_SCHEMA_VERSION, Plan, PlanContent, PlanError,
+    PlanLimits, PlanTarget, PlannedStep, Principal, Trigger, Validity, WorkCharge, WorktreeBinding,
 };
 use crate::authority::{ActionGrantRef, AuthorityBinding};
 use crate::config::{Protections, ValidatedConfig};
@@ -174,7 +174,7 @@ impl PlanContext<'_> {
     /// Makes the content of a manual plan of the user executor and seals
     /// it. The check of the foundation applies to each plan.
     pub(super) fn seal(&self, parts: PlanParts) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, None)
+        self.seal_content(parts, None, None)
     }
 
     /// [`PlanContext::seal`] for the plan of one linked Git worktree, with
@@ -184,13 +184,24 @@ impl PlanContext<'_> {
         parts: PlanParts,
         worktree: WorktreeBinding,
     ) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, Some(worktree))
+        self.seal_content(parts, Some(worktree), None)
+    }
+
+    /// [`PlanContext::seal`] for a plan that moves copies of duplicate
+    /// groups to the Trash, with the sealed duplicate binding.
+    pub(super) fn seal_with_duplicates(
+        &self,
+        parts: PlanParts,
+        duplicates: DuplicateBinding,
+    ) -> Result<Plan, PlanBuildError> {
+        self.seal_content(parts, None, Some(duplicates))
     }
 
     fn seal_content(
         &self,
         parts: PlanParts,
         worktree: Option<WorktreeBinding>,
+        duplicates: Option<DuplicateBinding>,
     ) -> Result<Plan, PlanBuildError> {
         let record: PlanContent = PlanContent {
             schema_version: PLAN_SCHEMA_VERSION,
@@ -204,6 +215,7 @@ impl PlanContext<'_> {
             limits: parts.limits,
             validity: self.validity()?,
             worktree,
+            duplicates,
         };
         Plan::seal(record).map_err(PlanBuildError::Plan)
     }

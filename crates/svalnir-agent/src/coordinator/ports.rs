@@ -217,6 +217,28 @@ pub trait AuthoritySource: Debug {
         UnitRecheck::Unknown(crate::rules::worktrees::WORKTREE_RECHECK_UNAVAILABLE)
     }
 
+    /// The check of a step of a duplicate plan (`docs/ACTION_CONTRACTS.md`
+    /// section 7, `MoveToTrash`, duplicate plan): the kept copy and the
+    /// target at `target`, with the object `target_object`, are read again
+    /// in full and compared with the sealed record `sealed`. The coordinator
+    /// asks immediately before each step of such a plan. Only
+    /// [`UnitRecheck::Passed`] permits the step, and
+    /// [`UnitRecheck::Absent`] is a target that is gone.
+    ///
+    /// `stop` is read between the blocks of each read; a stopped read fails
+    /// the check. The default reads the two files
+    /// ([`crate::duplicates::recheck`]): the check needs no record of the
+    /// authority.
+    fn duplicate_recheck(
+        &self,
+        target: &Path,
+        target_object: Option<&FileObjectEvidence>,
+        sealed: &svalnir_core::action::DuplicateTarget,
+        stop: &dyn Fn() -> bool,
+    ) -> UnitRecheck {
+        crate::duplicates::recheck(target, target_object, sealed, stop)
+    }
+
     /// The reviewed owner-operation declaration of the exact rule revision
     /// `rule`, from the registry of the records
     /// ([`svalnir_core::rule::RuleRegistry::owner_operation`]). The

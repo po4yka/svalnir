@@ -47,6 +47,9 @@ mod text;
 mod clear_evict_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod duplicate_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod evict_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

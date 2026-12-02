@@ -17,6 +17,36 @@ use thiserror::Error;
 const PREFIX: &str = "sha256:";
 const HEX_LENGTH: usize = 64;
 
+/// A running SHA-256 of content that a caller gives in parts, for example
+/// the blocks of a file.
+#[derive(Clone, Default)]
+pub struct ContentHasher(Sha256);
+
+impl std::fmt::Debug for ContentHasher {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ContentHasher")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ContentHasher {
+    /// A hasher of no bytes.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `bytes` to the content.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// The digest of the content.
+    pub fn finish(self) -> ContentDigest {
+        ContentDigest::of_hash(&self.0.finalize())
+    }
+}
+
 /// The reason a digest text was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the digest is not `sha256:` and 64 lowercase hexadecimal digits")]

@@ -13,6 +13,7 @@ mod budget;
 mod children;
 mod cleanup;
 mod crash;
+mod duplicates;
 // The fault points exist only in a debug build (`crate::fault`).
 #[cfg(debug_assertions)]
 mod fault;

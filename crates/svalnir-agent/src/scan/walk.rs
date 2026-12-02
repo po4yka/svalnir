@@ -1520,6 +1520,27 @@ pub fn file_private_allocation(path: &Path, device: DeviceNumber, inode: u64) ->
     tally.finish()
 }
 
+/// The private allocated bytes and the clone family of one regular file,
+/// for the accounting of a duplicate group (`docs/RESOURCE_MODEL.md`
+/// section 8, "Duplicate files").
+///
+/// `device` and `inode` are the identity of the earlier measurement of the
+/// caller, as for [`file_private_allocation`]. A compressed file whose
+/// clone count the volume did not report adds zero, as in a scan. The
+/// function does not materialize a dataless file.
+pub(crate) fn file_sharing(
+    path: &Path,
+    device: DeviceNumber,
+    inode: u64,
+) -> Result<(Bytes, Option<u64>), PrivateSizeUnavailable> {
+    let _no_materialization = native::MaterializationOff::for_this_thread();
+    match file_private_part(path, device, inode)? {
+        (FilePart::Private { private, clone }, _) => Ok((private, clone.map(|clone| clone.family))),
+        (FilePart::Allocated(allocated), _) => Ok((allocated, None)),
+        (FilePart::UnknownSharing, _) => Ok((Bytes::ZERO, None)),
+    }
+}
+
 /// The part of the file at `path` and its link count.
 fn file_private_part(
     path: &Path,

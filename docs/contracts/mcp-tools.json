@@ -92,6 +92,45 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Find duplicate files"
+      },
+      "description": "Find the groups of files with the same content below a directory, or show a saved result with `result_id`. This tool changes no user file: it reads each file and moves nothing. A group gives `reclaim`, the bytes that a removal of each copy except one returns after the Trash is emptied; APFS clones share their blocks and return almost nothing. Hard-linked, dataless, protected, and repository files are not examined. A member with `excluded_path` is in a path that the user protects. This server makes no plan of duplicates: the user can make one in a terminal with `svalnir clean plan --mode trash --duplicates RESULT_ID --entry PATH`.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "max_duration": {
+            "description": "Stop the detection after this duration, for example `10m`. The result then has the completion `deadline_reached`.",
+            "type": "string"
+          },
+          "min_size": {
+            "description": "Examine only files with at least this logical size, for example `10MiB`; default `1MiB`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The absolute path of the directory to examine.",
+            "type": "string"
+          },
+          "result_id": {
+            "description": "The ID of a saved duplicate result to show, instead of `path`.",
+            "type": "string"
+          },
+          "save": {
+            "description": "Keep the result for a later `result_id` or a plan in a terminal.",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "duplicates",
+      "title": "Find duplicate files"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true,

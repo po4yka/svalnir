@@ -17,12 +17,14 @@
 //! | [`journal`] | The journal interface and the recording rule | 11, 12 |
 //! | [`reconciliation`] | The result of the reconciliation of one step | 12 |
 //! | [`worktree`] | The worktree binding of a plan that moves a linked Git worktree to the Trash | 7 |
+//! | [`duplicate`] | The duplicate binding of a plan that moves copies of duplicate groups to the Trash | 7 |
 //! | [`checked`] | Records that passed a consistency check | |
 
 pub mod budget;
 pub mod checked;
 pub mod class;
 pub mod client_name;
+pub mod duplicate;
 pub mod envelope;
 pub mod error;
 pub mod journal;
@@ -44,6 +46,7 @@ pub use budget::{
 pub use checked::{Check, Checked};
 pub use class::{ActionClass, TriggerClass};
 pub use client_name::{ClientName, ClientNameError, MAX_CLIENT_NAME_CHARS, is_unprintable};
+pub use duplicate::{DuplicateBinding, DuplicateTarget, KeptCopy};
 pub use envelope::{
     Correlation, EnvelopeContent, EnvelopeError, EvidenceBinding, RecordingMode, RequestEnvelope,
     Reservation, StepLimits,

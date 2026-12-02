@@ -1609,6 +1609,7 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
             created_wall: wall(now),
         },
         worktree: None,
+        duplicates: None,
     }
 }
 

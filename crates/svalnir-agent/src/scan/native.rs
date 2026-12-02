@@ -375,7 +375,7 @@ unsafe extern "C" {
 ///
 /// The guard is not `Send`: the policy belongs to the thread that made it.
 #[derive(Debug)]
-pub(super) struct MaterializationOff {
+pub(crate) struct MaterializationOff {
     /// The policy to put back. `None` when the policy was not changed.
     #[cfg(target_os = "macos")]
     earlier: Option<libc::c_int>,
@@ -387,7 +387,7 @@ impl MaterializationOff {
     /// the change, the guard does nothing and the scan continues with the
     /// `SF_DATALESS` examination only.
     #[cfg(target_os = "macos")]
-    pub(super) fn for_this_thread() -> Self {
+    pub(crate) fn for_this_thread() -> Self {
         // SAFETY: the call takes integers only and reads the policy of the
         // calling thread. It returns -1 on failure.
         let earlier: libc::c_int = unsafe {
@@ -416,7 +416,7 @@ impl MaterializationOff {
 
     /// This system has no such policy.
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn for_this_thread() -> Self {
+    pub(crate) fn for_this_thread() -> Self {
         Self {
             not_send: std::marker::PhantomData,
         }

@@ -236,6 +236,7 @@ fn root_record(root: &svalnir_agent::rules::BoundRoot) -> Option<RootRecord> {
 pub(crate) fn requested(arguments: &CleanPlanArgs) -> bool {
     arguments.mode == crate::cli::CleanMode::Trash
         && arguments.rule.as_deref() == Some(WORKTREE_RULE_ID)
+        && arguments.duplicates.is_none()
 }
 
 /// The checks of `clean apply` for the plan of a linked Git worktree: a
@@ -365,6 +366,7 @@ pub(crate) fn plan(
             .as_ref()
             .and_then(|plan| plan.worktree.as_ref())
             .map(WorktreeView::of),
+        duplicates: None,
         note: WORKTREE_NOTE,
     };
     invocation.emit(Kind::Report, &view, PlanView::render)?;

@@ -11,6 +11,7 @@
 //! | [`observation`] | The `Observation<T>` envelope and the metric names | `docs/RESOURCE_MODEL.md` section 4 |
 //! | [`state`] | Pressure and capability states | `docs/RESOURCE_MODEL.md` sections 10 and 13 |
 //! | [`storage`] | Storage categories and the path classifier | `docs/RESOURCE_MODEL.md` section 8 |
+//! | [`duplicate`] | The result of a duplicate detection and the accounting of a group | `docs/RESOURCE_MODEL.md` section 8 |
 //! | [`mod@file`] | Lossless paths and file-object evidence | `docs/INTERFACES.md` section 3 |
 //! | [`process`] | Process observation identity | `docs/RESOURCE_MODEL.md` section 11 |
 //! | [`volume`] | Volume identity and capacity-domain membership | `docs/RESOURCE_MODEL.md` section 7 |
@@ -33,6 +34,7 @@ pub mod authority;
 pub mod byte_size;
 pub mod config;
 pub mod digest;
+pub mod duplicate;
 pub mod duration;
 pub mod encoding;
 pub mod file;

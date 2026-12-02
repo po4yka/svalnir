@@ -3732,6 +3732,115 @@ fn a_replaced_git_directory_is_not_admitted() {
     assert!(work_tree.join(".git").join("HEAD").exists());
 }
 
+/// Makes a checkout in `work_tree` with one submodule at `sub`: its Git
+/// directory in `.git/modules/sub` and its `.git` file. Gives the Git
+/// directory of the checkout, of the submodule, and the `.git` file.
+fn make_checkout_with_submodule(work_tree: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let git: PathBuf = make_checkout(work_tree);
+    let module: PathBuf = git.join("modules").join("sub");
+    fs::create_dir_all(&module).unwrap();
+    make_git_directory(&module);
+    fs::create_dir_all(work_tree.join("sub")).unwrap();
+    fs::write(work_tree.join("sub").join("lib.c"), b"int x;\n").unwrap();
+    let git_file: PathBuf = work_tree.join("sub").join(".git");
+    fs::write(&git_file, b"gitdir: ../.git/modules/sub\n").unwrap();
+    (git, module, git_file)
+}
+
+#[test]
+fn an_eviction_removes_a_checkout_with_an_admitted_submodule() {
+    let fixture = Fixture::new();
+    let tree: PathBuf = make_tree(&fixture);
+    let (git, module, git_file) = make_checkout_with_submodule(&tree.join("a").join("b"));
+    let envelope = envelope_admitting(
+        &fixture,
+        "tree",
+        vec![
+            admitted(&git, "a/b/.git", RepositoryKind::Checkout),
+            admitted(&module, "a/b/.git/modules/sub", RepositoryKind::Submodule),
+            admitted(&git_file, "a/b/sub/.git", RepositoryKind::SubmoduleGitFile),
+        ],
+    );
+
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+
+    assert_removed(&outcome);
+    assert!(!tree.exists());
+}
+
+#[test]
+fn a_submodule_record_with_another_kind_or_identity_is_not_admitted() {
+    // Each list differs from the objects in one record: a kind that does
+    // not fit the type of the object, or an identity.
+    for case in [
+        "git-file-as-checkout",
+        "git-file-as-mirror",
+        "git-file-inode",
+    ] {
+        let fixture = Fixture::new();
+        let tree: PathBuf = make_tree(&fixture);
+        let (git, module, git_file) = make_checkout_with_submodule(&tree.join("a").join("b"));
+        let mut file_record = admitted(&git_file, "a/b/sub/.git", RepositoryKind::SubmoduleGitFile);
+        let module_record = admitted(&module, "a/b/.git/modules/sub", RepositoryKind::Submodule);
+        // The plan check permits each of these lists; the executor compares
+        // the kind with the type of the object.
+        match case {
+            "git-file-as-checkout" => file_record.kind = RepositoryKind::Checkout,
+            "git-file-as-mirror" => file_record.kind = RepositoryKind::BareMirror,
+            _ => file_record.object.inode = InodeNumber::new(file_record.object.inode.get() + 1),
+        }
+        let envelope = envelope_admitting(
+            &fixture,
+            "tree",
+            vec![
+                admitted(&git, "a/b/.git", RepositoryKind::Checkout),
+                module_record,
+                file_record,
+            ],
+        );
+
+        let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+
+        assert_skipped(&outcome, &ErrorFamily::Eligibility, code::NESTED_REPOSITORY);
+        assert!(git_file.exists(), "{case}");
+        assert!(module.join("HEAD").exists(), "{case}");
+        assert!(tree.join("top.bin").exists(), "{case}");
+    }
+}
+
+#[test]
+fn a_submodule_git_file_replaced_after_the_measurement_stops_the_removal() {
+    let fixture = Fixture::new();
+    let tree: PathBuf = make_tree(&fixture);
+    let work_tree: PathBuf = tree.join("a").join("b");
+    let (git, module, git_file) = make_checkout_with_submodule(&work_tree);
+    let records = vec![
+        admitted(&git, "a/b/.git", RepositoryKind::Checkout),
+        admitted(&module, "a/b/.git/modules/sub", RepositoryKind::Submodule),
+        admitted(&git_file, "a/b/sub/.git", RepositoryKind::SubmoduleGitFile),
+    ];
+    // After the measurement and before the first call, another file takes
+    // the name of the `.git` file: the plan does not admit its object.
+    let replaced: PathBuf = git_file.clone();
+    let outside: PathBuf = fixture.base.join("old-git-file");
+    let hook = once(
+        move |_| {
+            fs::rename(&replaced, &outside).unwrap();
+            fs::write(&replaced, b"gitdir: ../.git/modules/sub\n").unwrap();
+        },
+        Checkpoint::TreeEnumerated,
+    );
+    let executor = fixture.executor_with(checkpoint_injection(hook));
+    let envelope = envelope_admitting(&fixture, "tree", records);
+
+    let outcome = run(&executor, &fixture.roots(), &envelope);
+
+    assert_eq!(failure_code(&outcome.result), code::NESTED_REPOSITORY);
+    // The directory of the submodule keeps its entries.
+    assert!(work_tree.join("sub").join("lib.c").exists());
+    assert!(git_file.exists());
+}
+
 #[test]
 fn a_git_directory_inside_an_admitted_git_directory_is_refused() {
     let fixture = Fixture::new();

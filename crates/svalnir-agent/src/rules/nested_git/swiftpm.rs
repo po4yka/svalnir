@@ -29,7 +29,8 @@
 //! - Each commit of its references and reflogs is reachable from a
 //!   remote-tracking reference of `origin`, from `HEAD` (with a pin only), or
 //!   from a tag that the mirror has with the same object.
-//! - It has no `.git/modules` entry: a submodule is not admitted.
+//! - Each `.git` file below its work tree and each Git directory in
+//!   `.git/modules` is a submodule that [`check_submodules`] accepts.
 //! - With no pin, its origin is a remote URL, or a mirror that
 //!   [`check_mirror`] accepts beside it.
 //!
@@ -53,6 +54,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -179,6 +181,24 @@ impl SwiftPmCheckouts {
             }
             _ => None,
         }
+    }
+
+    /// The checkout and the path relative to its work tree of a `.git`
+    /// file at `work_tree` that is below the work tree of a checkout, as
+    /// the work tree of a submodule is. `None` for each other marker.
+    pub(super) fn submodule_of(
+        &self,
+        work_tree: &Path,
+        marker: MarkerKind,
+    ) -> Option<(PathBuf, PathBuf)> {
+        if marker != MarkerKind::File {
+            return None;
+        }
+        let below: &Path = work_tree.strip_prefix(&self.checkouts).ok()?;
+        let mut components = below.components();
+        let name = components.next()?;
+        let path: PathBuf = components.as_path().to_path_buf();
+        (!path.as_os_str().is_empty()).then(|| (self.checkouts.join(name), path))
     }
 
     /// The directory of the mirrors beside the checkouts directory.
@@ -572,7 +592,7 @@ pub fn check_mirror(
 }
 
 /// Whether the Git directory `git_dir` has a `modules` entry, where Git
-/// keeps the Git directories of submodules. Submodules are not admitted.
+/// keeps the Git directories of submodules.
 fn has_modules(git_dir: &Path) -> Result<bool, RefusalReason> {
     match fs::symlink_metadata(git_dir.join("modules")) {
         Ok(_) => Ok(true),
@@ -647,16 +667,56 @@ fn is_false(value: &[u8]) -> bool {
     matches!(value.as_str(), "" | "false" | "no" | "off" | "0")
 }
 
-/// Accepts the checkout at `work_tree` with the name `name`, or gives the
+/// What the walk found of one checkout: the name of its directory, the
+/// name of its `.git` entry as the walk read it, and the `.git` files below
+/// its work tree.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CheckoutSubject<'a> {
+    /// The name of the directory of the checkout.
+    pub(super) name: &'a str,
+    /// The name of the `.git` entry of the checkout as the walk read it.
+    pub(super) marker_name: &'a [u8],
+    /// The `.git` files below the work tree of the checkout.
+    pub(super) submodules: &'a [SubmoduleMarker],
+}
+
+/// Accepts the checkout at `work_tree` with its submodules, or gives the
 /// reason that Swift Package Manager cannot make it again from `pins`. The
 /// module documentation lists the conditions. `expected` is the identity of
-/// the `.git` directory that the walk measured.
+/// the `.git` directory that the walk measured. The result has the records
+/// of each accepted submodule.
 ///
 /// # Errors
 ///
 /// Returns the reason of the first condition that is not true, or
-/// [`RefusalReason::GitFailed`] when a query fails.
-pub fn check_checkout(
+/// [`RefusalReason::GitFailed`] when a query fails, with the path that it
+/// is about relative to the work tree (empty for the checkout itself).
+pub(super) fn check_checkout(
+    git: &GitTool,
+    work_tree: &Path,
+    subject: &CheckoutSubject<'_>,
+    pins: Option<&[Pin]>,
+    checkouts: &SwiftPmCheckouts,
+    expected: Option<FileObjectEvidence>,
+) -> Result<Vec<AdmittedSubmodule>, (RefusalReason, PathBuf)> {
+    check_checkout_alone(git, work_tree, subject.name, pins, checkouts, expected)
+        .map_err(|reason| (reason, PathBuf::new()))?;
+    let submodules: Vec<AdmittedSubmodule> = check_submodules(
+        git,
+        work_tree,
+        subject.marker_name,
+        subject.submodules,
+        pins.is_none(),
+    )?;
+    // The submodule checks ran after the checks of the checkout. The Git
+    // directory of the checkout must still be the measured object.
+    has_identity(&work_tree.join(super::GIT_MARKER), expected)
+        .map_err(|reason| (reason, PathBuf::new()))?;
+    Ok(submodules)
+}
+
+/// The checks of the checkout itself, with no check of its submodules.
+fn check_checkout_alone(
     git: &GitTool,
     work_tree: &Path,
     name: &str,
@@ -684,11 +744,8 @@ pub fn check_checkout(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(RefusalReason::GitFailed),
     }
-    // Submodules are out of scope: the executor refuses a Git directory in
-    // `.git/modules`, so the check refuses it before the plan.
-    if has_modules(&git_dir)? {
-        return Err(RefusalReason::NestedRepository);
-    }
+    // The submodules in `.git/modules` have the checks of
+    // [`check_submodules`].
     let queries: Queries<'_> = Queries {
         git,
         git_dir: git_dir.clone(),
@@ -783,4 +840,495 @@ pub fn check_checkout(
     // must still be the measured object.
     has_identity(&git_dir, expected)?;
     Ok(())
+}
+
+/// One `.git` file that the walk of a unit found below the work tree of a
+/// checkout: the work tree of a submodule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SubmoduleMarker {
+    /// The work tree of the submodule, relative to the work tree of the
+    /// checkout.
+    pub(super) path: PathBuf,
+    /// The name of the `.git` file as the walk read it.
+    pub(super) marker_name: Vec<u8>,
+    /// The device and the inode of the `.git` file, as the walk measured
+    /// them.
+    pub(super) object: Option<FileObjectEvidence>,
+}
+
+/// One submodule that [`check_submodules`] accepts, with the two Git
+/// objects that the plan admits. The paths are relative to the work tree
+/// of the checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AdmittedSubmodule {
+    /// The `.git` file of the work tree of the submodule.
+    pub(super) marker: PathBuf,
+    /// The identity of the `.git` file.
+    pub(super) marker_object: FileObjectEvidence,
+    /// The Git directory of the submodule in `.git/modules`.
+    pub(super) directory: PathBuf,
+    /// The identity of the Git directory.
+    pub(super) directory_object: FileObjectEvidence,
+}
+
+/// The largest `.git` file of a submodule that the check reads, in bytes.
+const MAX_GIT_FILE_BYTES: u64 = 4 * 1024;
+
+/// The time bound of the walk of `.git/modules` of one checkout.
+const MODULES_WALK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The path and the URL of each submodule name of a `.gitmodules` file.
+#[derive(Debug, Default)]
+struct ModuleEntry {
+    paths: Vec<Vec<u8>>,
+    urls: Vec<String>,
+}
+
+/// Whether `name` is a relative path with no empty, `.`, or `..`
+/// component, as Git requires of the name of a submodule.
+fn is_plain_relative(name: &[u8]) -> bool {
+    !name.is_empty()
+        && !name.starts_with(b"/")
+        && name
+            .split(|byte| *byte == b'/')
+            .all(|part| !part.is_empty() && part != b"." && part != b"..")
+}
+
+/// The submodules of the `.gitmodules` file at `HEAD` of the checkout of
+/// `queries`, by name. An absent file, or a file that Git cannot read,
+/// gives none.
+fn gitmodules_at_head(
+    queries: &Queries<'_>,
+) -> Result<std::collections::BTreeMap<Vec<u8>, ModuleEntry>, RefusalReason> {
+    let mut modules: std::collections::BTreeMap<Vec<u8>, ModuleEntry> =
+        std::collections::BTreeMap::new();
+    let output: GitOutput = queries.run(&[
+        OsStr::new("config"),
+        OsStr::new("-z"),
+        OsStr::new("--blob=HEAD:.gitmodules"),
+        OsStr::new("--list"),
+    ])?;
+    if output.code != 0 {
+        return Ok(modules);
+    }
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let (key, value): (&[u8], &[u8]) = match entry.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (&entry[..at], &entry[at.saturating_add(1)..]),
+            None => (entry, &[][..]),
+        };
+        let Some(rest) = key.strip_prefix(b"submodule.") else {
+            continue;
+        };
+        let Some(dot) = rest.iter().rposition(|byte| *byte == b'.') else {
+            continue;
+        };
+        let (name, variable): (&[u8], &[u8]) = (&rest[..dot], &rest[dot.saturating_add(1)..]);
+        let module: &mut ModuleEntry = modules.entry(name.to_vec()).or_default();
+        match variable {
+            b"path" => module.paths.push(value.to_vec()),
+            b"url" => module
+                .urls
+                .push(String::from_utf8_lossy(value).into_owned()),
+            _ => {}
+        }
+    }
+    Ok(modules)
+}
+
+/// The commit that the tree of `HEAD` of the checkout of `queries` records
+/// for the submodule at `path`, or `None` when the tree has no submodule
+/// entry there.
+fn recorded_commit(queries: &Queries<'_>, path: &[u8]) -> Result<Option<Vec<u8>>, RefusalReason> {
+    let output: GitOutput = queries.run(&[
+        OsStr::new("ls-tree"),
+        OsStr::new("-z"),
+        OsStr::new("--full-tree"),
+        OsStr::new("HEAD"),
+        OsStr::new("--"),
+        OsStr::from_bytes(path),
+    ])?;
+    if output.code != 0 {
+        return Err(RefusalReason::GitFailed);
+    }
+    let mut records = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty());
+    let (Some(record), None) = (records.next(), records.next()) else {
+        return Ok(None);
+    };
+    // `MODE TYPE OBJECT<TAB>PATH`.
+    let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+        return Ok(None);
+    };
+    let (head, entry_path) = (&record[..tab], &record[tab.saturating_add(1)..]);
+    let mut fields = head.split(|byte| *byte == b' ');
+    match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some(b"160000"), Some(b"commit"), Some(object), None) if entry_path == path => {
+            Ok(Some(object.to_ascii_lowercase()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Applies each `..` of `path` to the component before it, with no access
+/// to the filesystem. `None` when a `..` has no component before it.
+fn lexical(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut result: PathBuf = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => result.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !result.pop() || result.as_os_str().is_empty() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => result.push(part),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(result)
+}
+
+/// Reads the `.git` file at `path`, which must be the regular file with
+/// the identity `expected`, and gives the directory that its `gitdir:` line
+/// names, joined to the directory of the file when it is relative, with no
+/// `..` applied.
+fn git_file_text(
+    path: &Path,
+    expected: Option<FileObjectEvidence>,
+) -> Result<PathBuf, RefusalReason> {
+    let file: File = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| RefusalReason::IdentityChanged)?;
+    let metadata: fs::Metadata = file
+        .metadata()
+        .map_err(|_| RefusalReason::IdentityChanged)?;
+    if !metadata.is_file() || expected.is_none() || identity_of(&metadata) != expected {
+        return Err(RefusalReason::IdentityChanged);
+    }
+    if metadata.size() > MAX_GIT_FILE_BYTES {
+        return Err(RefusalReason::SubmoduleGitDirectoryNotValid);
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    file.take(MAX_GIT_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| RefusalReason::IdentityChanged)?;
+    let line: &[u8] = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let named: &[u8] = line
+        .strip_prefix(b"gitdir: ")
+        .filter(|named| !named.is_empty() && !named.contains(&b'\n') && !named.contains(&0))
+        .ok_or(RefusalReason::SubmoduleGitDirectoryNotValid)?;
+    let named: &Path = Path::new(OsStr::from_bytes(named));
+    let joined: PathBuf = if named.is_absolute() {
+        named.to_path_buf()
+    } else {
+        path.parent()
+            .ok_or(RefusalReason::SubmoduleGitDirectoryNotValid)?
+            .join(named)
+    };
+    Ok(joined)
+}
+
+/// [`git_file_text`] with each `..` applied to the component before it.
+fn git_file_target(
+    path: &Path,
+    expected: Option<FileObjectEvidence>,
+) -> Result<PathBuf, RefusalReason> {
+    lexical(&git_file_text(path, expected)?).ok_or(RefusalReason::SubmoduleGitDirectoryNotValid)
+}
+
+/// The Git directories in `modules` of the Git directory of a checkout, by
+/// their path relative to `modules`, with the identity that the walk
+/// measured. The walk has the rules of the walk of a unit.
+fn module_directories(
+    modules: &Path,
+) -> Result<Vec<(PathBuf, FileObjectEvidence)>, (RefusalReason, PathBuf)> {
+    let limits: super::DetectionLimits = super::DetectionLimits {
+        max_duration: MODULES_WALK_LIMIT,
+        ..super::DetectionLimits::default()
+    };
+    let detection: super::Detection = super::detect(modules, &limits, None);
+    if let Some(problem) = &detection.problem {
+        // `modules` that the walk cannot open from `/` with no symbolic link,
+        // for example a link or a file, is not a directory that Git made.
+        if *problem == super::DetectionProblem::UnitUnavailable {
+            return Err((RefusalReason::NestedRepository, PathBuf::new()));
+        }
+        let refusal: super::RepositoryRefusal = super::refusal_of(problem);
+        return Err((refusal.reason, refusal.path.unwrap_or_default()));
+    }
+    let mut found: Vec<(PathBuf, FileObjectEvidence)> = Vec::new();
+    for repository in detection.repositories {
+        // A `.git` object in `modules` is not the Git directory of a
+        // submodule that Git made there.
+        let (MarkerKind::Bare, Some(object)) = (repository.marker, repository.object) else {
+            return Err((RefusalReason::NestedRepository, repository.work_tree));
+        };
+        found.push((repository.work_tree, object));
+    }
+    Ok(found)
+}
+
+/// Accepts the submodules of the checkout at `work_tree`, whose `.git`
+/// directory has the name `marker_name`: each `.git` file of `markers` and
+/// each Git directory in `.git/modules`. The conditions are those of
+/// `docs/CLEANUP_RULES.md` section 6, "Submodules of a checkout". With
+/// `pin_less`, the URL of each submodule must be a remote URL.
+///
+/// # Errors
+///
+/// Returns the reason of the first condition that is not true, with the
+/// path that it is about, relative to `work_tree`.
+pub(super) fn check_submodules(
+    git: &GitTool,
+    work_tree: &Path,
+    marker_name: &[u8],
+    markers: &[SubmoduleMarker],
+    pin_less: bool,
+) -> Result<Vec<AdmittedSubmodule>, (RefusalReason, PathBuf)> {
+    let git_name: &OsStr = OsStr::from_bytes(marker_name);
+    let git_dir: PathBuf = work_tree.join(git_name);
+    let modules_dir: PathBuf = git_dir.join("modules");
+    let modules_relative: PathBuf = PathBuf::from(git_name).join("modules");
+    let modules_present: bool = match fs::symlink_metadata(&modules_dir) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err((RefusalReason::GitFailed, modules_relative)),
+    };
+    let mut directories: Vec<(PathBuf, FileObjectEvidence)> = if modules_present {
+        module_directories(&modules_dir)
+            .map_err(|(reason, below)| (reason, modules_relative.join(below)))?
+    } else {
+        Vec::new()
+    };
+    // A nested submodule is refused first: its `.git` file is in no
+    // `.gitmodules` of the checkout.
+    for (name, _) in &directories {
+        if has_modules(&modules_dir.join(name))
+            .map_err(|reason| (reason, modules_relative.join(name)))?
+        {
+            return Err((RefusalReason::NestedSubmodule, modules_relative.join(name)));
+        }
+    }
+    let checkout: Queries<'_> = Queries {
+        git,
+        git_dir: git_dir.clone(),
+        work_tree: Some(work_tree),
+    };
+    let listed = gitmodules_at_head(&checkout).map_err(|reason| (reason, PathBuf::new()))?;
+    let mut admitted: Vec<AdmittedSubmodule> = Vec::new();
+    for marker in markers {
+        let refuse = |reason: RefusalReason| (reason, marker.path.clone());
+        let path: &[u8] = marker.path.as_os_str().as_bytes();
+        // Exactly one name has this path, with one path and one URL.
+        let mut names = listed
+            .iter()
+            .filter(|(_, module)| module.paths.iter().any(|listed| listed == path));
+        let (Some((name, module)), None) = (names.next(), names.next()) else {
+            return Err(refuse(RefusalReason::SubmoduleNotListed));
+        };
+        let ([_], [url]) = (module.paths.as_slice(), module.urls.as_slice()) else {
+            return Err(refuse(RefusalReason::SubmoduleNotListed));
+        };
+        if !is_plain_relative(name) {
+            return Err(refuse(RefusalReason::SubmoduleNotListed));
+        }
+        let name: &Path = Path::new(OsStr::from_bytes(name));
+        let Some(position) = directories.iter().position(|(found, _)| found == name) else {
+            return Err(refuse(RefusalReason::SubmoduleNotListed));
+        };
+        let (_, git_directory_object) = directories.swap_remove(position);
+        let Some(recorded) = recorded_commit(&checkout, path).map_err(refuse)? else {
+            return Err(refuse(RefusalReason::SubmoduleNotListed));
+        };
+        let sub_work_tree: PathBuf = work_tree.join(&marker.path);
+        let git_file: PathBuf = sub_work_tree.join(OsStr::from_bytes(&marker.marker_name));
+        let sub_git_dir: PathBuf = modules_dir.join(name);
+        names_git_directory(&git_file, marker.object, &sub_git_dir, git_directory_object)
+            .map_err(refuse)?;
+        check_submodule(
+            git,
+            &sub_git_dir,
+            &sub_work_tree,
+            Some(git_directory_object),
+            &recorded,
+            url,
+            pin_less,
+        )
+        .map_err(refuse)?;
+        // The queries ran after the first reading of the `.git` file.
+        names_git_directory(&git_file, marker.object, &sub_git_dir, git_directory_object)
+            .map_err(refuse)?;
+        let Some(git_file_object) = marker.object else {
+            return Err(refuse(RefusalReason::IdentityChanged));
+        };
+        admitted.push(AdmittedSubmodule {
+            marker: marker.path.join(OsStr::from_bytes(&marker.marker_name)),
+            marker_object: git_file_object,
+            directory: modules_relative.join(name),
+            directory_object: git_directory_object,
+        });
+    }
+    // A Git directory in `modules` with no `.git` file of the walk: a
+    // submodule whose work tree is gone, or a directory that Git did not
+    // make for a listed submodule.
+    if let Some((name, _)) = directories.first() {
+        return Err((
+            RefusalReason::SubmoduleNotListed,
+            modules_relative.join(name),
+        ));
+    }
+    uninitialized_are_empty(work_tree, &listed, &admitted)?;
+    Ok(admitted)
+}
+
+/// Checks that the directory of each path of `listed` whose submodule is
+/// not in `admitted` is absent or empty.
+///
+/// # Errors
+///
+/// Returns the reason and the path, relative to `work_tree`, of the first
+/// path that is not valid or whose directory is not empty.
+fn uninitialized_are_empty(
+    work_tree: &Path,
+    listed: &std::collections::BTreeMap<Vec<u8>, ModuleEntry>,
+    admitted: &[AdmittedSubmodule],
+) -> Result<(), (RefusalReason, PathBuf)> {
+    // A listed submodule that is not initialized: `git status` does not read
+    // its directory, so a file there is not seen. The directory must be
+    // absent or empty.
+    for module in listed.values() {
+        for path in &module.paths {
+            if admitted.iter().any(|submodule| {
+                submodule.marker.parent() == Some(Path::new(OsStr::from_bytes(path)))
+            }) {
+                continue;
+            }
+            let below: PathBuf = PathBuf::from(OsStr::from_bytes(path));
+            if !is_plain_relative(path) {
+                return Err((RefusalReason::SubmoduleNotListed, below));
+            }
+            if !is_absent_or_empty(&work_tree.join(&below)) {
+                return Err((RefusalReason::SubmoduleDirectoryNotEmpty, below));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether nothing is at `path`, or an empty directory is there. A
+/// symbolic link, a file, and a directory that cannot be read are not.
+fn is_absent_or_empty(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(metadata) if metadata.is_dir() => {
+            fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+        }
+        Ok(_) => false,
+    }
+}
+
+/// Checks that the `.git` file at `git_file` with the identity `expected`
+/// names the Git directory `git_dir` by its text, and that the path of the
+/// text, with each symbolic link resolved, is the object `directory`: a
+/// symbolic link before a `..` cannot lead to another directory.
+fn names_git_directory(
+    git_file: &Path,
+    expected: Option<FileObjectEvidence>,
+    git_dir: &Path,
+    directory: FileObjectEvidence,
+) -> Result<(), RefusalReason> {
+    let named: PathBuf = git_file_target(git_file, expected)?;
+    if named != git_dir {
+        return Err(RefusalReason::SubmoduleGitDirectoryNotValid);
+    }
+    let raw: PathBuf = git_file_text(git_file, expected)?;
+    let resolved: Option<FileObjectEvidence> =
+        fs::metadata(raw).ok().as_ref().and_then(identity_of);
+    if resolved != Some(directory) {
+        return Err(RefusalReason::SubmoduleGitDirectoryNotValid);
+    }
+    Ok(())
+}
+
+/// The Git checks of one submodule, as of a checkout: its Git directory
+/// `git_dir` with the identity `expected`, its work tree, its `HEAD` at the
+/// commit `recorded`, and its remote at the location `url` of `.gitmodules`.
+fn check_submodule(
+    git: &GitTool,
+    git_dir: &Path,
+    work_tree: &Path,
+    expected: Option<FileObjectEvidence>,
+    recorded: &[u8],
+    url: &str,
+    pin_less: bool,
+) -> Result<(), RefusalReason> {
+    has_identity(git_dir, expected)?;
+    match fs::symlink_metadata(git_dir.join("worktrees")) {
+        Ok(_) => return Err(RefusalReason::LinkedWorktrees),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(RefusalReason::GitFailed),
+    }
+    let queries: Queries<'_> = Queries {
+        git,
+        git_dir: git_dir.to_path_buf(),
+        work_tree: Some(work_tree),
+    };
+    if queries.finds(&["config", "--get-regexp", r"^filter\."])? {
+        return Err(RefusalReason::FilterDriver);
+    }
+    let head: Vec<u8> = queries.output(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+    if head.trim_ascii().to_ascii_lowercase() != recorded {
+        return Err(RefusalReason::SubmoduleRevisionNotRecorded);
+    }
+    let location_valid: bool = (!pin_less || is_remote_url(url))
+        && queries
+            .origin_url()?
+            .is_some_and(|origin| same_location(&origin, url));
+    if !location_valid {
+        return Err(RefusalReason::SubmoduleLocationNotValid);
+    }
+    if queries.finds(&["rev-parse", "--verify", "--quiet", "refs/stash"])? {
+        return Err(RefusalReason::Stash);
+    }
+    if has_changes(&queries)? {
+        return Err(RefusalReason::ChangedWorkTree);
+    }
+    let logged: GitOutput = queries.run(&[
+        OsStr::new("config"),
+        OsStr::new("--get"),
+        OsStr::new("core.logAllRefUpdates"),
+    ])?;
+    match logged.code {
+        0 if is_false(&logged.stdout) => return Err(RefusalReason::ReflogDisabled),
+        0 | 1 => {}
+        _ => return Err(RefusalReason::GitFailed),
+    }
+    reflogs_are_fetches(&queries, "--glob=refs/remotes/origin/*")?;
+    // `HEAD` is the recorded commit, which the commit of the checkout
+    // restores. Each other commit must be on the remote.
+    if !queries
+        .output(&[
+            "rev-list",
+            "-n",
+            "1",
+            "--all",
+            "--reflog",
+            "--not",
+            "--glob=refs/remotes/origin/*",
+            "HEAD",
+        ])?
+        .is_empty()
+    {
+        return Err(RefusalReason::LocalCommits);
+    }
+    has_identity(git_dir, expected)
 }

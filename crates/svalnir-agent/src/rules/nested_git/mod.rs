@@ -251,6 +251,25 @@ pub enum RefusalReason {
     GitUnavailable,
     /// A Git query failed.
     GitFailed,
+    /// A `.git` file or a Git directory in `.git/modules` of a checkout is
+    /// not a submodule that `.gitmodules` at the `HEAD` of the checkout
+    /// gives with one name and one URL, at a path where the tree of `HEAD`
+    /// has a submodule entry.
+    SubmoduleNotListed,
+    /// The `.git` file of a submodule does not name `.git/modules/NAME` of
+    /// its checkout.
+    SubmoduleGitDirectoryNotValid,
+    /// A submodule has submodules of its own.
+    NestedSubmodule,
+    /// The `HEAD` of a submodule is not the commit that the checkout
+    /// records for it.
+    SubmoduleRevisionNotRecorded,
+    /// The remote of a submodule is not the location that `.gitmodules`
+    /// gives.
+    SubmoduleLocationNotValid,
+    /// The directory of a submodule that `.gitmodules` lists and that is
+    /// not initialized is not empty.
+    SubmoduleDirectoryNotEmpty,
 }
 
 impl RefusalReason {
@@ -279,6 +298,12 @@ impl RefusalReason {
             Self::IdentityChanged => "repository_identity_changed",
             Self::GitUnavailable => "swiftpm_git_unavailable",
             Self::GitFailed => "swiftpm_git_failed",
+            Self::SubmoduleNotListed => "swiftpm_submodule_not_listed",
+            Self::SubmoduleGitDirectoryNotValid => "swiftpm_submodule_git_directory_not_valid",
+            Self::NestedSubmodule => "swiftpm_nested_submodule",
+            Self::SubmoduleRevisionNotRecorded => "swiftpm_submodule_revision_not_recorded",
+            Self::SubmoduleLocationNotValid => "swiftpm_submodule_location_not_valid",
+            Self::SubmoduleDirectoryNotEmpty => "swiftpm_submodule_directory_not_empty",
         }
     }
 }
@@ -361,9 +386,10 @@ pub(crate) struct GitObjectNow {
     /// The device and the inode of the object, from `fstat` of the open
     /// directory or `fstatat` of the entry.
     pub(crate) object: Option<FileObjectEvidence>,
-    /// Whether the object is a directory. A plan admits only a directory: a
-    /// symbolic link or a file with the name `.git` is not admitted.
-    pub(crate) is_directory: bool,
+    /// The type of the object. A plan admits a `.git` directory as a
+    /// checkout and a `.git` file as the work tree of a submodule; a
+    /// symbolic link with the name `.git` is never admitted.
+    pub(crate) kind: Kind,
 }
 
 /// Each Git object of the open directory `directory`: the directory itself
@@ -383,7 +409,7 @@ pub(crate) fn git_objects_now(directory: BorrowedFd<'_>) -> io::Result<Vec<GitOb
         found.push(GitObjectNow {
             name: None,
             object,
-            is_directory: true,
+            kind: Kind::Directory,
         });
     }
     let again: OwnedFd = native::open_directory_at(directory, c".")?;
@@ -397,16 +423,16 @@ pub(crate) fn git_objects_now(directory: BorrowedFd<'_>) -> io::Result<Vec<GitOb
         }
         let entry: CString = CString::new(plain.to_vec())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "name"))?;
-        let (object, is_directory): (Option<FileObjectEvidence>, bool) =
+        let (object, kind): (Option<FileObjectEvidence>, Kind) =
             match native::stat_at(stream.descriptor(), &entry) {
-                Ok(metadata) => (identity(&metadata), metadata.kind == Kind::Directory),
+                Ok(metadata) => (identity(&metadata), metadata.kind),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => (None, false),
+                Err(_) => (None, Kind::Other),
             };
         found.push(GitObjectNow {
             name: Some(plain.to_vec()),
             object,
-            is_directory,
+            kind,
         });
     }
     Ok(found)
@@ -799,11 +825,12 @@ fn refusal_of(problem: &DetectionProblem) -> RepositoryRefusal {
 ///
 /// A problem of the walk refuses the unit. A repository refuses the unit,
 /// unless `checkouts` is given and the repository is a checkout that
-/// [`swiftpm::check_checkout`] accepts or a mirror that
-/// [`swiftpm::check_mirror`] accepts. Each accepted repository is in the
-/// result, with the path of its Git object relative to the unit and the
-/// identity that the walk measured. Without a Git executable (`git`), each
-/// checkout is refused.
+/// [`swiftpm::check_checkout`] accepts with its submodules, or a mirror
+/// that [`swiftpm::check_mirror`] accepts. Each accepted repository is in
+/// the result, with the path of its Git object relative to the unit and the
+/// identity that the walk measured, and each accepted submodule gives the
+/// record of its Git directory and of its `.git` file. Without a Git
+/// executable (`git`), each checkout is refused.
 ///
 /// # Errors
 ///
@@ -817,9 +844,10 @@ pub fn judge_admitting(
     if let Some(problem) = &detection.problem {
         return Err(refusal_of(problem));
     }
+    let (mut submodules, repositories) = split_submodules(unit, detection, checkouts);
     let mut admitted: Vec<AdmittedRepository> = Vec::new();
     let mut pins: Option<Result<Option<Vec<Pin>>, PinsProblem>> = None;
-    for repository in &detection.repositories {
+    for repository in repositories {
         let refuse = |reason: RefusalReason| RepositoryRefusal {
             reason,
             path: Some(repository.work_tree.clone()),
@@ -857,22 +885,146 @@ pub fn judge_admitting(
             ),
             swiftpm::Managed::Mirror => (repository.work_tree.clone(), RepositoryKind::BareMirror),
         };
-        let checked: Result<(), RefusalReason> = match managed {
-            swiftpm::Managed::Checkout(name) => {
-                swiftpm::check_checkout(git, &work_tree, &name, pins, checkouts, repository.object)
+        let checked: Result<Vec<swiftpm::AdmittedSubmodule>, (RefusalReason, PathBuf)> =
+            match managed {
+                swiftpm::Managed::Checkout(name) => {
+                    let found: Vec<swiftpm::SubmoduleMarker> =
+                        take_submodules(&mut submodules, &work_tree);
+                    swiftpm::check_checkout(
+                        git,
+                        &work_tree,
+                        &swiftpm::CheckoutSubject {
+                            name: &name,
+                            marker_name: &repository.marker_name,
+                            submodules: &found,
+                        },
+                        pins,
+                        checkouts,
+                        repository.object,
+                    )
+                }
+                swiftpm::Managed::Mirror => {
+                    swiftpm::check_mirror(git, &work_tree, pins, repository.object)
+                        .map(|_| Vec::new())
+                        .map_err(|reason| (reason, PathBuf::new()))
+                }
+            };
+        let found: Vec<swiftpm::AdmittedSubmodule> = checked.map_err(|(reason, below)| {
+            let path: PathBuf = if below.as_os_str().is_empty() {
+                repository.work_tree.clone()
+            } else {
+                repository.work_tree.join(below)
+            };
+            RepositoryRefusal {
+                reason,
+                path: Some(path),
             }
-            swiftpm::Managed::Mirror => {
-                swiftpm::check_mirror(git, &work_tree, pins, repository.object).map(|_| ())
-            }
-        };
-        if let Err(reason) = checked {
-            return Err(refuse(reason));
-        }
+        })?;
         let path: LosslessPath =
             LosslessPath::from_path(&path).map_err(|_| refuse(RefusalReason::NestedRepository))?;
         admitted.push(AdmittedRepository { path, kind, object });
+        push_submodules(&mut admitted, &repository.work_tree, found)
+            .map_err(|()| refuse(RefusalReason::NestedRepository))?;
+        if admitted.len() > MAX_ADMITTED_REPOSITORIES {
+            return Err(RepositoryRefusal {
+                reason: RefusalReason::DetectionIncomplete,
+                path: None,
+            });
+        }
+    }
+    // A `.git` file below a checkout directory with no accepted checkout.
+    if let Some((checkout, marker)) = submodules.first() {
+        let path: PathBuf = checkout
+            .strip_prefix(unit)
+            .map_or_else(|_| PathBuf::new(), Path::to_path_buf)
+            .join(&marker.path);
+        return Err(RepositoryRefusal {
+            reason: RefusalReason::NestedRepository,
+            path: Some(path),
+        });
     }
     Ok(admitted)
+}
+
+/// The `.git` files of a detection that are below the work tree of a
+/// checkout, with that checkout: submodules, which the check of the
+/// checkout examines. The other repositories follow.
+fn split_submodules<'a>(
+    unit: &Path,
+    detection: &'a Detection,
+    checkouts: Option<&SwiftPmCheckouts>,
+) -> (
+    Vec<(PathBuf, swiftpm::SubmoduleMarker)>,
+    Vec<&'a FoundRepository>,
+) {
+    let mut submodules: Vec<(PathBuf, swiftpm::SubmoduleMarker)> = Vec::new();
+    let mut repositories: Vec<&FoundRepository> = Vec::new();
+    for repository in &detection.repositories {
+        match checkouts.and_then(|checkouts| {
+            checkouts.submodule_of(&unit.join(&repository.work_tree), repository.marker)
+        }) {
+            Some((checkout, path)) => submodules.push((
+                checkout,
+                swiftpm::SubmoduleMarker {
+                    path,
+                    marker_name: repository.marker_name.clone(),
+                    object: repository.object,
+                },
+            )),
+            None => repositories.push(repository),
+        }
+    }
+    (submodules, repositories)
+}
+
+/// Adds the two records of each accepted submodule of the checkout whose
+/// work tree is `work_tree`, relative to the unit.
+///
+/// # Errors
+///
+/// Returns `()` when a path is not a valid path of a record.
+fn push_submodules(
+    admitted: &mut Vec<AdmittedRepository>,
+    work_tree: &Path,
+    found: Vec<swiftpm::AdmittedSubmodule>,
+) -> Result<(), ()> {
+    for submodule in found {
+        for (below, kind, object) in [
+            (
+                submodule.directory,
+                RepositoryKind::Submodule,
+                submodule.directory_object,
+            ),
+            (
+                submodule.marker,
+                RepositoryKind::SubmoduleGitFile,
+                submodule.marker_object,
+            ),
+        ] {
+            let path: LosslessPath =
+                LosslessPath::from_path(&work_tree.join(below)).map_err(|_| ())?;
+            admitted.push(AdmittedRepository { path, kind, object });
+        }
+    }
+    Ok(())
+}
+
+/// Removes from `submodules` the `.git` files below the checkout at
+/// `work_tree` and gives them.
+fn take_submodules(
+    submodules: &mut Vec<(PathBuf, swiftpm::SubmoduleMarker)>,
+    work_tree: &Path,
+) -> Vec<swiftpm::SubmoduleMarker> {
+    let mut taken: Vec<swiftpm::SubmoduleMarker> = Vec::new();
+    submodules.retain(|(checkout, marker)| {
+        if checkout == work_tree {
+            taken.push(marker.clone());
+            false
+        } else {
+            true
+        }
+    });
+    taken
 }
 
 /// The verdict on the unit at `unit` from its detection. The first refusal

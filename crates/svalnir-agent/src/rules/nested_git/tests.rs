@@ -1254,14 +1254,21 @@ fn a_mirror_with_linked_worktrees_is_refused() {
 }
 
 #[test]
-fn a_checkout_with_a_submodule_directory_is_refused() {
+fn a_git_directory_in_modules_with_no_submodule_is_refused() {
+    // An empty directory in `modules` holds no repository.
     let orphan = Orphan::new();
     fs::create_dir_all(orphan.checkout.join(".git/modules/sub")).unwrap();
+    assert!(orphan.admit().is_ok());
+    // A Git directory there with no `.git` file of a work tree.
+    orphan.place.git(
+        &orphan.checkout.join(".git/modules"),
+        &["init", "-q", "--bare", "sub"],
+    );
     assert_eq!(
         orphan.admit().unwrap_err(),
         refusal(
-            RefusalReason::NestedRepository,
-            "SourcePackages/checkouts/dep"
+            RefusalReason::SubmoduleNotListed,
+            "SourcePackages/checkouts/dep/.git/modules/sub"
         )
     );
 }
@@ -1291,5 +1298,403 @@ fn the_name_of_the_git_directory_is_the_name_that_the_walk_read() {
     assert_eq!(
         admitted[0].path.as_bytes(),
         b"SourcePackages/checkouts/dep/.GIT"
+    );
+}
+
+// ---------------------------------------------------------------------
+// The submodules of a checkout.
+// ---------------------------------------------------------------------
+
+/// A package whose dependency `upstream` has the submodule `vendor/sub`,
+/// a clone of the repository `subup`. The checkout `checkouts/dep` has the
+/// submodule initialized, as Swift Package Manager does it.
+struct WithSubmodule {
+    place: Place,
+    subup: PathBuf,
+    unit: PathBuf,
+    checkout: PathBuf,
+    /// The work tree of the submodule in the checkout.
+    sub: PathBuf,
+}
+
+/// The options that permit a submodule from a local path in the fixture.
+const FILE_PROTOCOL: [&str; 2] = ["-c", "protocol.file.allow=always"];
+
+impl WithSubmodule {
+    fn new() -> Self {
+        Self::with_nested(false)
+    }
+
+    /// With `nested`, the submodule has a submodule `inner` of its own.
+    fn with_nested(nested: bool) -> Self {
+        Self::with(nested, "")
+    }
+
+    /// With `nested`, the submodule has a submodule `inner` of its own.
+    /// `url` is the URL of the submodule in `.gitmodules`: empty for the
+    /// absolute path of `subup`, else the text as given (for example a
+    /// relative URL).
+    fn with(nested: bool, url: &str) -> Self {
+        let place = Place::new();
+        let subup: PathBuf = place.repository("subup");
+        if nested {
+            let inner: PathBuf = place.repository("innerup");
+            let add = [
+                &FILE_PROTOCOL[..],
+                &["submodule", "add", "-q", inner.to_str().unwrap(), "inner"],
+            ]
+            .concat();
+            place.git(&subup, &add);
+            place.git(&subup, &["commit", "-q", "-m", "inner"]);
+        }
+        let upstream: PathBuf = place.repository("upstream");
+        let add = [
+            &FILE_PROTOCOL[..],
+            &[
+                "submodule",
+                "add",
+                "-q",
+                if url.is_empty() {
+                    subup.to_str().unwrap()
+                } else {
+                    url
+                },
+                "vendor/sub",
+            ],
+        ]
+        .concat();
+        place.git(&upstream, &add);
+        place.git(&upstream, &["commit", "-q", "-m", "sub"]);
+        let pinned: String = place.git(&upstream, &["rev-parse", "HEAD"]);
+        place.write("pkg/Package.swift", b"// swift-tools-version:5.9\n");
+        let unit: PathBuf = place.join("pkg/.build");
+        fs::create_dir_all(unit.join("checkouts")).unwrap();
+        place.git(
+            &unit.join("checkouts"),
+            &["clone", "-q", upstream.to_str().unwrap(), "dep"],
+        );
+        let checkout: PathBuf = unit.join("checkouts/dep");
+        place.git(&checkout, &["checkout", "-q", "--detach", &pinned]);
+        let update = [
+            &FILE_PROTOCOL[..],
+            &["submodule", "update", "-q", "--init", "--recursive"],
+        ]
+        .concat();
+        place.git(&checkout, &update);
+        let resolved = serde_json::json!({
+            "pins": [{
+                "identity": "dep",
+                "kind": "localSourceControl",
+                "location": upstream.to_str().unwrap(),
+                "state": {"revision": pinned},
+            }],
+            "version": 2,
+        });
+        place.write(
+            "pkg/Package.resolved",
+            serde_json::to_vec(&resolved).unwrap().as_slice(),
+        );
+        let sub: PathBuf = checkout.join("vendor/sub");
+        Self {
+            place,
+            subup,
+            unit,
+            checkout,
+            sub,
+        }
+    }
+
+    fn checkouts(&self) -> SwiftPmCheckouts {
+        SwiftPmCheckouts::of_package_build(&self.unit).unwrap()
+    }
+
+    fn admit(&self) -> Result<Vec<AdmittedRepository>, RepositoryRefusal> {
+        admit(&self.place, &self.unit, &self.checkouts())
+    }
+
+    fn recheck(&self, sealed: &[AdmittedRepository]) -> RepositoryRecheck {
+        recheck_admitted(
+            &self.unit,
+            Some(&self.checkouts()),
+            Some(&self.place.git),
+            sealed,
+        )
+    }
+
+    /// Runs Git in the work tree of the submodule.
+    fn sub_git(&self, arguments: &[&str]) -> String {
+        self.place.git(&self.sub, arguments)
+    }
+}
+
+fn submodule_refusal(reason: RefusalReason) -> RepositoryRefusal {
+    refusal(reason, "checkouts/dep/vendor/sub")
+}
+
+#[test]
+fn a_clean_submodule_gives_the_records_of_its_git_directory_and_git_file() {
+    let fixture = WithSubmodule::new();
+    let admitted = fixture.admit().unwrap();
+    let records: Vec<(&[u8], RepositoryKind)> = admitted
+        .iter()
+        .map(|record| (record.path.as_bytes(), record.kind.clone()))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (&b"checkouts/dep/.git"[..], RepositoryKind::Checkout),
+            (
+                &b"checkouts/dep/.git/modules/vendor/sub"[..],
+                RepositoryKind::Submodule
+            ),
+            (
+                &b"checkouts/dep/vendor/sub/.git"[..],
+                RepositoryKind::SubmoduleGitFile
+            ),
+        ]
+    );
+    assert_eq!(
+        admitted[1].object,
+        object_of(&fixture.checkout.join(".git/modules/vendor/sub"))
+    );
+    assert_eq!(admitted[2].object, object_of(&fixture.sub.join(".git")));
+    assert_eq!(
+        fixture
+            .place
+            .check(&fixture.unit, Some(&fixture.checkouts())),
+        Verdict::Clear
+    );
+    // The recheck of an unchanged unit gives the same list.
+    assert_eq!(fixture.recheck(&admitted), RepositoryRecheck::Same);
+}
+
+#[test]
+fn a_submodule_with_a_changed_or_untracked_file_is_refused() {
+    for change in ["edit", "untracked"] {
+        let fixture = WithSubmodule::new();
+        if change == "edit" {
+            fs::write(fixture.sub.join("Sources.swift"), b"let value = 9\n").unwrap();
+        } else {
+            fs::write(fixture.sub.join("notes.txt"), b"mine\n").unwrap();
+        }
+        assert_eq!(
+            fixture.admit(),
+            Err(submodule_refusal(RefusalReason::ChangedWorkTree)),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn a_submodule_at_another_commit_is_refused() {
+    let fixture = WithSubmodule::new();
+    // A newer commit of the remote of the submodule, fetched and checked out.
+    fs::write(fixture.subup.join("Sources.swift"), b"let value = 3\n").unwrap();
+    fixture
+        .place
+        .git(&fixture.subup, &["commit", "-q", "-am", "newer"]);
+    fixture.sub_git(&["fetch", "-q", "origin"]);
+    fixture.sub_git(&["checkout", "-q", "--detach", "origin/main"]);
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(
+            RefusalReason::SubmoduleRevisionNotRecorded
+        ))
+    );
+}
+
+#[test]
+fn a_submodule_with_a_local_commit_is_refused() {
+    let fixture = WithSubmodule::new();
+    let recorded: String = fixture.sub_git(&["rev-parse", "HEAD"]);
+    // A commit on a local branch, and `HEAD` back at the recorded commit.
+    fixture.sub_git(&["checkout", "-q", "-b", "local"]);
+    fs::write(fixture.sub.join("Sources.swift"), b"let value = 4\n").unwrap();
+    fixture.sub_git(&["commit", "-q", "-am", "local"]);
+    fixture.sub_git(&["checkout", "-q", "--detach", &recorded]);
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(RefusalReason::LocalCommits))
+    );
+}
+
+#[test]
+fn a_submodule_with_a_stash_or_another_remote_is_refused() {
+    let fixture = WithSubmodule::new();
+    fs::write(fixture.sub.join("Sources.swift"), b"let value = 5\n").unwrap();
+    fixture.sub_git(&["stash", "-q"]);
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(RefusalReason::Stash))
+    );
+
+    let fixture = WithSubmodule::new();
+    let other: PathBuf = fixture.place.repository("other");
+    fixture.sub_git(&["remote", "set-url", "origin", other.to_str().unwrap()]);
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(RefusalReason::SubmoduleLocationNotValid))
+    );
+}
+
+#[test]
+fn a_nested_submodule_is_refused() {
+    let fixture = WithSubmodule::with_nested(true);
+    assert!(fixture.sub.join("inner/.git").exists());
+    assert_eq!(
+        fixture.admit(),
+        Err(refusal(
+            RefusalReason::NestedSubmodule,
+            "checkouts/dep/.git/modules/vendor/sub"
+        ))
+    );
+}
+
+#[test]
+fn a_git_directory_in_modules_with_no_work_tree_is_refused() {
+    let fixture = WithSubmodule::new();
+    // The `.git` file of the submodule is gone; its Git directory stays.
+    fs::remove_file(fixture.sub.join(".git")).unwrap();
+    let refused = fixture.admit().unwrap_err();
+    assert_eq!(refused.reason, RefusalReason::SubmoduleNotListed);
+}
+
+#[test]
+fn a_git_file_that_names_another_git_directory_is_refused() {
+    let fixture = WithSubmodule::new();
+    let elsewhere: PathBuf = fixture.place.repository("elsewhere");
+    fs::write(
+        fixture.sub.join(".git"),
+        format!("gitdir: {}\n", elsewhere.join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(
+            RefusalReason::SubmoduleGitDirectoryNotValid
+        ))
+    );
+}
+
+#[test]
+fn a_change_of_a_submodule_after_the_plan_changes_the_recheck() {
+    // A commit in the submodule.
+    let fixture = WithSubmodule::new();
+    let sealed = fixture.admit().unwrap();
+    fs::write(fixture.sub.join("Sources.swift"), b"let value = 6\n").unwrap();
+    fixture.sub_git(&["commit", "-q", "-am", "late"]);
+    assert_eq!(
+        fixture.recheck(&sealed),
+        RepositoryRecheck::Refused(super::REPOSITORY_CHANGED_CODE)
+    );
+
+    // A `.git` file that another file replaced: the same content, another
+    // object.
+    let fixture = WithSubmodule::new();
+    let sealed = fixture.admit().unwrap();
+    let git_file: PathBuf = fixture.sub.join(".git");
+    let content: Vec<u8> = fs::read(&git_file).unwrap();
+    fs::rename(&git_file, fixture.place.join("old-git-file")).unwrap();
+    fs::write(&git_file, content).unwrap();
+    assert_eq!(
+        fixture.recheck(&sealed),
+        RepositoryRecheck::Refused(super::REPOSITORY_CHANGED_CODE)
+    );
+}
+
+#[test]
+fn a_relative_submodule_url_is_refused() {
+    // Git resolves `../subup` against the remote of the checkout, so the
+    // remote of the submodule is an absolute path that the text of
+    // `.gitmodules` does not give.
+    let fixture = WithSubmodule::with(false, "../subup");
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(RefusalReason::SubmoduleLocationNotValid))
+    );
+}
+
+#[test]
+fn a_listed_submodule_that_is_not_initialized_needs_an_empty_directory() {
+    let fixture = WithSubmodule::new();
+    // The submodule is not initialized: no `.git` file and no Git directory.
+    fs::remove_dir_all(&fixture.sub).unwrap();
+    fs::remove_dir_all(fixture.checkout.join(".git/modules")).unwrap();
+    fs::create_dir_all(&fixture.sub).unwrap();
+    let admitted = fixture.admit().unwrap();
+    assert_eq!(admitted.len(), 1, "{admitted:?}");
+    // A file there is not seen by `git status` of the checkout.
+    fs::write(fixture.sub.join("mine.txt"), b"mine\n").unwrap();
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(RefusalReason::SubmoduleDirectoryNotEmpty))
+    );
+}
+
+#[test]
+fn a_modules_directory_that_is_a_symbolic_link_is_refused() {
+    let fixture = WithSubmodule::new();
+    let modules: PathBuf = fixture.checkout.join(".git/modules");
+    let moved: PathBuf = fixture.place.join("moved-modules");
+    fs::rename(&modules, &moved).unwrap();
+    symlink(&moved, &modules).unwrap();
+    assert_eq!(
+        fixture.admit(),
+        Err(refusal(
+            RefusalReason::NestedRepository,
+            "checkouts/dep/.git/modules"
+        ))
+    );
+}
+
+#[test]
+fn a_git_file_through_a_symbolic_link_before_dot_dot_is_refused() {
+    let fixture = WithSubmodule::new();
+    // `link/..` is `vendor` by its text, and the parent of another directory
+    // in fact.
+    let elsewhere: PathBuf = fixture.place.join("elsewhere/deeper");
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, fixture.sub.join("link")).unwrap();
+    fs::write(
+        fixture.sub.join(".git"),
+        b"gitdir: link/../../../.git/modules/vendor/sub\n",
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.admit(),
+        Err(submodule_refusal(
+            RefusalReason::SubmoduleGitDirectoryNotValid
+        ))
+    );
+}
+
+#[test]
+fn the_check_with_no_pins_needs_a_remote_url_of_the_submodule() {
+    use super::swiftpm::{SubmoduleMarker, check_submodules};
+    let fixture = WithSubmodule::new();
+    let marker = SubmoduleMarker {
+        path: PathBuf::from("vendor/sub"),
+        marker_name: b".git".to_vec(),
+        object: Some(object_of(&fixture.sub.join(".git"))),
+    };
+    let check = |pin_less: bool| {
+        check_submodules(
+            &fixture.place.git,
+            &fixture.checkout,
+            b".git",
+            std::slice::from_ref(&marker),
+            pin_less,
+        )
+        .map(|found| found.len())
+    };
+    // With pins, a local path that names the same directory is accepted.
+    assert_eq!(check(false), Ok(1));
+    // With no pins, the URL of `.gitmodules` is a local path, not a remote.
+    assert_eq!(
+        check(true),
+        Err((
+            RefusalReason::SubmoduleLocationNotValid,
+            PathBuf::from("vendor/sub")
+        ))
     );
 }

@@ -67,7 +67,9 @@ use crate::time::{MonotonicNanos, WallTime};
 /// duplicate groups to the Trash ([`DuplicateBinding`]).
 /// Version 11 added the uninstall binding of the uninstall plan of one
 /// application ([`UninstallBinding`]).
-pub const PLAN_SCHEMA_VERSION: u32 = 11;
+/// Version 12 added the kinds [`RepositoryKind::Submodule`] and
+/// [`RepositoryKind::SubmoduleGitFile`] of an admitted repository.
+pub const PLAN_SCHEMA_VERSION: u32 = 12;
 
 /// The largest number of admitted repositories in one file target.
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
@@ -261,6 +263,12 @@ wire_enum! {
         Checkout => "checkout",
         /// A bare Git directory of a mirror of Swift Package Manager.
         BareMirror => "bare_mirror",
+        /// The Git directory of a submodule of an admitted checkout, in
+        /// `.git/modules` of that checkout.
+        Submodule => "submodule",
+        /// The `.git` file of the work tree of a submodule of an admitted
+        /// checkout, which names the Git directory of the submodule.
+        SubmoduleGitFile => "submodule_git_file",
     }
 }
 
@@ -272,8 +280,9 @@ wire_enum! {
 ///
 /// The record names one Git object: the `.git` entry of a work tree, or a
 /// Git directory with no `.git` name. A checkout has the record of its
-/// `.git` directory, and a mirror has the record of its Git directory. This
-/// build does not admit a submodule: it has no kind for it.
+/// `.git` directory, and a mirror has the record of its Git directory. A
+/// submodule of a checkout has two records: its Git directory in
+/// `.git/modules` of the checkout, and the `.git` file of its work tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdmittedRepository {
@@ -745,7 +754,8 @@ pub(super) fn check_trigger_identities(trigger: &Trigger) -> Result<(), PlanErro
 /// Whether the admitted repositories of a file binding are valid: none for
 /// a class other than `EvictRegenerableData`, at most
 /// [`MAX_ADMITTED_REPOSITORIES`], each path relative and canonical, no path
-/// twice.
+/// twice, each kind recognized, a checkout with a `.git` name, and each
+/// submodule record inside a checkout record ([`submodule_in_checkout`]).
 fn check_admitted_repositories(class: &ActionClass, repositories: &[AdmittedRepository]) -> bool {
     if repositories.is_empty() {
         return true;
@@ -756,14 +766,73 @@ fn check_admitted_repositories(class: &ActionClass, repositories: &[AdmittedRepo
         return false;
     }
     let mut paths: BTreeSet<&[u8]> = BTreeSet::new();
-    repositories.iter().all(|repository| {
+    let canonical: bool = repositories.iter().all(|repository| {
         let bytes: &[u8] = repository.path.as_bytes();
         !bytes.starts_with(b"/")
             && bytes
                 .split(|byte| *byte == b'/')
                 .all(|part| !part.is_empty() && part != b"." && part != b"..")
             && paths.insert(bytes)
-    })
+    });
+    canonical
+        && repositories.iter().all(|repository| {
+            let checkouts = repositories
+                .iter()
+                .filter(|entry| entry.kind == RepositoryKind::Checkout)
+                .map(|entry| entry.path.as_bytes());
+            submodule_in_checkout(repository, checkouts)
+        })
+}
+
+/// Whether one record fits its kind: a [`RepositoryKind::Checkout`] has a
+/// `.git` name, a [`RepositoryKind::Submodule`] is below `.git/modules/` of
+/// a checkout of `checkouts`, and a [`RepositoryKind::SubmoduleGitFile`]
+/// has a `.git` name below the work tree of a checkout and outside its
+/// `.git` directory. A kind that the build does not recognize is not
+/// valid.
+fn submodule_in_checkout<'a>(
+    repository: &AdmittedRepository,
+    mut checkouts: impl Iterator<Item = &'a [u8]>,
+) -> bool {
+    let path: &[u8] = repository.path.as_bytes();
+    let is_marker: bool = path
+        .rsplit(|byte| *byte == b'/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(b".git"));
+    match &repository.kind {
+        // A checkout is the `.git` directory of a work tree.
+        RepositoryKind::Checkout => is_marker,
+        RepositoryKind::BareMirror => true,
+        RepositoryKind::Submodule => checkouts.any(|checkout| {
+            path.strip_prefix(checkout)
+                .and_then(|rest| rest.strip_prefix(b"/modules/"))
+                .is_some_and(|name| !name.is_empty())
+        }),
+        RepositoryKind::SubmoduleGitFile => {
+            is_marker
+                && checkouts.any(|checkout| {
+                    // The work tree is the parent of the `.git` directory of
+                    // the checkout; an empty parent is the target itself.
+                    let work_tree: &[u8] = checkout
+                        .iter()
+                        .rposition(|byte| *byte == b'/')
+                        .map_or(&[][..], |end| &checkout[..end]);
+                    let below: Option<&[u8]> = if work_tree.is_empty() {
+                        Some(path)
+                    } else {
+                        path.strip_prefix(work_tree)
+                            .and_then(|rest| rest.strip_prefix(b"/"))
+                    };
+                    let inside_git: bool = path
+                        .strip_prefix(checkout)
+                        .is_some_and(|rest| rest.starts_with(b"/"));
+                    // The `.git` file of a submodule is in a directory below
+                    // the work tree, never the `.git` of the checkout.
+                    below.is_some_and(|rest| rest.contains(&b'/')) && !inside_git
+                })
+        }
+        RepositoryKind::Unrecognized(_) => false,
+    }
 }
 
 pub(super) fn check_file_binding(

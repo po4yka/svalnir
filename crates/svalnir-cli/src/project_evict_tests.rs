@@ -952,6 +952,102 @@ fn a_repository_that_the_plan_does_not_list_skips_the_step() {
     assert!(package.join(".build/checkouts/dep/.git").exists());
 }
 
+impl World {
+    /// `EXE-03`: gives `Upstream/dep` the submodule `vendor/sub`, a clone of
+    /// `Upstream/sub`, pins the new commit in the package `Code/NAME`, and
+    /// moves its checkout to that commit with the submodule initialized.
+    fn add_submodule(&self, name: &str) {
+        self.write("Upstream/sub/lib.c", b"int x;\n");
+        self.repository("Upstream/sub");
+        // A `file://` URL: a clone from a plain local path hard-links the
+        // objects, which the `refuse` hard-link policy of the layout rejects.
+        let sub: String = format!("file://{}", self.home.join("Upstream/sub").display());
+        let upstream: PathBuf = self.home.join("Upstream/dep");
+        self.git_in(
+            "Upstream/dep",
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &sub,
+                "vendor/sub",
+            ],
+        );
+        self.git_in("Upstream/dep", &["commit", "-q", "-m", "sub"]);
+        let commit: String = self.git_in("Upstream/dep", &["rev-parse", "HEAD"]);
+        let project: String = format!("Code/{name}");
+        self.pin(&format!("{project}/Package.resolved"), &upstream, &commit);
+        self.git_in(&project, &["commit", "-q", "-am", "pin"]);
+        let checkout: String = format!("{project}/.build/checkouts/dep");
+        self.git_in(&checkout, &["fetch", "-q", "origin"]);
+        self.git_in(&checkout, &["checkout", "-q", "--detach", &commit]);
+        self.git_in(
+            &checkout,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "-q",
+                "--init",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_clean_swift_checkout_with_a_clean_submodule_is_removed() {
+    let world = World::manual();
+    let package: PathBuf = world.swift_package("sp");
+    world.add_submodule("sp");
+    assert!(
+        package
+            .join(".build/checkouts/dep/vendor/sub/.git")
+            .is_file()
+    );
+    let (plan_id, result) = world.planned();
+    assert_eq!(
+        target_paths(&result),
+        [text(&package.join(".build"))],
+        "{result}"
+    );
+    let applied = world.apply(&plan_id);
+    assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+    assert!(!package.join(".build").exists());
+    assert!(world.home.join("Upstream/sub/lib.c").exists());
+}
+
+#[test]
+fn a_new_commit_in_an_admitted_submodule_skips_the_step() {
+    let world = World::manual();
+    let package: PathBuf = world.swift_package("sp");
+    world.add_submodule("sp");
+    let (plan_id, result) = world.planned();
+    assert_eq!(target_paths(&result), [text(&package.join(".build"))]);
+    world.git_in(
+        "Code/sp/.build/checkouts/dep/vendor/sub",
+        &["commit", "-q", "--allow-empty", "-m", "mine"],
+    );
+    let applied = world.apply(&plan_id);
+    assert!(
+        applied.stdout.contains("repository_changed"),
+        "{}",
+        applied.stdout
+    );
+    assert!(
+        package
+            .join(".build/checkouts/dep/.git/modules/vendor/sub/HEAD")
+            .exists()
+    );
+    assert!(
+        package
+            .join(".build/checkouts/dep/vendor/sub/lib.c")
+            .exists()
+    );
+}
+
 #[test]
 fn a_transient_coordinator_asks_paseo_again_before_the_step() {
     use std::os::unix::fs::PermissionsExt as _;

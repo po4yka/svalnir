@@ -525,7 +525,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(11));
+        assert_eq!(value["content"]["schema_version"], json!(12));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -640,6 +640,94 @@ fn a_manual_eviction_plan_may_admit_repositories_and_no_other_plan_may() {
     // The limit itself seals.
     let list: Vec<AdmittedRepository> = (0..256).map(|n| admitted(&format!("p{n}/.git"))).collect();
     seal(with_repositories(&evict, list));
+}
+
+fn admitted_kind(path: &str, kind: RepositoryKind) -> AdmittedRepository {
+    AdmittedRepository {
+        kind,
+        ..admitted(path)
+    }
+}
+
+#[test]
+fn a_submodule_entry_needs_a_checkout_entry_that_contains_it() {
+    let evict = ActionClass::EvictRegenerableData;
+    let module = |path: &str| admitted_kind(path, RepositoryKind::Submodule);
+    let git_file = |path: &str| admitted_kind(path, RepositoryKind::SubmoduleGitFile);
+    // A checkout with one submodule: its Git directory and its `.git` file.
+    let plan = seal(with_repositories(
+        &evict,
+        vec![
+            admitted("checkouts/dep/.git"),
+            module("checkouts/dep/.git/modules/vendor/sub"),
+            git_file("checkouts/dep/vendor/sub/.git"),
+        ],
+    ));
+    let value = serde_json::to_value(&plan).unwrap();
+    let kinds = &value["content"]["targets"][0]["binding"]["repositories"];
+    assert_eq!(kinds[1]["kind"], json!("submodule"));
+    assert_eq!(kinds[2]["kind"], json!("submodule_git_file"));
+    assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
+    // A checkout at the top of the target.
+    seal(with_repositories(
+        &evict,
+        vec![
+            admitted(".git"),
+            module(".git/modules/sub"),
+            git_file("sub/.GIT"),
+        ],
+    ));
+    for list in [
+        // No checkout.
+        vec![module("checkouts/dep/.git/modules/sub")],
+        vec![git_file("checkouts/dep/sub/.git")],
+        // Not below `modules` of the checkout.
+        vec![
+            admitted("checkouts/dep/.git"),
+            module("checkouts/dep/.git/sub"),
+        ],
+        vec![
+            admitted("checkouts/dep/.git"),
+            module("checkouts/dep/.git/modules/"),
+        ],
+        // Not below the work tree, inside the `.git` directory, the `.git`
+        // of the checkout itself, or not a `.git` name.
+        vec![
+            admitted("checkouts/dep/.git"),
+            git_file("checkouts/other/sub/.git"),
+        ],
+        vec![
+            admitted("checkouts/dep/.git"),
+            git_file("checkouts/dep/.git/modules/sub/.git"),
+        ],
+        vec![
+            admitted("checkouts/dep/.git"),
+            git_file("checkouts/dep/.git"),
+        ],
+        vec![
+            admitted("checkouts/dep/.git"),
+            git_file("checkouts/dep/sub/config"),
+        ],
+        // A checkout record names a `.git` entry.
+        vec![admitted("checkouts/dep/.git/modules/sub")],
+        // A bare mirror is not a checkout.
+        vec![
+            admitted_kind("repositories/dep", RepositoryKind::BareMirror),
+            module("repositories/dep/modules/sub"),
+        ],
+        // A kind that this build does not recognize.
+        vec![admitted_kind(
+            "checkouts/dep/.git",
+            RepositoryKind::from_wire("worktree"),
+        )],
+    ] {
+        let content = with_repositories(&evict, list.clone());
+        assert_eq!(
+            Plan::seal(content).unwrap_err(),
+            PlanError::Binding,
+            "{list:?}"
+        );
+    }
 }
 
 fn with_hard_links(class: &ActionClass, policy: HardLinkPolicy) -> PlanContent {

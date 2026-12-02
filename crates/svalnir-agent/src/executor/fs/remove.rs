@@ -50,7 +50,7 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 
-use svalnir_core::action::{AdmittedRepository, WorkCharge};
+use svalnir_core::action::{AdmittedRepository, RepositoryKind, WorkCharge};
 use svalnir_core::file::{DeviceNumber, FileObjectEvidence};
 use svalnir_core::quantity::{Bytes, EntryCount};
 
@@ -372,19 +372,50 @@ fn relative_object(path: &[u8], target_len: usize, name: Option<&[u8]>) -> Vec<u
     relative
 }
 
+/// The kinds of an admitted Git directory: the `.git` directory of a
+/// checkout read as a Git directory, a bare mirror, and the Git directory
+/// of a submodule in `.git/modules`.
+const GIT_DIRECTORY_KINDS: [RepositoryKind; 3] = [
+    RepositoryKind::Checkout,
+    RepositoryKind::BareMirror,
+    RepositoryKind::Submodule,
+];
+
+/// The kinds of an admitted `.git` entry of the type `kind`: a directory
+/// is the `.git` directory of a checkout, and a regular file is the `.git`
+/// file of the work tree of a submodule. Each other type has no kind.
+fn marker_kinds(kind: Kind) -> &'static [RepositoryKind] {
+    match kind {
+        Kind::Directory => &[RepositoryKind::Checkout],
+        Kind::File => &[RepositoryKind::SubmoduleGitFile],
+        Kind::Symlink | Kind::Other => &[],
+    }
+}
+
 /// Whether the plan admits the Git object at `relative` with the identity
-/// `object`. The identity is that of the open descriptor or of the `fstatat`
-/// of the entry, not a path string: a replaced object has another inode.
+/// `object` and one of the kinds `kinds`. The identity is that of the open
+/// descriptor or of the `fstatat` of the entry, not a path string: a
+/// replaced object has another inode.
 fn is_admitted(
     admitted: &[AdmittedRepository],
     relative: &[u8],
     object: Option<FileObjectEvidence>,
+    kinds: &[RepositoryKind],
 ) -> bool {
     object.is_some_and(|object| {
         !relative.is_empty()
-            && admitted
-                .iter()
-                .any(|entry| entry.path.as_bytes() == relative && entry.object == object)
+            && admitted.iter().any(|entry| {
+                entry.path.as_bytes() == relative
+                    && entry.object == object
+                    && kinds.contains(&entry.kind)
+                    // A checkout is the `.git` directory of a work tree,
+                    // never a Git directory at another name.
+                    && (entry.kind != RepositoryKind::Checkout
+                        || relative
+                            .rsplit(|byte| *byte == b'/')
+                            .next()
+                            .is_some_and(nested_git::is_marker))
+            })
     })
 }
 
@@ -492,7 +523,12 @@ impl Measure<'_> {
         let opened: Metadata =
             native::stat_descriptor(directory).map_err(|error| Refusal::read_failure(&error))?;
         let relative: Vec<u8> = relative_object(path, self.target_len, None);
-        if is_admitted(self.admitted, &relative, identity_of(&opened)) {
+        if is_admitted(
+            self.admitted,
+            &relative,
+            identity_of(&opened),
+            &GIT_DIRECTORY_KINDS,
+        ) {
             Ok(())
         } else {
             Err(Refusal::skipped(Cause::eligibility(
@@ -506,12 +542,12 @@ impl Measure<'_> {
     fn admit_marker(&self, name: &CStr, path: &[u8], metadata: &Metadata) -> Result<(), Refusal> {
         if self.refuse_repositories
             && nested_git::is_marker(name.to_bytes())
-            && (metadata.kind != Kind::Directory
-                || !is_admitted(
-                    self.admitted,
-                    &relative_object(path, self.target_len, None),
-                    identity_of(metadata),
-                ))
+            && !is_admitted(
+                self.admitted,
+                &relative_object(path, self.target_len, None),
+                identity_of(metadata),
+                marker_kinds(metadata.kind),
+            )
         {
             return Err(Refusal::skipped(Cause::eligibility(
                 code::NESTED_REPOSITORY,
@@ -892,12 +928,16 @@ impl Removal<'_> {
         match nested_git::git_objects_now(directory) {
             Ok(objects) => {
                 let admitted: bool = objects.iter().all(|found| {
-                    found.is_directory
-                        && is_admitted(
-                            self.admitted,
-                            &relative_object(path, self.target_len, found.name.as_deref()),
-                            found.object,
-                        )
+                    let kinds: &[RepositoryKind] = match (&found.name, found.kind) {
+                        (None, _) => &GIT_DIRECTORY_KINDS,
+                        (Some(_), kind) => marker_kinds(kind),
+                    };
+                    is_admitted(
+                        self.admitted,
+                        &relative_object(path, self.target_len, found.name.as_deref()),
+                        found.object,
+                        kinds,
+                    )
                 });
                 if admitted {
                     return None;

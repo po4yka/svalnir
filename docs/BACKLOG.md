@@ -822,6 +822,7 @@ P2 · L · M4 · merges 1
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` (Storage, Cleanup).
 - **Accept**: C-GUI screenshots; model tests for the group, sort, and filter; a canceled inspection keeps no partial result.
 - **Depends**: `CLN-01`, `CLN-03`.
+- **State**: In code on 2026-12-02, not validated on a host: the card "Units of all rules" of the Cleanup section (`DESIGN.md`, "Cleanup browser"; `actions::browser`): the units of each rule of the inspection of the window with the group (rule, project, class of regret), the sort (reclaim figure, age, name), a text filter, at most 200 rows, and the detail of one unit with its facts and the ten predicates (a refusal sets its predicate through the reason table of `clean explain`). Each unit has its facts (`UnitFacts`: layout, project, class, last activity); the units of `project.dependency-directory` have the class of their project state, and each other unit the class of the regeneration of its rule. The list reads only the snapshot of a complete inspection: a canceled inspection records no snapshot. Model tests: the group, the sort, the filter, the bound, and the predicates. Local screenshots of the fixture window (`--scroll-end`) in the two themes and with Reduce Motion show the list; no screenshot shows the detail of a unit, which opens with a click. The view is not checked against `DESIGN.md`.
 
 ### CLN-07 — Reclaim chart in the Cleanup section
 
@@ -853,6 +854,7 @@ P2 · L · M4 · merges 1
 - **Safety**: Each plan is a separate request of the queue of the journal with its own confirmation. A plan that expires in the queue is refused and made again on request.
 - **Accept**: Model tests: dismissal of one plan leaves the others; a closed window cancels the preparation.
 - **Depends**: `CLN-07`.
+- **State**: In code on 2026-12-02, not validated on a host: a "Select for review" checkbox on each rule with a plan, "Review N plans", and the queue dialog of `DESIGN.md` §7 (`actions::queue`, `AppModel::review_queue`): one plan for each selected rule, made one after the other on one background task, the highest risk first, each row with "Dismiss" and "Apply" (one `Action::Clean` request of the queue of the journal), "Make again" for an expired plan, and no decision for a rule that the checks refuse. The queue takes the place of the plan dialog, and a close of the dialog or of the window cancels the preparation and records nothing. Model tests: the plans are made one at a time, a dismissal leaves the other plans, each apply is its own and happens one time, an expired plan is refused and made again, and a close cancels the preparation and keeps no result of an earlier queue. Local screenshots of the fixture window (`--open-queue project.dependency-directory,go.build-cache`) in the two themes and with Reduce Motion show the dialog with one ready plan and one refused rule. No host run applied a plan from the queue.
 
 ### CLN-10 — Outcome line with the observed capacity change
 
@@ -872,6 +874,7 @@ P2 · M · M4 · merges 1
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md` section 6.
 - **Accept**: C-GUI screenshots at three points of a fixture operation; with Reduce Motion the tile changes in one step.
 - **Depends**: `CLN-07`.
+- **State**: In code on 2026-12-02, not validated on a host: the Removal pattern of `DESIGN.md` §6 in the reclaim chart (`apply_removals`, `CleanupBook::set_removal`): while a cleanup operation of a rule runs, the window reads its target results (`ActionPort::cleanup_progress`) and, at its end, its outcome, and the fill of the tile is the share of its targets with no verified removal; the other tiles keep their place, and only an inspection that replaces a shown one clears the marks. The change has no tween, so Reduce Motion changes nothing. Tests: the fill of each share, the marks until a later inspection, and a chart test at three points (0, 1, and 3 of 3) in which each tile keeps its cells. Local screenshots of the fixture window (`--removal project.dependency-directory:N/3` for 1, 2, and 3) in the two themes and with Reduce Motion show the three points.
 
 ### CLN-12 — Settled after-sample of the available capacity
 

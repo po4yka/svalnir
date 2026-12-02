@@ -16,7 +16,7 @@ use crate::actions::{
     Action, ActionBook, ActionPort, ActionState, Proposal, Slot,
     cleanup::{
         CleanupBook, CleanupDraft, CleanupOptions, CleanupRequest, CleanupSnapshot, PlanKind,
-        TrashSelection, WorktreeSelection,
+        Removal, TrashSelection, WorktreeSelection,
     },
 };
 use crate::ui::data_state::capture_age;
@@ -1103,6 +1103,7 @@ impl AppModel {
     /// inspection of the cleanup rules, which keeps no result.
     pub fn cancel_window_work(&mut self, cx: &mut Context<Self>) {
         self.close_cleanup(cx);
+        self.close_queue(cx);
         self.cancel_scan();
         self.cancel_inspection(cx);
     }
@@ -1149,6 +1150,11 @@ impl AppModel {
                     }
                     model.inspection = Inspection::Idle;
                     model.inspection_cancel = None;
+                    // A later inspection lays out the reclaim chart again,
+                    // so the removal of each tile ends with it.
+                    if result.is_ok() {
+                        model.cleanup_book.inspection_shown();
+                    }
                     model.cleanup = loaded(result);
                     model.read_exclusions(cx);
                     cx.notify();
@@ -1228,6 +1234,10 @@ impl AppModel {
     /// confirmation. Returns `false` and does nothing while a plan dialog
     /// is open.
     pub fn prepare_cleanup(&mut self, rule: &str, kind: PlanKind, cx: &mut Context<Self>) -> bool {
+        // The window has at most one dialog: the queue takes its place.
+        if self.cleanup_book.queue.is_open() {
+            return false;
+        }
         let Some((request, cancel)) = self.cleanup_book.open(rule) else {
             return false;
         };
@@ -1307,6 +1317,131 @@ impl AppModel {
         .detach();
     }
 
+    /// Opens the approval queue of the selected rules that have a plan, and
+    /// makes their plans one after the other on a background thread.
+    /// Returns `false` and does nothing while a dialog is open or when no
+    /// selected rule has a plan.
+    pub fn review_queue(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cleanup_book.queue.is_open() || self.cleanup_book.dialog.is_some() {
+            return false;
+        }
+        let rules: Vec<(String, PlanKind)> = match &self.cleanup {
+            Loadable::Ready(snapshot) | Loadable::Stale(snapshot) => snapshot
+                .rules
+                .iter()
+                .filter(|rule| self.cleanup_book.queue.selection.contains(&rule.rule))
+                // A worktree plan needs one worktree: it has its own dialog.
+                .filter_map(|rule| rule.plan.map(|kind| (rule.rule.clone(), kind)))
+                .filter(|(_, kind)| *kind != PlanKind::Worktree)
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.review_rules(rules, cx)
+    }
+
+    /// Opens the approval queue of `rules` and makes their plans. Returns
+    /// `false` and does nothing while a dialog is open or with no rule.
+    pub fn review_rules(&mut self, rules: Vec<(String, PlanKind)>, cx: &mut Context<Self>) -> bool {
+        if rules.is_empty()
+            || self.cleanup_book.queue.is_open()
+            || self.cleanup_book.dialog.is_some()
+        {
+            return false;
+        }
+        for (rule, _) in &rules {
+            self.cleanup_book.queue.selection.insert(rule.clone());
+        }
+        let run: u64 = self.cleanup_book.queue.open(rules);
+        self.continue_queue(run, cx);
+        true
+    }
+
+    /// Makes the waiting plans of queue `run`, one after the other, on one
+    /// background task. A closed or replaced queue ends the task.
+    fn continue_queue(&mut self, run: u64, cx: &mut Context<Self>) {
+        if !self.cleanup_book.queue.start_preparing(run) {
+            return;
+        }
+        cx.notify();
+        let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                let next = this
+                    .update(cx, |model, cx| {
+                        let next = model.cleanup_book.queue.next(run);
+                        cx.notify();
+                        next.map(|(index, rule, kind, cancel)| {
+                            let request = CleanupRequest {
+                                options: model.cleanup_book.options(&rule),
+                                rule,
+                                kind,
+                                cancel,
+                                selection: None,
+                                worktree: None,
+                            };
+                            (index, request)
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                let Some((index, request)) = next else {
+                    break;
+                };
+                let port: Arc<dyn ActionPort> = Arc::clone(&port);
+                let result = cx
+                    .background_spawn(async move { port.prepare_cleanup(&request) })
+                    .await;
+                if this
+                    .update(cx, |model, cx| {
+                        model.cleanup_book.queue.finish(run, index, result);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Applies the plan of row `index` of the queue: one request of the
+    /// queue of the journal. An expired plan is refused and stays.
+    pub fn apply_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        // A rule whose last request still waits takes no second one: the row
+        // stays, so that it can be applied later.
+        let busy: bool = self
+            .cleanup_book
+            .queue
+            .rule(index)
+            .is_some_and(|rule| self.actions.is_busy(&Slot::Cleanup(rule.to_owned())));
+        if !busy && let Some(proposal) = self.cleanup_book.queue.apply(index, SystemTime::now()) {
+            self.run_action(Action::Clean { proposal }, cx);
+        }
+        cx.notify();
+    }
+
+    /// Dismisses the plan of row `index`. It is not recorded.
+    pub fn dismiss_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.cleanup_book.queue.dismiss(index);
+        cx.notify();
+    }
+
+    /// Makes the plan of row `index` again.
+    pub fn renew_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(run) = self.cleanup_book.queue.renew(index, SystemTime::now()) {
+            self.continue_queue(run, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the queue: the preparation that runs is cancelled, and no
+    /// plan is recorded.
+    pub fn close_queue(&mut self, cx: &mut Context<Self>) {
+        self.cleanup_book.queue.close();
+        cx.notify();
+    }
+
     /// Closes the plan dialog. Its plan is not recorded.
     pub fn close_cleanup(&mut self, cx: &mut Context<Self>) {
         self.cleanup_book.close();
@@ -1351,6 +1486,56 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Reads the outcome of each cleanup operation with a final record whose
+    /// outcome the window did not read yet.
+    fn read_cleanup_outcomes(&mut self, cx: &mut Context<Self>) {
+        // The outcome line of a cleanup operation with a final record: the
+        // removal that the executor verified and the observed capacity
+        // change.
+        for (slot, operation) in self.actions.outcomes_to_read() {
+            if !self.stop_reads.insert(slot.clone()) {
+                continue;
+            }
+            let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                let id: String = operation.clone();
+                let read = cx
+                    .background_spawn(async move { port.cleanup_outcome(&id) })
+                    .await;
+                if this
+                    .update(cx, |model, cx| {
+                        model.stop_reads.remove(&slot);
+                        match read {
+                            Some(outcome) => {
+                                // A command of the producer can leave most of
+                                // its cache: its tile shows no removal.
+                                if let Slot::Cleanup(rule) = &slot
+                                    && !outcome.to_trash
+                                    && outcome.scope.is_none()
+                                {
+                                    model.cleanup_book.set_removal(
+                                        rule,
+                                        Removal {
+                                            verified: outcome.verified_targets,
+                                            targets: outcome.targets,
+                                        },
+                                    );
+                                }
+                                model.actions.record_outcome(&slot, &operation, outcome);
+                            }
+                            None => model.actions.outcome_not_read(&slot, &operation),
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    tracing::debug!("the model closed before the read finished");
+                }
+            })
+            .detach();
+        }
+    }
+
     /// Reads the request of each stop that waits for admission, and the
     /// operation of each stop that waits for the exit, and records their
     /// answers. A wait longer than [`STOP_WAIT_LIMIT`] for the exit ends as
@@ -1390,14 +1575,31 @@ impl AppModel {
                 continue;
             }
             let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
+            // A cleanup operation that runs: its target results so far, for
+            // the removal of its tile (`DESIGN.md` §6, "Removal").
+            let cleanup: bool = matches!(slot, Slot::Cleanup(_));
             cx.spawn(async move |this, cx: &mut AsyncApp| {
                 let id: String = operation.clone();
-                let read = cx
-                    .background_spawn(async move { port.operation_state(&id) })
+                let (read, progress) = cx
+                    .background_spawn(async move {
+                        let progress = if cleanup {
+                            port.cleanup_progress(&id)
+                        } else {
+                            None
+                        };
+                        (port.operation_state(&id), progress)
+                    })
                     .await;
                 if this
                     .update(cx, |model, cx| {
                         model.stop_reads.remove(&slot);
+                        if let (Slot::Cleanup(rule), Some((verified, targets))) = (&slot, progress)
+                        {
+                            model
+                                .cleanup_book
+                                .set_removal(rule, Removal { verified, targets });
+                            cx.notify();
+                        }
                         if let Some((phase, state)) = read {
                             model.actions.settle(&slot, &operation, phase, &state);
                             cx.notify();
@@ -1410,37 +1612,7 @@ impl AppModel {
             })
             .detach();
         }
-        // The outcome line of a cleanup operation with a final record: the
-        // removal that the executor verified and the observed capacity
-        // change.
-        for (slot, operation) in self.actions.outcomes_to_read() {
-            if !self.stop_reads.insert(slot.clone()) {
-                continue;
-            }
-            let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
-            cx.spawn(async move |this, cx: &mut AsyncApp| {
-                let id: String = operation.clone();
-                let read = cx
-                    .background_spawn(async move { port.cleanup_outcome(&id) })
-                    .await;
-                if this
-                    .update(cx, |model, cx| {
-                        model.stop_reads.remove(&slot);
-                        match read {
-                            Some(outcome) => {
-                                model.actions.record_outcome(&slot, &operation, outcome);
-                            }
-                            None => model.actions.outcome_not_read(&slot, &operation),
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    tracing::debug!("the model closed before the read finished");
-                }
-            })
-            .detach();
-        }
+        self.read_cleanup_outcomes(cx);
         if self.actions.end_long_waits(Instant::now(), STOP_WAIT_LIMIT) {
             cx.notify();
         }

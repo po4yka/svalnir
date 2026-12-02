@@ -16,7 +16,7 @@ use super::{
     cleanup::{
         CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget, OwnerFacts, PlanKind,
         RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, TRASH_STATEMENT, UNIT_LIMIT,
-        UnitRow, WorktreeMark, WorktreeSelection, exclusion_path, repository_warning,
+        UnitFacts, UnitRow, WorktreeMark, WorktreeSelection, exclusion_path, repository_warning,
         worktree_confirmation, worktree_plan_path,
     },
 };
@@ -234,6 +234,7 @@ fn cache_unit(path: &Path, measurement: &CacheMeasurement) -> UnitRow {
         reason: None,
         exclude_path: exclusion_path(Some(path)),
         worktree: None,
+        facts: UnitFacts::default(),
     }
 }
 
@@ -260,6 +261,7 @@ fn refused_unit(path: &Path, reason: &str) -> UnitRow {
         reason: Some(reason.to_owned()),
         exclude_path: exclusion_path(Some(path)),
         worktree: None,
+        facts: UnitFacts::default(),
     }
 }
 
@@ -397,6 +399,7 @@ fn add_owner(inspection: &mut RuleInspection, owner: &OwnerInspection) {
                 reason: None,
                 exclude_path: exclusion_path(owner.scope.path.as_deref()),
                 worktree: None,
+                facts: UnitFacts::default(),
             },
         );
     }
@@ -467,8 +470,45 @@ fn inspect_projects(
             }
             ProjectUnitOutcome::Checked => continue,
         };
-        push_unit(inspection, row);
+        push_unit(inspection, project_facts(registry, unit, row));
     }
+}
+
+/// The facts of a unit of `project.dependency-directory` for the cleanup
+/// browser: its layout, its project, the newest activity of the project,
+/// and the class of regret of its project state.
+fn project_facts(
+    registry: &ReviewedRules,
+    unit: &svalnir_agent::rules::projects::ProjectUnitReport,
+    mut row: UnitRow,
+) -> UnitRow {
+    use svalnir_agent::rules::projects::RecencyState;
+    use svalnir_core::rule::regret::{ProjectFact, RegretFacts, regret_class};
+    let project: ProjectFact = match unit.recency.as_ref().map(|recency| recency.state) {
+        Some(RecencyState::Quiet) => ProjectFact::Quiet,
+        Some(RecencyState::Active | RecencyState::Busy) => ProjectFact::Active,
+        None => ProjectFact::Unknown,
+    };
+    row.facts = UnitFacts {
+        layout: Some(unit.layout.to_owned()),
+        project: Some(unit.project.display().to_string()),
+        class: Some(regret_class(&RegretFacts {
+            regeneration: svalnir_agent::rules::regret::regeneration(registry, PROJECT_RULE_ID),
+            project,
+        })),
+        last_activity: unit
+            .recency
+            .as_ref()
+            .and_then(|recency| recency.last_activity)
+            .and_then(|at| {
+                let seconds: u64 = u64::try_from(at.unix_seconds()).ok()?;
+                std::time::UNIX_EPOCH.checked_add(
+                    std::time::Duration::from_secs(seconds)
+                        + std::time::Duration::from_nanos(u64::from(at.subsecond_nanoseconds())),
+                )
+            }),
+    };
+    row
 }
 
 fn inspect_worktrees(
@@ -522,6 +562,7 @@ fn inspect_worktrees(
                             refusal: worktree.removal_plan.refusal.map(str::to_owned),
                             plan_path,
                         }),
+                    facts: UnitFacts::default(),
                 },
             );
         }
@@ -603,6 +644,10 @@ fn inspect_clear(
                     &candidate.candidate.candidate.path.to_path_buf(),
                 )),
                 worktree: None,
+                facts: UnitFacts {
+                    layout: Some(candidate.candidate.layout.clone()),
+                    ..UnitFacts::default()
+                },
             },
         );
     }
@@ -752,10 +797,12 @@ pub(super) fn inspect_rules(
     rules.push(worktree);
     stopped()?;
     rules.push(xcode_inspection(registry));
-    Ok(CleanupSnapshot {
+    let mut snapshot = CleanupSnapshot {
         rules,
         captured_at: SystemTime::now(),
-    })
+    };
+    super::cleanup::assign_classes(&mut snapshot, registry);
+    Ok(snapshot)
 }
 
 fn owner_inspection(

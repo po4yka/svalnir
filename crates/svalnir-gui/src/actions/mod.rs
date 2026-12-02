@@ -21,6 +21,7 @@
 //! state directory and the journal through the shared function of the CLI
 //! (`client::create_state_directory`); no other action makes them.
 
+pub mod browser;
 pub mod cleanup;
 pub mod detail;
 pub mod fixture;
@@ -29,6 +30,7 @@ pub mod live;
 mod live_cleanup;
 mod live_detail;
 mod live_sessions;
+pub mod queue;
 
 use crate::data::model::OperationPhase;
 use crate::ui::pill::Tone;
@@ -932,6 +934,14 @@ pub trait ActionPort: Send + Sync + Debug {
     /// change of the cleanup operation `operation`, when the journal has
     /// its final record.
     fn cleanup_outcome(&self, operation: &str) -> Option<cleanup::CleanupOutcome>;
+
+    /// The targets with a verified removal and the targets of the cleanup
+    /// operation `operation` from the target results that the journal has
+    /// now, also while it runs. `None` when it cannot be read.
+    fn cleanup_progress(&self, operation: &str) -> Option<(usize, usize)> {
+        let _ = operation;
+        None
+    }
 
     /// The state of a stop whose request `request` waits for admission:
     /// `WaitingForExit` when the agent admitted the plan, or the refusal.

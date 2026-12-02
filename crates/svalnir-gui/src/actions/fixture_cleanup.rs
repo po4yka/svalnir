@@ -13,7 +13,7 @@ use super::{
     cleanup::{
         CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget,
         OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind, TRASH_PLAN,
-        TRASH_STATEMENT, TrashSelection, UnitRow, WorktreeConfirmation, WorktreeMark,
+        TRASH_STATEMENT, TrashSelection, UnitFacts, UnitRow, WorktreeConfirmation, WorktreeMark,
         WorktreeSelection, repository_warning,
     },
 };
@@ -46,6 +46,7 @@ fn unit(path: &str, size: u64, kind: SizeKind, reason: Option<&str>) -> UnitRow 
         reason: reason.map(str::to_owned),
         exclude_path: Some(path.to_owned()),
         worktree: None,
+        facts: UnitFacts::default(),
     }
 }
 
@@ -283,6 +284,7 @@ fn worktree_unit(path: &str, mark: WorktreeMark) -> UnitRow {
         reason: mark.refusal.clone(),
         exclude_path: Some(path.to_owned()),
         worktree: Some(mark),
+        facts: UnitFacts::default(),
     }
 }
 
@@ -447,13 +449,47 @@ pub fn inspections() -> Vec<RuleInspection> {
     ]
 }
 
+/// The project facts of a fixture unit of `project.dependency-directory`:
+/// the layout and the project from its path, a class from its reason, and an
+/// activity some days before now.
+fn project_unit_facts(unit: &mut UnitRow, days: u64) {
+    use svalnir_core::rule::regret::RegretClass;
+    let path = std::path::Path::new(&unit.path);
+    let layout: &str = match path.file_name().and_then(|name| name.to_str()) {
+        Some("node_modules") => "node-modules",
+        Some("target") => "cargo-target",
+        _ => "user-configured",
+    };
+    unit.facts = UnitFacts {
+        layout: Some(layout.to_owned()),
+        project: path.parent().map(|parent| parent.display().to_string()),
+        class: Some(if unit.reason.is_some() {
+            RegretClass::Rebuild
+        } else {
+            RegretClass::Quiet
+        }),
+        last_activity: SystemTime::now().checked_sub(Duration::from_secs(days * 86_400)),
+    };
+}
+
 /// The snapshot of the fixture rules.
 #[must_use]
 pub fn snapshot() -> CleanupSnapshot {
-    CleanupSnapshot {
+    let mut snapshot = CleanupSnapshot {
         rules: inspections(),
         captured_at: SystemTime::now(),
+    };
+    for rule in &mut snapshot.rules {
+        if rule.rule == "project.dependency-directory" {
+            for (index, unit) in rule.units.iter_mut().enumerate() {
+                project_unit_facts(unit, 3 + 9 * u64::try_from(index).unwrap_or(0));
+            }
+        }
     }
+    if let Ok(registry) = svalnir_agent::rules::ReviewedRules::new() {
+        super::cleanup::assign_classes(&mut snapshot, &registry);
+    }
+    snapshot
 }
 
 /// The Trash plan of a fixture selection: one target for each selected
@@ -513,6 +549,33 @@ fn trash_proposal(
         worktree: None,
         targets,
     })
+}
+
+/// A fixture plan of `rule` with targets, for a test of the queue.
+#[cfg(test)]
+#[must_use]
+pub fn proposal_for_tests(rule: &str) -> CleanupProposal {
+    let request = CleanupRequest {
+        rule: rule.to_owned(),
+        kind: PlanKind::Evict,
+        options: super::cleanup::CleanupOptions::default(),
+        cancel: svalnir_agent::scan::CancellationToken::new(),
+        selection: None,
+        worktree: None,
+    };
+    let mut made = proposal(&request, true)
+        .or_else(|_| {
+            proposal(
+                &CleanupRequest {
+                    rule: "project.dependency-directory".to_owned(),
+                    ..request
+                },
+                true,
+            )
+        })
+        .unwrap_or_else(|_| unreachable!("the fixture has a plan of the project rule"));
+    made.rule = rule.to_owned();
+    made
 }
 
 /// The plan of `request` for a fixture. `available` is false when the

@@ -155,6 +155,45 @@ pub struct UnitRow {
     /// For a linked worktree: whether the facts of the inspection permit a
     /// removal plan. `None` for each other unit.
     pub worktree: Option<WorktreeMark>,
+    /// The facts of the unit for the cleanup browser.
+    pub facts: UnitFacts,
+}
+
+/// The facts of one unit for the cleanup browser (`DESIGN.md`, "Cleanup
+/// browser"). A fact that the inspection does not give is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitFacts {
+    /// The layout of the unit.
+    pub layout: Option<String>,
+    /// The project directory of the unit.
+    pub project: Option<String>,
+    /// The class of regret (`docs/CLEANUP_RULES.md` section 13).
+    pub class: Option<svalnir_core::rule::regret::RegretClass>,
+    /// The newest activity of the project, when a source gave a time.
+    pub last_activity: Option<SystemTime>,
+}
+
+/// Gives each unit of `snapshot` with no class the class of its rule: the
+/// regeneration of the rule and, for the orphan layout of Xcode, an orphan.
+/// A unit of a project already has the class of its project state.
+pub fn assign_classes(
+    snapshot: &mut CleanupSnapshot,
+    registry: &svalnir_agent::rules::ReviewedRules,
+) {
+    use svalnir_agent::rules::regret::{project_fact, regeneration};
+    use svalnir_core::rule::regret::{ProjectFact, RegretFacts, regret_class};
+    for rule in &mut snapshot.rules {
+        let regeneration = regeneration(registry, &rule.rule);
+        for unit in &mut rule.units {
+            if unit.facts.class.is_none() {
+                let layout: &str = unit.facts.layout.as_deref().unwrap_or_default();
+                unit.facts.class = Some(regret_class(&RegretFacts {
+                    regeneration,
+                    project: project_fact(&rule.rule, layout, ProjectFact::NoProject),
+                }));
+            }
+        }
+    }
 }
 
 /// The removal mark of one worktree of the inspection, from
@@ -532,9 +571,82 @@ pub struct CleanupBook {
     pub work_confirmed: bool,
     /// The worktree of the next worktree plan of the window (`WT-03`).
     pub worktree: Option<WorktreeSelection>,
+    /// The state of the cleanup browser.
+    pub browser: super::browser::BrowserState,
+    /// The approval queue of the plans of several rules (`CLN-09`).
+    pub queue: super::queue::CleanupQueue,
+    /// Whether an inspection was shown: a later one lays out the reclaim
+    /// chart again and clears its removal marks.
+    shown: bool,
+    /// The removal of each rule whose cleanup operation runs or ended after
+    /// the inspection (`DESIGN.md` §6, "Removal"), until a later inspection.
+    removals: HashMap<String, Removal>,
+}
+
+/// The share of the targets of a cleanup operation whose removal the
+/// executor verified, from the target results that the journal has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removal {
+    /// The targets with a verified removal.
+    pub verified: usize,
+    /// The targets of the plan.
+    pub targets: usize,
+}
+
+impl Removal {
+    /// The fill of the tile of the rule: the share of its targets with no
+    /// verified removal, `0.0..=1.0`. A plan with no target fills the tile.
+    #[must_use]
+    pub fn fill(self) -> f32 {
+        if self.targets == 0 {
+            return 1.0;
+        }
+        let left: usize = self.targets.saturating_sub(self.verified.min(self.targets));
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a target count of a plan is at most a few hundred"
+        )]
+        let share: f32 = left as f32 / self.targets as f32;
+        share.clamp(0.0, 1.0)
+    }
+
+    /// The text of the share, for example "2 of 3 targets removed".
+    #[must_use]
+    pub fn text(self) -> String {
+        format!("{} of {} targets removed", self.verified, self.targets)
+    }
 }
 
 impl CleanupBook {
+    /// Records the removal of the operation of `rule`. A later reading of
+    /// one operation replaces an earlier one.
+    pub fn set_removal(&mut self, rule: &str, removal: Removal) {
+        self.removals.insert(rule.to_owned(), removal);
+    }
+
+    /// The removal of `rule`, when its operation runs or ended after the
+    /// inspection.
+    #[must_use]
+    pub fn removal(&self, rule: &str) -> Option<Removal> {
+        self.removals.get(rule).copied()
+    }
+
+    /// A later inspection lays out the chart again: it forgets each
+    /// removal.
+    pub fn clear_removals(&mut self) {
+        self.removals.clear();
+    }
+
+    /// Records that an inspection is shown. An inspection that follows a
+    /// shown one, also after a failed one, lays out the chart again and
+    /// clears the removal marks; the first one keeps them.
+    pub fn inspection_shown(&mut self) {
+        if self.shown {
+            self.clear_removals();
+        }
+        self.shown = true;
+    }
+
     /// The options of `rule`.
     #[must_use]
     pub fn options(&self, rule: &str) -> CleanupOptions {
@@ -1252,5 +1364,64 @@ mod shortfall_tests {
             Measured::Value(10 * GIB),
         ));
         assert_eq!(unknown.shortfall_hint(), None);
+    }
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::{CleanupBook, Removal};
+
+    #[test]
+    fn a_tile_loses_its_share_of_verified_targets_from_its_end() {
+        let removal = |verified: usize, targets: usize| Removal { verified, targets };
+        assert!((removal(0, 3).fill() - 1.0).abs() < f32::EPSILON);
+        assert!((removal(1, 3).fill() - 2.0 / 3.0).abs() < 1e-6);
+        assert!((removal(3, 3).fill()).abs() < f32::EPSILON);
+        // A count above the targets and a plan with no target stay in range.
+        assert!((removal(5, 3).fill()).abs() < f32::EPSILON);
+        assert!((removal(0, 0).fill() - 1.0).abs() < f32::EPSILON);
+        assert_eq!(removal(2, 3).text(), "2 of 3 targets removed");
+    }
+
+    #[test]
+    fn a_removal_stays_until_a_later_inspection_and_each_rule_has_its_own() {
+        let mut book = CleanupBook::default();
+        book.set_removal(
+            "a.rule",
+            Removal {
+                verified: 1,
+                targets: 3,
+            },
+        );
+        book.set_removal(
+            "a.rule",
+            Removal {
+                verified: 2,
+                targets: 3,
+            },
+        );
+        assert_eq!(
+            book.removal("a.rule"),
+            Some(Removal {
+                verified: 2,
+                targets: 3
+            })
+        );
+        assert_eq!(book.removal("b.rule"), None);
+        book.clear_removals();
+        assert_eq!(book.removal("a.rule"), None);
+        // The first inspection keeps the marks, and each later one clears
+        // them.
+        book.set_removal(
+            "a.rule",
+            Removal {
+                verified: 1,
+                targets: 3,
+            },
+        );
+        book.inspection_shown();
+        assert!(book.removal("a.rule").is_some());
+        book.inspection_shown();
+        assert_eq!(book.removal("a.rule"), None);
     }
 }

@@ -827,6 +827,26 @@ impl ActionPort for LivePort {
         Some(outcome_of(&plan, &operation.target_results(), &effects))
     }
 
+    fn cleanup_progress(&self, operation: &str) -> Option<(usize, usize)> {
+        let directory: &Path = self.state_directory.as_deref()?;
+        let journal = observe::open_existing_journal_read_only(&journal_path(directory)).ok()??;
+        let operation = journal
+            .try_operation(&OperationId::new(operation).ok()?)
+            .ok()??;
+        let plan: Plan = journal.try_plan(operation.plan_id()).ok()??;
+        // A command of the producer can leave most of its cache, so its
+        // tile shows no removal.
+        if plan
+            .targets
+            .iter()
+            .any(|target| !matches!(target.binding, TargetBinding::File(_)))
+        {
+            return None;
+        }
+        let outcome: CleanupOutcome = outcome_of(&plan, &operation.target_results(), &[]);
+        Some((outcome.verified_targets, outcome.targets))
+    }
+
     fn inspect_rules(&self, cancel: &CancellationToken) -> Result<CleanupSnapshot, String> {
         let registry: ReviewedRules = self
             .registry()

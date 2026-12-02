@@ -53,6 +53,7 @@ use crate::{
         treemap::CellRect,
     },
 };
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, Context, Entity, FocusHandle, FontWeight, Hsla, IntoElement, ParentElement, Render,
     Role, SharedString, Styled, TestSupportExt as _, Window,
@@ -195,6 +196,9 @@ pub struct StorageScreen {
     /// The focus and blur listeners of the two lists, which render the
     /// screen again, because the mark shows only while a list has focus.
     list_watch: Vec<gpui_kit::Subscription>,
+    /// The text filter of the cleanup browser, made at the first render,
+    /// and its watch.
+    cleanup_filter: Option<(Entity<InputState>, gpui_kit::Subscription)>,
     /// The guarded folders that the step of the choice includes now.
     folder_picks: Vec<GuardedFolder>,
     /// Whether the user opened the step again to change a choice.
@@ -259,6 +263,7 @@ impl StorageScreen {
             ],
             list_mark: [0, 0],
             list_watch: Vec::new(),
+            cleanup_filter: None,
             folder_picks: Vec::new(),
             folders_open: false,
             settings_problem: None,
@@ -2761,9 +2766,17 @@ impl Render for StorageScreen {
         let metric_caption: Option<AnyElement> = (!matches!(scan, ScanState::Done(_)))
             .then(|| caption("scan-metric", self.metric.caption(), tokens));
         let reduce: bool = cx.reduce_motion();
+        if self.cleanup_filter.is_none() {
+            self.cleanup_filter = Some(crate::screens::cleanup::filter_input(
+                &self.model,
+                window,
+                cx,
+            ));
+        }
         let cleanup: AnyElement = crate::screens::cleanup::cleanup_card(
             &self.model,
             self.model.read(cx),
+            self.cleanup_filter.as_ref().map(|(input, _)| input),
             &mono,
             SystemTime::now(),
             dark,

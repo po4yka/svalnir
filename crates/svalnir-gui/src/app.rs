@@ -98,6 +98,10 @@ Options:
                        RULE at launch, so that its row on Storage shows the
                        state of the plan (not `git.linked-worktree`, whose
                        plan needs one worktree)
+  --open-queue RULES   With --fixture only: open the approval queue of the
+                       comma-separated cleanup rules RULES
+  --removal RULE:V/T   With --fixture only: show V of T targets of RULE as
+                       removed in the reclaim chart (the Removal pattern)
   --first-run STATE    With --fixture only: the first-run state (complete,
                        no-state-directory, no-agent). Without it, each
                        fixture is complete
@@ -198,6 +202,10 @@ pub struct LaunchOptions {
     pub open_plan: Option<String>,
     /// The cleanup rule whose plan is sent at launch. Fixture only.
     pub send_plan: Option<String>,
+    /// A removal of the tile of a rule in the reclaim chart at launch: the
+    /// rule, the targets with a verified removal, and the targets. Fixture
+    /// only, for the screenshots of the Removal pattern.
+    pub removal: Option<(String, usize, usize)>,
     /// The first-run state of a fixture; `None` is complete.
     pub first_run: Option<crate::data::first_run::FixtureFirstRun>,
     /// Whether the menu bar item is off.
@@ -215,6 +223,9 @@ pub struct LaunchOptions {
     pub storage_view: Option<StorageView>,
     /// With a fixture: open the Trash plan of two entries at launch.
     pub open_trash: bool,
+    /// With a fixture: open the approval queue of these cleanup rules at
+    /// launch.
+    pub open_queue: Option<Vec<String>>,
     /// With a fixture: open the confirmation of the deletion of the history
     /// older than 30 days at launch.
     pub open_prune: bool,
@@ -430,6 +441,21 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                 );
             }
             "--send-stop" => options.send_stop = true,
+            "--open-queue" => {
+                let rules: String = args
+                    .next()
+                    .ok_or_else(|| "`--open-queue` needs RULE,RULE".to_owned())?;
+                options.open_queue = Some(rules.split(',').map(str::to_owned).collect());
+            }
+            "--removal" => {
+                let text: String = args
+                    .next()
+                    .ok_or_else(|| "`--removal` needs RULE:VERIFIED/TARGETS".to_owned())?;
+                options.removal = Some(removal_option(&text).ok_or_else(|| {
+                    "`--removal` needs RULE:VERIFIED/TARGETS, for example go.build-cache:1/3"
+                        .to_owned()
+                })?);
+            }
             "--first-run" => {
                 use crate::data::first_run::FixtureFirstRun;
                 let name: String = args
@@ -499,6 +525,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.send_plan.is_some() && options.fixture.is_none() {
         return Err("`--send-plan` is valid only with `--fixture`".to_owned());
+    }
+    if options.open_queue.is_some() && options.fixture.is_none() {
+        return Err("`--open-queue` is valid only with `--fixture`".to_owned());
+    }
+    if options.removal.is_some() && options.fixture.is_none() {
+        return Err("`--removal` is valid only with `--fixture`".to_owned());
     }
     if options.no_folder_choice && options.fixture.is_none() {
         return Err("`--no-folder-choice` needs `--fixture`".to_owned());
@@ -789,6 +821,54 @@ fn open_fixture_plan(handle: AnyWindowHandle, view: &Entity<MainWindow>, rule: &
     }
 }
 
+/// Opens the approval queue of the fixture rules `rules`, for a screenshot
+/// of the queue dialog (`CLN-09`). The fixture path records nothing.
+fn open_fixture_queue(
+    handle: AnyWindowHandle,
+    view: &Entity<MainWindow>,
+    rules: &[String],
+    cx: &mut App,
+) {
+    let model: Entity<AppModel> = view.read(cx).model().clone();
+    let kinds: Vec<(String, PlanKind)> = rules
+        .iter()
+        .filter_map(|rule| fixture_plan_kind(rule).map(|kind| (rule.clone(), kind)))
+        .collect();
+    if model.update(cx, |model, cx| model.review_rules(kinds, cx)) {
+        let opened = handle.update(cx, |_, window, cx| {
+            crate::screens::cleanup::open_queue_dialog(&model, window, cx);
+        });
+        if let Err(error) = opened {
+            tracing::error!(%error, "cannot open the approval queue");
+        }
+    }
+}
+
+/// Applies `--removal` (the removal mark of a tile of the reclaim chart,
+/// `CLN-11`) and `--open-queue` (the approval queue, `CLN-09`), for the
+/// screenshots of the Cleanup section. Fixture only.
+fn apply_fixture_cleanup(
+    handle: AnyWindowHandle,
+    view: &Entity<MainWindow>,
+    options: &LaunchOptions,
+    cx: &mut App,
+) {
+    if let (Some(rules), Some(_)) = (&options.open_queue, options.fixture) {
+        open_fixture_queue(handle, view, rules, cx);
+    }
+    if let (Some((rule, verified, targets)), Some(_)) = (&options.removal, options.fixture) {
+        let model: Entity<AppModel> = view.read(cx).model().clone();
+        let removal = crate::actions::cleanup::Removal {
+            verified: *verified,
+            targets: *targets,
+        };
+        model.update(cx, |model, cx| {
+            model.cleanup_book.set_removal(rule, removal);
+            cx.notify();
+        });
+    }
+}
+
 /// Applies the launch options that open a detail or a dialog, or send a
 /// fixture action: `--detail`, `--cancel`, `--send-stop`, `--open-stop`,
 /// `--section`, `--send-plan`, and `--open-plan`.
@@ -893,6 +973,7 @@ fn apply_launch_actions(
         })
         .detach();
     }
+    apply_fixture_cleanup(handle, view, options, cx);
     if let (Some(rule), Some(scenario)) = (&options.send_plan, options.fixture) {
         let script: ActionScript = options
             .actions
@@ -979,6 +1060,17 @@ fn show_storage_view(
         });
     })
     .detach();
+}
+
+/// The value of `--removal`: `RULE:VERIFIED/TARGETS`, with at most as many
+/// verified targets as targets.
+fn removal_option(text: &str) -> Option<(String, usize, usize)> {
+    let (rule, counts) = text.rsplit_once(':')?;
+    let (verified, targets) = counts.split_once('/')?;
+    let verified: usize = verified.parse().ok()?;
+    let targets: usize = targets.parse().ok()?;
+    (!rule.is_empty() && verified <= targets && targets > 0)
+        .then(|| (rule.to_owned(), verified, targets))
 }
 
 /// Opens the confirmation of the deletion of the history older than 30
@@ -1451,11 +1543,32 @@ mod tests {
                 section: Some(Section::Cleanup),
                 open_plan: Some("go.build-cache".to_owned()),
                 send_plan: Some("project.dependency-directory".to_owned()),
+                removal: None,
+                open_queue: None,
                 first_run: Some(crate::data::first_run::FixtureFirstRun::NoAgent),
                 no_status_item: true,
                 help: true,
             })
         );
+    }
+
+    #[test]
+    fn the_removal_option_takes_a_rule_and_two_counts_with_a_fixture() {
+        let options = parse(&["--fixture", "healthy", "--removal", "go.build-cache:1/3"]).unwrap();
+        assert_eq!(options.removal, Some(("go.build-cache".to_owned(), 1, 3)));
+        assert!(parse(&["--removal", "go.build-cache:1/3"]).is_err());
+        for bad in [
+            "go.build-cache",
+            "go.build-cache:4/3",
+            "go.build-cache:1/0",
+            ":1/3",
+            "a:x/3",
+        ] {
+            assert!(
+                parse(&["--fixture", "healthy", "--removal", bad]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -1659,6 +1659,14 @@ impl RenderOnce for SessionChart {
             .test_support()
             .aria_label(label)
             .track_focus(&handle)
+            // DESIGN.md section 9: the chart is one focus stop with the ring.
+            .children(crate::ui::focus::focus_frame(
+                &handle,
+                window,
+                Tokens::for_dark(dark),
+                Some(tokens::INSET_RADIUS),
+            ))
+            .child(crate::ui::focus::probe(&handle))
             .relative()
             .w(px(layout.width))
             .h(px(layout.height))

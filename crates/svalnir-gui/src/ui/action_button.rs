@@ -1,13 +1,16 @@
 //! The action button of `DESIGN.md` section 4: a full pill with a silver
 //! or a dark gradient, or no fill.
 
-use crate::theme::tokens::{self, Tokens, to_hsla};
+use crate::{
+    theme::tokens::{self, Tokens, to_hsla},
+    ui::focus,
+};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Icon, IconName, h_flex, spinner::Spinner},
-    div, linear_color_stop, linear_gradient, point, px,
+    div, linear_color_stop, linear_gradient, px,
 };
 use std::rc::Rc;
 
@@ -50,6 +53,10 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A button with a variant, a size, and an optional leading icon.
 #[derive(IntoElement)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent flag for each builder option"
+)]
 pub struct ActionButton {
     id: SharedString,
     label: SharedString,
@@ -59,6 +66,8 @@ pub struct ActionButton {
     disabled: bool,
     loading: bool,
     fit: bool,
+    accessible: Option<SharedString>,
+    first: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -83,6 +92,8 @@ impl ActionButton {
             disabled: false,
             loading: false,
             fit: false,
+            accessible: None,
+            first: false,
             on_click: None,
         }
     }
@@ -93,6 +104,26 @@ impl ActionButton {
     #[must_use]
     pub const fn fit(mut self) -> Self {
         self.fit = true;
+        self
+    }
+
+    /// Sets the accessible label when the visible label does not name the
+    /// object, for example "Stop Safari…" for a row button "Stop…". The
+    /// label starts with the visible label, so that voice control finds
+    /// the button by the words that it shows.
+    #[must_use]
+    pub fn accessible_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessible = Some(label.into());
+        self
+    }
+
+    /// Makes the button the first focus stop of its focus scope, before the
+    /// stops that come earlier in the layout, and gives it the focus when it
+    /// first shows: the cancel button of a confirmation (`DESIGN.md`
+    /// section 7).
+    #[must_use]
+    pub const fn first_stop(mut self) -> Self {
+        self.first = true;
         self
     }
 
@@ -149,28 +180,6 @@ fn darken(color: Hsla, amount: f32) -> Hsla {
     }
 }
 
-/// The focus ring: a gap in the surface color and a ring in the brand
-/// color.
-fn focus_ring(tokens: &Tokens) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: to_hsla(tokens.surface),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            // design-lint: allow(the 2 px spread of the focus ring)
-            spread_radius: px(2.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: to_hsla(tokens.brand),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(4.0),
-            inset: false,
-        },
-    ]
-}
-
 /// The colors of a variant: the top and the bottom of the fill, the text,
 /// and the edge.
 struct Colors {
@@ -210,6 +219,23 @@ fn colors(variant: ButtonVariant, tokens: &Tokens) -> Colors {
     }
 }
 
+/// Gives `focus` the focus the first time the button `id` renders, and not
+/// again while it stays in the window.
+fn focus_when_first_shown(id: &str, focus: &FocusHandle, window: &mut Window, cx: &mut App) {
+    let shown: Entity<bool> = window.use_keyed_state(
+        ElementId::from(SharedString::from(format!("{id}-shown"))),
+        cx,
+        |_, _| false,
+    );
+    if !*shown.read(cx) {
+        shown.update(cx, |shown, _| *shown = true);
+        let to_focus: FocusHandle = focus.clone();
+        // The focus moves after this frame, when the button is in the tree
+        // of the dialog.
+        window.defer(cx, move |window, cx| window.focus(&to_focus, cx));
+    }
+}
+
 impl RenderOnce for ActionButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dark: bool = cx.theme().is_dark();
@@ -221,7 +247,12 @@ impl RenderOnce for ActionButton {
                 |_, cx| cx.focus_handle().tab_stop(true),
             )
             .read(cx)
-            .clone();
+            .clone()
+            // A negative index sorts before each stop of index 0.
+            .tab_index(if self.first { -1 } else { 0 });
+        if self.first {
+            focus_when_first_shown(&self.id, &focus, window, cx);
+        }
         let Colors {
             top,
             bottom,
@@ -235,7 +266,6 @@ impl RenderOnce for ActionButton {
                 linear_color_stop(to, 1.0),
             )
         };
-        let ring: Vec<BoxShadow> = focus_ring(tokens);
         let handler: Option<ClickHandler> = self.on_click;
         let disabled: bool = self.disabled || self.loading;
         let reduce_motion: bool = cx.reduce_motion();
@@ -253,8 +283,9 @@ impl RenderOnce for ActionButton {
             .id(ElementId::from(self.id))
             .role(Role::Button)
             .test_support()
-            .aria_label(self.label.clone())
+            .aria_label(self.accessible.unwrap_or_else(|| self.label.clone()))
             .track_focus(&focus)
+            .relative()
             .h(px(self.size.height()))
             // design-lint: allow(The inner padding of a control, not a layout gap)
             .px(px(14.0))
@@ -266,8 +297,7 @@ impl RenderOnce for ActionButton {
             .border_color(edge)
             .text_color(text)
             .text_size(tokens::TEXT_DATA)
-            .font_weight(FontWeight::MEDIUM)
-            .focus_visible(move |s| s.shadow(ring));
+            .font_weight(FontWeight::MEDIUM);
         base = match self.variant {
             ButtonVariant::Quiet => base
                 .hover(|s| s.bg(to_hsla(tokens.foreground).opacity(0.06)))
@@ -298,6 +328,10 @@ impl RenderOnce for ActionButton {
         } else {
             (base.flex_shrink_0(), label)
         };
-        base.children(lead).child(label)
+        let frame = focus::focus_frame(&focus, window, tokens, None);
+        base.child(focus::probe(&focus))
+            .children(frame)
+            .children(lead)
+            .child(label)
     }
 }

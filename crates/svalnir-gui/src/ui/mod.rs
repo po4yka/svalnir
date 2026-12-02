@@ -6,6 +6,7 @@ pub mod chart_tip;
 pub mod copy_value;
 pub mod data_state;
 pub mod entry;
+pub mod focus;
 pub mod legend;
 pub mod pill;
 pub mod provenance;

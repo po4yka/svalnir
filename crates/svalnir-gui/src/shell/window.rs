@@ -20,14 +20,14 @@ use crate::{
         glow,
         tokens::{self, Tokens, to_hsla},
     },
-    ui::data_state::capture_age_text,
+    ui::{data_state::capture_age_text, focus::Revealer},
 };
 use gpui_kit::{
     AnyElement, AnyView, AppContext as _, ClickEvent, Context, Entity, EntityId, FocusHandle,
     FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Rgba, Role,
     ScrollHandle, StatefulInteractiveElement, Styled, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex,
+        ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex,
         sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem, SidebarToggleButton},
         spinner::Spinner,
         tooltip::Tooltip,
@@ -67,6 +67,11 @@ pub struct MainWindow {
     pending_scroll: Option<(Section, u8)>,
     /// The scroll offset of each screen that is not shown, in points.
     offsets: [f32; 7],
+    /// The focus scope of the content, not a focus stop: the window reveals
+    /// a focused stop only inside it.
+    content_focus: FocusHandle,
+    /// The reveal of the focused stop in the content.
+    revealer: Revealer,
 }
 
 impl MainWindow {
@@ -108,6 +113,26 @@ impl MainWindow {
             .collect();
         let focus: FocusHandle = cx.focus_handle();
         window.focus(&focus, cx);
+        // A focused control that goes away, such as "Scan" when the scan
+        // starts, leaves no focus, and Tab then reaches no stop. The focus
+        // goes back to the nearest focus scope that is still there.
+        cx.on_focus_lost(window, |this, window, cx| {
+            // A dialog moves the focus itself, also while it closes.
+            if window.has_active_dialog(cx) {
+                return;
+            }
+            let target: FocusHandle = match window.focus_lost_restore_target(cx) {
+                Some(target) if target == this.focus || this.focus.contains(&target, window) => {
+                    target
+                }
+                // The nearest scope is outside the window content, such as a
+                // dialog that closes: it restores the focus.
+                Some(_) => return,
+                None => this.focus.clone(),
+            };
+            window.focus(&target, cx);
+        })
+        .detach();
         cx.observe(&model, |this, _, cx| {
             this.update_glow(cx);
             cx.notify();
@@ -154,6 +179,8 @@ impl MainWindow {
             nav,
             pending_scroll: None,
             offsets: [0.0; 7],
+            content_focus: cx.focus_handle(),
+            revealer: Revealer::default(),
         }
     }
 
@@ -624,6 +651,9 @@ impl Render for MainWindow {
         let collapsed: bool = sidebar_narrow(width, self.sidebar_choice);
         self.nav.set_narrow(collapsed);
         self.step_pending_scroll(window);
+        // GPUI does not scroll to the focused element (DESIGN.md section 9).
+        self.revealer
+            .step(&self.content_focus, &self.scroll, window, cx);
         let content: Option<AnyView> = self.screens.get(self.active.index()).cloned();
         let groups: Vec<SidebarGroup<SidebarMenu>> = NavGroup::ALL
             .iter()
@@ -686,6 +716,7 @@ impl Render for MainWindow {
                     .child(
                         div()
                             .id("content")
+                            .track_focus(&self.content_focus)
                             .flex_1()
                             .min_w_0()
                             .h_full()

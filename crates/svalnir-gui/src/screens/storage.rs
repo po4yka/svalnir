@@ -1064,6 +1064,7 @@ impl StorageScreen {
         let entity = cx.entity();
         SegmentedControl::new(
             "metric-control",
+            "Size metric",
             metrics
                 .iter()
                 .map(|m| (SharedString::from(m.0), SharedString::from(m.1)))
@@ -1105,6 +1106,7 @@ impl StorageScreen {
         let entity = cx.entity();
         SegmentedControl::new(
             "layout-control",
+            "Chart layout",
             layouts
                 .iter()
                 .map(|l| (SharedString::from(l.0), SharedString::from(l.1.name())))
@@ -1145,6 +1147,7 @@ impl StorageScreen {
         let entity = cx.entity();
         SegmentedControl::new(
             "grouping-control",
+            "Grouping",
             groupings
                 .iter()
                 .map(|g| (SharedString::from(g.0), SharedString::from(g.1)))
@@ -1326,7 +1329,8 @@ impl StorageScreen {
         for folder in GuardedFolder::ALL {
             let checked: bool = self.folder_picks.contains(&folder);
             let entity: Entity<Self> = cx.entity();
-            boxes = boxes.child(
+            boxes = boxes.child(crate::ui::focus::Revealed::new(
+                format!("folder-{}", folder.as_str()),
                 Checkbox::new(SharedString::from(format!("folder-{}", folder.as_str())))
                     .label(folder.folder_name())
                     .checked(checked)
@@ -1340,7 +1344,7 @@ impl StorageScreen {
                             cx.notify();
                         });
                     }),
-            );
+            ));
         }
         let busy: bool = matches!(state, Some(ActionState::Pending));
         v_flex()
@@ -2314,10 +2318,16 @@ impl StorageScreen {
                 )
             })
             .track_focus(&focus)
+            .relative()
+            .child(crate::ui::focus::probe(&focus))
             .rounded(tokens::INSET_RADIUS)
             .bg(to_hsla(tokens.inset_tint))
             .py(tokens::SPACE_1)
-            .focus_visible(move |style| style.shadow(super::controls::focus_ring(tokens)))
+            // A scroll list clips its children, so its ring is its own edge;
+            // the edge is always there, so the layout does not move.
+            .border_2()
+            .border_color(Hsla::transparent_black())
+            .focus_visible(move |style| style.border_color(to_hsla(tokens.brand)))
             .on_key_down(move |event, window, cx| {
                 let key: &str = event.keystroke.key.as_str();
                 let toggle: Option<PathBuf> = (key == "space")

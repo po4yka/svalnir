@@ -24,7 +24,7 @@ use crate::{
     },
 };
 use gpui_kit::{
-    ActivationPolicy, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Pixels,
+    ActivationPolicy, AnyWindowHandle, App, AppContext as _, Bounds, Entity, Keystroke, Pixels,
     WindowAppearance, WindowBounds, WindowOptions,
     base::{ReduceMotionPreference, set_reduce_motion_preference},
     component::TitleBar,
@@ -97,6 +97,8 @@ Options:
   --about              Open the About dialog at launch
   --scroll-end         Scroll the screen to its end at launch, for a
                        screenshot of its last cards
+  --tab COUNT          Press Tab COUNT times (1 to 200) after the window
+                       settles, for a screenshot of the keyboard focus
   --help               Print this text
 ";
 
@@ -168,6 +170,8 @@ pub struct LaunchOptions {
     pub about: bool,
     /// Whether the screen scrolls to its end at launch.
     pub scroll_end: bool,
+    /// The Tab presses at launch after the window settles (0 is none).
+    pub tab: u8,
     /// The section that the window scrolls to at launch.
     pub section: Option<Section>,
     /// The cleanup rule whose plan confirmation opens at launch. Fixture
@@ -350,6 +354,16 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             "--open-stop" => options.open_stop = true,
             "--about" => options.about = true,
             "--scroll-end" => options.scroll_end = true,
+            "--tab" => {
+                let count: String = args
+                    .next()
+                    .ok_or_else(|| "`--tab` needs a count".to_owned())?;
+                options.tab = count
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|count| (1..=200).contains(count))
+                    .ok_or_else(|| format!("`--tab` needs a count from 1 to 200, not `{count}`"))?;
+            }
             "--section" => {
                 let name: String = args
                     .next()
@@ -625,6 +639,29 @@ fn apply_launch_actions(
                 .timer(std::time::Duration::from_millis(1500))
                 .await;
             view.update(cx, MainWindow::scroll_to_end);
+        })
+        .detach();
+    }
+    if options.tab > 0 {
+        // Real key presses, so that the focus ring shows as for a person
+        // who uses the keyboard; they wait for the first reads, as
+        // `--scroll-end` does.
+        let count: u8 = options.tab;
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                // design-lint: allow(the start delay of a screenshot run, not motion)
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let pressed = handle.update(cx, |_, window, cx| {
+                if let Ok(key) = Keystroke::parse("tab") {
+                    for _ in 0..count {
+                        window.dispatch_keystroke(key.clone(), cx);
+                    }
+                }
+            });
+            if pressed.is_err() {
+                tracing::debug!("the window closed before the Tab presses");
+            }
         })
         .detach();
     }
@@ -1018,6 +1055,16 @@ mod tests {
     }
 
     #[test]
+    fn the_tab_count_is_from_1_to_200() {
+        assert_eq!(parse(&["--tab", "3"]).map(|o| o.tab), Ok(3));
+        assert_eq!(parse(&["--tab", "200"]).map(|o| o.tab), Ok(200));
+        assert!(parse(&["--tab", "0"]).is_err());
+        assert!(parse(&["--tab", "201"]).is_err());
+        assert!(parse(&["--tab", "x"]).is_err());
+        assert!(parse(&["--tab"]).is_err());
+    }
+
+    #[test]
     fn the_client_leaves_the_dock_only_with_the_item_and_no_window() {
         assert_eq!(dock_policy(true, 0), ActivationPolicy::Accessory);
         assert_eq!(dock_policy(true, 1), ActivationPolicy::Regular);
@@ -1119,6 +1166,7 @@ mod tests {
                 send_stop: true,
                 about: true,
                 scroll_end: true,
+                tab: 0,
                 section: Some(Section::Cleanup),
                 open_plan: Some("go.build-cache".to_owned()),
                 send_plan: Some("project.dependency-directory".to_owned()),

@@ -59,7 +59,8 @@ impl RenderOnce for CopyButton {
         let shown: bool = *copied.read(cx);
         let value: SharedString = self.value.clone();
         let noun: &'static str = self.noun;
-        Button::new(self.id)
+        let key: SharedString = SharedString::from(self.id.to_string());
+        let button = Button::new(self.id)
             .ghost()
             .xsmall()
             .icon(if shown {
@@ -93,7 +94,9 @@ impl RenderOnce for CopyButton {
                         cx,
                     ),
                 }
-            })
+            });
+        // The content scrolls to the control when it gets the focus.
+        crate::ui::focus::Revealed::new(key, button).fixed()
     }
 }
 

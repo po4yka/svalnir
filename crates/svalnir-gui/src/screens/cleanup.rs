@@ -25,12 +25,13 @@ use crate::{
             ago, body_line, caption, fact_with_copy, failed_body, inset, problem_lines,
             skeleton_rows, until,
         },
-        controls::{TARGET_LIST_HEIGHT, focus_ring, footer, list_scroll, open_state_detail},
+        controls::{TARGET_LIST_HEIGHT, footer, list_scroll, open_state_detail},
     },
     theme::{
         palette::category_color,
         tokens::{self, Tokens, to_hsla},
     },
+    ui::focus::{Revealed, Revealer},
     ui::row_actions::path_row,
     ui::{
         action_button::{ActionButton, ButtonVariant},
@@ -151,7 +152,12 @@ fn unit_line(
             )
         }));
     // Each unit is a focus stop with the row actions (§4, "Row menu").
-    path_row(row, PathBuf::from(&unit.path), tokens).into_any_element()
+    path_row(
+        format!("cleanup-unit-{rule}-{index}"),
+        row,
+        PathBuf::from(&unit.path),
+    )
+    .into_any_element()
 }
 
 /// The "Exclude" control of a path, with the state line of its last change.
@@ -173,6 +179,7 @@ fn exclude_control(
         .flex_wrap()
         .child(
             ActionButton::new(SharedString::from(id.to_owned()), "Exclude")
+                .accessible_label(format!("Exclude {path}"))
                 .variant(ButtonVariant::Quiet)
                 .loading(model.actions.is_busy(&slot))
                 .on_click(move |_, _, cx| {
@@ -282,6 +289,7 @@ fn exclusion_row(
             SharedString::from(format!("cleanup-exclusion-remove-{index}")),
             "Remove",
         )
+        .accessible_label(format!("Remove the exclusion of {}", row.path))
         .variant(ButtonVariant::Quiet)
         .loading(model.actions.is_busy(&slot))
         .on_click(move |_, _, cx| {
@@ -356,7 +364,8 @@ fn option_checkbox(
             "{label} ({})",
             if checked { "checked" } else { "not checked" }
         ))
-        .child(
+        .child(Revealed::new(
+            format!("{id}-box"),
             Checkbox::new(SharedString::from(format!("{id}-box")))
                 .label(label)
                 .checked(checked)
@@ -368,7 +377,7 @@ fn option_checkbox(
                         model.set_cleanup_options(&rule, options, cx);
                     });
                 }),
-        )
+        ))
         .into_any_element()
 }
 
@@ -397,6 +406,7 @@ fn min_size_control(
         .child(
             SegmentedControl::new(
                 SharedString::from(format!("cleanup-min-{rule}")),
+                format!("Minimum size of a unit of {rule}"),
                 MIN_SIZES
                     .iter()
                     .enumerate()
@@ -522,6 +532,11 @@ fn plan_controls(
                         PlanKind::Trash => "Review Trash plan…",
                     },
                 )
+                .accessible_label(match kind {
+                    PlanKind::Evict => format!("Make eviction plan of {}…", rule.rule),
+                    PlanKind::Owner => format!("Make command plan of {}…", rule.rule),
+                    PlanKind::Trash => format!("Review Trash plan of {}…", rule.rule),
+                })
                 .variant(ButtonVariant::Secondary)
                 .loading(busy)
                 .disabled(reason.is_some())
@@ -571,6 +586,7 @@ fn plan_controls(
                         SharedString::from(format!("cleanup-details-{}", rule.rule)),
                         "Details",
                     )
+                    .accessible_label(format!("Details of the last plan of {}", rule.rule))
                     .variant(ButtonVariant::Quiet)
                     .on_click(move |_, window, cx| {
                         open_state_detail(&opener, detail_slot.clone(), title.clone(), window, cx);
@@ -1111,7 +1127,11 @@ fn target_list(
         .w_full()
         .rounded(tokens::INSET_RADIUS)
         .bg(to_hsla(tokens.inset_tint))
-        .focus_visible(move |style| style.shadow(focus_ring(tokens)))
+        // A scroll list clips its children, so its ring is its own edge;
+        // the edge is always there, so the layout does not move.
+        .border_2()
+        .border_color(gpui_kit::Hsla::transparent_black())
+        .focus_visible(move |style| style.border_color(to_hsla(tokens.brand)))
         .on_key_down(move |event, window, cx| {
             let offset = key_scroll.offset();
             let max: f32 = f32::from(key_scroll.max_offset().y);
@@ -1162,7 +1182,11 @@ fn target_list(
                     .text_color(to_hsla(tokens.muted_foreground))
                     .child(estimate),
             );
-        list = list.child(path_row(row, PathBuf::from(&target.path), tokens));
+        list = list.child(path_row(
+            format!("confirm-target-{index}"),
+            row,
+            PathBuf::from(&target.path),
+        ));
     }
     if proposal.target_count > proposal.targets.len() {
         list = list.child(
@@ -1385,6 +1409,7 @@ fn plan_body(
 
 fn cancel_button(model: Entity<AppModel>) -> AnyElement {
     ActionButton::new("confirm-cancel", "Cancel")
+        .first_stop()
         .variant(ButtonVariant::Secondary)
         .fit()
         .on_click(move |_, window, cx| {
@@ -1450,9 +1475,13 @@ pub fn open_cleanup(
     }
     let model: Entity<AppModel> = model.clone();
     let scroll: ScrollHandle = ScrollHandle::new();
-    let focus: FocusHandle = cx.focus_handle();
+    // The list is a focus stop, so that its scroll keys work.
+    let focus: FocusHandle = cx.focus_handle().tab_stop(true);
     let texts: DialogTexts = DialogTexts::of(kind);
-    window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
+    let revealer: std::rc::Rc<std::cell::RefCell<Revealer>> = std::rc::Rc::default();
+    window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+        // The list scrolls to a row in it that gets the focus.
+        revealer.borrow_mut().step(&focus, &scroll, window, cx);
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let now: SystemTime = SystemTime::now();

@@ -147,7 +147,8 @@ impl RenderOnce for Legend {
                 let on_select = self.on_select.clone();
                 let on_hover = self.on_hover.clone();
                 let exclude: Option<ExcludeHandler> = self.exclude.clone();
-                let name_button = Button::new(SharedString::from(format!("{row_id}-button")))
+                let button_id: SharedString = format!("{row_id}-button").into();
+                let name_button = Button::new(button_id.clone())
                     .ghost()
                     .label(row.name.clone())
                     .disabled(!row.activatable)
@@ -210,7 +211,10 @@ impl RenderOnce for Legend {
                             .min_w(px(0.0))
                             .justify_start()
                             .overflow_hidden()
-                            .child(name_button),
+                            .child(crate::ui::focus::Revealed::new(
+                                button_id,
+                                name_button,
+                            )),
                     )
                     .children(
                         row.activatable

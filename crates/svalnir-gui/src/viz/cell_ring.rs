@@ -641,6 +641,14 @@ impl RenderOnce for CellRing {
             .test_support()
             .aria_label(self.label)
             .track_focus(&handle)
+            // DESIGN.md section 9: the chart is one focus stop with the ring.
+            .children(crate::ui::focus::focus_frame(
+                &handle,
+                window,
+                crate::theme::tokens::Tokens::for_dark(dark),
+                None,
+            ))
+            .child(crate::ui::focus::probe(&handle))
             .relative()
             .w(px(DIAL_SIZE))
             .h(px(DIAL_SIZE))

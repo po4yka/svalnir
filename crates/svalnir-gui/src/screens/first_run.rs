@@ -425,7 +425,8 @@ fn folders_card(gate: &FirstRunGate, entity: &Entity<FirstRunGate>, tokens: &Tok
         let included: bool = !gate.left_out.contains(folder);
         let toggle = entity.clone();
         let name: String = folder.clone();
-        body = body.child(
+        body = body.child(crate::ui::focus::Revealed::new(
+            format!("first-run-folder-{folder}"),
             Checkbox::new(SharedString::from(format!("first-run-folder-{folder}")))
                 .label(format!("~/{folder}"))
                 .checked(included)
@@ -433,7 +434,7 @@ fn folders_card(gate: &FirstRunGate, entity: &Entity<FirstRunGate>, tokens: &Tok
                     let value: bool = *value;
                     toggle.update(cx, |gate, cx| gate.toggle(&name, value, cx));
                 }),
-        );
+        ));
     }
     if let Some(problem) = &gate.pick_problem {
         body = body.child(caption(

@@ -435,14 +435,19 @@ fn guard_controls(
     let busy: bool = model.actions.is_busy(&Slot::Guard(policy));
     let mut column = v_flex().gap(tokens::SPACE_2);
     if guard.enabled {
-        column = column.child(h_flex().child(action_button(
-            SharedString::from(format!("automation-disable-{name}")),
-            "Disable",
-            ButtonVariant::Secondary,
-            entity,
-            Action::Disable { policy },
-            busy,
-        )));
+        column = column.child(
+            h_flex().child(
+                action_button(
+                    SharedString::from(format!("automation-disable-{name}")),
+                    "Disable",
+                    ButtonVariant::Secondary,
+                    entity,
+                    Action::Disable { policy },
+                    busy,
+                )
+                .accessible_label(format!("Disable the {name}")),
+            ),
+        );
     } else if let Some(revision) = revision.filter(|_| !guard.scope_classes.is_empty()) {
         let entity: Entity<AppModel> = entity.clone();
         let revision: String = revision.id.clone();
@@ -453,6 +458,7 @@ fn guard_controls(
                     SharedString::from(format!("automation-enable-{name}")),
                     "Enable…",
                 )
+                .accessible_label(format!("Enable the {name}…"))
                 .variant(ButtonVariant::Secondary)
                 .loading(busy)
                 .on_click(move |_, window, cx| {
@@ -671,6 +677,7 @@ fn incident_row(
         SharedString::from(format!("automation-rearm-{id}")),
         "Rearm…",
     )
+    .accessible_label(format!("Rearm incident {id}…"))
     .variant(ButtonVariant::Quiet)
     .loading(busy)
     .disabled(!enabled)

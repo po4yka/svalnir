@@ -255,6 +255,7 @@ fn state_with_details(
                 SharedString::from(format!("applications-stop-details-{}", row.instance)),
                 "Details",
             )
+            .accessible_label(format!("Details of the last stop of {}", row.name))
             .variant(ButtonVariant::Quiet)
             .on_click(move |_, window, cx| {
                 open_state_detail(&opener, slot.clone(), title.clone(), window, cx);
@@ -289,6 +290,7 @@ fn stop_cell(
                 SharedString::from(format!("applications-stop-{}", row.instance)),
                 "Stop…",
             )
+            .accessible_label(format!("Stop {}…", row.name))
             .variant(ButtonVariant::Quiet)
             .loading(busy)
             .disabled(open.is_some())

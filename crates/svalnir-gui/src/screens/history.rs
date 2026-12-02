@@ -595,7 +595,8 @@ fn state_cell(
                 operation: id.to_owned(),
             },
             busy,
-        ),
+        )
+        .accessible_label(format!("Cancel operation {id}")),
         RowControl::Acknowledge => action_button(
             SharedString::from(format!("history-acknowledge-{id}")),
             "Acknowledge",
@@ -605,7 +606,8 @@ fn state_cell(
                 operation: id.to_owned(),
             },
             busy,
-        ),
+        )
+        .accessible_label(format!("Acknowledge operation {id}")),
     });
     // The width of the cell bounds the state line, so its sentence wraps in
     // the cell and does not cover the next column. The row shows the short
@@ -681,6 +683,11 @@ fn details_button(id: &str, selected: bool, screen: &Entity<HistoryScreen>) -> A
         SharedString::from(format!("history-details-{id}")),
         if selected { "Details shown" } else { "Details" },
     )
+    .accessible_label(if selected {
+        format!("Details shown, operation {id}")
+    } else {
+        format!("Details of operation {id}")
+    })
     .variant(ButtonVariant::Quiet)
     .size(ButtonSize::Sm)
     .on_click(move |_, _, cx| {
@@ -835,11 +842,15 @@ fn filter_group(
         .child(
             Toggle::new(SharedString::from(format!("history-filter-{key}-all")))
                 .label("All")
+                // The toggle of gpui-kit takes its accessible label from the
+                // tooltip; the label names the filter and the value.
+                .tooltip(format!("{label}: All"))
                 .checked(active.is_none()),
         );
     for (index, value) in values.into_iter().enumerate() {
         group = group.child(
             Toggle::new(SharedString::from(format!("history-filter-{key}-{index}")))
+                .tooltip(format!("{label}: {value}"))
                 .label(value)
                 .checked(active == Some(index)),
         );
@@ -1191,7 +1202,10 @@ fn target_rows(
                     ));
                 // A file target has the row actions (§4, "Row menu").
                 match &target.path {
-                    Some(path) => path_row(row, path.clone(), tokens).into_any_element(),
+                    Some(path) => {
+                        path_row(format!("history-detail-target-{index}"), row, path.clone())
+                            .into_any_element()
+                    }
                     None => row.into_any_element(),
                 }
             })
@@ -1427,7 +1441,7 @@ fn prune_card(
                 .gap(tokens::SPACE_3)
                 .child(body_line("prune-age-label", "Older than", false, tokens))
                 .child(
-                    SegmentedControl::new("prune-age", options, age)
+                    SegmentedControl::new("prune-age", "Older than", options, age)
                         .track(to_hsla(tokens.surface_inset))
                         .on_change(move |index, _, cx| {
                             switch.update(cx, |screen, cx| {

@@ -897,7 +897,7 @@ fn the_stop_control_stays_inside_its_row_while_it_loads(cx: &mut TestAppContext)
             width,
             cx,
         );
-        let (instance, _name) = stoppable_group(&view, cx);
+        let (instance, name) = stoppable_group(&view, cx);
         let id: String = format!("applications-stop-{instance}");
         let row_id: String = format!("applications-row-{instance}");
         let idle = bounds_of(handle, &id, cx).expect("stop control");
@@ -921,7 +921,11 @@ fn the_stop_control_stays_inside_its_row_while_it_loads(cx: &mut TestAppContext)
             loading.right() <= row.right() + px(1.0) && loading.right() <= px(width),
             "{width}: loading control {loading:?}, row {row:?}"
         );
-        assert_eq!(label(handle, &id, cx).as_deref(), Some("Stop…"));
+        // The accessible label names the application (DESIGN.md section 9).
+        assert_eq!(
+            label(handle, &id, cx).as_deref(),
+            Some(format!("Stop {name}…").as_str())
+        );
     }
 }
 

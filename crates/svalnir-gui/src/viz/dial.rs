@@ -1484,6 +1484,14 @@ impl RenderOnce for HeadroomDial {
             .h(px(DIAL_SIZE))
             .flex_shrink_0()
             .track_focus(&handle)
+            // DESIGN.md section 9: the chart is one focus stop with the ring.
+            .children(crate::ui::focus::focus_frame(
+                &handle,
+                window,
+                Tokens::for_dark(dark),
+                None,
+            ))
+            .child(crate::ui::focus::probe(&handle))
             .on_mouse_move(move |event, window, app| {
                 let at: Point<Pixels> = event.position - move_origin.get();
                 let ring: Option<usize> = ring_at(at.x.into(), at.y.into());
@@ -1638,6 +1646,7 @@ impl RenderOnce for DialLegend {
             // The whole row is the target: an empty button covers it, so the
             // click and the keyboard focus pick the ring.
             let mut target = Button::new(SharedString::from(format!("{}-button", ROW_IDS[index])))
+                .accessibility_label(label.clone())
                 .ghost()
                 .absolute()
                 .top_0()

@@ -14,6 +14,7 @@ use crate::{
     screens::common::{body_line, caption, until},
     theme::tokens::{self, Tokens, to_hsla},
     ui::copy_value::{CopyButton, with_copy},
+    ui::focus::Revealer,
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::action_status,
@@ -21,9 +22,9 @@ use crate::{
     },
 };
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{ActiveTheme as _, WindowExt as _, dialog::Dialog, h_flex, v_flex},
     div, point, px,
 };
@@ -132,6 +133,7 @@ pub(crate) fn footer(children: Vec<AnyElement>) -> AnyElement {
 
 fn cancel_button(model: Option<Entity<AppModel>>) -> AnyElement {
     ActionButton::new("confirm-cancel", "Cancel")
+        .first_stop()
         .variant(ButtonVariant::Secondary)
         .fit()
         .on_click(move |_, window, cx| {
@@ -301,7 +303,11 @@ fn target_list(
         .w_full()
         .rounded(tokens::INSET_RADIUS)
         .bg(to_hsla(tokens.inset_tint))
-        .focus_visible(move |style| style.shadow(focus_ring(tokens)))
+        // A scroll list clips its children, so its ring is its own edge;
+        // the edge is always there, so the layout does not move.
+        .border_2()
+        .border_color(gpui_kit::Hsla::transparent_black())
+        .focus_visible(move |style| style.border_color(to_hsla(tokens.brand)))
         .on_key_down(move |event, window, cx| {
             let offset = key_scroll.offset();
             let max: f32 = f32::from(key_scroll.max_offset().y);
@@ -364,28 +370,6 @@ fn target_list(
     list.into_any_element()
 }
 
-/// The focus ring of §9: a 2 px gap in the surface color, then 2 px of
-/// `brand`.
-pub(crate) fn focus_ring(tokens: &Tokens) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: to_hsla(tokens.surface),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            // design-lint: allow(the 2 px spread of the focus ring)
-            spread_radius: px(2.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: to_hsla(tokens.brand),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(4.0),
-            inset: false,
-        },
-    ]
-}
-
 /// The body of a stop confirmation with ready plans.
 fn stop_body(
     proposal: &StopProposal,
@@ -445,8 +429,11 @@ pub fn open_stop(
     // The list keeps its scroll position and its focus handle while the
     // dialog is open.
     let scroll: ScrollHandle = ScrollHandle::new();
-    let focus: FocusHandle = cx.focus_handle();
-    window.open_dialog(cx, move |dialog: Dialog, _window, cx| {
+    let focus: FocusHandle = cx.focus_handle().tab_stop(true);
+    let revealer: std::rc::Rc<std::cell::RefCell<Revealer>> = std::rc::Rc::default();
+    window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+        // The list scrolls to a copy control in it that gets the focus.
+        revealer.borrow_mut().step(&focus, &scroll, window, cx);
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let now: SystemTime = SystemTime::now();
@@ -588,6 +575,7 @@ pub fn open_prune(
         let close_model: Entity<AppModel> = model.clone();
         let cancel_model: Entity<AppModel> = model.clone();
         let cancel: AnyElement = ActionButton::new("confirm-cancel", "Cancel")
+            .first_stop()
             .variant(ButtonVariant::Secondary)
             .fit()
             .on_click(move |_, window, cx| {

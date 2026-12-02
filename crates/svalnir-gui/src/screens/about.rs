@@ -196,6 +196,9 @@ pub fn open_about(model: &Entity<AppModel>, window: &mut Window, cx: &mut App) {
         );
         dialog
             .title("About Svalnir")
+            // The footer has the Close button and Escape closes the dialog,
+            // so a second close control with the same label is left out.
+            .close_button(false)
             .child(body)
             .footer(footer(buttons))
     });

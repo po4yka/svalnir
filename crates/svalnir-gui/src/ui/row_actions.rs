@@ -7,12 +7,15 @@
 //! desktop port of [`crate::platform`]: the window opens no file and follows
 //! no link in the path. A failure shows a toast with the reason.
 
-use crate::{screens::controls::focus_ring, theme::tokens::Tokens};
+use crate::{
+    theme::tokens::{self, Tokens},
+    ui::focus,
+};
 use gpui_kit::{
-    Action, App, InteractiveElement, KeyBinding, ParentElement, StatefulInteractiveElement, Styled,
-    Window,
+    Action, App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
     component::{
-        WindowExt as _,
+        ActiveTheme as _, WindowExt as _,
         menu::{ContextMenu, ContextMenuExt as _, PopupMenu, PopupMenuItem},
         notification::Notification,
     },
@@ -257,17 +260,65 @@ where
 }
 
 /// A row with one path: a focus stop with the focus ring of §9, the keys
-/// of the two actions, and the row menu.
-pub fn path_row<E>(element: E, path: PathBuf, tokens: &Tokens) -> ContextMenu<E>
+/// of the two actions, and the row menu. The stop has its own focus handle,
+/// kept under `key`, so that the test support of `gpui-kit` observes its
+/// focus and the window reveals it ([`crate::ui::focus`]).
+pub fn path_row<E>(key: impl Into<SharedString>, element: E, path: PathBuf) -> PathRow<E>
 where
-    E: StatefulInteractiveElement + ParentElement + Styled,
+    E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
 {
-    let source: PathSource = fixed(path);
-    let element: E = path_keys(element, Rc::clone(&source))
-        .focusable()
-        .tab_stop(true)
-        .focus_visible(move |style| style.shadow(focus_ring(tokens)));
-    path_menu(element, source)
+    // The handle follows the path, not the place of the row, so the focus
+    // stays on the same item after a new scan or a new sort.
+    let key: SharedString = SharedString::from(format!("{}:{}", key.into(), path.display()));
+    PathRow { key, element, path }
+}
+
+/// The element of [`path_row`].
+#[derive(IntoElement)]
+pub struct PathRow<E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static> {
+    key: SharedString,
+    element: E,
+    path: PathBuf,
+}
+
+impl<E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static> std::fmt::Debug
+    for PathRow<E>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathRow")
+            .field("key", &self.key)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E> RenderOnce for PathRow<E>
+where
+    E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
+{
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
+        let handle: FocusHandle = window
+            .use_keyed_state(
+                ElementId::from(SharedString::from(format!("{}-focus", self.key))),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let source: PathSource = fixed(self.path);
+        let element: E = path_keys(self.element, Rc::clone(&source))
+            .track_focus(&handle)
+            .relative()
+            .child(focus::probe(&handle))
+            .children(focus::focus_frame(
+                &handle,
+                window,
+                tokens,
+                Some(tokens::CELL_RADIUS),
+            ));
+        path_menu(element, source)
+    }
 }
 
 #[cfg(test)]

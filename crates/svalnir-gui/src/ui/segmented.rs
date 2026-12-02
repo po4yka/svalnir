@@ -1,14 +1,17 @@
 //! The segmented control of `DESIGN.md` section 4: a pill track whose active
 //! pill slides to the new option.
 
-use crate::theme::{
-    motion::{self, Gate},
-    tokens::{self, Tokens, to_hsla},
+use crate::{
+    theme::{
+        motion::{self, Gate},
+        tokens::{self, Tokens, to_hsla},
+    },
+    ui::focus,
 };
 use gpui_kit::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    Styled as _, TestSupportExt as _, Toggled, Window,
     component::{ActiveTheme as _, h_flex},
     div, px,
 };
@@ -29,6 +32,20 @@ const OPTION_PAD: f32 = 12.0;
 const CHAR_WIDTH: f32 = 7.2;
 
 type ChangeHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The option index after a key: Left and Right step one option, and the
+/// ends do not wrap; Home and End go to the first and the last option.
+/// `None` for a different key.
+#[must_use]
+pub fn key_index(key: &str, active: usize, len: usize) -> Option<usize> {
+    match key {
+        "left" => Some(step_index(active, len, -1)),
+        "right" => Some(step_index(active, len, 1)),
+        "home" => Some(0),
+        "end" => Some(len.saturating_sub(1)),
+        _ => None,
+    }
+}
 
 /// The option index after a Left (`-1`) or Right (`1`) key; the ends do not wrap.
 #[must_use]
@@ -78,6 +95,7 @@ struct SlideState {
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: SharedString,
+    label: SharedString,
     options: Vec<(SharedString, SharedString)>,
     active: usize,
     track: Option<Hsla>,
@@ -94,14 +112,17 @@ impl std::fmt::Debug for SegmentedControl {
 }
 
 impl SegmentedControl {
-    /// Creates a control from `(id, label)` options and the active index.
+    /// Creates a control with the accessible label of the group, its
+    /// `(id, label)` options, and the active index.
     pub fn new(
         id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
         options: Vec<(SharedString, SharedString)>,
         active: usize,
     ) -> Self {
         Self {
             id: id.into(),
+            label: label.into(),
             options,
             active,
             track: None,
@@ -192,8 +213,16 @@ impl RenderOnce for SegmentedControl {
             row = row.child(
                 div()
                     .id(ElementId::from(option_id.clone()))
+                    .role(Role::RadioButton)
                     .test_support()
                     .aria_label(label.clone())
+                    .aria_toggled(if is_active {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(len)
                     .relative()
                     .h(px(TRACK_HEIGHT - 2.0 * TRACK_PAD))
                     .w(px(widths.get(index).copied().unwrap_or(0.0)))
@@ -234,12 +263,10 @@ impl RenderOnce for SegmentedControl {
             );
         }
         let keys = move |event: &gpui_kit::KeyDownEvent, window: &mut Window, cx: &mut App| {
-            let delta: i32 = match event.keystroke.key.as_str() {
-                "left" => -1,
-                "right" => 1,
-                _ => return,
+            let Some(next) = key_index(event.keystroke.key.as_str(), active, len) else {
+                return;
             };
-            let next: usize = step_index(active, len, delta);
+            cx.stop_propagation();
             if next != active
                 && let Some(handler) = &key_change
             {
@@ -249,7 +276,10 @@ impl RenderOnce for SegmentedControl {
         div()
             .id(ElementId::from(self.id))
             .role(Role::RadioGroup)
+            .test_support()
+            .aria_label(self.label)
             .track_focus(&focus)
+            .relative()
             .on_key_down(keys)
             .flex_shrink_0()
             // design-lint: allow(The track padding of a control, not a layout gap)
@@ -257,6 +287,7 @@ impl RenderOnce for SegmentedControl {
             .rounded_full()
             .border_2()
             .border_color(ring)
+            .child(focus::probe(&focus))
             .child(div().rounded_full().bg(track).child(row))
     }
 }
@@ -272,6 +303,15 @@ mod tests {
         assert_eq!(step_index(1, 3, -1), 0);
         assert_eq!(step_index(0, 3, -1), 0);
         assert_eq!(step_index(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_ends_and_other_keys_do_nothing() {
+        assert_eq!(key_index("home", 2, 4), Some(0));
+        assert_eq!(key_index("end", 0, 4), Some(3));
+        assert_eq!(key_index("right", 3, 4), Some(3));
+        assert_eq!(key_index("left", 1, 4), Some(0));
+        assert_eq!(key_index("tab", 1, 4), None);
     }
 
     #[test]

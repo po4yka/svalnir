@@ -11,7 +11,9 @@
 //! | [`fuzz_paseo_listing`] | The parser of `paseo ls --json` | The output of the Paseo executable |
 //! | [`parse_pins`] | The `Package.resolved` parser | A file of Swift Package Manager |
 
+#[cfg(target_os = "macos")]
 pub use crate::platform::process::fuzz_procargs;
+#[cfg(unix)]
 pub use crate::rules::fuzz_xml_plist;
 pub use crate::rules::nested_git::swiftpm::parse_pins;
 pub use crate::rules::owner_tools::fuzz_binary_plist;

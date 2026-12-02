@@ -4,22 +4,22 @@
 //! A fault point is a place in the production code of the coordinator, of
 //! the process executor, and of the journal at which a test process ends
 //! itself with `SIGKILL`. A test starts the test binary again as a child,
-//! sets [`FAULT_POINT_VARIABLE`] to the name of one point, and then starts a
+//! sets `FAULT_POINT_VARIABLE` to the name of one point, and then starts a
 //! new executor lifetime on the journal that the child left. `SIGKILL`
 //! gives no destructor, no clean close of the database, and no crash
 //! report.
 //!
 //! Only a debug build with the feature `test-support` has a fault point.
-//! In each other build, [`fault_point!`] expands to nothing, and this
+//! In each other build, `fault_point!` expands to nothing, and this
 //! module has no item: the enumeration, the variable name, and the code
 //! that reads the variable are not compiled. The artifact test
 //! (`scripts/check-artifacts.sh`) refuses a release executable that has
-//! the text of [`FAULT_POINT_VARIABLE`].
+//! the text `SVALNIR_TEST_` of the variable or the name of a point.
 //!
 //! A process exit at a fault point is not a power failure. It does not show
 //! the durability of a commit on the storage.
 
-/// Ends the process at the named [`FaultPoint`] when the test of this
+/// Ends the process at the named `FaultPoint` when the test of this
 /// process armed that point. In a build without fault points, it expands
 /// to nothing.
 ///
@@ -62,7 +62,8 @@ pub enum FaultPoint {
     AfterSignal,
     /// Before the journal call that records the settled result of a step.
     BeforeStepResult,
-    /// Before the journal call that records the settled operation.
+    /// Before the journal call that writes the final record of the
+    /// operation.
     BeforeOperationResult,
     /// After the volatile record consumed the dispatch of a step of the
     /// critical-memory exception, before the executor call.

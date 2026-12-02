@@ -228,10 +228,15 @@ struct Crashed {
 /// coordinator child that ends at `point`. With `ignores_term`, the
 /// target ignores `SIGTERM`.
 fn crash_stop_at(point: FaultPoint, ignores_term: bool) -> Crashed {
+    crash_stop_with(point, ignores_term, Escalation::None)
+}
+
+/// [`crash_stop_at`] with the escalation `escalation`.
+fn crash_stop_with(point: FaultPoint, ignores_term: bool, escalation: Escalation) -> Crashed {
     let target: ChildGuard = spawn_child(ignores_term);
     let tree = Tree::new();
     let now: u64 = DarwinProcessSource::new().monotonic_now().unwrap().get();
-    let mut content = process_stop_content("plan_1", identity(target.pid()), Escalation::None, now);
+    let mut content = process_stop_content("plan_1", identity(target.pid()), escalation, now);
     if content.limits.grace.is_some() {
         content.limits.grace = Some(Nanoseconds::new(300_000_000));
     }
@@ -286,12 +291,17 @@ fn effects(operation: &Operation) -> Vec<TargetEffect> {
         .collect()
 }
 
-/// The target is alive and was not reaped: it got no signal that ended it.
+/// The target stays alive for 1 s: it got no signal that ended it. The
+/// wait gives a signal of a late step the time to end the target.
 fn assert_alive(target: &mut ChildGuard) {
-    assert!(
-        target.0.try_wait().unwrap().is_none(),
-        "the target got a signal that ended it"
-    );
+    let end: Instant = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        assert!(
+            target.0.try_wait().unwrap().is_none(),
+            "the target got a signal that ended it"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A second stop plan for the same process. It conflicts with a lease of
@@ -348,8 +358,9 @@ fn assert_unknown_and_held(mut crashed: Crashed) {
             .dispatch()
             .is_possibly_submitted()
     );
-    // More steps of the new lifetime issue no call.
-    for _ in 0..10 {
+    // More steps of the new lifetime, past the grace period of 300 ms of a
+    // plan with a force step, issue no call.
+    for _ in 0..40 {
         coordinator.step();
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -381,9 +392,15 @@ fn a_stop_that_ends_after_the_consumption_is_never_replayed() {
 
 #[test]
 fn a_stop_that_ends_in_the_native_call_keeps_the_unknown_outcome() {
-    // The signal was delivered and ignored. The restart does not send it
-    // again and gives no force step after a timeout.
-    assert_unknown_and_held(crash_stop_at(FaultPoint::AfterSignal, true));
+    // The graceful signal was delivered and ignored. The plan has a force
+    // step after a grace period of 300 ms. The restart does not send a
+    // signal again and does not run the force step after the grace period:
+    // a `SIGKILL` would end the target.
+    assert_unknown_and_held(crash_stop_with(
+        FaultPoint::AfterSignal,
+        true,
+        Escalation::ForceAfterGrace,
+    ));
 }
 
 #[test]

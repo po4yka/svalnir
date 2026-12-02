@@ -96,7 +96,7 @@ pub mod owner_operation;
 pub mod owner_tools;
 #[cfg(unix)]
 mod plist;
-#[cfg(feature = "test-support")]
+#[cfg(all(unix, feature = "test-support"))]
 pub use self::plist::fuzz_xml_plist;
 #[cfg(unix)]
 pub mod producers;

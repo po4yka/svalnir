@@ -54,6 +54,9 @@ readonly FIXTURE_HOME='/(Users|home)/fixture/'
 readonly TEST_SWITCH='SVALNIR_TEST_'
 # Names of the fault points of the crash-boundary tests (`svalnir_agent::fault`).
 # Only a debug build with the feature `test-support` has them.
+# The pattern has the four names that no other text of the product has; the
+# other five are short phrases that a release text can have. The cfg gate and
+# the check of TEST_SWITCH are the main defense.
 readonly FAULT_POINTS='after_volatile_consume|authority_before_commit|authority_after_commit|before_operation_result'
 # Formats of well-known credentials. This is a search for an accident, not
 # proof that no secret is in a file.

@@ -21,6 +21,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use serde_json::Value;
 use svalnir_agent::fault::{FAULT_POINT_VARIABLE, FaultPoint};
 use svalnir_agent::journal::{AgentRecord, OperationJournal, StoredAgentRecord};
 use svalnir_agent::platform::account::TEST_ACCOUNT_HOME_VARIABLE;
@@ -124,6 +125,13 @@ fn a_crash_before_the_authority_commit_leaves_the_earlier_record() {
         after.as_ref().map(|stored| stored.revision),
         before.as_ref().map(|stored| stored.revision)
     );
+    let output: Output = world.run(&["agent", "status"], None);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(
+        envelope["result"]["authority"]["pause"]["status"], "paused",
+        "{envelope}"
+    );
     // The journal is not left locked: the next write succeeds.
     let output: Output = world.run(&["agent", "pause", "--for", "1h"], None);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -146,6 +154,12 @@ fn a_crash_after_the_authority_commit_keeps_the_durable_record() {
         after.revision,
         before.as_ref().map_or(0, |stored| stored.revision) + 1
     );
+    // A client of the next process reads the pause.
     let output: Output = world.run(&["agent", "status"], None);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        envelope["result"]["authority"]["pause"]["status"], "paused",
+        "{envelope}"
+    );
 }

@@ -6,6 +6,10 @@
 //! Properties: no panic; each busy directory of a Paseo listing is an
 //! absolute path; and a second parse of the same `Package.resolved` gives
 //! the same pins.
+//!
+//! The Paseo parser resolves each absolute listed path with a read-only
+//! call on the host (`fs::canonicalize`). A path on a network mount can make
+//! one input slow, which the `-timeout` limit of the run bounds.
 
 #![no_main]
 

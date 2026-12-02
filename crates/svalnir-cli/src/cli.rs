@@ -488,19 +488,19 @@ pub struct CleanPlanArgs {
     /// scan: their candidates come from the rule.
     #[arg(long, value_name = "SCAN_ID")]
     pub scan: Option<String>,
-    /// Selection preset that filters candidates. It grants no authority.
+    /// Selection preset that filters candidates: `developer`,
+    /// `low-regret`, or `rebuildable`. It grants no authority. With
+    /// `--mode evict` and no `--rule`, the preset selects the rules of one
+    /// plan.
     #[arg(long, value_name = "PRESET")]
     pub profile: Option<String>,
     /// Removal mode.
     #[arg(long, value_enum, default_value_t = CleanMode::Trash)]
     pub mode: CleanMode,
-    /// Reviewed cleanup rule. The `evict` and `owner` modes require it. The
-    /// `trash` mode accepts `git.linked-worktree` only, with `--worktree`.
-    #[arg(
-        long,
-        value_name = "RULE_ID",
-        required_if_eq_any([("mode", "evict"), ("mode", "owner")])
-    )]
+    /// Reviewed cleanup rule. The `owner` mode requires it, and the `evict`
+    /// mode requires it or `--profile`. The `trash` mode accepts
+    /// `git.linked-worktree` only, with `--worktree`.
+    #[arg(long, value_name = "RULE_ID", required_if_eq("mode", "owner"))]
     pub rule: Option<String>,
     /// Consent to a clear rule: the plan removes cache data of the
     /// producer, also data that a project uses now. The `owner` mode
@@ -533,6 +533,12 @@ pub struct CleanPlanArgs {
     /// accepts it.
     #[arg(long, value_name = "SIZE", value_parser = byte_size)]
     pub min_size: Option<Bytes>,
+    /// Select candidates in the order of regret until the sum of their
+    /// reclaim estimates reaches SIZE of available capacity on the startup
+    /// data volume. The sum is an estimate. Only `--mode evict --profile`
+    /// with no `--rule` accepts it.
+    #[arg(long, value_name = "SIZE", value_parser = byte_size)]
+    pub until_available: Option<Bytes>,
     #[command(flatten)]
     pub worktree: WorktreeArgs,
     /// Move copies of the groups of this saved duplicate result to the
@@ -593,6 +599,15 @@ pub struct CleanInspectArgs {
     /// `--rule project.dependency-directory` accepts it.
     #[arg(long)]
     pub allow_unmarked: bool,
+    /// Also report the large directories in the search roots that Git
+    /// ignores and that no layout explains. Only `--rule
+    /// project.dependency-directory` accepts it.
+    #[arg(long)]
+    pub unexplained: bool,
+    /// The smallest size of a directory of `--unexplained` (200MiB by
+    /// default).
+    #[arg(long, value_name = "SIZE", value_parser = byte_size, requires = "unexplained")]
+    pub min_size: Option<Bytes>,
 }
 
 /// Manual cleanup mode.

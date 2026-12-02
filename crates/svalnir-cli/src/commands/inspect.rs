@@ -28,6 +28,7 @@ use svalnir_agent::rules::models::{
     BlobBytes, MODEL_STORE_RULE_ID, ModelStoreInspection, StoreOutcome,
 };
 use svalnir_agent::rules::producers::{MAX_PRODUCER_EXECUTABLE_BYTES, OwnerInspection};
+use svalnir_agent::rules::projects::unexplained::{self, UnexplainedReport};
 use svalnir_agent::rules::projects::{
     ArgumentRootError, MiseDiscovery, MiseState, PROJECT_RULE_ID, ProjectInspection,
     ProjectUnitOutcome, RootKind, RootSource, SearchRootEntry, SearchRootOutcome, SearchRootReport,
@@ -82,8 +83,14 @@ pub(crate) fn option_not_accepted() -> ErrorBody {
 ///
 /// Returns `option_not_accepted`.
 pub(crate) fn check_plan_options(arguments: &crate::cli::CleanPlanArgs) -> Result<(), ErrorBody> {
-    let project_rule: bool = arguments.mode == crate::cli::CleanMode::Evict
-        && arguments.rule.as_deref() == Some(PROJECT_RULE_ID);
+    let evict: bool = arguments.mode == crate::cli::CleanMode::Evict;
+    // A preset with no `--rule` can select `project.dependency-directory`.
+    let preset_rules: bool = evict && arguments.rule.is_none() && arguments.profile.is_some();
+    let project_rule: bool =
+        evict && (arguments.rule.as_deref() == Some(PROJECT_RULE_ID) || preset_rules);
+    if arguments.until_available.is_some() && !preset_rules {
+        return Err(option_not_accepted());
+    }
     let project_options: bool = !arguments.projects.roots.is_empty()
         || arguments.projects.no_mise
         || arguments.include_active
@@ -218,6 +225,9 @@ struct InspectView {
     /// The inspection of `application.cache-inventory`.
     #[serde(skip_serializing_if = "Option::is_none")]
     application_caches: Option<AppCacheInspection>,
+    /// The ignored directories that no layout explains (`--unexplained`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unexplained: Option<UnexplainedReport>,
     note: &'static str,
 }
 
@@ -513,6 +523,9 @@ impl InspectView {
     fn render(&self) -> String {
         let mut out: String = String::new();
         put_line!(out, "Inspection: {}", self.rule);
+        if let Some(report) = &self.unexplained {
+            render_unexplained(&mut out, report);
+        }
         if let Some(mise) = &self.mise {
             render_mise(&mut out, mise);
         }
@@ -803,6 +816,7 @@ fn no_project_roots(arguments: &CleanInspectArgs) -> Result<(), ErrorBody> {
     if !arguments.projects.roots.is_empty()
         || arguments.projects.no_mise
         || arguments.allow_unmarked
+        || arguments.unexplained
     {
         return Err(option_not_accepted());
     }
@@ -943,6 +957,7 @@ impl InspectView {
             models: None,
             owner: None,
             application_caches: None,
+            unexplained: None,
             note: NOTE,
         }
     }
@@ -1009,6 +1024,43 @@ fn render_application_caches(out: &mut String, inspection: &AppCacheInspection) 
         }
     }
     put_line!(out, "  {}", inspection.note);
+}
+
+/// The text of the unexplained directories.
+fn render_unexplained(out: &mut String, report: &UnexplainedReport) {
+    put_line!(
+        out,
+        "  Ignored directories that no layout explains, at least {}: {}{}",
+        human_bytes(report.min_size.get()),
+        report.directories.len() + report.directories_omitted,
+        if report.complete {
+            ""
+        } else {
+            "   (the report is not complete)"
+        }
+    );
+    for found in &report.directories {
+        let markers: String = if found.markers.is_empty() {
+            "no marker".to_owned()
+        } else {
+            found.markers.join(", ")
+        };
+        put_line!(
+            out,
+            "    {}   {}{}   {markers}",
+            found.path.display(),
+            human_bytes(found.allocated_bytes.get()),
+            if found.complete { "" } else { " (at least)" }
+        );
+    }
+    for failure in &report.failures {
+        put_line!(
+            out,
+            "    Not listed: {}   {}",
+            failure.work_tree.display(),
+            failure.reason
+        );
+    }
 }
 
 /// The text of a bounded size.
@@ -1112,9 +1164,24 @@ pub(crate) fn inspect(
     });
     if rule == PROJECT_RULE_ID {
         let (inspection, mise) = context.projects(&arguments.projects, arguments.allow_unmarked)?;
+        if arguments.unexplained {
+            let git = svalnir_agent::rules::git::GitTool::locate();
+            view.unexplained = Some(unexplained::unexplained(
+                &unexplained::UnexplainedRequest {
+                    inspection: &inspection,
+                    git: git.as_ref().map_err(|problem| *problem),
+                    principal,
+                    min_size: arguments.min_size.unwrap_or(unexplained::DEFAULT_MIN_SIZE),
+                },
+                &cancel,
+            ));
+        }
         view.projects = Some(inspection);
         view.mise = Some(mise);
     } else if rule == WORKTREE_RULE_ID {
+        if arguments.unexplained {
+            return Err(option_not_accepted().into());
+        }
         view.kind = "worktree";
         view.worktrees = Some(context.worktrees(arguments)?);
     } else if let Some(cache) = registry.cache(rule) {

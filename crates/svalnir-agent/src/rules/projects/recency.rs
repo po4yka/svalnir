@@ -226,6 +226,134 @@ pub struct ProjectRecency {
     pub agents: AgentReading,
     /// The quiet period of the assessment.
     pub quiet_period: Nanoseconds,
+    /// The common Git directory of the checkout, with its symbolic links
+    /// resolved, when it could be read (`docs/CLEANUP_RULES.md` section
+    /// 13, "Checkout rank").
+    #[serde(skip)]
+    pub common_git_dir: Option<PathBuf>,
+    /// The rank of the checkout among the checkouts of its repository that
+    /// the same inspection found, or `None`.
+    pub checkout_rank: Option<CheckoutRank>,
+}
+
+/// The rank of one checkout among the checkouts of its repository
+/// (`docs/CLEANUP_RULES.md` section 13, "Checkout rank").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CheckoutRank {
+    /// The rank: 1 is the checkout with the newest activity.
+    pub rank: u32,
+    /// The number of ranked checkouts of the repository.
+    pub checkouts: u32,
+}
+
+impl CheckoutRank {
+    /// Whether the checkout is below the newest `keep` checkouts of its
+    /// repository.
+    #[must_use]
+    pub const fn is_below(self, keep: u32) -> bool {
+        self.rank > keep
+    }
+}
+
+/// The reasons of a project activity whose time does not rank it.
+const UNRANKED_REASONS: [&str; 3] = [
+    "no_activity_evidence",
+    "activity_source_failed",
+    "clock_unknown",
+];
+
+/// The largest `commondir` file that the rank reads, in bytes: the bound
+/// of a `.git` file.
+const MAX_COMMONDIR_BYTES: u64 = 4 * 1024;
+
+/// The common Git directory of the Git directory `git_dir`, with its
+/// symbolic links resolved: the directory that the file `commondir` of
+/// `git_dir` names, relative to `git_dir`, or, with no such file,
+/// `git_dir`. `None` when a read fails or the file is too large. The
+/// function reads one file and runs no Git command.
+#[must_use]
+pub fn common_git_dir(git_dir: &Path) -> Option<PathBuf> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let file: PathBuf = git_dir.join("commondir");
+    let common: PathBuf = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&file)
+    {
+        Ok(opened) => {
+            if !opened.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut text: Vec<u8> = Vec::new();
+            opened
+                .take(MAX_COMMONDIR_BYTES + 1)
+                .read_to_end(&mut text)
+                .ok()?;
+            if u64::try_from(text.len()).ok()? > MAX_COMMONDIR_BYTES {
+                return None;
+            }
+            let line: &[u8] = text.strip_suffix(b"\n").unwrap_or(&text);
+            if line.is_empty() || line.contains(&b'\n') {
+                return None;
+            }
+            git_dir.join(OsStr::from_bytes(line))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => git_dir.to_path_buf(),
+        Err(_) => return None,
+    };
+    fs::canonicalize(common).ok()
+}
+
+/// Gives each project activity of `recencies` its checkout rank: the
+/// checkouts with one common Git directory are ranked by the newest time
+/// of their activity, the newest first, and by the path of the work tree
+/// for one time. A project activity with no time, with a reason of
+/// [`UNRANKED_REASONS`], or with no common Git directory has no rank. Each
+/// unit of one work tree has the same rank.
+pub fn rank_checkouts<'a>(recencies: impl IntoIterator<Item = &'a mut ProjectRecency>) {
+    use std::collections::BTreeMap;
+
+    let mut all: Vec<&'a mut ProjectRecency> = recencies.into_iter().collect();
+    // The distinct ranked checkouts of each repository: work tree and time.
+    let mut groups: BTreeMap<PathBuf, BTreeMap<PathBuf, WallTime>> = BTreeMap::new();
+    for recency in &all {
+        if let (Some(common), Some(at), false) = (
+            recency.common_git_dir.as_ref(),
+            recency.last_activity,
+            UNRANKED_REASONS.contains(&recency.reason),
+        ) {
+            groups
+                .entry(common.clone())
+                .or_default()
+                .insert(recency.root.clone(), at);
+        }
+    }
+    let mut ranks: BTreeMap<(PathBuf, PathBuf), CheckoutRank> = BTreeMap::new();
+    for (common, checkouts) in groups {
+        let mut ordered: Vec<(PathBuf, WallTime)> = checkouts.into_iter().collect();
+        // The newest first; the map gave the sequence of the paths, and the
+        // sort is stable.
+        ordered.sort_by_key(|checkout| std::cmp::Reverse(checkout.1));
+        let count: u32 = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
+        for (index, (root, _)) in ordered.into_iter().enumerate() {
+            let rank: u32 = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1));
+            ranks.insert(
+                (common.clone(), root),
+                CheckoutRank {
+                    rank,
+                    checkouts: count,
+                },
+            );
+        }
+    }
+    for recency in &mut all {
+        recency.checkout_rank = recency
+            .common_git_dir
+            .clone()
+            .and_then(|common| ranks.get(&(common, recency.root.clone())).copied());
+    }
 }
 
 impl ProjectRecency {
@@ -354,6 +482,8 @@ pub fn assess_with_head(
         transcripts,
         agents,
         quiet_period: host.quiet_period,
+        common_git_dir: common_git_dir(&repository.git_dir),
+        checkout_rank: None,
     }
 }
 

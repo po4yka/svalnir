@@ -1138,3 +1138,62 @@ fn a_unit_that_holds_a_repository_is_refused_and_not_measured() {
         })
     );
 }
+
+#[test]
+fn the_unexplained_report_lists_only_an_ignored_directory_that_no_layout_claims() {
+    use svalnir_core::quantity::Bytes;
+
+    use super::unexplained::{UnexplainedRequest, unexplained};
+
+    let home = Home::new();
+    // A Node project whose installed packages a layout claims, and an
+    // ignored directory of no layout, with markers beside it.
+    let project: PathBuf = home.node_project("app");
+    home.write("Code/app/.gitignore", b"node_modules/\n.tool-output/\n");
+    home.write("Code/app/.tool-output/blob.bin", &vec![1_u8; 64 * 1024]);
+    home.write("Code/app/Cargo.toml", b"[package]\n");
+    // A small ignored directory under the minimum size.
+    home.write(
+        "Code/app/.gitignore",
+        b"node_modules/\n.tool-output/\nsmall/\n",
+    );
+    home.write("Code/app/small/a", b"1");
+    let inspection = home.inspect(&inventory(Vec::new()));
+    assert!(
+        inspection
+            .units
+            .iter()
+            .any(|unit| unit.path == project.join("node_modules")),
+        "{inspection:?}"
+    );
+    let report = unexplained(
+        &UnexplainedRequest {
+            inspection: &inspection,
+            git: Ok(&home.git),
+            principal: home.principal,
+            min_size: Bytes::new(16 * 1024),
+        },
+        &CancellationToken::new(),
+    );
+    assert!(report.complete, "{report:?}");
+    assert_eq!(report.repositories, 1);
+    let paths: Vec<&PathBuf> = report.directories.iter().map(|found| &found.path).collect();
+    assert_eq!(paths, [&project.join(".tool-output")], "{report:?}");
+    let found = &report.directories[0];
+    assert_eq!(found.work_tree, project);
+    assert!(found.allocated_bytes >= Bytes::new(64 * 1024));
+    assert!(found.markers.contains(&"package.json".to_owned()));
+    assert!(found.markers.contains(&"Cargo.toml".to_owned()));
+    // With no Git executable, no directory and an incomplete report.
+    let none = unexplained(
+        &UnexplainedRequest {
+            inspection: &inspection,
+            git: Err(GitToolProblem::NotInstalled),
+            principal: home.principal,
+            min_size: Bytes::new(1),
+        },
+        &CancellationToken::new(),
+    );
+    assert!(!none.complete);
+    assert_eq!(none.directories, []);
+}

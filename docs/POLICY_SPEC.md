@@ -390,6 +390,8 @@ A pass contains bounded batches. It stops at byte, item, time, rule, or incident
 
 Rank only eligible candidates, preferring configured rule priority, lower rebuild cost, and known inactivity before deterministic identity tie-breaking. A large estimate cannot override an exclusion or unknown activity. Revalidate before each batch and remeasure afterward.
 
+The order of regret of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 13 orders the candidates of a manual list and of a manual selection preset. The disk guard does not use it: its ranking stays the ranking above. A class of the order permits nothing and is not an eligibility fact.
+
 No-effect or immediate-regrowth results activate backoff; they do not justify broader roots or more personal-data access. Full rescans, duplicate hashing, and maintenance compaction stay outside emergency handling.
 
 ### Candidate preparation

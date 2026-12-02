@@ -452,7 +452,7 @@ fn incompatible_arguments_fail_before_dispatch() {
 fn rejected_arguments_in_a_machine_format_give_an_envelope() {
     for arguments in [
         &[
-            "clean", "plan", "--scan", "S", "--mode", "evict", "--format", "json",
+            "clean", "plan", "--scan", "S", "--mode", "owner", "--format", "json",
         ][..],
         &["status", "--unknown", "--format=json"],
         &["--format", "ndjson", "scan"],

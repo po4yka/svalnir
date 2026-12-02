@@ -541,17 +541,19 @@ fn check_rule_selection(command: &Command) -> Result<(), ErrorBody> {
     else {
         return Ok(());
     };
+    // A preset with no `--rule` can select clear rules, so the consent
+    // applies to it too.
     let clear_evict: bool = plan.mode == CleanMode::Evict
-        && plan
-            .rule
-            .as_deref()
-            .is_some_and(svalnir_agent::rules::clear::is_clear_rule);
+        && match plan.rule.as_deref() {
+            Some(rule) => svalnir_agent::rules::clear::is_clear_rule(rule),
+            None => plan.profile.is_some(),
+        };
     if plan.include_clear && plan.mode != CleanMode::Owner && !clear_evict {
         return Err(ErrorBody {
             code: "unsupported_rule_selection".into(),
             family: ErrorFamily::Request,
             stage: ErrorStage::Arguments,
-            message: "`--include-clear` applies only to `--mode owner` and to `--mode evict` with a clear rule".to_owned(),
+            message: "`--include-clear` applies only to `--mode owner`, to `--mode evict` with a clear rule, and to `--mode evict --profile` with no `--rule`".to_owned(),
             fields: &["include_clear", "mode"],
             operation_id: None,
             plan_id: None,

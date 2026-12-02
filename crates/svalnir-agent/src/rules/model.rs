@@ -576,6 +576,10 @@ pub struct DiscoveredCandidate {
     /// declaration of its rule. The plan binds it, and the executor accepts
     /// a hard-linked file of the unit only with the confined policy.
     pub hard_links: HardLinkPolicy,
+    /// The state of the project of the unit, for the order of regret
+    /// (`docs/CLEANUP_RULES.md` section 13). `NoProject` for a rule with
+    /// no project. Not an eligibility fact.
+    pub project: svalnir_core::rule::regret::ProjectFact,
 }
 
 impl DiscoveredCandidate {

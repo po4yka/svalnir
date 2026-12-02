@@ -25,6 +25,7 @@ use svalnir_core::policy::{
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
+use svalnir_core::rule::regret::ProjectFact;
 use svalnir_core::rule::{
     CandidateEligibility, Fact, HardLinkPolicy, LayoutSupport, Rule, RuleCandidate,
     RuleCandidateRecord, RuleMode,
@@ -1088,6 +1089,8 @@ pub(super) struct Assessment {
     pub(super) repository_marker: Option<PathBuf>,
     /// The repositories that the exception admitted in the unit.
     pub(super) repositories: Vec<AdmittedRepository>,
+    /// The state of the project of the unit, for the order of regret.
+    pub(super) project: ProjectFact,
 }
 
 impl Assessment {
@@ -1105,6 +1108,7 @@ impl Assessment {
             newest_content_change: None,
             repository_marker: None,
             repositories: Vec::new(),
+            project: ProjectFact::NoProject,
         }
     }
 
@@ -1152,6 +1156,7 @@ pub(super) fn conclude(
         newest_content_change: _,
         repository_marker,
         repositories,
+        project,
     } = assessment;
     let relative_entry: LosslessPath = LosslessPath::from_path(&relative)
         .map_err(|_| DiscoveryError::Internal("the unit name"))?;
@@ -1239,6 +1244,7 @@ pub(super) fn conclude(
         blockers: reasons.into_iter().collect(),
         repositories,
         hard_links: support.hard_links.clone(),
+        project,
     })))
 }
 

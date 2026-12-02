@@ -5,6 +5,7 @@ mod apply;
 mod cleanup;
 mod explain;
 mod leftover;
+mod multi_rule;
 mod owner;
 mod paths;
 mod review;

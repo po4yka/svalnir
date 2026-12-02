@@ -993,6 +993,7 @@ fn build_evict(
             roots: roots.as_ref().map(|roots| &roots.roots),
             include_active: request.options.include_active,
             allow_unmarked: request.options.allow_unmarked,
+            keep_newest_checkouts: None,
         },
         cancel,
     );

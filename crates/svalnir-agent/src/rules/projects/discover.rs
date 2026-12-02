@@ -47,6 +47,7 @@ use crate::rules::unit::{
     elapsed_between, establish_charge, lstat, target_evidence,
 };
 use crate::scan::CancellationToken;
+use svalnir_core::rule::regret::ProjectFact;
 
 /// The request of the discovery of `project.dependency-directory` for a
 /// manual eviction.
@@ -72,6 +73,11 @@ pub struct ProjectRequest<'a> {
     /// layout (`--allow-unmarked`, `docs/CLEANUP_RULES.md` section 12,
     /// "Unmarked directories"). Each other check applies unchanged.
     pub allow_unmarked: bool,
+    /// For a manual plan only: a unit of an `active` checkout with the
+    /// reason `recent_activity` whose checkout rank is above this number
+    /// counts as quiet (`docs/CLEANUP_RULES.md` section 13, "Checkout
+    /// rank"). `None` uses no rank.
+    pub keep_newest_checkouts: Option<u32>,
     /// The bounds of the walk.
     pub limits: ProjectLimits,
 }
@@ -451,6 +457,7 @@ impl ProjectRule {
             &before,
             unit.recency.as_ref(),
             input.request.include_active,
+            input.request.keep_newest_checkouts,
             collector.observed_at(),
         );
         if lstat(&unit.path).ok().as_ref() != Some(&before) {
@@ -475,6 +482,7 @@ impl ProjectRule {
         before: &ObjectSnapshot,
         recency: Option<&ProjectRecency>,
         include_active: bool,
+        keep_newest_checkouts: Option<u32>,
         now: Option<WallTime>,
     ) {
         let rule = self.rule();
@@ -513,8 +521,24 @@ impl ProjectRule {
                 Fact::Unknown
             }
         };
+        // A checkout below the newest checkouts that the manual request
+        // keeps counts as quiet when its only blocker is recent activity.
+        let rank_quiet: bool = recency.is_some_and(|recency| {
+            recency.state == RecencyState::Active
+                && recency.fact() == Fact::NotSatisfied
+                && keep_newest_checkouts
+                    .zip(recency.checkout_rank)
+                    .is_some_and(|(keep, rank)| rank.is_below(keep))
+        });
+        assessment.project = match recency.map(|recency| recency.state) {
+            Some(RecencyState::Quiet) => ProjectFact::Quiet,
+            Some(RecencyState::Active) if rank_quiet => ProjectFact::Quiet,
+            Some(RecencyState::Active | RecencyState::Busy) => ProjectFact::Active,
+            None => ProjectFact::Unknown,
+        };
         let project: Fact = match recency.map(|recency| (recency.state, recency.fact())) {
             Some((RecencyState::Quiet, _)) => Fact::Satisfied,
+            Some((RecencyState::Active, _)) if rank_quiet => Fact::Satisfied,
             Some((RecencyState::Active, _)) if include_active => Fact::Satisfied,
             Some((RecencyState::Active, Fact::NotSatisfied)) => {
                 assessment.reasons.insert(SkipReason::RetentionNotElapsed);

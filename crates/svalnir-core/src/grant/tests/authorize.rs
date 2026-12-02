@@ -1224,3 +1224,52 @@ fn a_layout_that_is_only_proposed_is_not_evicted_under_a_validated_layout_of_its
         RefusalReason::RuleModeNotValidated
     );
 }
+
+#[test]
+fn each_step_of_a_plan_of_two_rules_needs_the_validation_of_its_own_rule() {
+    use crate::action::TargetBinding;
+    let manual = LifecycleState::ManualActionValidated {
+        evidence: super::evidence(),
+    };
+    let state = active_state(&base_config());
+    let mut content = file_content(
+        &state,
+        &ActionClass::EvictRegenerableData,
+        Some(rule_ref(TEMPORARY, "r1")),
+    );
+    // A second target and step of the second rule.
+    let mut second = content.targets[0].clone();
+    second.target_id = super::target_id("b");
+    if let TargetBinding::File(file) = &mut second.binding {
+        file.rule = Some(rule_ref(DERIVED_DATA, "r1"));
+        file.relative_entry = crate::file::LosslessPath::from_bytes("other").unwrap();
+    }
+    content.targets.push(second);
+    content.limits.work = Some(super::charge(120, 2));
+    content
+        .steps
+        .push(super::step("s2", ActionClass::EvictRegenerableData, "b"));
+    let plan = seal(content);
+    let ask = |registry: Registry, step: &'static str| Ask {
+        approval: Some(approval_of(&plan)),
+        evidence: None,
+        registry,
+        ..Ask::new(state.clone(), plan.clone(), step)
+    };
+    // Both rules validated: each step is permitted.
+    ask(registry_with(&manual), "s1").answer().unwrap();
+    ask(registry_with(&manual), "s2").answer().unwrap();
+    // The second rule is only proposed: its step is refused, the step of
+    // the first rule is not.
+    let mixed = || {
+        Registry(vec![
+            rule(TEMPORARY, "r1", manual.clone()),
+            rule(DERIVED_DATA, "r1", LifecycleState::Proposed),
+        ])
+    };
+    ask(mixed(), "s1").answer().unwrap();
+    assert_eq!(
+        ask(mixed(), "s2").reason(),
+        RefusalReason::RuleModeNotValidated
+    );
+}

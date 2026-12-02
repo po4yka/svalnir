@@ -219,6 +219,7 @@ fn an_excluded_location_refuses_a_root_whose_case_differs() {
         layouts: &[],
         include_active: false,
         allow_unmarked: false,
+        keep_newest_checkouts: None,
         limits: ProjectLimits::default(),
     };
     let discovery = world.registry.discover_for_eviction(
@@ -386,6 +387,8 @@ pub(super) struct World {
     pub(super) registry: ReviewedRules,
     /// The option `--allow-unmarked` of each request.
     allow_unmarked: bool,
+    /// The newest checkouts that each request keeps.
+    keep_newest_checkouts: Option<u32>,
 }
 
 impl World {
@@ -401,6 +404,7 @@ impl World {
             evidence: FixtureEnvironment::days_later(days),
             registry: ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap(),
             allow_unmarked: false,
+            keep_newest_checkouts: None,
         }
     }
 
@@ -450,6 +454,7 @@ impl World {
             layouts: &[],
             include_active,
             allow_unmarked: self.allow_unmarked,
+            keep_newest_checkouts: self.keep_newest_checkouts,
             limits: ProjectLimits::default(),
         };
         let rules: [RuleId; 1] = [RuleId::new(PROJECT_RULE_ID).unwrap()];
@@ -1336,4 +1341,323 @@ fn a_unit_of_a_pattern_name_of_a_synthetic_table_is_a_candidate() {
     let discovery = world.discover(false);
     assert_eq!(eligible(&discovery), [project.join("build-cache")]);
     assert_eq!(discovery.candidates[0].candidate.layout, "pattern-cache");
+}
+
+/// A Git source that gives each work tree its own reading; a work tree
+/// that the list does not name has no evidence.
+struct HeadByRoot(Vec<(PathBuf, SourceReading)>);
+
+impl HeadActivity for HeadByRoot {
+    fn head_activity(&self, repository: &Repository) -> SourceReading {
+        let tree: PathBuf = fs::canonicalize(&repository.work_tree).unwrap();
+        self.0
+            .iter()
+            .find(|(root, _)| fs::canonicalize(root).ok().as_ref() == Some(&tree))
+            .map_or(SourceReading::NoEvidence, |(_, reading)| *reading)
+    }
+}
+
+/// A repository with a main checkout and three linked worktrees, each with
+/// installed packages: the activity of the main checkout is now, of the
+/// two next ones one and two hours ago, and the last one has no known
+/// activity.
+fn ranked_world() -> (World, PathBuf, HeadByRoot) {
+    let world = World::new();
+    let main: PathBuf = world.home.node_project("app");
+    for name in ["app-two", "app-three", "app-four"] {
+        world.home.git(
+            "Code/app",
+            &["worktree", "add", "-q", &format!("../{name}"), "-b", name],
+        );
+        world.home.write(
+            &format!("Code/{name}/node_modules/left-pad/index.js"),
+            b"1\n",
+        );
+    }
+    let now: WallTime = world.evidence.now().wall.unwrap();
+    let hours_ago = |hours: i64| SourceReading::Observed {
+        at: WallTime::from_unix(now.unix_seconds() - hours * 3600, 0).unwrap(),
+    };
+    let code: PathBuf = world.home.path.join("Code");
+    let head = HeadByRoot(vec![
+        (main, hours_ago(0)),
+        (code.join("app-two"), hours_ago(1)),
+        (code.join("app-three"), hours_ago(2)),
+        (
+            code.join("app-four"),
+            SourceReading::Failed {
+                reason: "git_head_missing",
+            },
+        ),
+    ]);
+    (world, code, head)
+}
+
+#[test]
+fn the_checkouts_of_one_repository_are_ranked_and_an_unknown_activity_has_no_rank() {
+    let (world, _, head) = ranked_world();
+    let inspection = world.registry.projects().inspect(
+        super::ProjectHost {
+            principal: world.home.principal,
+            locations: &world.home.locations,
+            user_exclusions: &[],
+            git: Ok(&world.home.git),
+            processes: &super::EnvironmentEvidence(&world.evidence),
+            recency: RecencyHost {
+                quiet_period: DAY,
+                head: &head,
+                transcripts: &NoActivity,
+                agents: &NoActivity,
+            },
+            layouts: &[],
+            allow_unmarked: false,
+        },
+        &World::code(),
+        ProjectLimits::default(),
+        &CancellationToken::new(),
+        &crate::scan::WallScanClock,
+    );
+    let rank_of = |name: &str| {
+        inspection
+            .units
+            .iter()
+            .find(|unit| unit.path.ends_with(format!("{name}/node_modules")))
+            .and_then(|unit| unit.recency.as_ref())
+            .map(|recency| {
+                recency
+                    .checkout_rank
+                    .map(|rank| (rank.rank, rank.checkouts))
+            })
+    };
+    assert_eq!(rank_of("app"), Some(Some((1, 3))));
+    assert_eq!(rank_of("app-two"), Some(Some((2, 3))));
+    assert_eq!(rank_of("app-three"), Some(Some((3, 3))));
+    assert_eq!(rank_of("app-four"), Some(None));
+}
+
+#[test]
+fn a_kept_number_of_checkouts_makes_the_older_ones_quiet_for_a_manual_plan() {
+    use svalnir_core::rule::regret::ProjectFact;
+
+    let (mut world, code, head) = ranked_world();
+    let discover = |world: &World| {
+        world.discover_with(
+            &World::code(),
+            false,
+            &head,
+            &NoActivity,
+            &RuleMode::ManualEviction,
+        )
+    };
+    // Each checkout is active: no candidate with no rank.
+    assert_eq!(eligible(&discover(&world)), Vec::<PathBuf>::new());
+    // Keep the newest one: the two older checkouts count as quiet; the
+    // newest and the unranked one stay blocked.
+    world.keep_newest_checkouts = Some(1);
+    let kept = discover(&world);
+    let mut paths: Vec<PathBuf> = eligible(&kept);
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            code.join("app-three/node_modules"),
+            code.join("app-two/node_modules")
+        ]
+    );
+    for candidate in &kept.candidates {
+        if candidate.candidate.eligibility.is_eligible() {
+            assert_eq!(candidate.discovered.project, ProjectFact::Quiet);
+        }
+    }
+    assert_eq!(
+        reasons(&kept, "app/node_modules"),
+        [SkipReason::RetentionNotElapsed]
+    );
+    // Keep two: only the oldest ranked checkout.
+    world.keep_newest_checkouts = Some(2);
+    assert_eq!(
+        eligible(&discover(&world)),
+        [code.join("app-three/node_modules")]
+    );
+}
+
+#[test]
+fn the_common_git_directory_of_a_linked_worktree_is_that_of_its_main_checkout() {
+    let world = World::new();
+    let main: PathBuf = world.home.node_project("app");
+    world.home.git(
+        "Code/app",
+        &["worktree", "add", "-q", "../linked", "-b", "linked"],
+    );
+    let common = super::common_git_dir(&main.join(".git")).unwrap();
+    assert_eq!(common, fs::canonicalize(main.join(".git")).unwrap());
+    let linked_git_dir: PathBuf = main.join(".git/worktrees/linked");
+    assert_eq!(super::common_git_dir(&linked_git_dir), Some(common));
+    // A `commondir` file that is too large, or a missing directory, gives
+    // no common directory.
+    fs::write(linked_git_dir.join("commondir"), vec![b'a'; 5000]).unwrap();
+    assert_eq!(super::common_git_dir(&linked_git_dir), None);
+    assert_eq!(
+        super::common_git_dir(&world.home.path.join("missing/.git")),
+        None
+    );
+}
+
+/// Three quiet projects with installed packages of three sizes, and
+/// their discovery.
+fn three_sizes() -> (World, EvictionDiscovery) {
+    let world = World::new();
+    for (name, size) in [("small", 1_usize), ("large", 64), ("middle", 16)] {
+        world.home.node_project(name);
+        world.home.write(
+            &format!("Code/{name}/node_modules/blob.bin"),
+            &vec![7_u8; size * 4096],
+        );
+    }
+    let discovery = world.discover(false);
+    assert_eq!(eligible(&discovery).len(), 3, "{discovery:?}");
+    (world, discovery)
+}
+
+fn estimate_of(discovery: &EvictionDiscovery, name: &str) -> svalnir_core::quantity::Bytes {
+    discovery
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate
+                .discovered
+                .evidence
+                .relative_entry
+                .to_path_buf()
+                .starts_with(name)
+        })
+        .map(|candidate| candidate.discovered.measurement.estimate.bytes)
+        .unwrap()
+}
+
+/// The project names of `list`, each of the class `quiet`.
+fn quiet_names(
+    list: &[(
+        svalnir_core::rule::regret::RegretClass,
+        crate::rules::EvictionCandidate,
+    )],
+) -> Vec<String> {
+    list.iter()
+        .map(|(class, candidate)| {
+            assert_eq!(*class, svalnir_core::rule::regret::RegretClass::Quiet);
+            candidate
+                .discovered
+                .evidence
+                .relative_entry
+                .to_path_buf()
+                .components()
+                .next()
+                .unwrap()
+                .as_os_str()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_preset_selects_by_class_in_the_order_of_regret() {
+    use svalnir_core::rule::regret::RegretClass;
+
+    use crate::client::cleanup::profile::{CleanupProfile, profile, select_for_profile};
+
+    let (world, discovery) = three_sizes();
+    let low_regret = profile("low-regret").unwrap();
+    let all = select_for_profile(
+        &world.registry,
+        low_regret,
+        discovery.candidates.clone(),
+        None,
+        None,
+    );
+    assert_eq!(quiet_names(&all.selected), ["large", "middle", "small"]);
+    assert!(all.target.is_none());
+    // `--min-size` leaves the small unit out.
+    let sized = select_for_profile(
+        &world.registry,
+        low_regret,
+        discovery.candidates.clone(),
+        Some(estimate_of(&discovery, "middle")),
+        None,
+    );
+    assert_eq!(quiet_names(&sized.selected), ["large", "middle"]);
+    assert_eq!(quiet_names(&sized.below_minimum), ["small"]);
+    // A preset of other classes selects none of them.
+    let downloads = CleanupProfile {
+        name: "downloads",
+        rules: None,
+        classes: &[RegretClass::Download],
+        keep_newest_checkouts: None,
+    };
+    let other = select_for_profile(
+        &world.registry,
+        &downloads,
+        discovery.candidates,
+        None,
+        None,
+    );
+    assert_eq!(other.selected.len(), 0);
+    assert_eq!(other.not_in_profile.len(), 3);
+}
+
+#[test]
+fn a_target_stops_the_selection_and_an_unreachable_target_takes_each_candidate() {
+    use svalnir_core::quantity::Bytes;
+
+    use crate::client::cleanup::profile::{FreeSpaceTarget, profile, select_for_profile};
+
+    let (world, discovery) = three_sizes();
+    let low_regret = profile("low-regret").unwrap();
+    let available = Bytes::new(1_000_000);
+    let volume = discovery.candidates[0]
+        .candidate
+        .candidate
+        .volume_id
+        .clone();
+    let select = |target: u64, volume: svalnir_core::id::VolumeId| {
+        select_for_profile(
+            &world.registry,
+            low_regret,
+            discovery.candidates.clone(),
+            None,
+            Some(FreeSpaceTarget {
+                target: Bytes::new(target),
+                available,
+                volume,
+            }),
+        )
+    };
+    // A target that the largest unit does not reach alone.
+    let needed: u64 = estimate_of(&discovery, "large").get() + 1;
+    let stopped = select(available.get() + needed, volume.clone());
+    assert_eq!(quiet_names(&stopped.selected), ["large", "middle"]);
+    assert_eq!(quiet_names(&stopped.beyond_target), ["small"]);
+    let outcome = stopped.target.unwrap();
+    assert!(outcome.reached);
+    assert_eq!(outcome.needed.get(), needed);
+    assert_eq!(
+        outcome.selected_estimate.get(),
+        estimate_of(&discovery, "large").get() + estimate_of(&discovery, "middle").get()
+    );
+    // An unreachable target: each candidate, not reached.
+    let short = select(u64::MAX, volume.clone());
+    assert_eq!(quiet_names(&short.selected), ["large", "middle", "small"]);
+    assert!(!short.target.unwrap().reached);
+    // A target that is reached now selects nothing.
+    let done = select(available.get(), volume);
+    assert_eq!(done.selected.len(), 0);
+    assert_eq!(done.beyond_target.len(), 3);
+    assert_eq!(done.target.unwrap().needed.get(), 0);
+    // A candidate on another volume is never selected for a target.
+    let elsewhere = select(
+        u64::MAX,
+        svalnir_core::id::VolumeId::new("volume_other").unwrap(),
+    );
+    assert_eq!(elsewhere.selected.len(), 0);
+    assert_eq!(elsewhere.other_volume.len(), 3);
 }

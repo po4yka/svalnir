@@ -784,6 +784,7 @@ P2 · M · M4 · merges 1
 - **Behavior**: A pure function in the core gives each candidate a class from facts that Svalnir already has: `nothing_to_redo` (the declaration says that no tool needs the data again), `orphan` (the project is gone), `quiet` (the project is quiet), `rebuild` (a tool builds the data again at a time cost), and `download` (a tool downloads the data again). The class orders a list and a selection; it permits nothing.
 - **Changes**: `svalnir-core` (`rule`, `policy`). Specification first: `docs/CLEANUP_RULES.md`, `docs/POLICY_SPEC.md`.
 - **Accept**: Table tests for each class; the order is total and stable.
+- **State**: In code on 2026-12-02, not validated on a host: `svalnir_core::rule::regret` (`regret_class`, `RegretKey`, the classes and their stable names) and `svalnir_agent::rules::regret` (the regeneration of each rule from its kind, the orphan layout of `xcode.inactive-derived-data`, and the order of the candidates of a discovery); each discovered candidate has the project fact (`DiscoveredCandidate::project`) (`docs/CLEANUP_RULES.md` section 13, "Order of regret"). The disk guard does not use the order. Tests: a table of each class, the total and stable order, and the regeneration of each kind of rule. The window does not show the class yet (`CLN-06`).
 
 ### CLN-04 — Manual plans from more than one rule, with selection presets
 
@@ -795,6 +796,7 @@ P2 · M · M4 · merges 1
 - **Safety**: Each target keeps the admission of its own rule. A released build still refuses each rule that is `proposed`.
 - **Accept**: A fixture registry gives one plan with targets of two rules; the plan lists the rule of each target.
 - **Depends**: `CLN-01`, `CLN-03`.
+- **State**: In code on 2026-12-02, not validated on a host: `ModeSelection::EvictRules` of the plan builder (the checks and the pass ceiling of the rule of each entry, `docs/ACTION_CONTRACTS.md` section 7, "Plan of more than one rule"), `svalnir_agent::client::cleanup::profile` (the presets `developer`, `low-regret`, and `rebuildable`, the rules of a preset, one discovery of the rules, and the selection by class in the order of regret), and `clean plan --mode evict --profile NAME` with no `--rule` (`docs/INTERFACES.md` section 4). Tests: core tests of a plan of two rules, a rule that the registry refuses, a rule that the request does not name, the checks of the rule of each entry, the pass ceiling of each rule, and a target that two rules select; an authorization test in which the step of a proposed rule is refused and the step of the other rule is not; CLI tests of a plan of `project.dependency-directory` and `deno.gen` with its apply, the consent of a clear rule, a stale plan after a new revision, a changed target that skips only its step, and the refusal of each proposed rule of a build. Each rule stays `proposed`, so a released build refuses each preset with `rule_mode_not_validated`. The MCP `plan` tool has no plan of more than one rule.
 
 ### CLN-05 — A manual plan to a free-space target
 
@@ -804,6 +806,7 @@ P2 · S · M4 · merges 1
 - **Changes**: `svalnir-agent` (`client::cleanup`), `svalnir-cli`. Specification first: `docs/INTERFACES.md`.
 - **Accept**: Fixture candidates: the selection stops at the target; a target that the candidates cannot reach gives all candidates and a note.
 - **Depends**: `CLN-03`, `CLN-04`.
+- **State**: In code on 2026-12-02, not validated on a host: `profile::select_for_profile` with `FreeSpaceTarget` (the eligible candidates on the startup data volume in the order of regret until the sum of their estimates reaches the target minus the available capacity), and `clean plan --mode evict --profile NAME --until-available SIZE` with `discovery.profile.target`, whose sum and result count the targets of the sealed plan (`profile::confirm_target`), and the note of a target that is not reached (`docs/INTERFACES.md` section 4). Tests: the selection stops at the target, an unreachable target selects each candidate, a target that is reached now selects nothing, and a candidate on another volume is never selected; a CLI test of the three cases and of a capacity that cannot be read (`capacity_unavailable`).
 
 ### CLN-06 — Cleanup browser in the GPUI client
 
@@ -902,6 +905,7 @@ P2 · M · M4 · merges 1
 - **Changes**: `svalnir-agent` (`rules::projects`, `rules::git`), `svalnir-cli`. Specification first: `docs/CLEANUP_RULES.md` section 12.
 - **Safety**: C-READ. The Git query is the read-only query with the constrained environment.
 - **Accept**: Fixture project with one claimed and one unclaimed ignored directory lists the unclaimed one only.
+- **State**: In code on 2026-12-02, not validated on a host: `svalnir_agent::rules::projects::unexplained` (a bounded walk of the examined search roots for work trees, one read-only `git ls-files --others --ignored --exclude-standard --directory` query of each with the fixed environment, a bounded measurement of each ignored directory that no unit is, holds, or is in, and the markers of the layout catalog beside it) and `clean inspect --rule project.dependency-directory --unexplained [--min-size SIZE]` (`docs/CLEANUP_RULES.md` section 12, "Unexplained directories"). Tests: an agent fixture with a claimed `node_modules`, an unclaimed ignored directory, and a small ignored directory under the minimum lists only the unclaimed one; with no Git executable the report is empty and not complete; a CLI test of the option and of its refusal for another rule.
 
 ### CLN-16 — Checkout recency rank of one repository
 
@@ -912,6 +916,7 @@ P2 · M · M4 · merges 1
 - **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` (project activity).
 - **Accept**: A fixture repository with three checkouts gives the ranks; a checkout with unknown activity has no rank.
 - **Depends**: `CLN-03`.
+- **State**: In code on 2026-12-02, not validated on a host: the common Git directory of each checkout from the file `commondir` (no Git command), `CheckoutRank` and `checkout_rank` of the project activity of each unit of `project.dependency-directory`, and `keep_newest_checkouts` of a manual request, which makes a checkout below the newest N count as quiet for the manual plan only (`docs/CLEANUP_RULES.md` section 13, "Checkout rank"); the preset `low-regret` keeps 1. Tests: a fixture repository with a main checkout and three linked worktrees gives the ranks 1 to 3 and no rank for the checkout with unknown activity, and the kept number makes the older checkouts candidates.
 
 ### CLN-17 — Growth by rule
 

@@ -1210,6 +1210,11 @@ impl ProjectRule {
                     reports.push(inspector.root(entry));
                 }
                 units = inspector.units;
+                // The checkouts of one repository are ranked across the
+                // roots of the request (`docs/CLEANUP_RULES.md` section 13).
+                super::recency::rank_checkouts(
+                    units.iter_mut().filter_map(|unit| unit.recency.as_mut()),
+                );
                 reports.extend(roots.dropped().iter().map(|(entry, reason)| {
                     SearchRootReport::of(entry, Some(home), SearchRootOutcome::Covered(reason))
                 }));

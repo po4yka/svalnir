@@ -54,6 +54,16 @@ pub enum ModeSelection<'a> {
         /// place of the rule.
         rule: Result<&'a Rule, RuleRefusal>,
     },
+    /// `evict` of the candidates of more than one exact rule revision in
+    /// one plan (`docs/ACTION_CONTRACTS.md` section 7, "Plan of more than
+    /// one rule"). Each entry has the checks of its own rule, and the
+    /// targets of one rule charge no more than one pass of that rule.
+    EvictRules {
+        /// The result of the registry lookup of each rule. One refusal
+        /// gives no plan. A set with no rule, or with one rule identity two
+        /// times, gives no plan either.
+        rules: &'a [Result<&'a Rule, RuleRefusal>],
+    },
 }
 
 impl ModeSelection<'_> {
@@ -62,7 +72,7 @@ impl ModeSelection<'_> {
         match self {
             Self::Trash => CleanupMode::Trash,
             Self::Permanent => CleanupMode::Permanent,
-            Self::Evict { .. } => CleanupMode::Evict,
+            Self::Evict { .. } | Self::EvictRules { .. } => CleanupMode::Evict,
         }
     }
 }
@@ -226,11 +236,45 @@ struct Eligible<'a> {
     path: Components,
 }
 
-/// The checks of the `evict` mode.
+impl Eligible<'_> {
+    /// The rule identity of the entry, for the pass ceiling of its rule.
+    fn rule_id(&self) -> Option<&str> {
+        self.entry
+            .rule
+            .as_ref()
+            .map(|evidence| evidence.rule.id.as_str())
+    }
+}
+
+/// The checks of the `evict` mode for one rule.
 struct RuleChecks<'a> {
     rule: &'a Rule,
     /// The protected descendants of the rule, relative to a root.
     descendants: PathSet,
+}
+
+/// The rules of the `evict` mode, by identity.
+struct RuleSet<'a> {
+    rules: BTreeMap<&'a str, RuleChecks<'a>>,
+}
+
+impl RuleSet<'_> {
+    /// The checks of the rule of the evidence of `entry`, when the set has
+    /// that exact revision.
+    fn of(&self, entry: &CleanupEntry) -> Option<&RuleChecks<'_>> {
+        let evidence: &RuleEvidence = entry.rule.as_ref()?;
+        self.rules
+            .get(evidence.rule.id.as_str())
+            .filter(|checks| checks.rule.reference == evidence.rule)
+    }
+
+    /// The pass ceiling of each rule.
+    fn ceilings(&self) -> BTreeMap<&str, WorkCharge> {
+        self.rules
+            .iter()
+            .map(|(id, checks)| (*id, checks.rule.budget.per_pass))
+            .collect()
+    }
 }
 
 /// The lists and the settings that the entry checks use.
@@ -238,7 +282,7 @@ struct EntryChecks<'a> {
     principal: Uid,
     excluded: PathSet,
     preset: Option<&'a SelectionPreset>,
-    rule: Option<RuleChecks<'a>>,
+    rule: Option<RuleSet<'a>>,
 }
 
 impl EntryChecks<'_> {
@@ -270,8 +314,8 @@ impl EntryChecks<'_> {
         if self.preset.is_some_and(|preset| !preset.includes(entry)) {
             add(Reason::NotInPreset);
         }
-        if let Some(checks) = &self.rule {
-            Self::rule_reasons(checks, entry, &mut add);
+        if let Some(set) = &self.rule {
+            Self::rule_reasons(set.of(entry), entry, &mut add);
         }
         if entry
             .charge
@@ -302,6 +346,7 @@ impl EntryChecks<'_> {
         if self
             .rule
             .as_ref()
+            .and_then(|set| set.of(entry))
             .is_some_and(|checks| Self::skips_links(checks, entry))
             && entry.link_count.is_none()
         {
@@ -317,8 +362,10 @@ impl EntryChecks<'_> {
         if entry.charge.is_none() {
             add(Reason::WorkChargeUnknown);
         }
-        if let (Some(checks), Some(charge)) = (&self.rule, entry.charge)
-            && !charge.fits_in(&checks.rule.budget.per_candidate)
+        if let (Some(checks), Some(charge)) = (
+            self.rule.as_ref().and_then(|set| set.of(entry)),
+            entry.charge,
+        ) && !charge.fits_in(&checks.rule.budget.per_candidate)
         {
             add(Reason::ExceedsCandidateCeiling);
         }
@@ -332,26 +379,23 @@ impl EntryChecks<'_> {
             && !matches!(entry.object_type, FileObjectType::Directory)
     }
 
-    /// The reasons of the `evict` mode that the rule revision gives: the
-    /// entry is a candidate of the exact revision, the revision is
-    /// validated for manual eviction of the layout, and the mandatory
-    /// exclusions and the eligibility predicates of the rule apply
-    /// unchanged.
+    /// The reasons of the `evict` mode that the rule revision of the entry
+    /// gives: the entry is a candidate of an exact revision of the
+    /// request, the revision is validated for manual eviction of the
+    /// layout, and the mandatory exclusions and the eligibility predicates
+    /// of the rule apply unchanged. `checks` is `None` when the request
+    /// has no rule of the evidence of the entry.
     fn rule_reasons(
-        checks: &RuleChecks<'_>,
+        checks: Option<&RuleChecks<'_>>,
         entry: &CleanupEntry,
         add: &mut impl FnMut(OmissionReason),
     ) {
         use OmissionReason as Reason;
-        let rule: &Rule = checks.rule;
-        let Some(evidence) = entry
-            .rule
-            .as_ref()
-            .filter(|evidence| evidence.rule == rule.reference)
-        else {
+        let (Some(checks), Some(evidence)) = (checks, entry.rule.as_ref()) else {
             add(Reason::RuleNotSelected);
             return;
         };
+        let rule: &Rule = checks.rule;
         match rule.permits(&evidence.layout, &RuleMode::ManualEviction) {
             Ok(()) => {}
             Err(RuleRefusal::UnknownLayout) => add(Reason::LayoutNotSupported),
@@ -438,20 +482,34 @@ fn check_request(request: &CleanupRequest<'_>) -> Result<(), PlanBuildError> {
 }
 
 /// The rule checks of the request. `None` for a mode with no rule.
-fn rule_checks<'a>(mode: &ModeSelection<'a>) -> Result<Option<RuleChecks<'a>>, PlanBuildError> {
-    let ModeSelection::Evict { rule } = mode else {
-        return Ok(None);
+fn rule_checks<'a>(mode: &ModeSelection<'a>) -> Result<Option<RuleSet<'a>>, PlanBuildError> {
+    let lookups: &[Result<&'a Rule, RuleRefusal>] = match mode {
+        ModeSelection::Trash | ModeSelection::Permanent => return Ok(None),
+        ModeSelection::Evict { rule } => std::slice::from_ref(rule),
+        ModeSelection::EvictRules { rules } => rules,
     };
-    let rule: &Rule = (*rule).map_err(PlanBuildError::Rule)?;
-    // A manual plan has the user executor. A rule of the helper executor
-    // needs a privilege grant, which a manual plan does not name.
-    if !matches!(rule.executor, ExecutorRole::User) {
-        return Err(PlanBuildError::UnsupportedExecutor);
+    if lookups.is_empty() {
+        return Err(PlanBuildError::Rule(RuleRefusal::UnknownRule));
     }
-    Ok(Some(RuleChecks {
-        rule,
-        descendants: PathSet::of_relative(&rule.exclusions.descendants),
-    }))
+    let mut rules: BTreeMap<&'a str, RuleChecks<'a>> = BTreeMap::new();
+    for lookup in lookups {
+        let rule: &'a Rule = (*lookup).map_err(PlanBuildError::Rule)?;
+        // A manual plan has the user executor. A rule of the helper
+        // executor needs a privilege grant, which a manual plan does not
+        // name.
+        if !matches!(rule.executor, ExecutorRole::User) {
+            return Err(PlanBuildError::UnsupportedExecutor);
+        }
+        let checks = RuleChecks {
+            rule,
+            descendants: PathSet::of_relative(&rule.exclusions.descendants),
+        };
+        // One rule identity is one revision in one plan.
+        if rules.insert(rule.reference.id.as_str(), checks).is_some() {
+            return Err(PlanBuildError::Rule(RuleRefusal::UnknownRevision));
+        }
+    }
+    Ok(Some(RuleSet { rules }))
 }
 
 /// Builds the plan of a manual cleanup.
@@ -470,8 +528,8 @@ fn rule_checks<'a>(mode: &ModeSelection<'a>) -> Result<Option<RuleChecks<'a>>, P
 /// - Its object type is one that this build recognizes.
 /// - Its charge is known and has a minimum of one item.
 /// - The preset, when there is one, includes it.
-/// - For the `evict` mode: the entry is a candidate of the exact rule
-///   revision, the revision is validated for manual eviction of the layout,
+/// - For the `evict` mode: the entry is a candidate of an exact rule
+///   revision of the request, the revision is validated for manual eviction of the layout,
 ///   no protected descendant of the rule overlaps the entry, the rule
 ///   removes the object type, for a rule that skips hard-linked objects an
 ///   entry that is not a directory has a known link count of one, each of
@@ -483,8 +541,13 @@ fn rule_checks<'a>(mode: &ModeSelection<'a>) -> Result<Option<RuleChecks<'a>>, P
 /// - No other selected entry that passed the checks above has the same
 ///   volume and the same native object identifiers.
 /// - Its charge fits one batch and fits in what remains of the plan
-///   ceiling. For the `evict` mode, the plan ceiling is not larger than the
-///   pass ceiling of the rule.
+///   ceiling. For the `evict` mode, it also fits in what remains of the
+///   pass ceiling of its rule: the targets of one rule charge no more than
+///   one pass of that rule.
+/// - For the `evict` mode of more than one rule
+///   ([`ModeSelection::EvictRules`]): each check of the rule applies with
+///   the rule of the evidence of the entry, and the plan binds that rule
+///   for the target.
 ///
 /// Each other entry is in `preview.omitted` with each reason. When no
 /// entry is in the plan, the result has no plan; that is not an error.
@@ -566,14 +629,19 @@ fn build(
     let mut omitted: Vec<Omission> = Vec::new();
     let eligible: Vec<Eligible<'_>> = examine(&checks, request.entries, &mut omitted);
     let disjoint: Vec<Eligible<'_>> = remove_overlaps(eligible, &mut omitted);
-    // The finite bounds of the rule apply unchanged to a manual eviction:
-    // the plan charges no more than one pass of the rule.
-    let plan_ceiling: WorkCharge = match &checks.rule {
-        Some(checks) => request.limits.plan.min(checks.rule.budget.per_pass),
-        None => request.limits.plan,
-    };
-    let included: Vec<Eligible<'_>> =
-        fill(disjoint, plan_ceiling, &request.limits.batch, &mut omitted);
+    // The finite bounds of each rule apply unchanged to a manual eviction:
+    // the targets of one rule charge no more than one pass of that rule.
+    let rule_ceilings: BTreeMap<&str, WorkCharge> = checks
+        .rule
+        .as_ref()
+        .map_or_else(BTreeMap::new, RuleSet::ceilings);
+    let included: Vec<Eligible<'_>> = fill(
+        disjoint,
+        request.limits.plan,
+        rule_ceilings,
+        &request.limits.batch,
+        &mut omitted,
+    );
     omitted.sort_by(|left, right| left.target_id.cmp(&right.target_id));
 
     let mut preview: PlanPreview = PlanPreview {
@@ -592,8 +660,7 @@ fn build(
     let plan: Option<Plan> = if included.is_empty() {
         None
     } else {
-        let rule: Option<&Rule> = checks.rule.as_ref().map(|checks| checks.rule);
-        let parts: PlanParts = plan_parts(&included, mode, rule, &request.limits)?;
+        let parts: PlanParts = plan_parts(&included, mode, checks.rule.as_ref(), &request.limits)?;
         let plan: Plan = match duplicates {
             None => context.seal(parts)?,
             Some(selection) => {
@@ -668,7 +735,7 @@ fn examine<'a>(
 fn plan_parts(
     included: &[Eligible<'_>],
     mode: CleanupMode,
-    rule: Option<&Rule>,
+    rules: Option<&RuleSet<'_>>,
     limits: &CleanupLimits,
 ) -> Result<PlanParts, PlanBuildError> {
     let mut total: WorkCharge = WorkCharge::ZERO;
@@ -684,6 +751,11 @@ fn plan_parts(
         // `fill` admits an entry only when the sum fits the plan ceiling,
         // so this sum does not overflow.
         total = total.checked_add(*charge).ok_or(PlanBuildError::Limits)?;
+        // The rule of the entry: each entry of the `evict` mode passed the
+        // checks of the rule of its evidence.
+        let rule: Option<&Rule> = rules
+            .and_then(|set| set.of(entry))
+            .map(|checks| checks.rule);
         let layout: Option<&str> = rule
             .and(entry.rule.as_ref())
             .map(|evidence| evidence.layout.as_str());
@@ -816,13 +888,15 @@ fn remove_overlaps<'a>(
     disjoint
 }
 
-/// Takes the entries in sequence under the batch ceiling and the plan
-/// ceiling. An entry is indivisible: one that does not fit is left out, and
-/// a later, smaller entry can still fit. The selection has no more entries
-/// than a plan has targets, so the target count needs no check here.
+/// Takes the entries in sequence under the batch ceiling, the plan
+/// ceiling, and the pass ceiling of the rule of each entry. An entry is
+/// indivisible: one that does not fit is left out, and a later, smaller
+/// entry can still fit. The selection has no more entries than a plan has
+/// targets, so the target count needs no check here.
 fn fill<'a>(
     disjoint: Vec<Eligible<'a>>,
     plan_ceiling: WorkCharge,
+    mut rule_ceilings: BTreeMap<&str, WorkCharge>,
     batch: &WorkCharge,
     omitted: &mut Vec<Omission>,
 ) -> Vec<Eligible<'a>> {
@@ -832,13 +906,27 @@ fn fill<'a>(
         let charge: WorkCharge = eligible.charge;
         let reason: Option<OmissionReason> = if charge.fits_in(batch) {
             // `checked_sub` gives `None` when a part of the charge is
-            // larger than what remains.
-            match remaining.checked_sub(charge) {
-                Some(left) => {
+            // larger than what remains. An entry of a rule must also fit
+            // what remains of the pass of its rule.
+            let rule_left: Option<Option<WorkCharge>> = eligible
+                .rule_id()
+                .and_then(|id| rule_ceilings.get(id))
+                .map(|left| left.checked_sub(charge));
+            match (remaining.checked_sub(charge), rule_left) {
+                (Some(left), None) => {
                     remaining = left;
                     None
                 }
-                None => Some(OmissionReason::ExceedsPlanLimit),
+                (Some(left), Some(Some(rule_left))) => {
+                    remaining = left;
+                    if let Some(id) = eligible.rule_id()
+                        && let Some(slot) = rule_ceilings.get_mut(id)
+                    {
+                        *slot = rule_left;
+                    }
+                    None
+                }
+                (None, _) | (_, Some(None)) => Some(OmissionReason::ExceedsPlanLimit),
             }
         } else {
             Some(OmissionReason::ExceedsBatchLimit)

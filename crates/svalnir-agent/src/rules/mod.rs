@@ -108,6 +108,8 @@ pub mod projects;
 #[cfg(unix)]
 mod registry;
 #[cfg(unix)]
+pub mod regret;
+#[cfg(unix)]
 mod unit;
 #[cfg(unix)]
 pub mod worktrees;

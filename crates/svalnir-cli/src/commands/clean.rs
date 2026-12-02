@@ -493,6 +493,31 @@ fn list_candidates(
     Ok(selection::NO_ENTRY_STATUS)
 }
 
+/// `clean plan --mode evict`: no entry, and a rule or a preset.
+fn evict_plan(
+    arguments: &CleanPlanArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    if !arguments.entries.is_empty() {
+        return Err(selection::entry_not_accepted().into());
+    }
+    if arguments.rule.is_none() && arguments.profile.is_none() {
+        return Err(rule_required().into());
+    }
+    super::evict::plan(arguments, invocation)
+}
+
+/// The error of the `evict` mode with no rule and no preset.
+fn rule_required() -> ErrorBody {
+    ErrorBody::new(
+        "rule_required",
+        ErrorFamily::Request,
+        ErrorStage::Arguments,
+        "the `evict` mode needs `--rule RULE_ID`, or `--profile PRESET` to select the rules of a preset; the command made no change",
+    )
+    .with_fields(&["rule", "profile"])
+}
+
 pub(crate) fn plan(
     arguments: &CleanPlanArgs,
     invocation: &mut Invocation<'_>,
@@ -505,10 +530,7 @@ pub(crate) fn plan(
         return super::owner::plan(arguments, invocation);
     }
     if arguments.mode == CleanMode::Evict {
-        if !arguments.entries.is_empty() {
-            return Err(selection::entry_not_accepted().into());
-        }
-        return super::evict::plan(arguments, invocation);
+        return evict_plan(arguments, invocation);
     }
     // A preset only filters: the plan builder leaves out each entry that
     // the preset does not include. An entry of a scan has no rule, so the
@@ -516,7 +538,7 @@ pub(crate) fn plan(
     let preset: Option<SelectionPreset> = arguments
         .profile
         .as_deref()
-        .map(super::evict::preset)
+        .map(|name| super::evict::preset(name, None))
         .transpose()?;
     let Some(scan_text) = arguments.scan.as_deref() else {
         return Err(ErrorBody::new(

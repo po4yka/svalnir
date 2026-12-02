@@ -539,6 +539,11 @@ pub(crate) struct TestSeams {
     /// system, so that a test can delete records of the same day. `None`:
     /// the time of the system.
     pub(crate) wall_offset: Option<std::time::Duration>,
+    /// The available capacity and the volume of the startup data volume
+    /// for `--until-available`. `None`: the reading is not available, so
+    /// no test reads the capacity of the host.
+    pub(crate) available_capacity:
+        Option<(svalnir_core::quantity::Bytes, svalnir_core::id::VolumeId)>,
 }
 
 /// The discovery environment of a test.
@@ -890,6 +895,38 @@ impl Seams {
         #[cfg(not(test))]
         {
             std::env::current_exe().ok()
+        }
+    }
+
+    /// The available capacity of the startup data volume now, and the
+    /// identity of that volume, for `clean plan --until-available`. `None`
+    /// when the volume or its available capacity cannot be read.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "a test build reads the value of the test"
+        )
+    )]
+    pub(crate) fn available_capacity(
+        &self,
+        host: &crate::host::Host,
+    ) -> Option<(svalnir_core::quantity::Bytes, svalnir_core::id::VolumeId)> {
+        #[cfg(test)]
+        {
+            let _ = host;
+            self.test.available_capacity.clone()
+        }
+        #[cfg(not(test))]
+        {
+            let mounted = crate::host::Host::startup_data_volume().ok()?;
+            let capacity = svalnir_agent::platform::volume::collect_capacity(
+                host.context(),
+                &mounted.identity,
+            )
+            .ok()?;
+            let available = *capacity.available.value()?;
+            Some((available, mounted.identity.volume_id))
         }
     }
 

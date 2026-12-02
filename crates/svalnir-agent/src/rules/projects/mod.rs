@@ -70,6 +70,7 @@ mod recency;
 #[cfg(feature = "test-support")]
 pub use self::recency::fuzz_paseo_listing;
 mod storage;
+pub mod unexplained;
 
 #[cfg(test)]
 mod discover_tests;
@@ -120,11 +121,11 @@ pub use mise::{
     MiseState, project_root, tracked_projects,
 };
 pub use recency::{
-    ActivitySource, AgentListing, AgentReading, AgentStatus, ClaudeTranscripts, GitHeadActivity,
-    HeadActivity, MAX_FOLDER_UNITS, MAX_PASEO_OUTPUT, MAX_TRANSCRIPT_ENTRIES,
+    ActivitySource, AgentListing, AgentReading, AgentStatus, CheckoutRank, ClaudeTranscripts,
+    GitHeadActivity, HeadActivity, MAX_FOLDER_UNITS, MAX_PASEO_OUTPUT, MAX_TRANSCRIPT_ENTRIES,
     MAX_TRANSCRIPT_FOLDERS, PASEO_ARGUMENTS, PASEO_CANDIDATES, PASEO_DEADLINE, PaseoAgents,
     ProjectRecency, RecencyHost, RecencyState, SourceReading, TranscriptActivity, assess,
-    assess_with_head, encode_folder, quiet_period,
+    assess_with_head, common_git_dir, encode_folder, quiet_period, rank_checkouts,
 };
 pub use storage::storage_layouts;
 

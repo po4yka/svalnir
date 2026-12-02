@@ -21,7 +21,7 @@ use svalnir_core::action::{WorktreeFact, WorktreeVerdict as SealedVerdict};
 use svalnir_core::authority::AuthorityBinding;
 use svalnir_core::config::ValidatedConfig;
 use svalnir_core::file::LosslessPath;
-use svalnir_core::id::{PlanId, PolicyRevisionId, RuleId, StepId, TargetId};
+use svalnir_core::id::{PlanId, PolicyRevisionId, StepId, TargetId};
 use svalnir_core::plan::{
     CleanupEntry, CleanupLimits, CleanupRequest, ModeSelection, OmissionReason, OwnerPlanRequest,
     PlanBuildError, PlanContext, PlanOutcome, SelectionPreset, WorktreeTarget, build_cleanup_plan,
@@ -44,8 +44,8 @@ use crate::rules::producers::{
 };
 use crate::rules::projects::{
     ClaudeTranscripts, EnvironmentEvidence, GitHeadActivity, MiseDiscovery, MiseLocations,
-    PaseoAgents, ProjectHost, ProjectInspection, ProjectLimits, ProjectRequest, RecencyHost,
-    RootKind, RootSource, SearchRootEntry, SearchRoots, quiet_period, tracked_projects,
+    PaseoAgents, ProjectHost, ProjectInspection, ProjectLimits, RecencyHost, RootKind, RootSource,
+    SearchRootEntry, SearchRoots, quiet_period, tracked_projects,
 };
 use crate::rules::worktrees::{
     WORKTREE_LAYOUT, WorktreeHost, WorktreeInspection, WorktreeLimits, WorktreeSubject,
@@ -59,6 +59,7 @@ use crate::scan::CancellationToken;
 pub mod duplicates;
 pub mod exclusions;
 pub mod explain;
+pub mod profile;
 pub mod summary;
 pub mod trash;
 pub mod uninstall;
@@ -392,6 +393,10 @@ pub struct EvictDiscovery<'a> {
     /// layout that permits it, as a unit of its unmarked layout name
     /// (`--allow-unmarked`). A manual plan only.
     pub allow_unmarked: bool,
+    /// The newest checkouts of a repository that a manual selection keeps
+    /// (`docs/CLEANUP_RULES.md` section 13, "Checkout rank"). `None` uses
+    /// no rank.
+    pub keep_newest_checkouts: Option<u32>,
 }
 
 /// The discovery of `rule` for a manual eviction. `cancel` stops it; a
@@ -406,32 +411,7 @@ pub fn discover_for_manual_eviction(
     options: &EvictDiscovery<'_>,
     cancel: &CancellationToken,
 ) -> EvictionDiscovery {
-    let sources: ProjectSources =
-        ProjectSources::new(options.config, host.locations.home_directory());
-    let head: GitHeadActivity<'_> = GitHeadActivity::new(sources.git());
-    let request: Option<ProjectRequest<'_>> = options.roots.map(|roots| ProjectRequest {
-        roots,
-        git: sources.git(),
-        recency: sources.recency(&head),
-        layouts: &options.config.cleanup().projects.layouts,
-        include_active: options.include_active,
-        allow_unmarked: options.allow_unmarked,
-        limits: ProjectLimits::default(),
-    });
-    let rules: [RuleId; 1] = [rule.reference.id.clone()];
-    registry.discover_for_eviction(
-        &EvictionRequest {
-            host,
-            purpose: &RuleMode::ManualEviction,
-            rules: Some(&rules),
-            volumes: None,
-            known: None,
-            limits: DiscoveryLimits::default(),
-            cancel,
-            projects: request.as_ref(),
-        },
-        environment,
-    )
+    profile::discover_rules(registry, &[rule], host, environment, options, cancel)
 }
 
 /// The candidates of a discovery whose estimate is at least `min_size`, and

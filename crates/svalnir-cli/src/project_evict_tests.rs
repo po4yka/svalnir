@@ -1176,3 +1176,309 @@ fn a_name_outside_a_confined_unit_after_admission_refuses_the_step_and_removes_n
         assert!(project.join(name).exists(), "{name} was removed");
     }
 }
+
+/// The preset plans of more than one rule (`CLN-04`, `CLN-05`).
+mod presets {
+    use super::*;
+
+    impl World {
+        /// A deno cache with a remote module (a download) and an emitted
+        /// file (a rebuild).
+        fn deno_cache(&self) {
+            self.write("Library/Caches/deno/remote/https/deno.land/a", b"js");
+            self.write("Library/Caches/deno/gen/file/a.js", b"emitted");
+        }
+
+        fn preset(&self, profile: &str, extra: &[&str]) -> Outcome {
+            let root: String = self.root();
+            let mut arguments: Vec<&str> = vec![
+                "clean",
+                "plan",
+                "--mode",
+                "evict",
+                "--profile",
+                profile,
+                "--root",
+                &root,
+                "--no-mise",
+            ];
+            arguments.extend_from_slice(extra);
+            json(&self.environment, &arguments)
+        }
+    }
+
+    fn rules_of_targets(result: &Value) -> Vec<String> {
+        let mut rules: Vec<String> = result["explanation"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|target| target["rule"]["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        rules.sort();
+        rules
+    }
+
+    fn plan_id(outcome: &Outcome) -> String {
+        outcome.result()["explanation"]["plan"]["plan_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no plan: {}", outcome.stdout))
+            .to_owned()
+    }
+
+    #[test]
+    fn a_preset_of_a_build_refuses_each_proposed_rule_before_a_directory_is_read() {
+        let world = World::new(None);
+        world.node_project("app");
+        let outcome = world.preset("low-regret", &[]);
+        assert_eq!(
+            outcome.status,
+            ExitStatus::Unavailable,
+            "{}",
+            outcome.stdout
+        );
+        assert_eq!(outcome.error_code(), "rule_mode_not_validated");
+        assert!(world.home.join("Code/app/node_modules").exists());
+        // No rule and no preset.
+        let none = json(&world.environment, &["clean", "plan", "--mode", "evict"]);
+        assert_eq!(none.status, ExitStatus::Usage, "{}", none.stdout);
+        assert_eq!(none.error_code(), "rule_required");
+        // The target needs a preset with no rule.
+        let root: String = world.root();
+        let with_rule = world.plan(&["--root", &root, "--until-available", "1GiB"]);
+        assert_eq!(with_rule.error_code(), "option_not_accepted");
+        let unknown = world.preset("everything", &[]);
+        assert_eq!(unknown.error_code(), "unknown_profile");
+    }
+
+    #[test]
+    fn one_plan_has_the_targets_of_two_rules_and_each_class_of_the_preset() {
+        let world = World::manual();
+        let app: PathBuf = world.node_project("app");
+        world.deno_cache();
+        let outcome = world.preset("rebuildable", &["--include-clear"]);
+        assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+        let result: Value = outcome.result();
+        // The project unit (quiet) and the emitted code (rebuild); the
+        // remote modules are a download, which the preset does not select.
+        assert_eq!(
+            rules_of_targets(&result),
+            ["deno.gen", "project.dependency-directory"]
+        );
+        let profile = &result["discovery"]["profile"];
+        assert_eq!(profile["name"], "rebuildable");
+        assert_eq!(profile["candidates"][0]["class"], "quiet", "{profile}");
+        assert_eq!(profile["candidates"][1]["class"], "rebuild", "{profile}");
+        assert_eq!(profile["not_in_profile"][0]["rule"], "deno.remote");
+        assert_eq!(profile["not_in_profile"][0]["class"], "download");
+        assert!(result["discovery"]["rule"].is_null());
+        assert!(
+            result["discovery"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| rule["id"] == "deno.gen")
+        );
+        let applied = world.apply(&plan_id(&outcome));
+        assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+        assert!(!app.join("node_modules").exists());
+        assert!(!world.home.join("Library/Caches/deno/gen/file").exists());
+        assert!(world.home.join("Library/Caches/deno/remote/https").exists());
+        assert!(app.join("package.json").exists());
+    }
+
+    #[test]
+    fn a_clear_rule_of_a_preset_needs_the_consent() {
+        let world = World::manual();
+        world.node_project("app");
+        world.deno_cache();
+        let outcome = world.preset("rebuildable", &[]);
+        assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+        let result: Value = outcome.result();
+        assert_eq!(rules_of_targets(&result), ["project.dependency-directory"]);
+        let rules = result["discovery"]["profile"]["rules"].as_array().unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule["rule"] == "deno.gen" && rule["result"] == "clear_not_included"),
+            "{rules:?}"
+        );
+        assert!(world.home.join("Library/Caches/deno/gen/file").exists());
+    }
+
+    #[test]
+    fn a_changed_target_skips_only_its_step_and_a_new_revision_refuses_the_plan() {
+        let world = World::manual();
+        let app: PathBuf = world.node_project("app");
+        world.deno_cache();
+        // A new revision after the plan: the plan is stale and nothing is
+        // removed.
+        let stale = world.preset("rebuildable", &["--include-clear"]);
+        let revision: String = world.revision.borrow().clone();
+        world.activate_over("schema_version = 1\n# a new revision\n", &revision);
+        let refused = world.apply(&plan_id(&stale));
+        assert_eq!(
+            refused.error_code(),
+            "policy_revision_changed",
+            "{}",
+            refused.stdout
+        );
+        assert!(app.join("node_modules").exists());
+        assert!(world.home.join("Library/Caches/deno/gen/file").exists());
+        // A target of one rule that is replaced after the plan is skipped;
+        // the target of the other rule is removed.
+        let fresh = world.preset("rebuildable", &["--include-clear"]);
+        let gen_unit: PathBuf = world.home.join("Library/Caches/deno/gen/file");
+        std::fs::remove_dir_all(&gen_unit).unwrap();
+        world.write("Library/Caches/deno/gen/file/b.js", b"new");
+        let applied = world.apply(&plan_id(&fresh));
+        assert!(!app.join("node_modules").exists(), "{}", applied.stdout);
+        assert!(gen_unit.join("b.js").exists(), "{}", applied.stdout);
+    }
+
+    #[test]
+    fn a_target_of_available_capacity_stops_the_selection_in_the_order_of_regret() {
+        use svalnir_core::quantity::Bytes;
+
+        let world = World::manual();
+        world.node_project("app");
+        world.deno_cache();
+        let volume = svalnir_agent::platform::volume::volume_at(&world.home)
+            .unwrap()
+            .identity
+            .volume_id;
+        let mut environment = world.environment.clone();
+        environment.seams.test.available_capacity = Some((Bytes::new(1_000_000), volume));
+        let world = World {
+            environment,
+            ..world
+        };
+        // One byte more than now: the first candidate in the order of
+        // regret (the quiet project) reaches it.
+        let near = world.preset(
+            "rebuildable",
+            &["--include-clear", "--until-available", "1000001B"],
+        );
+        assert_eq!(near.status, ExitStatus::Success, "{}", near.stdout);
+        let result: Value = near.result();
+        assert_eq!(rules_of_targets(&result), ["project.dependency-directory"]);
+        let target = &result["discovery"]["profile"]["target"];
+        assert_eq!(target["reached"], true, "{target}");
+        assert_eq!(target["needed"], "1");
+        assert_eq!(
+            result["discovery"]["profile"]["beyond_target"][0]["rule"],
+            "deno.gen"
+        );
+        // A target that the candidates cannot reach: each candidate, and
+        // the note says so.
+        let far = world.preset(
+            "rebuildable",
+            &["--include-clear", "--until-available", "1TiB"],
+        );
+        let result: Value = far.result();
+        assert_eq!(
+            rules_of_targets(&result),
+            ["deno.gen", "project.dependency-directory"]
+        );
+        assert_eq!(result["discovery"]["profile"]["target"]["reached"], false);
+        assert!(
+            result["note"].as_str().unwrap().contains("do not reach"),
+            "{result}"
+        );
+        // A target that the available capacity reaches now: no plan.
+        let done = world.preset(
+            "rebuildable",
+            &["--include-clear", "--until-available", "1000B"],
+        );
+        assert_eq!(done.status, ExitStatus::Success, "{}", done.stdout);
+        let result: Value = done.result();
+        assert!(result["explanation"]["plan"].is_null(), "{result}");
+        // No reading of the capacity: no plan.
+        let mut unreadable = world.environment.clone();
+        unreadable.seams.test.available_capacity = None;
+        let root: String = world.root();
+        let outcome = json(
+            &unreadable,
+            &[
+                "clean",
+                "plan",
+                "--mode",
+                "evict",
+                "--profile",
+                "rebuildable",
+                "--root",
+                &root,
+                "--no-mise",
+                "--until-available",
+                "1TiB",
+            ],
+        );
+        assert_eq!(outcome.error_code(), "capacity_unavailable");
+    }
+
+    #[test]
+    fn a_project_option_with_a_preset_that_has_no_project_rule_is_refused() {
+        let world = World::manual();
+        world.node_project("app");
+        let outcome = world.preset("developer", &[]);
+        assert_eq!(
+            outcome.error_code(),
+            "option_not_accepted",
+            "{}",
+            outcome.stdout
+        );
+        assert!(world.home.join("Code/app/node_modules").exists());
+    }
+
+    #[test]
+    fn the_unexplained_report_lists_an_ignored_directory_that_no_layout_claims() {
+        let world = World::new(None);
+        let app: PathBuf = world.node_project("app");
+        world.write("Code/app/.gitignore", b"node_modules/\n.tool-output/\n");
+        world.write("Code/app/.tool-output/blob.bin", &vec![1_u8; 64 * 1024]);
+        let root: String = world.root();
+        let outcome = json(
+            &world.environment,
+            &[
+                "clean",
+                "inspect",
+                "--rule",
+                RULE,
+                "--root",
+                &root,
+                "--no-mise",
+                "--unexplained",
+                "--min-size",
+                "16KiB",
+            ],
+        );
+        assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+        let report = &outcome.result()["unexplained"];
+        assert_eq!(report["repositories"], 1, "{report}");
+        let directories = report["directories"].as_array().unwrap();
+        assert_eq!(directories.len(), 1, "{report}");
+        assert_eq!(
+            directories[0]["path"],
+            text(&app.join(".tool-output")),
+            "{report}"
+        );
+        assert!(
+            directories[0]["markers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|marker| marker == "package.json")
+        );
+        // The option needs the project rule.
+        let other = json(
+            &world.environment,
+            &[
+                "clean",
+                "inspect",
+                "--rule",
+                "cargo.registry-cache",
+                "--unexplained",
+            ],
+        );
+        assert_eq!(other.error_code(), "option_not_accepted");
+    }
+}

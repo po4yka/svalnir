@@ -33,6 +33,7 @@ pub mod outcome;
 pub mod owner;
 pub mod plan;
 pub mod reconciliation;
+pub mod shortfall;
 pub mod state;
 pub mod uninstall;
 pub mod worktree;
@@ -81,6 +82,9 @@ pub use plan::{
     TargetBinding, Trigger, Validity,
 };
 pub use reconciliation::StepReconciliation;
+pub use shortfall::{
+    CapacityShortfall, SHORTFALL_STATEMENT, ShortfallCause, SnapshotEvidence, capacity_shortfall,
+};
 pub use state::{
     DispatchState, Durability, OperationState, PlanState, StepProgress, StepState, TransitionError,
 };

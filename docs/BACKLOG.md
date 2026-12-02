@@ -887,6 +887,7 @@ P2 · S · M4 · merges 1
 - **Safety**: The note is a hint, labeled as such. It changes no result state.
 - **Accept**: Injected observations give the note only below the bound.
 - **Depends**: `CLN-12`; `STOR-17` (optional).
+- **State**: In code on 2026-12-02, not validated on a host: `svalnir_core::action::capacity_shortfall` (a hint when the known change is less than a quarter of the removed bytes, with the causes `local_snapshots`, `local_snapshots_unknown`, `not_settled`, and `other_writes`; `docs/ACTION_CONTRACTS.md` section 9, "Capacity shortfall hint"), `capacity_hint` of `operations show` with the snapshot list of `STOR-17`, and a "Hint:" line of the outcome line of the window (`DESIGN.md`, "Outcome line"), which reads no snapshot list. The hint changes no result state and no journal record, so the coordinator is unchanged. Tests: the core table (below, at, and above the bound, a negative change, no removal, an unknown change, the causes), a CLI view test, and a window model test. No screenshot shows the hint: no fixture operation has a shortfall.
 
 ### CLN-14 — Exclusion editor in the GUI and in the CLI
 

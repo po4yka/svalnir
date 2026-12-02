@@ -1588,6 +1588,7 @@ mod tests {
             scope: None,
             capacity: None,
             to_trash: false,
+            capacity_settled: true,
         };
         // An outcome of a different operation changes nothing.
         book.record_outcome(&slot, "op-2", outcome.clone());

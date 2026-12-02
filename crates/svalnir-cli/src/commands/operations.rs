@@ -20,7 +20,7 @@ use serde::Serialize;
 use svalnir_agent::client::cancel::{self, CANCEL_WAIT, CancelError, CancelOutcome, FenceCause};
 use svalnir_agent::client::{self, AgentPresence};
 use svalnir_agent::journal::{OperationJournal, OperationJournalError, QueuedRequest, RequestBody};
-use svalnir_core::action::{Operation, OperationState, StopFence};
+use svalnir_core::action::{Operation, OperationState, SnapshotEvidence, StopFence};
 use svalnir_core::id::{OperationId, RequestId};
 
 use super::apply::{ApplyView, target_paths};
@@ -131,6 +131,30 @@ fn open(
     session::open_existing_journal(environment)?.ok_or_else(|| not_found(operation_id))
 }
 
+/// What the client knows about the local snapshots of the startup data
+/// volume now, for the capacity shortfall hint. A list of the Time Machine
+/// snapshots only is a count only when it has a snapshot.
+fn snapshot_evidence(environment: &Environment) -> SnapshotEvidence {
+    use svalnir_agent::capacity::snapshots::{SnapshotCount, read_snapshots};
+    let Ok(volume) = crate::host::Host::startup_data_volume() else {
+        return SnapshotEvidence::Unknown;
+    };
+    let reading = read_snapshots(
+        environment.seams.snapshot_tools(),
+        &volume.identity.mount_point.to_path_buf(),
+    );
+    let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+    match reading.count {
+        SnapshotCount::All(total) => SnapshotEvidence::Listed(count(total)),
+        SnapshotCount::TimeMachineOnly(total) if total > 0 => {
+            SnapshotEvidence::Listed(count(total))
+        }
+        SnapshotCount::TimeMachineOnly(_) | SnapshotCount::Unavailable(_) => {
+            SnapshotEvidence::Unknown
+        }
+    }
+}
+
 pub(crate) fn show(
     arguments: &OperationRef,
     invocation: &mut Invocation<'_>,
@@ -141,7 +165,8 @@ pub(crate) fn show(
     let operation: Operation = read(&journal, &operation_id)?;
     let coordinator: CoordinatorPresence = coordinator_presence(&environment.journal_path()?);
     let view = ShowView {
-        operation: report(&journal, environment, &operation),
+        operation: report(&journal, environment, &operation)
+            .with_capacity_hint(snapshot_evidence(environment)),
         coordinator,
         notes: if !is_ended(&operation) && coordinator == CoordinatorPresence::NotRunning {
             vec![NO_COORDINATOR_NOTE]

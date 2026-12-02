@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use svalnir_agent::coordinator::{OperationView, Phase, WorkTotals};
 use svalnir_agent::journal::{OperationJournal, OperationOrigin};
 use svalnir_core::action::{
-    AfterSample, AfterSampleState, ClientName, ClientRole, DispatchState, Durability, Operation,
-    OperationState, ResourceEffect, TargetEffect, TargetResult, TriggerClass, counted_results,
+    AfterSample, AfterSampleState, CapacityEffect, CapacityShortfall, ClientName, ClientRole,
+    DispatchState, Durability, Operation, OperationState, ResourceEffect, ShortfallCause,
+    SnapshotEvidence, TargetEffect, TargetResult, TriggerClass, capacity_shortfall,
+    counted_results,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{ExecutorEpochId, OperationId, PlanId, TargetId};
-use svalnir_core::quantity::{Bytes, EntryCount};
+use svalnir_core::quantity::{ByteDelta, Bytes, EntryCount};
 use svalnir_core::time::WallTime;
 
 use crate::output::ExitStatus;
@@ -256,6 +258,11 @@ pub(crate) struct OperationReport {
     /// The client role and the declared name of the apply request, from
     /// the journal. `None` when this view has no journal record.
     pub(crate) origin: Option<OriginView>,
+    /// The hint of a capacity change that is smaller than a quarter of the
+    /// removed bytes (`docs/ACTION_CONTRACTS.md` section 9, "Capacity
+    /// shortfall hint"). A hint, not a result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) capacity_hint: Option<CapacityShortfall>,
     pub(crate) notes: Vec<&'static str>,
 }
 
@@ -318,6 +325,7 @@ impl OperationReport {
             degraded_recording: None,
             acknowledged_at: None,
             origin: None,
+            capacity_hint: None,
             notes: Vec::new(),
         }
         .with_notes()
@@ -369,6 +377,45 @@ impl OperationReport {
     #[must_use]
     pub(crate) fn with_paths(mut self, paths: BTreeMap<TargetId, LosslessPath>) -> Self {
         self.target_paths = paths;
+        self
+    }
+
+    /// Adds the capacity shortfall hint, with what the client knows about
+    /// the local snapshots of the volume. The removed bytes are the
+    /// allocated bytes that the executor measured; a Trash transfer is not
+    /// a removal.
+    #[must_use]
+    pub(crate) fn with_capacity_hint(mut self, snapshots: SnapshotEvidence) -> Self {
+        let removed: Option<Bytes> = self
+            .work
+            .filter(|work| work.removed_entries.get() > 0)
+            .map(|work| work.removed_allocated_bytes);
+        let capacity: Vec<&CapacityEffect> = self
+            .resource_effects
+            .iter()
+            .flatten()
+            .filter_map(|effect| match effect {
+                ResourceEffect::Capacity(capacity) => Some(capacity),
+                _ => None,
+            })
+            .collect();
+        // The sum of the changes of each volume, when each one is known.
+        let change: Option<ByteDelta> = capacity
+            .iter()
+            .map(|effect| effect.delta().map(ByteDelta::get))
+            .sum::<Option<i128>>()
+            .filter(|_| !capacity.is_empty())
+            .and_then(|sum| ByteDelta::new(sum).ok());
+        let settled: AfterSampleState = if capacity
+            .iter()
+            .all(|effect| effect.after_sample().state == AfterSampleState::Settled)
+        {
+            AfterSampleState::Settled
+        } else {
+            AfterSampleState::NotSettled
+        };
+        self.capacity_hint =
+            removed.and_then(|removed| capacity_shortfall(removed, change, settled, snapshots));
         self
     }
 
@@ -503,10 +550,40 @@ impl OperationReport {
                 self.target_results.len() - TEXT_TARGET_LIMIT
             );
         }
+        render_hint(self.capacity_hint.as_ref(), out);
         for note in &self.notes {
             put_line!(out, "  Note: {note}");
         }
     }
+}
+
+/// The text of the capacity shortfall hint.
+fn render_hint(hint: Option<&CapacityShortfall>, out: &mut String) {
+    let Some(hint) = hint else {
+        return;
+    };
+    let causes: Vec<String> = hint
+        .causes
+        .iter()
+        .map(|cause| match cause {
+            ShortfallCause::LocalSnapshots { count } => {
+                format!("{count} local snapshot(s) can keep the blocks")
+            }
+            ShortfallCause::LocalSnapshotsUnknown => {
+                "local snapshots can keep the blocks (not known)".to_owned()
+            }
+            ShortfallCause::NotSettled => "the after-sample did not settle".to_owned(),
+            ShortfallCause::OtherWrites => {
+                "other processes can write in the same interval".to_owned()
+            }
+        })
+        .collect();
+    put_line!(
+        out,
+        "  Hint: {} Causes: {}.",
+        hint.statement,
+        causes.join("; ")
+    );
 }
 
 /// The statement about the resource observations of a view. The capacity
@@ -695,5 +772,121 @@ mod tests {
     fn unknown_outcome_is_not_settled() {
         assert!(!OperationState::UnknownOutcome.is_settled());
         assert!(OperationState::Failed.is_settled());
+    }
+
+    fn observed(
+        bytes: u64,
+    ) -> svalnir_core::observation::Observation<svalnir_core::quantity::Bytes> {
+        serde_json::from_value(serde_json::json!({
+            "metric_id": "disk.available_bytes",
+            "scope": { "kind": "volume", "identity_id": "volume_1" },
+            "value": bytes.to_string(),
+            "unit": "byte",
+            "kind": "gauge",
+            "availability": "available",
+            "reason": null,
+            "coverage": "complete",
+            "source": {
+                "adapter_id": "macos.statfs",
+                "adapter_revision": "1",
+                "native_api": "statfs",
+                "native_field": "f_bavail * f_bsize",
+                "worker_id": "worker_1"
+            },
+            "sample": {
+                "sample_id": "sample_1",
+                "clock_domain": "clock_1",
+                "boot_id": "boot_1",
+                "collector_epoch": "collector_1",
+                "started_monotonic_ns": "120000000000",
+                "finished_monotonic_ns": "120003000000",
+                "captured_at": "2026-11-16T12:00:00.003Z"
+            }
+        }))
+        .unwrap()
+    }
+
+    /// A report of an operation that removed 4000 allocated bytes, whose
+    /// available capacity changed from 10 000 to `after`.
+    fn removal(after: u64, removed_entries: u64) -> super::OperationReport {
+        use svalnir_core::action::{
+            AfterSample, AfterSampleState, CapacityEffect, DispatchState, Durability, TriggerClass,
+        };
+        use svalnir_core::id::{ExecutorEpochId, OperationId, PlanId};
+        use svalnir_core::quantity::{Bytes, EntryCount};
+
+        super::OperationReport {
+            operation_id: OperationId::new("operation_1").unwrap(),
+            plan_id: PlanId::new("plan_1").unwrap(),
+            state: OperationState::Completed,
+            settled: true,
+            dispatch: DispatchState::Submitted,
+            durability: Durability::Durable,
+            trigger_class: TriggerClass::Manual,
+            admitted_at: svalnir_core::time::WallTime::from_unix(1_794_830_400, 0).unwrap(),
+            executor_epoch: ExecutorEpochId::new("epoch_1").unwrap(),
+            phase: None,
+            stop: None,
+            effects: EffectCounts::default(),
+            target_results: Vec::new(),
+            target_paths: std::collections::BTreeMap::new(),
+            work: Some(super::WorkView {
+                removed_entries: EntryCount::new(removed_entries),
+                removed_logical_bytes: Bytes::new(4_000),
+                removed_allocated_bytes: Bytes::new(4_000),
+                trashed_entries: EntryCount::new(0),
+                exact: true,
+            }),
+            resource_effects: Some(vec![ResourceEffect::Capacity(
+                CapacityEffect::new(observed(10_000), observed(after)).with_after_sample(
+                    AfterSample {
+                        state: AfterSampleState::Settled,
+                        samples: 2,
+                    },
+                ),
+            )]),
+            degraded_recording: None,
+            acknowledged_at: None,
+            origin: None,
+            capacity_hint: None,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_capacity_hint_is_given_only_below_a_quarter_of_the_removed_bytes() {
+        use svalnir_core::action::{ShortfallCause, SnapshotEvidence};
+
+        // The capacity grew by 500 of 4000 removed bytes: a hint, with the
+        // snapshots that the list has.
+        let hinted = removal(10_500, 3).with_capacity_hint(SnapshotEvidence::Listed(2));
+        let hint = hinted.capacity_hint.as_ref().unwrap();
+        assert_eq!(
+            hint.causes,
+            [
+                ShortfallCause::LocalSnapshots { count: 2 },
+                ShortfallCause::OtherWrites
+            ]
+        );
+        let mut text = String::new();
+        hinted.render(&mut text);
+        assert!(text.contains("Hint: A hint, not a result"), "{text}");
+        assert!(text.contains("2 local snapshot(s)"), "{text}");
+        let value = serde_json::to_value(&hinted).unwrap();
+        assert_eq!(value["capacity_hint"]["observed_change"], "500");
+        // The state is the same: a hint changes no result.
+        assert_eq!(value["state"], "Completed");
+        // At a quarter: no hint, and no field.
+        let enough = removal(11_000, 3).with_capacity_hint(SnapshotEvidence::Unknown);
+        assert_eq!(enough.capacity_hint, None);
+        assert!(
+            serde_json::to_value(&enough)
+                .unwrap()
+                .get("capacity_hint")
+                .is_none()
+        );
+        // No removed entry (a Trash transfer): no hint.
+        let trash = removal(10_000, 0).with_capacity_hint(SnapshotEvidence::Unknown);
+        assert_eq!(trash.capacity_hint, None);
     }
 }

@@ -489,6 +489,13 @@ fn outcome_line(
                 .text_color(to_hsla(tokens.warning))
                 .child(note)
         }))
+        .children(outcome.shortfall_hint().map(|hint| {
+            div()
+                .id(SharedString::from(format!("cleanup-outcome-hint-{rule}")))
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(hint)
+        }))
         .into_any_element()
 }
 

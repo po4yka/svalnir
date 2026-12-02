@@ -572,6 +572,8 @@ pub struct CleanupOutcome {
     /// Whether the plan moved its targets to the Trash. A Trash transfer is
     /// not reclaimed capacity, so the line says "Moved to the Trash".
     pub to_trash: bool,
+    /// Whether the after-sample of the capacity observation settled.
+    pub capacity_settled: bool,
 }
 
 /// The signed text of the change from `before` to `after`, for example
@@ -633,6 +635,53 @@ impl CleanupOutcome {
         )
     }
 
+    /// The capacity shortfall hint (`docs/ACTION_CONTRACTS.md` section 9,
+    /// "Capacity shortfall hint"): a hint when the observed change is less
+    /// than a quarter of the removed bytes. The window reads no snapshot
+    /// list, so the snapshots are not known. A move to the Trash and an
+    /// owner command have no hint.
+    #[must_use]
+    pub fn shortfall_hint(&self) -> Option<String> {
+        use svalnir_core::action::{
+            AfterSampleState, ShortfallCause, SnapshotEvidence, capacity_shortfall,
+        };
+        use svalnir_core::quantity::{ByteDelta, Bytes};
+        if self.to_trash || self.scope.is_some() {
+            return None;
+        }
+        let change: Option<ByteDelta> = match &self.capacity {
+            Some((Measured::Value(before), Measured::Value(after))) => {
+                ByteDelta::new(i128::from(*after) - i128::from(*before)).ok()
+            }
+            _ => None,
+        };
+        let hint = capacity_shortfall(
+            Bytes::new(self.removed_bytes?),
+            change,
+            if self.capacity_settled {
+                AfterSampleState::Settled
+            } else {
+                AfterSampleState::NotSettled
+            },
+            SnapshotEvidence::Unknown,
+        )?;
+        let causes: Vec<&str> = hint
+            .causes
+            .iter()
+            .map(|cause| match cause {
+                ShortfallCause::LocalSnapshots { .. } | ShortfallCause::LocalSnapshotsUnknown => {
+                    "local snapshots can keep the blocks"
+                }
+                ShortfallCause::NotSettled => "the capacity reading did not settle",
+                ShortfallCause::OtherWrites => "other apps can write in the same interval",
+            })
+            .collect();
+        Some(format!(
+            "Hint: the available capacity grew by less than a quarter of the removed bytes. Likely causes, none proven: {}.",
+            causes.join("; ")
+        ))
+    }
+
     /// The sentence of the outcome line for an operation in `phase`.
     #[must_use]
     pub fn sentence(&self, phase: OperationPhase) -> String {
@@ -667,6 +716,7 @@ mod tests {
             scope: None,
             capacity: Some((Measured::Value(10), Measured::Value(10))),
             to_trash: true,
+            capacity_settled: true,
         };
         let sentence: String = outcome.sentence(OperationPhase::Completed);
         assert!(
@@ -811,6 +861,7 @@ mod tests {
             scope: None,
             capacity: None,
             to_trash: false,
+            capacity_settled: true,
         };
         assert_eq!(
             outcome.capacity_text(),
@@ -860,5 +911,54 @@ mod tests {
         );
         rule.permits_plan = true;
         assert_eq!(rule.dim_reason(), None);
+    }
+}
+
+#[cfg(test)]
+mod shortfall_tests {
+    use super::{CleanupOutcome, Measured};
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    fn outcome(after: u64, settled: bool) -> CleanupOutcome {
+        CleanupOutcome {
+            targets: 2,
+            verified_targets: 2,
+            removed_bytes: Some(4 * GIB),
+            scope: None,
+            capacity: Some((Measured::Value(10 * GIB), Measured::Value(after))),
+            to_trash: false,
+            capacity_settled: settled,
+        }
+    }
+
+    #[test]
+    fn the_hint_is_given_only_below_a_quarter_of_the_removed_bytes() {
+        // Removed 4 GiB; the capacity grew 0.5 GiB: a hint.
+        let small = outcome(10 * GIB + GIB / 2, true).shortfall_hint().unwrap();
+        assert!(small.starts_with("Hint:"), "{small}");
+        assert!(small.contains("local snapshots"));
+        assert!(small.contains("other apps"));
+        assert!(!small.contains("did not settle"));
+        // A sample that did not settle is a cause too.
+        assert!(
+            outcome(10 * GIB, false)
+                .shortfall_hint()
+                .unwrap()
+                .contains("did not settle")
+        );
+        // At a quarter and above: no hint.
+        assert_eq!(outcome(11 * GIB, true).shortfall_hint(), None);
+        assert_eq!(outcome(14 * GIB, true).shortfall_hint(), None);
+        // A move to the Trash and an unknown change: no hint.
+        let mut trash = outcome(10 * GIB, true);
+        trash.to_trash = true;
+        assert_eq!(trash.shortfall_hint(), None);
+        let mut unknown = outcome(10 * GIB, true);
+        unknown.capacity = Some((
+            Measured::Unavailable("no reading".to_owned()),
+            Measured::Value(10 * GIB),
+        ));
+        assert_eq!(unknown.shortfall_hint(), None);
     }
 }

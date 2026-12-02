@@ -1144,6 +1144,7 @@ pub(super) fn outcome_of(
         removed_bytes: removed,
         scope: None,
         capacity: None,
+        capacity_settled: true,
     };
     for effect in effects {
         match effect {
@@ -1152,6 +1153,8 @@ pub(super) fn outcome_of(
                     observed_bytes(capacity.before()),
                     observed_bytes(capacity.after()),
                 ));
+                outcome.capacity_settled = capacity.after_sample().state
+                    == svalnir_core::action::AfterSampleState::Settled;
             }
             ResourceEffect::ScopeAllocation(scope) => {
                 let private = |measurement: &svalnir_core::action::ScopeMeasurement| {

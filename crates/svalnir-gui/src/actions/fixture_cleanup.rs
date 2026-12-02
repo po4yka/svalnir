@@ -484,6 +484,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
             scope: None,
             capacity: capacity(40 * GIB, 40 * GIB),
             to_trash: true,
+            capacity_settled: true,
         }),
         "go.build-cache" => Some(CleanupOutcome {
             targets: 1,
@@ -495,6 +496,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
             )),
             capacity: capacity(40 * GIB, 41 * GIB),
             to_trash: false,
+            capacity_settled: true,
         }),
         "cargo.registry-cache" => Some(CleanupOutcome {
             targets: 3,
@@ -506,6 +508,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
                 Measured::Unavailable("the volume did not answer".to_owned()),
             )),
             to_trash: false,
+            capacity_settled: true,
         }),
         _ => Some(CleanupOutcome {
             targets: 2,
@@ -514,6 +517,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
             scope: None,
             capacity: capacity(40 * GIB, 42 * GIB),
             to_trash: false,
+            capacity_settled: true,
         }),
     }
 }

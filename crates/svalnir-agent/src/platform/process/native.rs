@@ -1552,3 +1552,19 @@ impl ProcessSource for DarwinProcessSource {
         super::launchd::environment_names(names)
     }
 }
+
+/// The fuzz entry of the `KERN_PROCARGS2` parsers (`fuzz/`, VAL-14): the
+/// arguments of `buffer`, and the names of `names` that its environment
+/// has. Only a build with the feature `test-support` has it.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn fuzz_procargs(
+    buffer: &[u8],
+    complete: bool,
+    names: &[&'static str],
+) -> (Option<RawArguments>, Option<Vec<&'static str>>) {
+    (
+        parse_procargs(buffer, complete).ok(),
+        parse_procargs_environment(buffer, complete, names).ok(),
+    )
+}

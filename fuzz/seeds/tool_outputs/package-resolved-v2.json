@@ -1,0 +1,1 @@
+{"pins": [{"identity": "swift-log", "kind": "remoteSourceControl", "location": "https://example.com/swift-log.git", "state": {"revision": "0123456789abcdef0123456789abcdef01234567", "version": "1.5.3"}}], "version": 2}

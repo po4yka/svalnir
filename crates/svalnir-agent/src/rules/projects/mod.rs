@@ -67,6 +67,8 @@ mod inspect;
 mod layouts;
 mod mise;
 mod recency;
+#[cfg(feature = "test-support")]
+pub use self::recency::fuzz_paseo_listing;
 mod storage;
 
 #[cfg(test)]

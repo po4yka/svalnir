@@ -1027,3 +1027,11 @@ pub(crate) fn parse_listing(output: &[u8], home: &Path) -> AgentListing {
     }
     AgentListing::Listed { busy }
 }
+
+/// The fuzz entry of the parser of the Paseo listing (`fuzz/`, VAL-14).
+/// Only a build with the feature `test-support` has it.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn fuzz_paseo_listing(output: &[u8], home: &Path) -> AgentListing {
+    parse_listing(output, home)
+}

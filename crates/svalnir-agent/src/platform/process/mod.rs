@@ -58,6 +58,8 @@ mod inventory;
 mod launchd;
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(feature = "test-support")]
+pub use self::native::fuzz_procargs;
 mod rank;
 mod session;
 mod source;

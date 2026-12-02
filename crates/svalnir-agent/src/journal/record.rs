@@ -137,7 +137,9 @@ impl OperationJournal {
              updated_unix_s = excluded.updated_unix_s, content = excluded.content",
             params![name.as_str(), next_column, now.unix_seconds(), content],
         )?;
+        crate::fault::fault_point!(AuthorityBeforeCommit if matches!(name, AgentRecord::Authority));
         commit(transaction, commit_fault)?;
+        crate::fault::fault_point!(AuthorityAfterCommit if matches!(name, AgentRecord::Authority));
         Ok(next)
     }
 

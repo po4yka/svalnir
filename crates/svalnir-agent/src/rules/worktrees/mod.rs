@@ -16,6 +16,8 @@
 //! "landed", which is not in the verdict).
 
 mod index;
+#[cfg(feature = "test-support")]
+pub use self::index::fuzz_index;
 mod inspect;
 mod removal;
 

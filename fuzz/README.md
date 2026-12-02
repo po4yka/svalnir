@@ -12,8 +12,26 @@ This directory has the fuzz harnesses of the validation family VAL-14 in [docs/V
 | `helper_request` | `svalnir_privileged::request::decode_request` | No panic. The encoding of an accepted request is accepted and gives the same request. |
 | `helper_response` | `svalnir_privileged::response::decode_response` | No panic. An encoded response decodes to the same response. |
 | `grammars` | `parse_duration` and `parse_byte_size` of `svalnir-core` | No panic. An accepted value has the same value in `ms` or in `B`. |
+| `process_arguments` | The `KERN_PROCARGS2` parsers of the process collector of `svalnir-agent` | No panic. An argument has no NUL. The environment parser gives only the names that the caller asks for, each one time at most, and refuses a buffer that is not complete. |
+| `git_index` | The Git index parser of `git.linked-worktree` | No panic. A path has no NUL. The number of entries is in the bound of the file size. |
+| `property_lists` | The XML property list parsers of the Xcode rules and the binary property list parser of `simulator.devices` | No panic. An accepted dictionary has no key two times. An accepted XML dictionary has 64 keys at most. |
+| `tool_outputs` | The parser of the output of `paseo ls --json` and the parser of `Package.resolved` | No panic. A busy directory of a Paseo listing is absolute. Two parses of the same `Package.resolved` give the same pins. |
 
 The private decoders of the journal read their text from an SQLite row, so no target calls them directly. The `journal_records` target decodes the same types with the same `serde_json` call.
+
+The last four targets call private parsers of `svalnir-agent` through the module `svalnir_agent::fuzzing`, which only a build with the feature `test-support` has. The fuzz crate enables that feature. The Paseo parser resolves a listed path on the host with a read-only call, so the target gives a home directory that does not exist.
+
+### Decoders with no target
+
+The review of the decoders of untrusted input (REL-11, 2026-12-02) found these decoders with no target, and the reason:
+
+| Decoder | Reason |
+| --- | --- |
+| The MCP message handler of `svalnir mcp` (`svalnir-cli`) | It decodes a message with `serde_json` into a `Value` and then runs the tool that the message names, with effects on the host. The `serde_json` decoder has its own fuzzing. A target needs a handler with no effect first. |
+| The listening socket parser of the process collector | Its input is a fixed-size `proc_pidinfo` record that the kernel writes, not text of a different program. |
+| The configuration file readers of the cache and clear rules | They read a file and then decode a small `key = value` or JSON text. The decode step is not a separate function. |
+| The stored records of the agent (status, controller, lifecycle, start failure, authority, saved scan) | `serde_json` decodes of records that only Svalnir writes in the private state directory. The `journal_records` and `plan_document` targets cover the same decoder on the shared types. |
+| The `csrutil` output parser and the CLI argument parsers | The input is the output of a system tool or an argument of the user. |
 
 ## Seed corpora
 

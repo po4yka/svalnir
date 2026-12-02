@@ -207,3 +207,12 @@ pub(super) fn parse_dictionary(bytes: &[u8]) -> Option<Vec<(String, Scalar)>> {
     }
     Some(entries)
 }
+
+/// The fuzz entry of the binary property list parser (`fuzz/`, VAL-14):
+/// the keys of the top dictionary of `bytes`. Only a build with the feature
+/// `test-support` has it.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn fuzz_binary_plist(bytes: &[u8]) -> Option<Vec<String>> {
+    parse_dictionary(bytes).map(|entries| entries.into_iter().map(|(key, _)| key).collect())
+}

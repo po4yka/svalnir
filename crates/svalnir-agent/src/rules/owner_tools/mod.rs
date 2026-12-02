@@ -18,6 +18,8 @@
 //! installed kegs of the Cellar and the Caskroom are never a unit.
 
 mod bplist;
+#[cfg(feature = "test-support")]
+pub use self::bplist::fuzz_binary_plist;
 mod container;
 mod homebrew;
 mod simulator;

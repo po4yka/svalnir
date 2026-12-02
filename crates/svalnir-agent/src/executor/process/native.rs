@@ -78,6 +78,7 @@ impl ProcessControl for DarwinProcessControl {
         // not a process group.
         let status: libc::c_int = unsafe { libc::kill(target, signal_number(signal)) };
         if status == 0 {
+            crate::fault::fault_point!(AfterSignal);
             return SignalResult::Delivered;
         }
         match std::io::Error::last_os_error().raw_os_error() {

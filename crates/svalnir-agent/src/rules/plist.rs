@@ -139,3 +139,17 @@ pub(super) fn parse_project_info(bytes: &[u8]) -> Option<ProjectInfo> {
         last_accessed: last_accessed?,
     })
 }
+
+/// The fuzz entry of the XML property list parsers (`fuzz/`, VAL-14): the
+/// keys of the root dictionary of `bytes`, and whether `bytes` is a
+/// project information file. Only a build with the feature `test-support`
+/// has it.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn fuzz_xml_plist(bytes: &[u8]) -> (Option<Vec<String>>, bool) {
+    (
+        parse_scalar_dictionary(bytes)
+            .map(|entries| entries.into_iter().map(|(key, _, _)| key).collect()),
+        parse_project_info(bytes).is_some(),
+    )
+}

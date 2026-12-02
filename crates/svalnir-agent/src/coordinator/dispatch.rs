@@ -41,6 +41,7 @@ use crate::executor::owner::{
 use crate::executor::process::{
     ExecutorError, GracefulRecord, NextStep, StepInput, StepReport, StepRun, StopRequest,
 };
+use crate::fault::fault_point;
 use crate::journal::DescendantChange;
 use crate::rules::ProducerActivity;
 use crate::rules::in_use::UnitUse;
@@ -415,6 +416,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if !active.unsaved.contains(step_id) {
             let mut next: Operation = active.operation.clone();
             apply(&mut next, step_id, change, &Durability::Durable)?;
+            fault_point!(BeforeStepResult if matches!(change, Change::Settle(_)));
             let saved: bool = next
                 .step(step_id)
                 .is_some_and(|step| self.journal.record_step(&operation_id, step).is_ok());
@@ -645,6 +647,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                             Durability::Volatile,
                         )
                         .map_err(|_| Fault)?;
+                    fault_point!(AfterVolatileConsume);
                     Ok(Ok(receipt))
                 }
                 DispatchConsumption::Fenced => {
@@ -661,6 +664,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             };
         }
         // Fail closed: with no durable intent the step does not run.
+        fault_point!(BeforeIntent);
         if self.journal.commit_intent(envelope).is_err() {
             let error = Self::step_error(
                 active,
@@ -680,6 +684,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 Durability::Durable,
             )
             .map_err(|_| Fault)?;
+        fault_point!(AfterIntent);
         let Ok(receipt) = self.journal.consume_dispatch(&operation_id, step_id) else {
             let error = Self::step_error(
                 active,
@@ -701,6 +706,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                         receipt.durability.clone(),
                     )
                     .map_err(|_| Fault)?;
+                fault_point!(AfterConsume);
                 Ok(Ok(receipt))
             }
             DispatchConsumption::Fenced => {
@@ -2127,6 +2133,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             return false;
         }
         self.record_effects(active);
+        fault_point!(BeforeOperationResult);
         self.journal.record_operation(&active.operation).is_ok()
     }
 

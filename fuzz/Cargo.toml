@@ -21,7 +21,9 @@ libfuzzer-sys = "=0.4.13"
 serde = "=1.0.229"
 serde_json = "=1.0.154"
 svalnir-core = { path = "../crates/svalnir-core" }
-svalnir-agent = { path = "../crates/svalnir-agent" }
+# `test-support` gives the fuzz entries of the private parsers
+# (`svalnir_agent::fuzzing`).
+svalnir-agent = { path = "../crates/svalnir-agent", features = ["test-support"] }
 svalnir-privileged = { path = "../crates/svalnir-privileged" }
 
 [[bin]]
@@ -62,6 +64,34 @@ bench = false
 [[bin]]
 name = "grammars"
 path = "fuzz_targets/grammars.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "process_arguments"
+path = "fuzz_targets/process_arguments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_index"
+path = "fuzz_targets/git_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "property_lists"
+path = "fuzz_targets/property_lists.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_outputs"
+path = "fuzz_targets/tool_outputs.rs"
 test = false
 doc = false
 bench = false

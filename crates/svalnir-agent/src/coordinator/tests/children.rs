@@ -53,10 +53,10 @@ fn child_entry() {
 
 /// A child process that is killed and collected when the value is
 /// dropped.
-struct ChildGuard(Child);
+pub(super) struct ChildGuard(pub(super) Child);
 
 impl ChildGuard {
-    fn pid(&self) -> Pid {
+    pub(super) fn pid(&self) -> Pid {
         Pid::new(i32::try_from(self.0.id()).unwrap()).unwrap()
     }
 }
@@ -85,7 +85,7 @@ fn child_command(program: &std::path::Path) -> Command {
 
 /// Starts a child. With `ignores_term`, the shell sets the disposition of
 /// `SIGTERM` and replaces itself with the test binary, which inherits it.
-fn spawn_child(ignores_term: bool) -> ChildGuard {
+pub(super) fn spawn_child(ignores_term: bool) -> ChildGuard {
     let program = std::env::current_exe().unwrap();
     let arguments = ["--ignored", "--exact", CHILD_TEST];
     if !ignores_term {
@@ -113,7 +113,7 @@ fn spawn_child(ignores_term: bool) -> ChildGuard {
 }
 
 /// The identity of a live child as a plan has it.
-fn identity(process: Pid) -> ProcessIdentity {
+pub(super) fn identity(process: Pid) -> ProcessIdentity {
     let source = DarwinProcessSource::new();
     let info = source.process_info(process).unwrap();
     let path = source.executable_path(process).unwrap();
@@ -139,7 +139,7 @@ fn identity(process: Pid) -> ProcessIdentity {
 
 /// The clocks of the host, in the clock domain of the test plans.
 #[derive(Debug)]
-struct HostClock(DarwinProcessSource);
+pub(super) struct HostClock(pub(super) DarwinProcessSource);
 
 impl Clock for HostClock {
     fn now(&self) -> Option<TimeReading> {

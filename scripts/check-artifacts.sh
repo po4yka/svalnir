@@ -52,6 +52,9 @@ readonly HOST_PATHS='/Users/runner/|/home/runner|/var/folders/|/private/tmp/|/(U
 readonly FIXTURE_HOME='/(Users|home)/fixture/'
 # The prefix of each environment variable that only a test build reads.
 readonly TEST_SWITCH='SVALNIR_TEST_'
+# Names of the fault points of the crash-boundary tests (`svalnir_agent::fault`).
+# Only a debug build with the feature `test-support` has them.
+readonly FAULT_POINTS='after_volatile_consume|authority_before_commit|authority_after_commit|before_operation_result'
 # Formats of well-known credentials. This is a search for an accident, not
 # proof that no secret is in a file.
 readonly SECRET_FORMATS='BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}'
@@ -117,6 +120,7 @@ check_hygiene() {
     found="$(file_strings "$file" | grep -E -o -- "$HOST_PATHS" | grep -E -v -- "^$FIXTURE_HOME" | head -n 3 || true)"
     [ -z "$found" ] || fail "$(basename "$file") has a path of a build host: $(head -c 300 <<<"$found")"
     no_match "$file" "a test-only switch" "$TEST_SWITCH"
+    no_match "$file" "a fault point of the crash-boundary tests" "$FAULT_POINTS"
     no_match "$file" "a known secret format" "$SECRET_FORMATS"
     for literal in "$ROOT" "$HOME"; do
         found="$(file_strings "$file" | grep -F -m 1 -- "$literal" || true)"

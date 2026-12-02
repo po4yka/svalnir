@@ -326,3 +326,15 @@ pub(super) fn compare(
     }
     Ok(result)
 }
+
+/// The fuzz entry of the index parser (`fuzz/`, VAL-14): the path of each
+/// entry of the index file `bytes`. Only a build with the feature
+/// `test-support` has it.
+///
+/// # Errors
+///
+/// Returns the stable reason of [`parse`].
+#[cfg(feature = "test-support")]
+pub fn fuzz_index(bytes: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
+    parse(bytes).map(|entries| entries.into_iter().map(|entry| entry.path).collect())
+}

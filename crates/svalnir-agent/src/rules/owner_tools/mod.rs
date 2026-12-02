@@ -96,6 +96,9 @@ pub struct OwnerToolHost<'a> {
     pub user_exclusions: &'a [PathBuf],
     /// The process evidence.
     pub processes: &'a dyn ProcessEvidence,
+    /// The state of Full Disk Access of the process. A location that macOS
+    /// guards is read only with `granted`.
+    pub full_disk_access: crate::scan::FullDiskAccess,
 }
 
 /// The reviewed facts of one rule of this module.

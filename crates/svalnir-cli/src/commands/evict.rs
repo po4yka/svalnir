@@ -569,8 +569,9 @@ pub(crate) fn plan(
         environment.home.as_deref(),
         environment.state_directory().ok().as_deref(),
     );
-    let discovery_host: DiscoveryHost =
+    let mut discovery_host: DiscoveryHost =
         DiscoveryHost::manual(session::current_uid(), locations.clone(), &config);
+    discovery_host.full_disk_access = environment.seams.full_disk_access();
     let project_roots: Option<ProjectRoots> =
         request_roots(arguments, environment, rule, &config, &locations)?;
     let discovery: EvictionDiscovery = discover(

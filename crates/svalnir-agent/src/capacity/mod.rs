@@ -16,10 +16,13 @@
 //! | [`read_trash`] | The bounded reading of the Trash of the user, "in Trash" |
 
 pub mod estimate;
+pub mod groups;
 pub mod history;
 pub mod report;
 pub mod trash;
 
+#[cfg(test)]
+mod groups_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

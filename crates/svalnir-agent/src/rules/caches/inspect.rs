@@ -54,6 +54,9 @@ pub struct InspectionHost<'a> {
     pub user_exclusions: &'a [PathBuf],
     /// The configured cache locations of `[cleanup.caches]`, for each rule.
     pub cache_locations: &'a [super::CacheLocationEntry],
+    /// The state of Full Disk Access of the process. A root in a location
+    /// that macOS guards is examined only with `granted`.
+    pub full_disk_access: crate::scan::FullDiskAccess,
 }
 
 /// The bounds of the measurement of one unit.
@@ -630,6 +633,12 @@ impl Inspector<'_> {
         mounts: &MountTable,
     ) -> Result<Vec<CacheUnitReport>, RootOutcome> {
         let refused = RootOutcome::Refused;
+        // A root that macOS guards is not opened without Full Disk Access
+        // (`docs/CLEANUP_RULES.md` section 4).
+        if crate::rules::eviction::access_refused(path, Some(self.home), self.host.full_disk_access)
+        {
+            return Err(refused(crate::rules::eviction::ACCESS_NOT_GRANTED));
+        }
         // The text checks make no call on the root path. An exclusion can
         // read a configuration file, after its own walk of local
         // filesystems.

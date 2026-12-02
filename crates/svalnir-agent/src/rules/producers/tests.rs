@@ -73,6 +73,7 @@ impl Home {
             locations: &self.locations,
             user_exclusions: &[],
             cache_locations: &[],
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         }
     }
 

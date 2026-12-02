@@ -67,6 +67,8 @@
 //! that result is eligible. The discovery for an eviction sets them.
 
 #[cfg(unix)]
+pub mod app_caches;
+#[cfg(unix)]
 pub mod caches;
 #[cfg(unix)]
 pub mod clear;

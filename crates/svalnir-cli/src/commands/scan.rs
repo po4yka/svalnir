@@ -1233,6 +1233,24 @@ pub(crate) fn scan(
     Ok(view.status())
 }
 
+/// The sources of the capacity groups of `report`. A test build reads only
+/// the fixture home directory: no application folder of the host, no asset
+/// folder of the system, and no volume of the container.
+fn group_sources(environment: &Environment) -> capacity::GroupSources {
+    let mut sources = capacity::GroupSources::of_host(
+        environment.home.clone(),
+        environment.seams.full_disk_access(),
+    );
+    if cfg!(test) {
+        sources
+            .folders
+            .retain(|folder| folder.folder == svalnir_core::app::AppFolder::User);
+        sources.assets = PathBuf::from("/nonexistent-svalnir-assets");
+        sources.volumes = false;
+    }
+    sources
+}
+
 pub(crate) fn report(
     arguments: &ReportArgs,
     invocation: &mut Invocation<'_>,
@@ -1247,6 +1265,7 @@ pub(crate) fn report(
             window: arguments.window,
             limit: arguments.limit,
             threshold: arguments.threshold,
+            groups: Some(group_sources(invocation.environment)),
         },
         saved.as_ref().map(|saved| &saved.scan),
         invocation
@@ -1468,6 +1487,6 @@ mod tests {
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["trash"]["unavailable"], "home_not_known");
         assert_eq!(json["recorded_finished_at"], "2026-01-02T03:04:05Z");
-        assert_eq!(json["capacity"]["schema_version"], 1);
+        assert_eq!(json["capacity"]["schema_version"], 2);
     }
 }

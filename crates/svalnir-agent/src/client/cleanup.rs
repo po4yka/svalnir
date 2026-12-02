@@ -573,6 +573,9 @@ pub fn owner_bind_request<'a>(
             locations,
             user_exclusions,
             cache_locations,
+            // The root of an owner operation is not in a location that
+            // macOS guards; such a root would be refused.
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         },
         include_clear,
         max_executable_bytes: MAX_PRODUCER_EXECUTABLE_BYTES,

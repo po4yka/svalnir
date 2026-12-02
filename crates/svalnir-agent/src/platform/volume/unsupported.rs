@@ -31,3 +31,7 @@ pub(super) fn foundation_capacity(
 ) -> Result<RawFoundationCapacity, UnavailableReason> {
     Err(UnavailableReason::Unsupported)
 }
+
+pub(super) fn space_used(_mount_point: &std::path::Path) -> Result<u64, UnavailableReason> {
+    Err(UnavailableReason::Unsupported)
+}

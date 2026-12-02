@@ -11,12 +11,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
+use svalnir_agent::apps::HostSignatures;
+pub(crate) use svalnir_agent::capacity::groups::GroupSources;
+use svalnir_agent::capacity::groups::{
+    CapacityGroups, GroupReadings, GroupValue, assemble_groups, read_groups,
+};
 use svalnir_agent::capacity::{
     CapacityEntry, CapacityHistory, CapacityReport, EstimateLimits, NoEstimateReason, SeriesPoint,
     ThresholdForecast, TimeToThreshold, capacity_history, capacity_report, forecast, series_points,
 };
 use svalnir_agent::observe::{self, DiskReading};
 use svalnir_agent::platform::memory::CollectionContext;
+use svalnir_agent::scan::{CancellationToken, WallScanClock};
 use svalnir_agent::scan::{SCAN_RESULT_SCHEMA_VERSION, ScanResult};
 use svalnir_agent::store::{QueryLimit, ScanQuery, ScanSummary, Store};
 use svalnir_core::config;
@@ -31,7 +37,7 @@ use crate::text::{
 };
 
 /// The version of the field set of the capacity part.
-pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 2;
 
 /// The number of the newest saved scans that a report examines for a scan
 /// of the startup data volume.
@@ -89,6 +95,10 @@ pub(crate) struct CapacityView {
     /// `null` when the volume has no identity.
     time_to_threshold: Option<ThresholdForecast>,
     threshold_source: ThresholdSource,
+    /// The capacity groups (`docs/RESOURCE_MODEL.md` section 7). `null`
+    /// when the volume has no capacity reading or the groups were not
+    /// read.
+    groups: Option<CapacityGroups>,
 }
 
 /// The inputs of the capacity part, so that a test can give each one.
@@ -102,6 +112,8 @@ pub(crate) struct CapacityInputs<'a> {
     pub(crate) threshold: Bytes,
     pub(crate) threshold_source: ThresholdSource,
     pub(crate) limits: EstimateLimits,
+    /// The readings of the capacity groups, when they were read.
+    pub(crate) groups: Option<GroupReadings>,
 }
 
 /// The volume of a disk reading.
@@ -138,6 +150,16 @@ pub(crate) fn assemble(inputs: CapacityInputs<'_>) -> CapacityView {
         });
         forecast(&points, inputs.threshold, inputs.limits)
     });
+    let groups: Option<CapacityGroups> = match (inputs.disk, inputs.groups) {
+        (DiskReading::Measured { capacity, .. }, Some(readings)) => {
+            let used: Option<Bytes> = match (capacity.total.value(), capacity.free.value()) {
+                (Some(total), Some(free)) => total.get().checked_sub(free.get()).map(Bytes::new),
+                _ => None,
+            };
+            Some(assemble_groups(used, readings))
+        }
+        _ => None,
+    };
     CapacityView {
         schema_version: CAPACITY_SCHEMA_VERSION,
         selector: "startup-data",
@@ -149,6 +171,7 @@ pub(crate) fn assemble(inputs: CapacityInputs<'_>) -> CapacityView {
         window_ns: inputs.window,
         time_to_threshold,
         threshold_source: inputs.threshold_source,
+        groups,
     }
 }
 
@@ -225,6 +248,8 @@ pub(crate) struct CapacityRequest {
     pub(crate) window: Duration,
     pub(crate) limit: u32,
     pub(crate) threshold: Option<Bytes>,
+    /// The sources of the capacity groups, or `None` to read no group.
+    pub(crate) groups: Option<GroupSources>,
 }
 
 /// Reads the host and the catalog store and makes the capacity part.
@@ -263,6 +288,7 @@ pub(crate) fn collect(
                 window_ns: window,
                 time_to_threshold: None,
                 threshold_source,
+                groups: None,
             };
         }
     };
@@ -304,7 +330,18 @@ pub(crate) fn collect(
                 }
             }
         };
+    let groups: Option<GroupReadings> = match (&request.groups, identity_of(&disk)) {
+        (Some(sources), Some(identity)) => Some(read_groups(
+            identity,
+            sources,
+            &HostSignatures,
+            &CancellationToken::new(),
+            &WallScanClock,
+        )),
+        _ => None,
+    };
     assemble(CapacityInputs {
+        groups,
         context: host.context(),
         disk: &disk,
         scan: scan.or(newest.as_ref()),
@@ -511,12 +548,54 @@ fn render_history(out: &mut String, history: &CapacityHistory) {
     }
 }
 
+/// The text of the capacity groups.
+fn render_groups(out: &mut String, groups: &CapacityGroups) {
+    put_line!(
+        out,
+        "  Groups of the used capacity (allocated bytes; not reclaimable)"
+    );
+    for entry in &groups.entries {
+        let value: String = match &entry.value {
+            GroupValue::Available {
+                allocated_bytes,
+                partial,
+            } => format!(
+                "{}{}",
+                human_bytes(allocated_bytes.get()),
+                if *partial { " or more (partial)" } else { "" }
+            ),
+            GroupValue::Unavailable { reason, detail } => match detail {
+                Some(detail) => format!("unavailable: {reason} [{}]", escape(detail)),
+                None => format!("unavailable: {reason}"),
+            },
+        };
+        let place: String = entry
+            .path
+            .as_deref()
+            .map_or_else(String::new, |path| format!(" ({})", escape(path)));
+        let mark: &str = if entry.mark.is_some() {
+            " [not supported by a documented interface]"
+        } else {
+            ""
+        };
+        put_line!(out, "    {}{place}: {value}{mark}", entry.label);
+    }
+    put_line!(
+        out,
+        "    Sum of the available groups: {}",
+        human_bytes(groups.sum_bytes.get())
+    );
+}
+
 impl CapacityView {
     /// The text form.
     pub(crate) fn render(&self, out: &mut String) {
         put_line!(out, "Capacity of the startup data volume");
         if let Some(report) = &self.report {
             render_report(out, report);
+            if let Some(groups) = &self.groups {
+                render_groups(out, groups);
+            }
         } else {
             field(
                 out,
@@ -652,6 +731,7 @@ pub(crate) mod tests {
             threshold: Bytes::new(20 * GIB),
             threshold_source: ThresholdSource::ConfigurationTemplate,
             limits: EstimateLimits::for_sample_interval(Nanoseconds::new(MINUTE)),
+            groups: None,
         }
     }
 
@@ -664,9 +744,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_groups_are_in_the_report_and_their_sum_is_bounded() {
+        use svalnir_agent::capacity::groups::{GroupReadings, GroupValue, VolumeUse};
+        let context: CollectionContext = collection_context();
+        let disk: DiskReading = measured();
+        let mut inputs = inputs(&context, &disk, Ok(history(&context)));
+        inputs.groups = Some(GroupReadings {
+            volumes: Ok(vec![VolumeUse {
+                mount_point: "/System/Volumes/VM".to_owned(),
+                system: true,
+                used: Ok(Bytes::new(GIB)),
+            }]),
+            applications: Ok((Bytes::new(u64::MAX / 2), false)),
+            paths: Vec::new(),
+            models: GroupValue::Unavailable {
+                reason: "permission_denied",
+                detail: None,
+            },
+            sampled_at: None,
+        });
+        let view: CapacityView = assemble(inputs);
+        let value = serde_json::to_value(&view).unwrap();
+        let entries = value["groups"]["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["group"], "system_data");
+        // The application sum is larger than the used capacity.
+        assert_eq!(entries[1]["value"]["reason"], "inconsistent_data");
+        assert_eq!(
+            entries[2]["mark"],
+            "not_supported_by_a_documented_interface"
+        );
+        let mut text: String = String::new();
+        view.render(&mut text);
+        assert!(text.contains("Groups of the used capacity"), "{text}");
+        assert!(text.contains("unavailable: permission_denied"), "{text}");
+    }
+
+    #[test]
     fn the_structured_output_has_a_versioned_field_set() {
         let value = serde_json::to_value(view()).unwrap();
-        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["schema_version"], 2);
+        assert!(value["groups"].is_null());
         assert_eq!(value["selector"], "startup-data");
         assert_eq!(value["window_ns"], "86400000000000");
         assert_eq!(value["threshold_source"], "configuration_template");

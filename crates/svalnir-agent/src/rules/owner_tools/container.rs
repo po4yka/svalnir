@@ -139,6 +139,17 @@ impl OwnerToolRules {
                     (Some(_), None) => DiskOutcome::Refused {
                         reason: "root_locality_unknown",
                     },
+                    (Some(path), Some(_))
+                        if crate::rules::eviction::access_refused(
+                            path,
+                            host.locations.home_directory(),
+                            host.full_disk_access,
+                        ) =>
+                    {
+                        DiskOutcome::Refused {
+                            reason: crate::rules::eviction::ACCESS_NOT_GRANTED,
+                        }
+                    }
                     (Some(path), Some(table)) => disk(host, path, table),
                 };
                 ContainerDisk {

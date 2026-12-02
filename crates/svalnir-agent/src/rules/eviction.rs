@@ -71,7 +71,7 @@ use crate::platform::process::{
 };
 use crate::platform::volume::volume_at;
 use crate::protection::ProtectedLocations;
-use crate::scan::{CancellationToken, ScanClock};
+use crate::scan::{CancellationToken, FullDiskAccess, ScanClock};
 
 /// The user and the locations of one discovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,40 @@ pub struct DiscoveryHost {
     /// Ruby of Homebrew) are below: `/` on a host, a directory of a fixture
     /// in a test.
     pub system_root: PathBuf,
+    /// The state of Full Disk Access of the process. A root in a location
+    /// that macOS guards is examined only with `granted`.
+    pub full_disk_access: FullDiskAccess,
+}
+
+/// The stable reason of a root in a location that macOS guards when the
+/// process does not have Full Disk Access (`docs/CLEANUP_RULES.md`
+/// section 4).
+pub(crate) const ACCESS_NOT_GRANTED: &str = "access_not_granted";
+
+/// The state of Full Disk Access of a discovery host. A test build has
+/// `unknown`, so that no test probes the protected locations of the host;
+/// a test that examines a guarded root sets the state.
+fn host_full_disk_access() -> FullDiskAccess {
+    if cfg!(any(test, feature = "test-support")) {
+        FullDiskAccess::Unknown
+    } else {
+        crate::capability::full_disk_access()
+    }
+}
+
+/// Whether the path `path` is in a location that macOS guards below
+/// `home` ([`svalnir_core::rule::is_guarded_home_path`]) while `access`
+/// does not open such a location. A path outside the home directory is
+/// not guarded.
+#[must_use]
+pub(crate) fn access_refused(path: &Path, home: Option<&Path>, access: FullDiskAccess) -> bool {
+    if access.opens_gated_areas() {
+        return false;
+    }
+    home.and_then(|home| path.strip_prefix(home).ok())
+        .is_some_and(|relative| {
+            svalnir_core::rule::is_guarded_home_path(relative.as_os_str().as_encoded_bytes())
+        })
 }
 
 /// The directory that the absolute default roots of a clear rule are
@@ -122,6 +156,7 @@ impl DiscoveryHost {
             user_exclusions,
             cache_locations,
             system_root: host_system_root(),
+            full_disk_access: host_full_disk_access(),
         }
     }
 
@@ -150,6 +185,7 @@ impl DiscoveryHost {
             user_exclusions,
             cache_locations,
             system_root: host_system_root(),
+            full_disk_access: host_full_disk_access(),
         }
     }
 }
@@ -216,6 +252,10 @@ pub enum RootProblem {
     VolumeIdentityUnavailable,
     /// A value of the root does not fit its type.
     NotRepresentable,
+    /// The root is in a location that macOS guards, and the process does
+    /// not have Full Disk Access (`docs/CLEANUP_RULES.md` section 4). The
+    /// root was not opened.
+    AccessNotGranted,
 }
 
 impl RootProblem {
@@ -229,6 +269,7 @@ impl RootProblem {
             Self::NotReadable => "root_not_readable",
             Self::VolumeIdentityUnavailable => "volume_identity_unavailable",
             Self::NotRepresentable => "root_not_representable",
+            Self::AccessNotGranted => ACCESS_NOT_GRANTED,
         }
     }
 }
@@ -339,11 +380,17 @@ pub fn resolve_roots(
 ) -> Vec<Result<BoundRoot, RootProblem>> {
     rule.roots
         .iter()
-        .map(|root| {
-            let path: PathBuf = declared_path(root, locations).ok_or(RootProblem::BaseUnknown)?;
-            bind_root(&path)
-        })
+        .map(|root| resolve_root(root, locations))
         .collect()
+}
+
+/// Resolves and binds one approved root on this host.
+fn resolve_root(
+    root: &DeclaredRoot,
+    locations: &ProtectedLocations,
+) -> Result<BoundRoot, RootProblem> {
+    let path: PathBuf = declared_path(root, locations).ok_or(RootProblem::BaseUnknown)?;
+    bind_root(&path)
 }
 
 /// The approved roots of this process for an automatic operation: each
@@ -374,7 +421,14 @@ pub fn automatic_roots(
         if !permits {
             continue;
         }
-        for bound in resolve_roots(rule, locations).into_iter().flatten() {
+        // A root that macOS guards is not in the set: the agent binds no
+        // such root without a probe of Full Disk Access, so no metadata of
+        // it is read (`docs/CLEANUP_RULES.md` section 4).
+        let open = rule
+            .roots
+            .iter()
+            .filter(|root| !root.needs_full_disk_access());
+        for bound in open.filter_map(|root| resolve_root(root, locations).ok()) {
             let Ok(root) = bound.approved() else {
                 continue;
             };
@@ -1144,7 +1198,17 @@ impl ReviewedRules {
                 }
                 continue;
             }
-            for (declared, bound) in rule.roots.iter().zip(resolve_roots(rule, &host.locations)) {
+            for declared in &rule.roots {
+                // A root that macOS guards is not examined, and its metadata
+                // is not read, without Full Disk Access
+                // (`docs/CLEANUP_RULES.md` section 4).
+                let bound: Result<BoundRoot, RootProblem> = if declared.needs_full_disk_access()
+                    && !host.full_disk_access.opens_gated_areas()
+                {
+                    Err(RootProblem::AccessNotGranted)
+                } else {
+                    resolve_root(declared, &host.locations)
+                };
                 let (root_result, candidates) = match &bound {
                     Ok(bound) => self.examine_root(rule, bound, request, &protected, environment),
                     Err(problem) => (RootResult::NotBound(*problem), Vec::new()),

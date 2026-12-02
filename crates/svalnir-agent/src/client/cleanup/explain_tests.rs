@@ -56,6 +56,7 @@ impl Home {
             user_exclusions: Vec::new(),
             cache_locations: Vec::new(),
             system_root: self.path.join("system"),
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         }
     }
 

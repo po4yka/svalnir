@@ -474,3 +474,50 @@ pub(super) fn foundation_capacity(path: &[u8]) -> Result<RawFoundationCapacity, 
         })
     })
 }
+
+/// `ATTR_VOL_SPACEUSED` of the volume mounted at `mount_point`.
+pub(super) fn space_used(mount_point: &std::path::Path) -> Result<u64, UnavailableReason> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path: CString = CString::new(mount_point.as_os_str().as_bytes())
+        .map_err(|_| UnavailableReason::InconsistentData)?;
+    let mut request: libc::attrlist = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_SPACEUSED,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    // The reply is a `u32` length and one `off_t`.
+    let mut buffer: [u8; 32] = [0; 32];
+    // SAFETY: `path` is a NUL-terminated string that lives for the call.
+    // `request` is a valid attribute list, and `buffer` is a live, writable
+    // buffer of the given size; the kernel writes at most that many bytes.
+    let status: c_int = unsafe {
+        libc::getattrlist(
+            path.as_ptr(),
+            (&raw mut request).cast::<c_void>(),
+            buffer.as_mut_ptr().cast::<c_void>(),
+            buffer.len(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(reason_from_errno(&io::Error::last_os_error()));
+    }
+    let length: u32 = buffer
+        .get(..4)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_ne_bytes)
+        .ok_or(UnavailableReason::InconsistentData)?;
+    if length < 12 {
+        return Err(UnavailableReason::InconsistentData);
+    }
+    let used: i64 = buffer
+        .get(4..12)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(i64::from_ne_bytes)
+        .ok_or(UnavailableReason::InconsistentData)?;
+    u64::try_from(used).map_err(|_| UnavailableReason::InconsistentData)
+}

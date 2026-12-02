@@ -26,6 +26,7 @@ use svalnir_core::rule::{
 };
 use thiserror::Error;
 
+use super::app_caches::AppCacheRule;
 use super::caches::{CacheRule, cache_rules};
 use super::clear::{ClearRule, ClearRules};
 use super::expired_temporary::ExpiredTemporaryRule;
@@ -105,6 +106,7 @@ pub struct ReviewedRules {
     owner_tools: OwnerToolRules,
     worktrees: WorktreeRule,
     models: ModelStoreRule,
+    app_caches: AppCacheRule,
     clear: ClearRules,
     producers: Vec<ProducerRule>,
 }
@@ -135,6 +137,7 @@ impl ReviewedRules {
             owner_tools,
             worktrees: WorktreeRule::new()?,
             models: ModelStoreRule::new()?,
+            app_caches: AppCacheRule::new()?,
             producers,
             clear: ClearRules::new()?,
         }
@@ -205,6 +208,7 @@ impl ReviewedRules {
             owner_tools: registry.owner_tools,
             worktrees: registry.worktrees.with_lifecycle(lifecycle)?,
             models: registry.models,
+            app_caches: registry.app_caches,
             clear: registry.clear.with_lifecycle(lifecycle)?,
             producers: registry
                 .producers
@@ -299,6 +303,12 @@ impl ReviewedRules {
     /// inspection mode only.
     pub fn models(&self) -> &ModelStoreRule {
         &self.models
+    }
+
+    /// The rule `application.cache-inventory`. It has the inspection mode
+    /// only.
+    pub fn app_caches(&self) -> &AppCacheRule {
+        &self.app_caches
     }
 
     /// The clear rules ([`super::clear`]). Each one has the inspection mode
@@ -430,6 +440,7 @@ impl RuleRegistry for ReviewedRules {
         rules.extend(self.owner_tools.rules());
         rules.push(self.worktrees.rule());
         rules.push(self.models.rule());
+        rules.push(self.app_caches.rule());
         rules.extend(
             self.producers
                 .iter()

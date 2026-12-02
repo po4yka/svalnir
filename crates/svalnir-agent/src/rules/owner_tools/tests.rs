@@ -102,6 +102,7 @@ impl Home {
             locations: &self.locations,
             user_exclusions: &[],
             processes: evidence,
+            full_disk_access: crate::scan::FullDiskAccess::Granted,
         }
     }
 }
@@ -410,6 +411,28 @@ fn the_disk_image_of_an_engine_is_reported_and_is_not_a_unit() {
             reason: "disk_symbolic_link"
         }
     );
+    // ACC-02: without Full Disk Access, the image of Docker Desktop in
+    // `Library/Containers` is not read; Colima is not in a guarded location.
+    for access in [
+        crate::scan::FullDiskAccess::NotGranted,
+        crate::scan::FullDiskAccess::Unknown,
+    ] {
+        let mut host = home.host(&evidence);
+        host.full_disk_access = access;
+        let inspection = registry.owner_tools().inspect_container(host);
+        assert_eq!(
+            inspection.disks[0].outcome,
+            DiskOutcome::Refused {
+                reason: "access_not_granted"
+            }
+        );
+        assert_eq!(
+            inspection.disks[1].outcome,
+            DiskOutcome::Refused {
+                reason: "disk_symbolic_link"
+            }
+        );
+    }
     let empty = Home::new();
     let inspection = registry
         .owner_tools()

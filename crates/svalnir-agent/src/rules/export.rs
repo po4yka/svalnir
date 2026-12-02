@@ -48,6 +48,8 @@ pub enum RuleFamily {
     Clear,
     /// `models.store-inventory`.
     ModelStore,
+    /// `application.cache-inventory` ([`super::app_caches`]).
+    ApplicationCaches,
 }
 
 /// Where a marker is, relative to the unit or to the root.
@@ -154,6 +156,18 @@ pub struct LayoutExport {
     pub permitted_modes: Vec<RuleMode>,
 }
 
+/// One approved root of a rule revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RootExport {
+    /// The base and the path below it.
+    #[serde(flatten)]
+    pub root: ApprovedRoot,
+    /// Whether the root is in a location that macOS guards, so that a
+    /// discovery or an inspection examines it only with Full Disk Access
+    /// (`docs/CLEANUP_RULES.md` section 4).
+    pub needs_full_disk_access: bool,
+}
+
 /// The export of one registered rule revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuleExport {
@@ -169,8 +183,9 @@ pub struct RuleExport {
     pub layouts: Vec<LayoutExport>,
     /// The modes of the implementation.
     pub modes: Vec<RuleMode>,
-    /// The approved roots of the declaration, each relative to its base.
-    pub roots: Vec<ApprovedRoot>,
+    /// The approved roots of the declaration, each relative to its base,
+    /// with `needs_full_disk_access`.
+    pub roots: Vec<RootExport>,
     /// The deletion method.
     pub deletion_method: DeletionMethod,
     /// The executor role.
@@ -234,7 +249,8 @@ fn export_rule(registry: &ReviewedRules, rule: &Rule) -> RuleExport {
         RuleFamily::OwnerTool
         | RuleFamily::Worktree
         | RuleFamily::OwnerOperation
-        | RuleFamily::ModelStore => Vec::new(),
+        | RuleFamily::ModelStore
+        | RuleFamily::ApplicationCaches => Vec::new(),
     };
     let producer = registry
         .producer(id)
@@ -276,7 +292,14 @@ fn export_rule(registry: &ReviewedRules, rule: &Rule) -> RuleExport {
             })
             .collect(),
         modes: rule.modes.clone(),
-        roots: rule.roots.clone(),
+        roots: rule
+            .roots
+            .iter()
+            .map(|root| RootExport {
+                needs_full_disk_access: root.needs_full_disk_access(),
+                root: root.clone(),
+            })
+            .collect(),
         deletion_method: rule.deletion_method.clone(),
         executor: rule.executor.clone(),
         markers,
@@ -308,6 +331,8 @@ fn family_of(registry: &ReviewedRules, id: &str) -> RuleFamily {
         RuleFamily::Clear
     } else if id == super::models::MODEL_STORE_RULE_ID {
         RuleFamily::ModelStore
+    } else if id == super::app_caches::APP_CACHE_RULE_ID {
+        RuleFamily::ApplicationCaches
     } else {
         RuleFamily::OwnerOperation
     }

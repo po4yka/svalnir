@@ -155,6 +155,7 @@ P2 · M · M4 · merges 1
 - **Behavior**: A root of a rule declaration can carry `needs_full_disk_access`. A discovery or an inspection skips such a root with the reason `access_not_granted` when the capability probe does not report Full Disk Access, and does not open it.
 - **Changes**: `svalnir-core` (`rule`), `svalnir-agent` (`rules`, `capability`). Specification first: `docs/CLEANUP_RULES.md` (rule declaration).
 - **Accept**: A fixture rule with a guarded root gives no unit and the stable reason without the capability, and its units with the capability.
+- **State**: In code on 2026-12-02, not validated on a host. The flag comes from the path of the root (`ApprovedRoot::needs_full_disk_access` and `GUARDED_HOME_LOCATIONS` of `svalnir_core::rule`: `Library/Containers`, `Library/Group Containers`, and the consent-gated areas), so no declaration field changes and a declaration cannot leave it out (`docs/CLEANUP_RULES.md` section 4). `DiscoveryHost`, `InspectionHost`, and `OwnerToolHost` carry the state of Full Disk Access (the probe of `capability`; `unknown` in a test build; the CLI sets it from its test seam). The discovery for an eviction, the inspection of a cache rule, the container inspection of `container.build-cache` (the Docker Desktop image), and `application.cache-inventory` skip a guarded root with `access_not_granted` and read no metadata of it; the set of approved roots of an automatic operation has no guarded root; `policy rules --format json` shows the flag. Tests: the container root of `application.cache-inventory` gives no unit and the reason without the capability and its unit with it; the Docker Desktop image is not read without it; the path table.
 
 ### ACC-03 — Open System Settings from a capability row
 
@@ -524,6 +525,7 @@ P2 · M · M4 · merges 2
 - **Safety**: Shared APFS storage is not counted two times. A library is one size; the report lists nothing inside it.
 - **Accept**: Injected readings give the entries; the sum never exceeds the used capacity of the container.
 - **Depends**: `ACC-01`, `APP-01`.
+- **State**: In code on 2026-12-02, not validated on a host. `svalnir_agent::capacity::groups` reads the other volumes of the APFS container and the system volumes (`ATTR_VOL_SPACEUSED`), the bundles of the inventory of `APP-01` on the volume, each media library (`Pictures/*.photoslibrary`, `Music/Music`, `Movies/TV`), the mail and the message stores, and the model assets `/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_*` with the mark `not_supported_by_a_documented_interface` (on this host the system refuses that read, so it is `permission_denied`). Each size is a bounded scan with the consent gate, 30 s for all the sizes of one report; an entry that would make the sum larger than the used capacity of the container is unavailable (`group_sum_exceeds_used_capacity`) (`docs/RESOURCE_MODEL.md` section 7, "Capacity groups"). `svalnir report` shows `capacity.groups` (capacity schema version 2). Tests: injected readings give the entries in sequence, the sum never exceeds the used capacity for a range of used values, no domain makes the volume groups unavailable, and fixture paths give one size each with and without Full Disk Access. Not done: the window has no view of the capacity report, so no screen shows the groups.
 
 ### STOR-17 — List of the local snapshots through system tools
 
@@ -659,6 +661,7 @@ P2 · M · M4 · merges 1
 - **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Accept**: Fixture caches give each evidence case; the unit count is bounded.
 - **Depends**: `APP-01` for the full attribution; it can start with the identifier in the name only.
+- **State**: In code on 2026-12-02, not validated on a host. The rule `application.cache-inventory` (revision `r1`, layouts `library-caches-entry` and `container-caches-directory`, each `proposed`, the inspection mode only; `rules::app_caches`, `docs/CLEANUP_RULES.md` section 12) lists each child of `~/Library/Caches` and the `Data/Library/Caches` directory of each container, at most 2,048 units of one root, each with a bounded size and the owner evidence `installed_application` (from the inventory of `APP-01`, read with no size), `identifier_in_name`, or `no_owner_found`. The container root carries `needs_full_disk_access` (`ACC-02`). `clean inspect --rule application.cache-inventory` and `clean inspect --all` show it; no screen does. Tests: fixture caches give each evidence case, a symbolic link is not followed, an excluded unit is not measured, the unit count is bounded, and the CLI report and the `--all` row.
 
 ### APP-04 — Explanation catalog for attributed caches
 

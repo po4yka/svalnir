@@ -233,6 +233,76 @@ pub struct ApprovedRoot {
     pub relative: LosslessPath,
 }
 
+/// The locations of the home directory that macOS guards with a privacy
+/// control that only Full Disk Access opens (`docs/CLEANUP_RULES.md`
+/// section 4, "Roots in locations that macOS guards"): the data of other
+/// applications, and each consent-gated area of `docs/RESOURCE_MODEL.md`
+/// section 8. A name `*.EXT` matches each name with that extension.
+pub const GUARDED_HOME_LOCATIONS: [&str; 11] = [
+    "Library/Containers",
+    "Library/Group Containers",
+    "Library/Mail",
+    "Library/Messages",
+    "Library/Safari",
+    "Library/Mobile Documents",
+    "Pictures/*.photoslibrary",
+    "Library/Calendars",
+    "Library/Application Support/AddressBook",
+    "Library/Application Support/MobileSync",
+    ".Trash",
+];
+
+/// Whether one name of a path matches one name of a location, with the
+/// case of ASCII letters ignored.
+fn name_matches(name: &[u8], pattern: &[u8]) -> bool {
+    match pattern.strip_prefix(b"*") {
+        Some(extension) => {
+            name.len() > extension.len()
+                && name
+                    .get(name.len() - extension.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(extension))
+        }
+        None => name.eq_ignore_ascii_case(pattern),
+    }
+}
+
+/// Whether the path `relative` to the home directory is a location of
+/// [`GUARDED_HOME_LOCATIONS`] or is below one. Empty and `.` names are
+/// ignored; a path with a `..` name is treated as guarded, because its
+/// location is not known from its text.
+#[must_use]
+pub fn is_guarded_home_path(relative: &[u8]) -> bool {
+    let names: Vec<&[u8]> = relative
+        .split(|byte| *byte == b'/')
+        .filter(|name| !name.is_empty() && *name != b".")
+        .collect();
+    if names.contains(&b"..".as_slice()) {
+        return true;
+    }
+    GUARDED_HOME_LOCATIONS.iter().any(|location| {
+        let pattern: Vec<&[u8]> = location.as_bytes().split(|byte| *byte == b'/').collect();
+        names.len() >= pattern.len()
+            && names
+                .iter()
+                .zip(&pattern)
+                .all(|(name, pattern)| name_matches(name, pattern))
+    })
+}
+
+impl ApprovedRoot {
+    /// Whether the root needs Full Disk Access: a root of the base
+    /// `user_home` or `producer_configuration` whose path is a location of
+    /// [`GUARDED_HOME_LOCATIONS`] or is below one. The value comes from the
+    /// path, so a declaration cannot leave it out.
+    #[must_use]
+    pub fn needs_full_disk_access(&self) -> bool {
+        matches!(
+            self.base,
+            RootBase::UserHome | RootBase::ProducerConfiguration
+        ) && is_guarded_home_path(self.relative.as_bytes())
+    }
+}
+
 wire_enum! {
     /// How a unit of a layout with a hard-linked regular file (a file with
     /// more than one name) is treated (`docs/CLEANUP_RULES.md` section 6,
@@ -1841,6 +1911,53 @@ mod tests {
         assert_eq!(
             registry.resolve(&r1, layout, &mode).unwrap_err(),
             RuleRefusal::UnknownRevision
+        );
+    }
+}
+
+#[cfg(test)]
+mod guarded_root_tests {
+    use super::{ApprovedRoot, RootBase, is_guarded_home_path};
+    use crate::file::LosslessPath;
+
+    fn root(base: RootBase, relative: &str) -> ApprovedRoot {
+        ApprovedRoot {
+            base,
+            relative: LosslessPath::from_bytes(relative).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_root_in_a_guarded_location_needs_full_disk_access() {
+        for guarded in [
+            "Library/Containers",
+            "Library/Containers/com.docker.docker/Data",
+            "library/group containers/x",
+            "Library/Mail/V10",
+            "Pictures/Photos Library.photoslibrary",
+            "Pictures/A.PHOTOSLIBRARY/originals",
+            ".Trash",
+            "Library/Application Support/MobileSync/Backup",
+            "./Library//Safari",
+            "Library/../Library/Mail",
+        ] {
+            assert!(is_guarded_home_path(guarded.as_bytes()), "{guarded}");
+            assert!(root(RootBase::UserHome, guarded).needs_full_disk_access());
+        }
+        for open in [
+            "Library/Caches",
+            "Library/Developer/Xcode/DerivedData",
+            "Library/Application Support/Code",
+            "Pictures",
+            "Pictures/photoslibrary",
+            "Library",
+        ] {
+            assert!(!is_guarded_home_path(open.as_bytes()), "{open}");
+        }
+        // A root of another base is not below the home directory.
+        assert!(!root(RootBase::SvalnirState, "Library/Containers").needs_full_disk_access());
+        assert!(
+            root(RootBase::ProducerConfiguration, "Library/Containers/x").needs_full_disk_access()
         );
     }
 }

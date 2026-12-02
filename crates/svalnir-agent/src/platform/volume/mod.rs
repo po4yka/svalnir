@@ -171,6 +171,18 @@ pub fn volume_at(path: &Path) -> Result<MountedVolume, VolumeQueryError> {
     Ok(mounted_volume(&selected, volume_uuid, container)?)
 }
 
+/// The space that the volume mounted at `mount_point` uses, in bytes, from
+/// `getattrlist` with `ATTR_VOL_SPACEUSED` (`docs/RESOURCE_MODEL.md`
+/// section 7, "Capacity groups"). For an APFS volume this is the space of
+/// that volume in its container, not the used space of the container.
+///
+/// # Errors
+///
+/// Returns the reason when the call fails or the volume gives no value.
+pub fn space_used(mount_point: &Path) -> Result<u64, UnavailableReason> {
+    native::space_used(mount_point)
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use std::path::Path;

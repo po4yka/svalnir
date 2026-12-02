@@ -468,4 +468,4 @@ pub fn read_inventory(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

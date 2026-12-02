@@ -98,6 +98,7 @@ impl UserTree {
             user_exclusions: Vec::new(),
             cache_locations: Vec::new(),
             system_root: PathBuf::from("/nonexistent-svalnir-system-root"),
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         }
     }
 }
@@ -441,6 +442,7 @@ fn with_no_home_directory_or_no_state_directory_nothing_is_examined() {
         user_exclusions: Vec::new(),
         cache_locations: Vec::new(),
         system_root: PathBuf::from("/nonexistent-svalnir-system-root"),
+        full_disk_access: crate::scan::FullDiskAccess::Unknown,
     };
     let discovery = discover(
         &registry,
@@ -466,6 +468,7 @@ fn a_state_directory_in_the_root_refuses_the_root() {
         user_exclusions: Vec::new(),
         cache_locations: Vec::new(),
         system_root: PathBuf::from("/nonexistent-svalnir-system-root"),
+        full_disk_access: crate::scan::FullDiskAccess::Unknown,
     };
     let discovery = discover(
         &automatic_registry(),

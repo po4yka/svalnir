@@ -55,6 +55,8 @@ pub enum SizeUnavailable {
     NotMeasured,
     /// The object does not exist.
     Absent,
+    /// The system refused the read of the object.
+    PermissionDenied,
     /// The object cannot be read.
     NotReadable,
     /// This build has no scanner for the operating system.
@@ -69,6 +71,7 @@ impl SizeUnavailable {
             Self::ConsentRequired => "consent_required",
             Self::NotMeasured => "not_measured",
             Self::Absent => "absent",
+            Self::PermissionDenied => "permission_denied",
             Self::NotReadable => "not_readable",
             Self::Unsupported => "unsupported",
         }
@@ -137,6 +140,18 @@ impl MeasureBudget {
         }
     }
 
+    /// The limits of a new budget with the time that is left of this one.
+    #[must_use]
+    pub fn left(&self) -> MeasureLimits {
+        MeasureLimits {
+            total_duration: self
+                .deadline
+                .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
+                .unwrap_or_default(),
+            ..self.limits
+        }
+    }
+
     /// The time that one more measurement can use, or `None` when the
     /// budget is used up.
     fn remaining(&self) -> Option<Duration> {
@@ -166,6 +181,9 @@ pub fn measure(
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return SizeReading::unavailable(SizeUnavailable::Absent);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return SizeReading::unavailable(SizeUnavailable::PermissionDenied);
         }
         Err(_) => return SizeReading::unavailable(SizeUnavailable::NotReadable),
     };
@@ -216,6 +234,11 @@ pub fn measure(
         Err(ScanError::Unsupported) => SizeReading::unavailable(SizeUnavailable::Unsupported),
         Err(ScanError::RootUnavailable(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             SizeReading::unavailable(SizeUnavailable::Absent)
+        }
+        Err(ScanError::RootUnavailable(error))
+            if error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            SizeReading::unavailable(SizeUnavailable::PermissionDenied)
         }
         Err(_) => SizeReading::unavailable(SizeUnavailable::NotReadable),
     }

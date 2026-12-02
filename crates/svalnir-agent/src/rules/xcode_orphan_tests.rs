@@ -79,6 +79,7 @@ impl Tree {
             user_exclusions: Vec::new(),
             cache_locations: Vec::new(),
             system_root: PathBuf::from("/nonexistent-svalnir-system-root"),
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         }
     }
 

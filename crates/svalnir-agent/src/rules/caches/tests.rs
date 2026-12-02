@@ -66,6 +66,7 @@ impl Home {
             locations: &self.locations,
             user_exclusions: exclusions,
             cache_locations: &[],
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
         };
         registry.cache(id).unwrap().inspect(
             host,
@@ -798,6 +799,7 @@ fn an_unknown_home_directory_gives_no_root() {
         locations: &locations,
         user_exclusions: &[],
         cache_locations: &[],
+        full_disk_access: crate::scan::FullDiskAccess::Unknown,
     };
     for cache in registry.caches() {
         let inspection = cache.inspect(

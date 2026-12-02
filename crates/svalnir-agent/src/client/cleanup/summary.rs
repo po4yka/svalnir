@@ -381,6 +381,7 @@ impl SummaryInputs<'_> {
             locations: &self.host.locations,
             user_exclusions: &self.host.user_exclusions,
             cache_locations: &self.host.cache_locations,
+            full_disk_access: self.host.full_disk_access,
         }
     }
 
@@ -457,6 +458,91 @@ fn add_cache(record: &mut RuleRecord, cache: &CacheInspection) {
             record.units.push(row);
         }
     }
+}
+
+/// The rows of `application.cache-inventory`. A unit has no reclaim
+/// figure: the rule has no removal mode.
+fn add_application_caches(
+    inputs: &SummaryInputs<'_>,
+    record: &mut RuleRecord,
+    cancel: &CancellationToken,
+) {
+    use crate::rules::app_caches::{
+        AppCacheHost, AppCacheRootOutcome, AppCacheUnitOutcome, InstalledIdentifiers,
+    };
+    let installed: InstalledIdentifiers = installed_identifiers(
+        inputs.host.locations.home_directory(),
+        inputs.host.full_disk_access,
+        cancel,
+    );
+    let inspection = inputs.registry.app_caches().inspect(
+        AppCacheHost {
+            principal: inputs.host.principal,
+            locations: &inputs.host.locations,
+            user_exclusions: &inputs.host.user_exclusions,
+            full_disk_access: inputs.host.full_disk_access,
+        },
+        &installed,
+        crate::apps::MeasureLimits::default(),
+        cancel,
+        &crate::scan::WallScanClock,
+    );
+    for root in &inspection.roots {
+        record.roots.push(RootRecord {
+            path: root.path.clone(),
+            problem: match root.outcome {
+                AppCacheRootOutcome::Examined => None,
+                AppCacheRootOutcome::Absent => Some("root_absent".to_owned()),
+                AppCacheRootOutcome::Refused(reason) => Some(reason.to_owned()),
+            },
+        });
+        if root.units_omitted > 0 {
+            record.complete = false;
+        }
+        for unit in &root.units {
+            let mut row: UnitRecord = match &unit.outcome {
+                AppCacheUnitOutcome::Measured { size } => {
+                    let mut row: UnitRecord = UnitRecord::new(&unit.path);
+                    row.partial = size.allocated().is_none_or(|(_, complete)| !complete);
+                    row
+                }
+                AppCacheUnitOutcome::SymbolicLink => {
+                    UnitRecord::refused(&unit.path, "symbolic_link")
+                }
+                AppCacheUnitOutcome::ExcludedPath => {
+                    UnitRecord::refused(&unit.path, "excluded_path")
+                }
+                AppCacheUnitOutcome::Protected => UnitRecord::refused(&unit.path, "protected"),
+            };
+            row.layout = Some(unit.layout.to_owned());
+            record.units.push(row);
+        }
+    }
+}
+
+/// The identifiers of the installed applications, from the application
+/// inventory with no size measurement. A test build reads only the
+/// `Applications` folder of the home directory, so that no test reads the
+/// bundles of the host.
+#[must_use]
+pub fn installed_identifiers(
+    home: Option<&Path>,
+    access: crate::scan::FullDiskAccess,
+    cancel: &CancellationToken,
+) -> crate::rules::app_caches::InstalledIdentifiers {
+    let mut request = crate::apps::InventoryRequest::of_host(home.map(Path::to_path_buf), access);
+    request.measure = false;
+    if cfg!(any(test, feature = "test-support")) {
+        request
+            .folders
+            .retain(|folder| folder.folder == svalnir_core::app::AppFolder::User);
+    }
+    crate::rules::app_caches::InstalledIdentifiers::of_inventory(&crate::apps::read_inventory(
+        &request,
+        &crate::apps::HostSignatures,
+        cancel,
+        &crate::scan::WallScanClock,
+    ))
 }
 
 fn add_owner(record: &mut RuleRecord, owner: &OwnerInspection) {
@@ -690,6 +776,10 @@ fn inspect_rule(
     }
     if registry.clear_rule(id).is_some() {
         return add_clear(inputs, id, record, cancel);
+    }
+    if id == crate::rules::app_caches::APP_CACHE_RULE_ID {
+        add_application_caches(inputs, record, cancel);
+        return Ok(());
     }
     let producer = registry.producer(id);
     if let Some(cache) = registry.cache(id) {

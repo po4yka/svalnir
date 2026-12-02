@@ -10,8 +10,13 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use svalnir_agent::apps::{MeasureLimits, SizeReading};
 use svalnir_agent::client::cleanup::{self, MiseRequest, ProjectRoots};
 use svalnir_agent::protection::ProtectedLocations;
+use svalnir_agent::rules::app_caches::{
+    APP_CACHE_RULE_ID, AppCacheHost, AppCacheInspection, AppCacheRootOutcome, AppCacheUnitOutcome,
+    OwnerEvidence,
+};
 use svalnir_agent::rules::caches::{
     CacheInspection, CacheMeasurement, InspectionHost, InspectionLimits, RootOutcome, UnitOutcome,
 };
@@ -32,7 +37,7 @@ use svalnir_agent::rules::worktrees::{Evidence, WorktreeInspection};
 use svalnir_agent::rules::{
     DiscoveryHost, EvictionDiscovery, ReviewedRules, RootResult, SharedEnvironment, SkipReason,
 };
-use svalnir_agent::scan::{CancellationToken, PrivateBytes};
+use svalnir_agent::scan::{CancellationToken, PrivateBytes, WallScanClock};
 use svalnir_core::config::ValidatedConfig;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::process::Uid;
@@ -210,6 +215,9 @@ struct InspectView {
     /// executable, the scope root, the measured size, the kind, and the
     /// exact command. The inspection runs no command.
     owner: Option<OwnerInspection>,
+    /// The inspection of `application.cache-inventory`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    application_caches: Option<AppCacheInspection>,
     note: &'static str,
 }
 
@@ -559,6 +567,9 @@ impl InspectView {
         }
         if let Some(inspection) = &self.clear {
             inspection.render(&mut out);
+        }
+        if let Some(inspection) = &self.application_caches {
+            render_application_caches(&mut out, inspection);
         }
         if let Some(inspection) = &self.owner {
             render_owner(&mut out, inspection);
@@ -917,6 +928,108 @@ impl InspectContext<'_> {
     }
 }
 
+impl InspectView {
+    /// The view of `rule` with no inspection yet.
+    fn new(rule: &str) -> Self {
+        Self {
+            rule: rule.to_owned(),
+            kind: "project",
+            mise: None,
+            projects: None,
+            cache: None,
+            worktrees: None,
+            clear: None,
+            models: None,
+            owner: None,
+            application_caches: None,
+            note: NOTE,
+        }
+    }
+}
+
+/// The inspection of `application.cache-inventory`.
+fn application_caches(context: &InspectContext<'_>, principal: Uid) -> AppCacheInspection {
+    context.registry.app_caches().inspect(
+        AppCacheHost {
+            principal,
+            locations: context.locations,
+            user_exclusions: &context.host.user_exclusions,
+            full_disk_access: context.host.full_disk_access,
+        },
+        &cleanup::summary::installed_identifiers(
+            context.environment.home.as_deref(),
+            context.host.full_disk_access,
+            context.cancel,
+        ),
+        MeasureLimits::default(),
+        context.cancel,
+        &WallScanClock,
+    )
+}
+
+/// The text of `application.cache-inventory`.
+fn render_application_caches(out: &mut String, inspection: &AppCacheInspection) {
+    for root in &inspection.roots {
+        let path: String = root.path.as_ref().map_or_else(
+            || "(home unknown)".to_owned(),
+            |path| path.display().to_string(),
+        );
+        let outcome: &str = match root.outcome {
+            AppCacheRootOutcome::Examined => "examined",
+            AppCacheRootOutcome::Absent => "absent",
+            AppCacheRootOutcome::Refused(reason) => reason,
+        };
+        let guarded: &str = if root.needs_full_disk_access {
+            "   (needs Full Disk Access)"
+        } else {
+            ""
+        };
+        put_line!(out, "  Root: {path}   {outcome}{guarded}");
+        for unit in &root.units {
+            let size: String = match &unit.outcome {
+                AppCacheUnitOutcome::Measured { size } => size_label(size),
+                AppCacheUnitOutcome::SymbolicLink => "symbolic link, not followed".to_owned(),
+                AppCacheUnitOutcome::ExcludedPath => "excluded_path".to_owned(),
+                AppCacheUnitOutcome::Protected => "protected".to_owned(),
+            };
+            let owner: String = match &unit.owner {
+                OwnerEvidence::InstalledApplication { application, .. } => {
+                    format!("installed application {}", application.display())
+                }
+                OwnerEvidence::IdentifierInName { identifier } => {
+                    format!("identifier in name {identifier}, no installed application")
+                }
+                OwnerEvidence::NoOwnerFound => "no owner found".to_owned(),
+            };
+            put_line!(out, "    Unit: {}   {size}   {owner}", unit.path.display());
+        }
+        if root.units_omitted > 0 {
+            put_line!(out, "    Units not listed: {}", root.units_omitted);
+        }
+    }
+    put_line!(out, "  {}", inspection.note);
+}
+
+/// The text of a bounded size.
+fn size_label(size: &SizeReading) -> String {
+    match size {
+        SizeReading::Measured {
+            allocated_bytes,
+            coverage,
+            ..
+        } => {
+            let partial: &str = if matches!(coverage, svalnir_core::observation::Coverage::Complete)
+            {
+                ""
+            } else {
+                ", partial (a lower bound)"
+            };
+            format!("{} allocated{partial}", human_bytes(allocated_bytes.get()))
+        }
+        SizeReading::Unavailable { cause } => format!("size unavailable: {}", cause.as_str()),
+    }
+}
+
 fn rule_error(code: &'static str, message: &'static str) -> ErrorBody {
     ErrorBody::new(code, ErrorFamily::Request, ErrorStage::Arguments, message)
         .with_fields(&["rule"])
@@ -933,7 +1046,7 @@ fn rule_not_inspected(registry: &ReviewedRules, rule: &str) -> ErrorBody {
     {
         rule_error(
             "inspection_not_available",
-            "this build has no `clean inspect` for this rule: it inspects `project.dependency-directory`, `git.linked-worktree`, the six cache rules, each rule with an owner operation, the clear rules, and `models.store-inventory`; the command made no change",
+            "this build has no `clean inspect` for this rule: it inspects `project.dependency-directory`, `git.linked-worktree`, the six cache rules, each rule with an owner operation, the clear rules, `models.store-inventory`, and `application.cache-inventory`; the command made no change",
         )
     } else {
         rule_error(
@@ -967,7 +1080,8 @@ pub(crate) fn inspect(
         environment.state_directory().ok().as_deref(),
     );
     let principal: Uid = session::current_uid();
-    let host: DiscoveryHost = DiscoveryHost::automatic(principal, locations.clone(), &config);
+    let mut host: DiscoveryHost = DiscoveryHost::automatic(principal, locations.clone(), &config);
+    host.full_disk_access = environment.seams.full_disk_access();
     let cancel: CancellationToken = CancellationToken::new();
     let evidence: SharedEnvironment = environment.seams.discovery_environment();
     let context: InspectContext<'_> = InspectContext {
@@ -979,23 +1093,13 @@ pub(crate) fn inspect(
         evidence: &evidence,
         cancel: &cancel,
     };
-    let mut view: InspectView = InspectView {
-        rule: rule.to_owned(),
-        kind: "project",
-        mise: None,
-        projects: None,
-        cache: None,
-        worktrees: None,
-        clear: None,
-        models: None,
-        owner: None,
-        note: NOTE,
-    };
+    let mut view: InspectView = InspectView::new(rule);
     let owner_host: InspectionHost<'_> = InspectionHost {
         principal,
         locations: &locations,
         user_exclusions: &host.user_exclusions,
         cache_locations: &host.cache_locations,
+        full_disk_access: host.full_disk_access,
     };
     let owner: Option<OwnerInspection> = registry.producer(rule).map(|producer| {
         producer.inspect(
@@ -1033,6 +1137,10 @@ pub(crate) fn inspect(
         no_project_roots(arguments)?;
         view.kind = "models";
         view.models = Some(context.models());
+    } else if rule == APP_CACHE_RULE_ID {
+        no_project_roots(arguments)?;
+        view.kind = "application_caches";
+        view.application_caches = Some(application_caches(&context, principal));
     } else {
         return Err(rule_not_inspected(&registry, rule).into());
     }

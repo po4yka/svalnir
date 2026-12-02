@@ -127,8 +127,9 @@ impl SummaryContext {
             environment.home.as_deref(),
             environment.state_directory().ok().as_deref(),
         );
-        let host: DiscoveryHost =
+        let mut host: DiscoveryHost =
             DiscoveryHost::automatic(session::current_uid(), locations, &config);
+        host.full_disk_access = environment.seams.full_disk_access();
         Self {
             registry,
             config,

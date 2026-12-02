@@ -1832,6 +1832,7 @@ P1 · M · M3 · merges 0
 - **Behavior**: Run each target of `fuzz/` for a bounded time with its seeds, and record the result in `docs/VALIDATION.md` (VAL-14). Correct each crash and add its input to the seeds. Add a target for each decoder of untrusted input that has none, which the review of the decoders lists.
 - **Changes**: `fuzz/`, the crate of each correction, `docs/VALIDATION.md`.
 - **Accept**: A record for each target with the time, the revision, and the result; a regression test for each correction.
+- **State**: Done on 2026-12-02: fuzz run 1 of `docs/VALIDATION.md` section 14 ran each of the ten targets for 1200 s with no crash, so no correction and no regression test was necessary. The review of the decoders added four targets (`process_arguments`, `git_index`, `property_lists`, `tool_outputs`) for the hand-written parsers of input of other programs, through `svalnir_agent::fuzzing` (feature `test-support`); `fuzz/README.md` lists the decoders with no target and the reason (the MCP message handler needs a handler with no effect first).
 
 ### REL-12 — Crash-boundary tests for VAL-07
 
@@ -1841,6 +1842,7 @@ P1 · L · M3 · merges 0
 - **Changes**: `svalnir-agent` (fault points behind the feature `test-support`), its tests, `docs/VALIDATION.md`.
 - **Accept**: One test for each row of the matrix; a release build has no fault point.
 - **Safety**: The tests use temporary directories and disposable children only.
+- **State**: In code on 2026-12-02, not validated on a host: `svalnir_agent::fault` has nine fault points (the intent, the consumption, the `kill` call of the process executor, the step result, the operation result, the volatile consumption, and the authority write before and after its commit), which only a debug build with the feature `test-support` has; in each other build the macro of a point expands to nothing. `coordinator::tests::fault` stops a coordinator child with `SIGKILL` at each process-stop row and at the volatile row, and `svalnir-cli` `tests/fault_authority.rs` stops `agent pause` in the authority write; the older `coordinator::tests::crash` covers the file rows. `docs/VALIDATION.md` section 7, "Tests of the matrix", maps each row to its tests. The helper row has no test: no helper operation exists in the first release. `scripts/check-artifacts.sh` refuses a release executable with the name of a fault point.
 
 ### REL-13 — Upgrade tests for VAL-16
 

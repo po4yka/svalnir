@@ -255,6 +255,26 @@ SQLite settings, VFS behavior, and actual storage errors must be part of the per
 
 A forced process exit tests process-crash recovery. Storage-fault injection tests the modeled fault. Any stronger power-loss claim needs corresponding controlled evidence and stated storage assumptions. Never report mock failures as an exhaustive proof of hardware durability.
 
+### Tests of the matrix
+
+Each test below starts a disposable child process on a journal in a temporary directory. The child ends itself with `SIGKILL` at one boundary, and the test then starts a new executor lifetime on the same journal and checks the observation of the row. Two harnesses give the boundaries:
+
+- The fault points of the production code (`svalnir_agent::fault`): the coordinator, the process executor, and the write of the authority record. Only a debug build with the feature `test-support` has a fault point. In each other build, the macro of a point expands to nothing, and the module has no item. The artifact test (`scripts/check-artifacts.sh`) refuses a release executable that has the text `SVALNIR_TEST_`, which the variable of the fault points has, or the name of a fault point.
+- The test journal and the test filesystem executor of `coordinator/tests/crash.rs`, which are in the test build of `svalnir-agent` only.
+
+| Row | Fault point | Tests (`svalnir-agent` unless named) |
+| --- | --- | --- |
+| Before intent commits | `before_intent` | `coordinator::tests::crash::a_crash_before_the_intent_commits_dispatches_nothing`; `coordinator::tests::fault::a_stop_that_ends_before_the_intent_commits_signals_nothing` |
+| After intent, before consumption | `after_intent` | `coordinator::tests::crash` (`after_intent`); `coordinator::tests::fault::a_stop_that_ends_after_the_intent_signals_nothing` |
+| After consumption, before native call | `after_consume` | `coordinator::tests::crash` (`after_consume`); `coordinator::tests::fault::a_stop_that_ends_after_the_consumption_is_never_replayed` |
+| During native call or before its return | `after_signal` | `coordinator::tests::crash` (`during_call`, `before_return`); `coordinator::tests::fault::a_stop_that_ends_in_the_native_call_keeps_the_unknown_outcome` |
+| After effect, before result commit | `before_step_result`, `before_operation_result` | `coordinator::tests::crash` (`before_step_result`, `before_operation_result`); `coordinator::tests::fault::a_stop_that_ends_before_its_result_commits_recovers_the_exit` |
+| After helper consumption, before agent receives reply | None | No test. The first release has no helper operation, and no client calls the helper (owner decision of 2026-11-19). The row applies when the helper has a durable record store. |
+| During policy/grant revoke persistence | `authority_before_commit`, `authority_after_commit` | `svalnir-cli` `tests/fault_authority.rs`: a crash of `agent pause` before the commit leaves the earlier record and revision, and after the commit the record is in effect with no acknowledgement of the client. No grant exists in this build. |
+| During volatile intervention, then executor restart | `after_volatile_consume` | `coordinator::tests::fault::a_volatile_intervention_that_ends_does_not_replenish_its_budget`: the durable journal has no record of the volatile operation, and the allowance of the incident of the old epoch is refused with `budget_exhausted` and no call. |
+
+The tests of the process rows signal only a second child that the test started. The test of the volatile row uses the synthetic process host. Each test is a process-crash test, not a storage-fault or power-loss test. The storage faults of VAL-07 (database full, sync errors, checkpoint contention) are not part of these tests.
+
 ## 8. Supported environment matrix
 
 Before release, record the exact minimum and supported macOS versions, SDK, Rust toolchain, GPUI revision, CPU architectures, and distribution channel. Do not infer support from one API's availability or a successful cross-platform build.
@@ -897,6 +917,25 @@ The run found five defects:
 | D-21 | The urgent dialog closed before the timeout of 60 s in five of seven observed shows (after 1 s, 1 s, 2 s, and 11 s, and one after at most 39 s), with no click of the run; one of the five was from the same debug agent started directly, so `launchd` is not the cause. One show stayed 60 s, and one closed within 63 s with no finer reading. The code calls `CFUserNotificationDisplayNotice` with 60 s and does not cancel it; the show that stayed 60 s had no input at the host. The cause is not established; input of the person at the host is possible. The shows of run 4 stayed 60 s. Examined in the code after the run, with no change of behavior: the agent makes one call for each admitted urgent notice, keeps no reference to the dialog, calls no cancel, and showed one post for each show; the dialog of the agent started directly closed while that agent ran on for 96 s. So the code has no cause, and the probable cause is input at the host, which the dialog receives when it takes the key focus. [INTERFACES.md](INTERFACES.md) section 4 (row "System notifications") records what the code guarantees and what it cannot. A host run with no input during each show can establish the cause |
 | D-22 | The procedure of section 13 for `xcode.inactive-derived-data` uses up its aged units: step 16 removes each eligible unit except the replaced one, so steps 17 and 18 have no plan, and step 19 builds each project again, so no unit is 14 days old at steps 20 to 23. The independent review of the script of case R5-8 found it. The script stops after step 19 for a second wait of 14 days, and notes a step 17 or 18 with no plan; owner decision of 2026-12-02: step 15 also makes a reserve project with an aged unit, which a path exclusion protects at step 16 and which the procedure releases before step 17 (`REL-01`) |
 
+### Fuzz runs of VAL-14
+
+Fuzz run 1 (2026-12-02, `REL-11`): each target of `fuzz/` ran for 1200 s (`-max_total_time=1200`) from its seeds, with the limits of [fuzz/README.md](../fuzz/README.md) (`-rss_limit_mb=2048 -timeout=10 -max_len=65536`), one process for each target and at most half of the CPU cores of the host, with `cargo-fuzz` 0.13.2 and the nightly toolchain with `cargo` 1.102.0 of 2026-11-11 for `aarch64-apple-darwin`, on one Apple silicon host with macOS 27.2 (Darwin 27.2.0). The working corpus and the artifacts were outside `seeds/` and are not tracked. The last four targets are new in `7e34ce5` (the review of the decoders of [fuzz/README.md](../fuzz/README.md)); a build of the agent and the tests ran on the other cores of the host during their runs.
+
+| Target | Revision | Start (UTC) | Executions | Coverage (`cov`, `ft`) | Peak RSS | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| `config_parse` | `9407dca` | 07:03:20 | 2 825 974 | 4145, 14002 | 573 MB | No crash, no timeout, no memory limit |
+| `plan_document` | `9407dca` | 07:03:19 | 3 334 070 | 4475, 10872 | 720 MB | No crash, no timeout, no memory limit |
+| `journal_records` | `9407dca` | 07:03:20 | 1 094 605 | 3395, 9181 | 475 MB | No crash, no timeout, no memory limit |
+| `helper_request` | `9407dca` | 07:03:20 | 4 293 937 | 2857, 6935 | 500 MB | No crash, no timeout, no memory limit |
+| `helper_response` | `9407dca` | 07:03:19 | 4 233 437 | 2648, 6516 | 550 MB | No crash, no timeout, no memory limit |
+| `grammars` | `9407dca` | 07:03:19 | 6 664 604 | 147, 246 | 136 MB | No crash, no timeout, no memory limit |
+| `process_arguments` | `7e34ce5` | 07:31:33 | 1 890 008 | 205, 590 | 114 MB | No crash, no timeout, no memory limit |
+| `git_index` | `7e34ce5` | 07:31:34 | 1 856 006 | 208, 750 | 443 MB | No crash, no timeout, no memory limit |
+| `property_lists` | `7e34ce5` | 07:31:34 | 1 820 465 | 906, 2184 | 246 MB | No crash, no timeout, no memory limit |
+| `tool_outputs` | `7e34ce5` | 07:31:34 | 1 655 816 | 2159, 6894 | 399 MB | No crash, no timeout, no memory limit |
+
+A run of 1200 s with no failure is not proof that a decoder has no defect. It shows only that the inputs that the fuzzer made in that time gave no panic, no failed property, no timeout, and no memory limit.
+
 ### What the records support
 
 Each gate of section 9 stays unverified. A record with `passed` is evidence for its case only, on one host, one macOS version, and one build. The cases are partial evidence for:
@@ -905,14 +944,15 @@ Each gate of section 9 stays unverified. A record with `passed` is evidence for 
 - G-03 through VAL-03, VAL-04, and VAL-06: the stop of a fixture child, the stop and the cancel of a fixture application from the window (also live with the agent running, run 4), one refused rearm, and one automatic stop of a fixture application by its budget, with the graceful request, the force step after the grace period, the verified exit, and the incident budget (run 5, a debug agent started directly, under warning global pressure).
 - G-05 and G-09 through VAL-11: install, agent-only operation, pause and resume, a permanent start error, the log location, uninstall, and a restart through the service manager with its lifecycle record (run 5).
 - G-06 through VAL-10 and VAL-13: the read-only commands, the result views, the log of the agent, and the agreement of the window and the CLI on the authority record and the operations of runs 3 and 4; the menu bar item with no window, its pause and resume, and Quit Svalnir (light menu bar; debug build in run 4, release artifacts with the installed release agent in run 5); the enable and disable of a guard from the window with no agent; a stop that waits for admission; the light theme, and the dark theme by the launch option `--appearance`; the corrections of D-8 to D-11; and the three urgent dialogs of the agent and the close by OK (VAL-13, in part: the ad-hoc signed debug agent with the fixture trigger, started directly in run 4 and under `launchd` in run 5, with defect D-21).
-- G-07 through VAL-14: the reading of the lock only. No fuzzing ran.
+- G-07 through VAL-14: the reading of the lock, and fuzz run 1 of the ten targets of `fuzz/` for 1200 s each with no failure (section 14, "Fuzz runs of VAL-14"). The review of the unsafe and FFI boundaries of VAL-14 has no record.
+- G-02, G-03, and G-05 through VAL-07: the crash-boundary tests of section 7, a process exit at each boundary of the matrix except the helper row, in the test build. They are repository tests, not a host run of an installed agent.
 
 They are not evidence for:
 
 - G-01: no policy decision ran against native critical pressure or a disk incident with a candidate; the decisions of run 5 had a fixture application budget and a disk incident with no candidate.
 - G-04 (VAL-08, VAL-09, VAL-12): `excluded` from the first-release scope (owner decision of 2026-12-02, section 9); no signed peer, no grant, and one user.
 - G-08 and VAL-15: no budget is approved, so the measurements are characterization. A session proposes the budgets from measurements, and they apply after the owner approves them (owner decision of 2026-12-02, `REL-05`).
-- VAL-07: no crash at a journal or action boundary.
+- VAL-07: no storage fault, no power loss, and no crash of an installed agent at a journal or action boundary.
 - VAL-16: no signed installed artifact.
 - Automatic eviction: each rule is `proposed`, and the fixture build of run 5 found no candidate on the host (D-19, D-20). Automatic application control of an installed agent: the stop of run 5 was from an agent started directly.
 - The keyboard operation, the focus, the accessible labels, Increase Contrast, VoiceOver, and Reduce Motion as a system setting of the GPUI client; the menu bar item in the dark menu bar and with Increase Contrast; the urgent dialog of a release build, of a signed installed agent, or of an incident of the controller; and the corrections of D-12 and D-14 to D-17 (run 5 saw the correction of D-13).

@@ -645,8 +645,9 @@ pub struct CleanApplyArgs {
     #[arg(long, hide = true, requires = "coding_agent", value_name = "NAME")]
     pub client_name: Option<String>,
     /// Confirm the plan of a linked Git worktree that has work. Such a plan
-    /// is refused without it, also with `--yes`.
-    #[arg(long)]
+    /// is refused without it, also with `--yes`. A request of a coding agent
+    /// never has it: `--coding-agent` and `--with-work` are a usage error.
+    #[arg(long, conflicts_with = "coding_agent")]
     pub with_work: bool,
     #[command(flatten)]
     pub apply: ApplyOptions,

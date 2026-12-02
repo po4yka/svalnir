@@ -33,7 +33,7 @@ use svalnir_agent::rules::projects::{
     ProjectUnitOutcome, RootKind, RootSource, SearchRootEntry, SearchRootOutcome, SearchRootReport,
     argument_root,
 };
-use svalnir_agent::rules::worktrees::{Evidence, WorktreeInspection};
+use svalnir_agent::rules::worktrees::{Evidence, WorktreeInspection, removal_mark_label};
 use svalnir_agent::rules::{
     DiscoveryHost, EvictionDiscovery, ReviewedRules, RootResult, SharedEnvironment, SkipReason,
 };
@@ -589,7 +589,7 @@ impl InspectView {
                 for worktree in &repository.worktrees {
                     put_line!(
                         out,
-                        "    {}   {}   {}{}   landed: {}",
+                        "    {}   {}   {}{}   landed: {}   {}",
                         worktree.name,
                         worktree.path.as_ref().map_or_else(
                             || "(no directory)".to_owned(),
@@ -597,7 +597,8 @@ impl InspectView {
                         ),
                         label(&worktree.verdict),
                         if worktree.locked { ", locked" } else { "" },
-                        evidence_label(&worktree.landed)
+                        evidence_label(&worktree.landed),
+                        removal_mark_label(&worktree.removal_plan)
                     );
                 }
             }

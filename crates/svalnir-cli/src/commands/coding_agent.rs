@@ -16,6 +16,10 @@
 //! - is a directory that holds a Git repository, or that the repository
 //!   check could not examine in full.
 //!
+//! The one exception to the last two limits is the worktree plan that
+//! [`super::worktree::coding_agent_accepts`] accepts: two targets, the
+//! verdict `no_work_seen`, and `landed` `yes`. Each other limit applies to it.
+//!
 //! A location is compared by the identity of its object (the device and
 //! the inode), not by its text only: the target, each directory that
 //! contains it, and each directory that contains a location are read. So a
@@ -191,6 +195,10 @@ fn examine(target: &LosslessPath, locations: &[Location]) -> Result<Finding, Inc
     if forms.is_empty() {
         return Err(unresolved());
     }
+    // Each form is examined for a location before a Git directory is
+    // reported, so a target that a caller permits in a Git directory still
+    // has each location check.
+    let mut in_git_directory: bool = false;
     for form in &forms {
         let chain: Vec<Object> = chain_of(form).ok_or_else(unresolved)?;
         let Some(own) = chain.first() else {
@@ -206,11 +214,49 @@ fn examine(target: &LosslessPath, locations: &[Location]) -> Result<Finding, Inc
         if protected {
             return Ok(Finding::ProtectedLocation);
         }
-        if is_in_git_directory(form) {
-            return Ok(Finding::GitDirectory);
+        in_git_directory |= is_in_git_directory(form);
+    }
+    Ok(if in_git_directory {
+        Finding::GitDirectory
+    } else {
+        Finding::Clear
+    })
+}
+
+/// For the worktree plan that a coding agent can apply, refuses the
+/// directory of the worktree when it holds a Git object other than its own
+/// `.git` file with the sealed identity, for example a clone in a directory
+/// that Git ignores. Its commits would go to the Trash with no check.
+fn check_worktree_directory(plan: &Plan) -> Result<(), Result<String, String>> {
+    use svalnir_agent::rules::nested_git::{self, DetectionLimits, MarkerKind};
+    let Some(directory) = plan
+        .worktree
+        .as_ref()
+        .and_then(|worktree| worktree.directory.as_ref())
+    else {
+        return Ok(());
+    };
+    let limits = DetectionLimits {
+        max_duration: std::time::Duration::from_secs(10),
+        ..DetectionLimits::default()
+    };
+    let path: PathBuf = directory.path.to_path_buf();
+    let detection = nested_git::detect(&path, &limits, None);
+    if let Some(problem) = &detection.problem {
+        return Err(Err(format!(
+            "the repository check of the worktree directory is not complete ({problem:?})"
+        )));
+    }
+    for repository in &detection.repositories {
+        let own: bool = repository.work_tree.as_os_str().is_empty()
+            && repository.marker == MarkerKind::File
+            && repository.marker_name == b".git"
+            && repository.object == Some(directory.dot_git);
+        if !own {
+            return Err(Ok(repository.work_tree.display().to_string()));
         }
     }
-    Ok(Finding::Clear)
+    Ok(())
 }
 
 /// The principal of an apply request: the command line, or for
@@ -316,6 +362,13 @@ pub(crate) fn check(plan: &Plan, home: Option<&Path>) -> Result<(), ErrorBody> {
                     ),
                 ));
             }
+            // The record of an accepted worktree plan is in a Git directory.
+            Finding::GitDirectory
+                if super::worktree::coding_agent_accepts(plan)
+                    && plan
+                        .worktree
+                        .as_ref()
+                        .is_some_and(|worktree| worktree.record == *target) => {}
             Finding::GitDirectory => {
                 return Err(refusal(
                     "coding_agent_repository_target",
@@ -334,6 +387,22 @@ pub(crate) fn check(plan: &Plan, home: Option<&Path>) -> Result<(), ErrorBody> {
             std::fs::symlink_metadata(target.to_path_buf()).is_ok_and(|metadata| metadata.is_dir())
         })
         .collect();
+    // The directory of an accepted worktree plan holds its own `.git` file,
+    // and the plan has its own checks of the work. Each other Git object in
+    // it refuses the plan.
+    if super::worktree::coding_agent_accepts(plan) {
+        return match check_worktree_directory(plan) {
+            Ok(()) => Ok(()),
+            Err(Ok(found)) => Err(refusal(
+                "coding_agent_repository_target",
+                plan,
+                format!(
+                    "the worktree directory holds another Git repository at `{found}`, for example in a directory that Git ignores; {USER_CAN_APPLY}"
+                ),
+            )),
+            Err(Err(detail)) => Err(incomplete(&detail)),
+        };
+    }
     if directories.len() > MAX_REPOSITORY_CHECKS {
         return Err(incomplete(
             "the plan has more directories than the repository check examines",

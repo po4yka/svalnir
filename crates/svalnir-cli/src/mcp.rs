@@ -1127,15 +1127,68 @@ fn build_inspect(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     Ok(command)
 }
 
+/// The rule of the linked Git worktrees.
+const WORKTREE_RULE: &str = "git.linked-worktree";
+
+/// The checks of the request of the plan of one linked worktree: `worktree`
+/// is valid only with the mode `trash` and the rule `git.linked-worktree`,
+/// the rule in that mode needs it, and no other option of the tool is
+/// valid with it. A refusal runs no command.
+fn check_worktree_plan(
+    arguments: &Arguments<'_>,
+    mode: &str,
+    rule: Option<&str>,
+    worktree: Option<&str>,
+) -> Result<(), String> {
+    if mode != "trash" || rule != Some(WORKTREE_RULE) {
+        return Err(
+            "`worktree` is valid only with `mode` `trash` and `rule` `git.linked-worktree`"
+                .to_owned(),
+        );
+    }
+    let Some(worktree) = worktree else {
+        return Err(
+            "`rule` `git.linked-worktree` with `mode` `trash` needs `worktree`, the absolute path of one linked worktree"
+                .to_owned(),
+        );
+    };
+    if !worktree.starts_with('/') {
+        return Err("`worktree` must be an absolute path".to_owned());
+    }
+    if arguments.text("scan")?.is_some()
+        || !arguments.texts("entries")?.is_empty()
+        || arguments.text("profile")?.is_some()
+        || !arguments.texts("roots")?.is_empty()
+        || arguments.flag("no_mise")?
+        || arguments.flag("include_active")?
+        || arguments.flag("allow_unmarked")?
+        || arguments.text("min_size")?.is_some()
+    {
+        return Err(
+            "`worktree` takes no `scan`, `entries`, `profile`, `roots`, `no_mise`, `include_active`, `allow_unmarked`, or `min_size`"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn build_plan(arguments: &Arguments<'_>) -> Result<Vec<String>, String> {
     let mode: &str = arguments.required_text("mode")?;
     // The permanent removal of named entries is not a mode of this tool.
     if !matches!(mode, "evict" | "trash") {
         return Err("`mode` must be `evict` or `trash`".to_owned());
     }
+    let rule: Option<&str> = arguments.text("rule")?;
+    let worktree: Option<&str> = arguments.text("worktree")?;
+    if worktree.is_some() || (mode == "trash" && rule == Some(WORKTREE_RULE)) {
+        check_worktree_plan(arguments, mode, rule, worktree)?;
+    }
     let mut command: Vec<String> = vec!["clean".to_owned(), "plan".to_owned()];
     option(&mut command, "mode", Some(mode));
-    option(&mut command, "rule", arguments.text("rule")?);
+    option(&mut command, "rule", rule);
+    // The tool has no option for a worktree with work: it never gives
+    // `--with-work`, so the command refuses such a worktree.
+    option(&mut command, "worktree", worktree);
     option(&mut command, "scan", arguments.text("scan")?);
     for entry in arguments.texts("entries")? {
         option(&mut command, "entry", Some(entry));
@@ -1309,11 +1362,12 @@ static TOOLS: [Tool; 9] = [
     Tool {
         name: "plan",
         title: "Prepare a cleanup plan",
-        description: "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash. `apply` refuses a `trash` plan with a target in a location that holds credentials, application data, or installed applications, or with a target that holds a Git repository. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
+        description: "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash, or, with `rule` `git.linked-worktree` and `worktree`, moves one linked Git worktree and its record to Trash (no option for a worktree with work). `apply` refuses a `trash` plan with a target in a location that holds credentials, application data, or installed applications, or with a target that holds a Git repository. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
         properties: || {
             json!({
                 "mode": {"type": "string", "enum": ["evict", "trash"], "description": "`evict` for one reviewed rule, or `trash` for named entries of a saved scan."},
                 "rule": text_property("The reviewed rule of mode `evict`."),
+                "worktree": text_property("The absolute path of one linked Git worktree, for mode `trash` with rule `git.linked-worktree`: its directory, or its record `.git/worktrees/NAME` when its directory is absent. With it, no option except `mode` and `rule` is valid. This tool has no option for a worktree with work: such a worktree is refused (`worktree_has_work`)."),
                 "scan": text_property("The ID of the saved scan of mode `trash`."),
                 "entries": list_property("The exact paths of the entries of the saved scan for mode `trash`. With none, the result lists the candidates and has no plan."),
                 "profile": text_property("A selection preset, for example `developer`. It grants no authority."),
@@ -1344,7 +1398,7 @@ static TOOLS: [Tool; 9] = [
     Tool {
         name: "apply",
         title: "Apply a cleanup plan",
-        description: "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`, also for each plan that removes a Git worktree), or when a check of a target cannot be made (`coding_agent_check_incomplete`): the user can apply such a plan in a terminal. A plan of another mode is refused (`mode_not_permitted`), and so is a stored plan with a different digest (`plan_digest_mismatch`). When the user turned off changes from coding agents (`[coding_agents].allow_changes = false`), each call is refused (`coding_agent_changes_disabled`); do not change the configuration. Tell the user the code of each refusal.",
+        description: "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`, also for each plan that removes a Git worktree, except a plan with two targets, the verdict `no_work_seen`, and `landed` `yes`: only that plan is accepted, and a worktree plan with work, with `landed` `no` or `unknown`, or of the record alone is refused with `coding_agent_repository_target`), or when a check of a target cannot be made (`coding_agent_check_incomplete`): the user can apply such a plan in a terminal. A plan of another mode is refused (`mode_not_permitted`), and so is a stored plan with a different digest (`plan_digest_mismatch`). When the user turned off changes from coding agents (`[coding_agents].allow_changes = false`), each call is refused (`coding_agent_changes_disabled`); do not change the configuration. Tell the user the code of each refusal.",
         properties: || {
             json!({
                 "plan_id": text_property("The ID of the approved plan."),

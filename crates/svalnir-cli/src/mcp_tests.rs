@@ -432,6 +432,66 @@ fn the_plan_tool_cannot_give_the_consent_to_a_clear_rule() {
     );
 }
 
+/// The text of the tool error of a `plan` call with `arguments`.
+fn plan_tool_error(arguments: &Value) -> String {
+    let (environment, _directory) = environment();
+    let session = serve(
+        &environment,
+        &[initialize(), initialized(), call(2, "plan", arguments)],
+    );
+    let result = &response(&session, 2)["result"];
+    assert_eq!(result["isError"], true, "{result}");
+    // A tool error of the arguments has no envelope: no command ran.
+    assert!(
+        result["structuredContent"]["response"].is_null(),
+        "{result}"
+    );
+    result["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_worktree_argument_of_the_plan_tool_has_one_valid_form() {
+    const RULE: &str = "git.linked-worktree";
+    let path: &str = "/tmp/never-read/feature";
+    for other in [
+        json!({"scan": "scan-1"}),
+        json!({"entries": ["/tmp/a"]}),
+        json!({"profile": "developer"}),
+        json!({"roots": ["/tmp/a"]}),
+        json!({"no_mise": true}),
+        json!({"include_active": true}),
+        json!({"allow_unmarked": true}),
+        json!({"min_size": "1MiB"}),
+    ] {
+        let mut arguments = json!({"mode": "trash", "rule": RULE, "worktree": path});
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(other.as_object().unwrap().clone());
+        let text = plan_tool_error(&arguments);
+        assert!(text.contains("`worktree` takes no"), "{other}: {text}");
+    }
+    // Another mode or another rule.
+    for arguments in [
+        json!({"mode": "evict", "rule": RULE, "worktree": path}),
+        json!({"mode": "trash", "rule": "project.dependency-directory", "worktree": path}),
+        json!({"mode": "trash", "worktree": path}),
+    ] {
+        let text = plan_tool_error(&arguments);
+        assert!(text.contains("`worktree` is valid only with"), "{text}");
+    }
+    // The rule in the mode `trash` needs the path, and the path is absolute.
+    let text = plan_tool_error(&json!({"mode": "trash", "rule": RULE}));
+    assert!(text.contains("needs `worktree`"), "{text}");
+    let text = plan_tool_error(&json!({"mode": "trash", "rule": RULE, "worktree": "feature"}));
+    assert!(text.contains("absolute path"), "{text}");
+    // The tool has no option for a worktree with work.
+    let text = plan_tool_error(
+        &json!({"mode": "trash", "rule": RULE, "worktree": path, "with_work": true}),
+    );
+    assert!(text.contains("has no argument `with_work`"), "{text}");
+}
+
 #[test]
 fn the_plan_tool_makes_no_duplicate_plan() {
     let (environment, _directory) = environment();

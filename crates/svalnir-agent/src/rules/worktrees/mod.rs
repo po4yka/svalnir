@@ -19,6 +19,7 @@ mod index;
 #[cfg(feature = "test-support")]
 pub use self::index::fuzz_index;
 mod inspect;
+mod mark;
 mod removal;
 
 #[cfg(test)]
@@ -40,6 +41,7 @@ pub use inspect::{
     Evidence, Landed, OrphanWorktree, RepositoryReport, UntrackedFiles, WorktreeHead, WorktreeHost,
     WorktreeInspection, WorktreeLimits, WorktreePresence, WorktreeReport, WorktreeVerdict,
 };
+pub use mark::{RemovalMark, removal_mark, removal_mark_label};
 pub use removal::{
     GIT_UNAVAILABLE, WORKTREE_CHANGED, WORKTREE_DIRECTORY_NOT_MOVED, WORKTREE_RECHECK_UNAVAILABLE,
     WORKTREE_RECORD_CHANGED, WorktreeFileTarget, WorktreeStage, WorktreeSubject,

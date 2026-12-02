@@ -179,7 +179,7 @@
         "readOnlyHint": false,
         "title": "Prepare a cleanup plan"
       },
-      "description": "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash. `apply` refuses a `trash` plan with a target in a location that holds credentials, application data, or installed applications, or with a target that holds a Git repository. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
+      "description": "Prepare a bounded cleanup plan. This tool changes no file. Mode `evict` removes the candidates of one reviewed rule permanently when the plan is applied; mode `trash` moves named entries of a saved scan to Trash, or, with `rule` `git.linked-worktree` and `worktree`, moves one linked Git worktree and its record to Trash (no option for a worktree with work). `apply` refuses a `trash` plan with a target in a location that holds credentials, application data, or installed applications, or with a target that holds a Git repository. The result has the targets, the size estimate, the warnings, and `approval` with `plan_id` and `digest`. Show the plan to the user and ask the user to approve it. Call `apply` only after the user approved this plan. This server cannot verify that approval.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -234,6 +234,10 @@
           "scan": {
             "description": "The ID of the saved scan of mode `trash`.",
             "type": "string"
+          },
+          "worktree": {
+            "description": "The absolute path of one linked Git worktree, for mode `trash` with rule `git.linked-worktree`: its directory, or its record `.git/worktrees/NAME` when its directory is absent. With it, no option except `mode` and `rule` is valid. This tool has no option for a worktree with work: such a worktree is refused (`worktree_has_work`).",
+            "type": "string"
           }
         },
         "required": [
@@ -277,7 +281,7 @@
         "readOnlyHint": false,
         "title": "Apply a cleanup plan"
       },
-      "description": "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`, also for each plan that removes a Git worktree), or when a check of a target cannot be made (`coding_agent_check_incomplete`): the user can apply such a plan in a terminal. A plan of another mode is refused (`mode_not_permitted`), and so is a stored plan with a different digest (`plan_digest_mismatch`). When the user turned off changes from coding agents (`[coding_agents].allow_changes = false`), each call is refused (`coding_agent_changes_disabled`); do not change the configuration. Tell the user the code of each refusal.",
+      "description": "Apply a prepared cleanup plan. A plan of mode `evict` deletes files permanently; a plan of mode `trash` moves them to Trash. Call this tool only after you showed the plan to the user and the user approved this plan. This server cannot verify that approval. Give the `digest` that `plan` or `show` returned: a stored plan with a different digest is refused. The checks of `svalnir clean apply` stay in effect: the lifecycle state of the rule, the protections, the expiry of the plan, and the HOME check. This tool applies only `evict` and `trash` plans, and only a running Svalnir agent executes them: with no agent, the call is refused with `agent_not_running`. A `trash` plan is refused when a target is in a location that holds credentials, application data, or installed applications (`coding_agent_location_protected`), or holds a Git repository (`coding_agent_repository_target`, also for each plan that removes a Git worktree, except a plan with two targets, the verdict `no_work_seen`, and `landed` `yes`: only that plan is accepted, and a worktree plan with work, with `landed` `no` or `unknown`, or of the record alone is refused with `coding_agent_repository_target`), or when a check of a target cannot be made (`coding_agent_check_incomplete`): the user can apply such a plan in a terminal. A plan of another mode is refused (`mode_not_permitted`), and so is a stored plan with a different digest (`plan_digest_mismatch`). When the user turned off changes from coding agents (`[coding_agents].allow_changes = false`), each call is refused (`coding_agent_changes_disabled`); do not change the configuration. Tell the user the code of each refusal.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -398,7 +402,7 @@
       "tools": [
         "apply"
       ],
-      "meaning": "A target of a `trash` plan is in a Git directory or holds a Git repository; each plan that removes a Git worktree is also refused."
+      "meaning": "A target of a `trash` plan is in a Git directory or holds a Git repository; each plan that removes a Git worktree is also refused, except a plan with two targets, the verdict `no_work_seen`, and `landed` `yes`."
     },
     {
       "code": "coding_agent_check_incomplete",

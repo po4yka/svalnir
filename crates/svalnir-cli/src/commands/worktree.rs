@@ -241,7 +241,7 @@ pub(crate) fn requested(arguments: &CleanPlanArgs) -> bool {
 
 /// The checks of `clean apply` for the uninstall plan of an application
 /// ([`super::apps::check_apply`]) and for the plan of a linked Git worktree: a
-/// coding agent has no request for it in this build
+/// coding agent applies only the plan that [`coding_agent_accepts`] accepts
 /// (`docs/CLEANUP_RULES.md` section 12, "Removal mode"), and a plan for a
 /// worktree with work needs `--with-work`; `--yes` does not replace it.
 ///
@@ -259,7 +259,7 @@ pub(crate) fn check_apply(
     let Some(worktree) = plan.worktree.as_ref().filter(|_| !applied_before) else {
         return Ok(());
     };
-    if arguments.coding_agent {
+    if arguments.coding_agent && (arguments.with_work || !coding_agent_accepts(plan)) {
         return Err(coding_agent_refused(&plan.plan_id));
     }
     if worktree.verdict == WorktreeVerdict::HasWork && !arguments.with_work {
@@ -376,15 +376,31 @@ pub(crate) fn plan(
     Ok(ExitStatus::Success)
 }
 
-/// The refusal of a worktree plan for a coding agent: this build has no
-/// request of a coding agent for it, so the general rule
-/// `coding_agent_repository_target` applies.
+/// Whether a request of a coding agent can apply the worktree plan of
+/// `plan`: the plan has two targets (the directory, then the record), the
+/// sealed verdict is `no_work_seen`, and the sealed fact "landed" is `yes`
+/// (`docs/CLEANUP_RULES.md` section 12, "Removal mode"). A plan with no
+/// worktree gives `false`. The other limits of a coding agent stay.
+pub(crate) fn coding_agent_accepts(plan: &svalnir_core::action::Plan) -> bool {
+    plan.worktree.as_ref().is_some_and(|worktree| {
+        plan.targets.len() == 2
+            && worktree.directory.is_some()
+            && !worktree.with_work
+            && worktree.verdict == WorktreeVerdict::NoWorkSeen
+            && worktree.facts.landed == WorktreeFact::Known(WorktreeLanded::Yes)
+    })
+}
+
+/// The refusal of a worktree plan for a coding agent: a request of a coding
+/// agent applies only a plan with two targets, the verdict `no_work_seen`,
+/// and `landed` `yes`, so the general rule `coding_agent_repository_target`
+/// applies to each other worktree plan.
 pub(crate) fn coding_agent_refused(plan_id: &PlanId) -> ErrorBody {
     ErrorBody::new(
         "coding_agent_repository_target",
         ErrorFamily::Eligibility,
         ErrorStage::Admission,
-        "a coding agent cannot apply the plan of a linked Git worktree in this build; a person applies it with `svalnir clean apply`; the command made no change",
+        "a coding agent applies the plan of a linked Git worktree only when the plan has the directory and the record as targets, the verdict is `no_work_seen`, and `landed` is `yes`; a person applies this plan with `svalnir clean apply`; the command made no change",
     )
     .with_fields(&["plan"])
     .with_plan(plan_id.as_str())

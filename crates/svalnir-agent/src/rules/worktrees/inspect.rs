@@ -215,6 +215,10 @@ pub struct WorktreeReport {
     /// The coding tool whose worktree folder of the catalog has the
     /// directory of the worktree (`docs/CLEANUP_RULES.md` section 4).
     pub tool: Option<&'static str>,
+    /// Whether the facts of this inspection permit a removal plan
+    /// ([`removal_mark`](super::removal_mark)). The use check and the
+    /// protections are not in it: the plan makes them.
+    pub removal_plan: super::RemovalMark,
 }
 
 /// A directory with a `.git` file in a worktree folder of a coding tool
@@ -757,6 +761,7 @@ impl Walker<'_> {
             verdict: WorktreeVerdict::NotKnown,
             owner_workflow: WORKFLOW_NOT_KNOWN,
             tool: None,
+            removal_plan: super::RemovalMark::default(),
         };
         // Git reads the objects, the references, and the configuration of
         // the directory that the file `commondir` of the record names. The
@@ -837,6 +842,7 @@ impl Walker<'_> {
             (_, WorktreeVerdict::NoWorkSeen) => WORKFLOW_CLEAN,
             (_, WorktreeVerdict::NotKnown) => WORKFLOW_NOT_KNOWN,
         };
+        report.removal_plan = super::removal_mark(&report);
         (report, items)
     }
 

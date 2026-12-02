@@ -916,12 +916,45 @@ mod native {
         std::fs::canonicalize(directory.path()).unwrap()
     }
 
+    /// The longest wait for a child to reach a state. A child of a test
+    /// can take seconds to start on a host with a high load, so the bound
+    /// is long; a child that reaches its state ends the wait at once.
+    const CHILD_WAIT: Duration = Duration::from_secs(30);
+
+    /// Waits until the shell child of `root` wrote its `ready` file and then
+    /// replaced itself with `/bin/sleep`, so that each redirection of the
+    /// `exec` is open. A fixed pause after `ready` is not sufficient on a
+    /// host with a high load.
+    fn wait_until_sleeping(root: &Path, child: &ChildGuard) {
+        let deadline: Instant = Instant::now() + CHILD_WAIT;
+        while !root.join("ready").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(root.join("ready").exists(), "the child made no tree");
+        let source: DarwinProcessSource = DarwinProcessSource::new();
+        let pid: svalnir_core::process::Pid =
+            svalnir_core::process::Pid::new(i32::try_from(child.0.id()).unwrap()).unwrap();
+        loop {
+            let sleeping: bool = source
+                .executable_path(pid)
+                .is_ok_and(|path| path.to_path_buf() == Path::new("/bin/sleep"));
+            if sleeping {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the child did not run /bin/sleep"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// The inventory with the scope `root`, read again until the child
-    /// `pid` has a use of `kind`, for at most five seconds.
+    /// `pid` has a use of `kind`, for at most [`CHILD_WAIT`].
     fn wait_for(root: &Path, pid: u32, kind: PathUseKind) -> PathInventory {
         let source: DarwinProcessSource = DarwinProcessSource::new();
         let keep = |path: &Path| path.starts_with(root);
-        let deadline: Instant = Instant::now() + Duration::from_secs(5);
+        let deadline: Instant = Instant::now() + CHILD_WAIT;
         loop {
             let inventory =
                 collect_path_uses(&source, source.effective_uid(), &keep, UseLimits::default());
@@ -1037,12 +1070,7 @@ mod native {
                 .arg(&root)
                 .current_dir(&root),
         );
-        let deadline: Instant = Instant::now() + Duration::from_secs(5);
-        while !root.join("ready").exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(root.join("ready").exists(), "the child made no tree");
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until_sleeping(&root, &child);
         let source: DarwinProcessSource = DarwinProcessSource::new();
         let keep = |path: &Path| path.starts_with(&root);
         let inventory =
@@ -1079,12 +1107,7 @@ mod native {
                 .arg(&root)
                 .current_dir(&root),
         );
-        let deadline: Instant = Instant::now() + Duration::from_secs(5);
-        while !root.join("ready").exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(root.join("ready").exists(), "the child made no tree");
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until_sleeping(&root, &child);
         let source: DarwinProcessSource = DarwinProcessSource::new();
         let pid: svalnir_core::process::Pid =
             svalnir_core::process::Pid::new(i32::try_from(child.0.id()).unwrap()).unwrap();

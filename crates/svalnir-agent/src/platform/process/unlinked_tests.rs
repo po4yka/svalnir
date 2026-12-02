@@ -29,6 +29,14 @@ use crate::rules::xcode_evidence;
 /// The variable that makes [`child_entry`] wait.
 const CHILD_VARIABLE: &str = "SVALNIR_TEST_UNLINKED_CHILD";
 
+/// The environment variable with the path of the file that a child makes
+/// when its body runs.
+const READY_VARIABLE: &str = "SVALNIR_TEST_UNLINKED_READY";
+
+/// The longest wait for a child to start. A child can take seconds to
+/// start on a host with a high load; a child that starts ends the wait.
+const START_WAIT: Duration = Duration::from_secs(30);
+
 /// The full name of [`child_entry`] for the test harness.
 const CHILD_TEST: &str = "platform::process::unlinked_tests::child_entry";
 
@@ -48,6 +56,9 @@ fn child_entry() {
     // started it does not exist.
     let parent: u32 = std::os::unix::process::parent_id();
     let end: Instant = Instant::now() + CHILD_LIFE;
+    if let Some(ready) = std::env::var_os(READY_VARIABLE) {
+        std::fs::write(ready, b"").unwrap();
+    }
     while Instant::now() < end && std::os::unix::process::parent_id() == parent {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -75,23 +86,30 @@ impl Drop for ChildGuard {
 }
 
 /// Starts `program`, a copy of this test binary, and waits until the child
-/// runs it.
+/// runs it and its body runs.
+///
+/// The wait for the body is necessary: the system stops a child with
+/// `SIGKILL` when the last name of its executable is removed while the
+/// child still starts. On a host with a high load, the start takes longer
+/// than the time from the `exec` to the removal in a test.
 fn start(source: DarwinProcessSource, program: &Path) -> ChildGuard {
+    let ready: PathBuf = program.with_extension("ready");
     let child: Child = Command::new(program)
         .args(["--ignored", "--exact", CHILD_TEST])
         .env(CHILD_VARIABLE, "1")
+        .env(READY_VARIABLE, &ready)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let guard: ChildGuard = ChildGuard(child);
-    let limit: Instant = Instant::now() + Duration::from_secs(10);
+    let limit: Instant = Instant::now() + START_WAIT;
     loop {
         let running: bool = source
             .executable_path(guard.pid())
             .is_ok_and(|path| path.to_path_buf() == program);
-        if running {
+        if running && ready.exists() {
             return guard;
         }
         assert!(Instant::now() < limit, "the child did not start");

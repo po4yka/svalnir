@@ -91,10 +91,13 @@ Options:
   --section NAME       Scroll to a section of its screen at launch
                        (cleanup, largest-items)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
-                       cleanup rule RULE on Storage
+                       cleanup rule RULE on Storage; `git.linked-worktree`
+                       opens the worktree with no work seen, and
+                       `git.linked-worktree:with-work` the one with work
   --send-plan RULE     With --fixture only: send the plan of the cleanup rule
                        RULE at launch, so that its row on Storage shows the
-                       state of the plan
+                       state of the plan (not `git.linked-worktree`, whose
+                       plan needs one worktree)
   --first-run STATE    With --fixture only: the first-run state (complete,
                        no-state-directory, no-agent). Without it, each
                        fixture is complete
@@ -732,6 +735,7 @@ fn send_fixture_plan(
         options: crate::actions::cleanup::CleanupOptions::default(),
         cancel: svalnir_agent::scan::CancellationToken::new(),
         selection: None,
+        worktree: None,
     };
     let proposal = match source.actions().prepare_cleanup(&request) {
         Ok(proposal) => proposal,
@@ -749,6 +753,13 @@ fn send_fixture_plan(
 
 /// Opens the plan confirmation of the fixture cleanup rule `rule`.
 fn open_fixture_plan(handle: AnyWindowHandle, view: &Entity<MainWindow>, rule: &str, cx: &mut App) {
+    // `git.linked-worktree` opens the plan of the fixture worktree with no
+    // work seen, and `git.linked-worktree:with-work` the plan of the one
+    // with work.
+    let (rule, with_work): (&str, bool) = match rule.strip_suffix(":with-work") {
+        Some(rule) => (rule, true),
+        None => (rule, false),
+    };
     let Some(kind) = fixture_plan_kind(rule) else {
         tracing::error!(
             rule,
@@ -757,6 +768,19 @@ fn open_fixture_plan(handle: AnyWindowHandle, view: &Entity<MainWindow>, rule: &
         return;
     };
     let model: Entity<AppModel> = view.read(cx).model().clone();
+    if kind == PlanKind::Worktree {
+        let path: &str = if with_work {
+            crate::actions::fixture_cleanup::WORKTREE_WITH_WORK
+        } else {
+            crate::actions::fixture_cleanup::WORKTREE_LANDED
+        };
+        model.update(cx, |model, _| {
+            model.set_worktree_selection(crate::actions::cleanup::WorktreeSelection {
+                path: PathBuf::from(path),
+                with_work,
+            });
+        });
+    }
     let opened = handle.update(cx, |_, window, cx| {
         crate::screens::cleanup::open_cleanup(&model, rule, kind, window, cx);
     });

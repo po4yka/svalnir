@@ -12,8 +12,9 @@ use crate::{
         Action, ActionState, Slot,
         cleanup::{
             CleanupDraft, CleanupOptions, CleanupOutcome, CleanupProposal, CleanupSnapshot,
-            MIN_SIZES, PlanKind, RuleInspection, TRASH_PLAN, TrashSelection, UnitRow, bytes_label,
-            chart_rules, plan_gate,
+            MIN_SIZES, PlanKind, RuleInspection, TRASH_PLAN, TrashSelection, UnitRow,
+            WORKTREE_KEPT, WorktreeConfirmation, WorktreeSelection, bytes_label, chart_rules,
+            plan_gate,
         },
     },
     data::{
@@ -101,7 +102,7 @@ pub fn unit_size(unit: &UnitRow) -> String {
 }
 
 fn unit_line(
-    rule: &str,
+    (rule, permits_plan): (&str, bool),
     index: usize,
     unit: &UnitRow,
     model_entity: &Entity<AppModel>,
@@ -150,7 +151,16 @@ fn unit_line(
                 model,
                 tokens,
             )
-        }));
+        }))
+        .children(worktree_control(
+            rule,
+            permits_plan,
+            index,
+            unit,
+            model_entity,
+            model,
+            tokens,
+        ));
     // Each unit is a focus stop with the row actions (§4, "Row menu").
     path_row(
         format!("cleanup-unit-{rule}-{index}"),
@@ -158,6 +168,69 @@ fn unit_line(
         PathBuf::from(&unit.path),
     )
     .into_any_element()
+}
+
+/// The plan control of one linked worktree (`WT-03`): "Plan removal…" for a
+/// worktree with no work seen, and "Plan removal with work…" for one with
+/// work, whose plan lists each item and needs a second confirmation. The
+/// control is off when the lifecycle state permits no plan, or another plan
+/// dialog is open. The plan builder makes each check again.
+fn worktree_control(
+    rule: &str,
+    permits_plan: bool,
+    index: usize,
+    unit: &UnitRow,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    tokens: &Tokens,
+) -> Option<AnyElement> {
+    let mark = unit.worktree.as_ref().filter(|mark| mark.available)?;
+    let label: &'static str = if mark.needs_with_work {
+        "Plan removal with work…"
+    } else {
+        "Plan removal…"
+    };
+    let off: Option<&'static str> = if !permits_plan {
+        Some("The lifecycle state of the rule permits no plan in this build.")
+    } else if model.cleanup_book.open_rule().is_some() {
+        Some("A plan dialog is open, so this control is off until it closes.")
+    } else if model.actions.is_busy(&Slot::Cleanup(rule.to_owned())) {
+        Some("A worktree plan is being sent; this control is off until its state is known.")
+    } else {
+        None
+    };
+    let opener: Entity<AppModel> = model_entity.clone();
+    let selection: WorktreeSelection = WorktreeSelection {
+        path: mark.plan_path.clone(),
+        with_work: mark.needs_with_work,
+    };
+    Some(
+        v_flex()
+            .gap(tokens::SPACE_1)
+            .child(
+                h_flex().child(
+                    ActionButton::new(
+                        SharedString::from(format!("cleanup-worktree-plan-{rule}-{index}")),
+                        label,
+                    )
+                    .accessible_label(format!("{label} {}", unit.path))
+                    .variant(ButtonVariant::Secondary)
+                    .fit()
+                    .disabled(off.is_some())
+                    .on_click(move |_, window, cx| {
+                        open_worktree(&opener, selection.clone(), window, cx);
+                    }),
+                ),
+            )
+            .children(off.map(|reason| {
+                caption(
+                    format!("cleanup-worktree-gate-{rule}-{index}"),
+                    format!("Plan is off: {reason}"),
+                    tokens,
+                )
+            }))
+            .into_any_element(),
+    )
 }
 
 /// The "Exclude" control of a path, with the state line of its last change.
@@ -499,72 +572,22 @@ fn outcome_line(
         .into_any_element()
 }
 
-fn plan_controls(
+/// The state line of the last plan of `rule`, with its Details button, or
+/// `None` before the first plan.
+fn plan_state(
     rule: &RuleInspection,
     model_entity: &Entity<AppModel>,
     model: &AppModel,
     mono: &SharedString,
     tokens: &Tokens,
-) -> Vec<AnyElement> {
-    let Some(kind) = rule.plan else {
-        return vec![caption(
-            format!("cleanup-gate-{}", rule.rule),
-            "Inspection only: this build has no plan for this rule.",
-            tokens,
-        )];
-    };
-    let options: CleanupOptions = model.cleanup_book.options(&rule.rule);
+) -> Option<AnyElement> {
     let slot: Slot = Slot::Cleanup(rule.rule.clone());
-    let busy: bool = model.actions.is_busy(&slot);
-    let open: Option<&str> = model.cleanup_book.open_rule();
-    let reason: Option<&'static str> = plan_gate(rule, &options).or_else(|| {
-        open.filter(|open| *open != rule.rule).map(
-            |_| "The plan of a different rule is open, so this control is off until it closes.",
-        )
-    });
-    let mut out: Vec<AnyElement> = Vec::new();
-    let opener: Entity<AppModel> = model_entity.clone();
-    let id: String = rule.rule.clone();
-    out.push(
-        h_flex()
-            .gap(tokens::SPACE_2)
-            .items_center()
-            .flex_wrap()
-            .child(
-                ActionButton::new(
-                    SharedString::from(format!("cleanup-plan-{}", rule.rule)),
-                    match kind {
-                        PlanKind::Evict => "Make eviction plan…",
-                        PlanKind::Owner => "Make command plan…",
-                        PlanKind::Trash => "Review Trash plan…",
-                    },
-                )
-                .accessible_label(match kind {
-                    PlanKind::Evict => format!("Make eviction plan of {}…", rule.rule),
-                    PlanKind::Owner => format!("Make command plan of {}…", rule.rule),
-                    PlanKind::Trash => format!("Review Trash plan of {}…", rule.rule),
-                })
-                .variant(ButtonVariant::Secondary)
-                .loading(busy)
-                .disabled(reason.is_some())
-                .on_click(move |_, window, cx| {
-                    open_cleanup(&opener, &id, kind, window, cx);
-                }),
-            )
-            .into_any_element(),
-    );
-    if let Some(reason) = reason {
-        out.push(caption(
-            format!("cleanup-gate-{}", rule.rule),
-            format!("Plan is off: {reason}"),
-            tokens,
-        ));
-    }
-    if let Some(state) = model.actions.state(&slot) {
+    let state = model.actions.state(&slot)?;
+    {
         let opener: Entity<AppModel> = model_entity.clone();
         let title: String = format!("Last plan of {}", rule.rule);
         let detail_slot: Slot = slot.clone();
-        out.push(
+        Some(
             h_flex()
                 .w_full()
                 .min_w_0()
@@ -600,8 +623,93 @@ fn plan_controls(
                     }),
                 )
                 .into_any_element(),
-        );
+        )
     }
+}
+
+/// The caption of the worktree rule in place of a plan control: each
+/// worktree has its own control.
+fn worktree_rule_caption(rule: &RuleInspection, tokens: &Tokens) -> AnyElement {
+    caption(
+        format!("cleanup-gate-{}", rule.rule),
+        match rule.dim_reason() {
+            Some(reason) => format!("Each worktree has its own plan control. {reason}"),
+            None => "Each worktree has its own plan control. The plan moves the worktree directory and then its record to the Trash.".to_owned(),
+        },
+        tokens,
+    )
+}
+
+fn plan_controls(
+    rule: &RuleInspection,
+    model_entity: &Entity<AppModel>,
+    model: &AppModel,
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> Vec<AnyElement> {
+    let Some(kind) = rule.plan else {
+        return vec![caption(
+            format!("cleanup-gate-{}", rule.rule),
+            "Inspection only: this build has no plan for this rule.",
+            tokens,
+        )];
+    };
+    // A worktree plan is for one worktree: each worktree has its control.
+    if kind == PlanKind::Worktree {
+        let mut out: Vec<AnyElement> = vec![worktree_rule_caption(rule, tokens)];
+        out.extend(plan_state(rule, model_entity, model, mono, tokens));
+        return out;
+    }
+    let options: CleanupOptions = model.cleanup_book.options(&rule.rule);
+    let slot: Slot = Slot::Cleanup(rule.rule.clone());
+    let busy: bool = model.actions.is_busy(&slot);
+    let open: Option<&str> = model.cleanup_book.open_rule();
+    let reason: Option<&'static str> = plan_gate(rule, &options).or_else(|| {
+        open.filter(|open| *open != rule.rule).map(
+            |_| "The plan of a different rule is open, so this control is off until it closes.",
+        )
+    });
+    let mut out: Vec<AnyElement> = Vec::new();
+    let opener: Entity<AppModel> = model_entity.clone();
+    let id: String = rule.rule.clone();
+    out.push(
+        h_flex()
+            .gap(tokens::SPACE_2)
+            .items_center()
+            .flex_wrap()
+            .child(
+                ActionButton::new(
+                    SharedString::from(format!("cleanup-plan-{}", rule.rule)),
+                    match kind {
+                        PlanKind::Evict => "Make eviction plan…",
+                        PlanKind::Owner => "Make command plan…",
+                        PlanKind::Trash => "Review Trash plan…",
+                        PlanKind::Worktree => "Plan removal…",
+                    },
+                )
+                .accessible_label(match kind {
+                    PlanKind::Evict => format!("Make eviction plan of {}…", rule.rule),
+                    PlanKind::Owner => format!("Make command plan of {}…", rule.rule),
+                    PlanKind::Trash => format!("Review Trash plan of {}…", rule.rule),
+                    PlanKind::Worktree => format!("Plan removal of a worktree of {}…", rule.rule),
+                })
+                .variant(ButtonVariant::Secondary)
+                .loading(busy)
+                .disabled(reason.is_some())
+                .on_click(move |_, window, cx| {
+                    open_cleanup(&opener, &id, kind, window, cx);
+                }),
+            )
+            .into_any_element(),
+    );
+    if let Some(reason) = reason {
+        out.push(caption(
+            format!("cleanup-gate-{}", rule.rule),
+            format!("Plan is off: {reason}"),
+            tokens,
+        ));
+    }
+    out.extend(plan_state(rule, model_entity, model, mono, tokens));
     out
 }
 
@@ -683,7 +791,7 @@ fn rule_findings(
             .min_w_0();
         for (index, unit) in rule.units.iter().enumerate() {
             list = list.child(unit_line(
-                id,
+                (id, rule.permits_plan),
                 index,
                 unit,
                 model_entity,
@@ -1158,7 +1266,7 @@ fn target_list(
         });
     for (index, target) in proposal.targets.iter().enumerate() {
         // A move to the Trash reclaims nothing, so its row has no estimate.
-        let estimate: String = if proposal.kind == PlanKind::Trash {
+        let estimate: String = if matches!(proposal.kind, PlanKind::Trash | PlanKind::Worktree) {
             "to the Trash, no reclaim".to_owned()
         } else {
             target.estimate.map_or_else(
@@ -1229,6 +1337,7 @@ pub fn plan_object(proposal: &CleanupProposal) -> String {
         PlanKind::Trash => format!(
             "The Trash plan binds the {count} selected {entries} of the saved scan, each with the identity that the scan recorded and that the window read again. The agent checks each entry again before it moves it to the Trash, and leaves out an entry that changed."
         ),
+        PlanKind::Worktree => "The plan binds one linked Git worktree: its directory, then its record in the repository, each with its identity, and the facts below. Before the first step the agent inspects the worktree again and moves nothing when a fact changed.".to_owned(),
     }
 }
 
@@ -1243,6 +1352,7 @@ pub fn apply_label(proposal: &CleanupProposal) -> String {
         PlanKind::Owner => format!("Run the command of {}", proposal.rule),
         PlanKind::Trash if proposal.target_count == 1 => "Move 1 entry to the Trash".to_owned(),
         PlanKind::Trash => format!("Move {} entries to the Trash", proposal.target_count),
+        PlanKind::Worktree => "Move the worktree to the Trash".to_owned(),
     }
 }
 
@@ -1321,17 +1431,14 @@ fn omitted_lines(
     ]
 }
 
-fn plan_body(
-    proposal: &CleanupProposal,
-    now: SystemTime,
-    scroll: &ScrollHandle,
-    focus: &FocusHandle,
-    mono: &SharedString,
-    tokens: &Tokens,
-) -> AnyElement {
-    let estimate: String = match proposal.estimate {
+/// The estimate line of a plan: the statement of a move to the Trash, or
+/// the estimated reclaimable bytes with the statement of the plan builder.
+fn estimate_text(proposal: &CleanupProposal) -> String {
+    match proposal.estimate {
         // A move to the Trash is not reclaimed capacity.
-        _ if proposal.kind == PlanKind::Trash => proposal.estimate_statement.clone(),
+        _ if matches!(proposal.kind, PlanKind::Trash | PlanKind::Worktree) => {
+            proposal.estimate_statement.clone()
+        }
         Some(bytes) => format!(
             "Estimated reclaimable bytes: about {}. {} After the operation, this rule shows the removal that the executor verified and the observed capacity change.",
             bytes_label(bytes),
@@ -1341,7 +1448,20 @@ fn plan_body(
             "Estimated reclaimable bytes: not known. {}",
             proposal.estimate_statement
         ),
-    };
+    }
+}
+
+/// The body of a plan dialog. `confirmation` is the second confirmation
+/// of a worktree plan with work, which follows the list of the work.
+fn plan_body(
+    proposal: &CleanupProposal,
+    (now, confirmation): (SystemTime, Option<AnyElement>),
+    (scroll, focus): (&ScrollHandle, &FocusHandle),
+    work_list: (&ScrollHandle, &FocusHandle),
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    let estimate: String = estimate_text(proposal);
     let mut body = v_flex()
         .gap(tokens::SPACE_2)
         .child(body_line(
@@ -1350,7 +1470,20 @@ fn plan_body(
             false,
             tokens,
         ))
+        .children(
+            proposal
+                .worktree
+                .as_ref()
+                .map(|worktree| worktree_head(worktree, tokens)),
+        )
         .child(target_list(proposal, scroll, focus, mono, tokens))
+        .children(
+            proposal
+                .worktree
+                .as_ref()
+                .map(|worktree| worktree_work(worktree, work_list, mono, tokens)),
+        )
+        .children(confirmation)
         .child(caption("confirm-estimate", estimate, tokens))
         .children(proposal.plan_id.as_ref().map(|plan_id| {
             fact_with_copy(
@@ -1415,6 +1548,198 @@ fn plan_body(
     .into_any_element()
 }
 
+/// The branch, the verdict, and the facts of a worktree plan.
+fn worktree_head(worktree: &WorktreeConfirmation, tokens: &Tokens) -> AnyElement {
+    let verdict: &str = match worktree.verdict.as_str() {
+        "has_work" => "Work seen: the worktree has changes or files that exist only in it.",
+        "no_work_seen" => "No work seen: each fact is known, and none shows work.",
+        _ => "The work of the worktree is not known.",
+    };
+    let mut facts = v_flex().gap(tokens::SPACE_1);
+    for (index, fact) in worktree.facts.iter().enumerate() {
+        facts = facts.child(
+            div()
+                .id(SharedString::from(format!("confirm-worktree-fact-{index}")))
+                .test_support()
+                .aria_label(fact.clone())
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(fact.clone()),
+        );
+    }
+    v_flex()
+        .gap(tokens::SPACE_1)
+        .child(
+            h_flex()
+                .gap(tokens::SPACE_2)
+                .items_center()
+                .child(
+                    div()
+                        .text_size(tokens::TEXT_DATA)
+                        .text_color(to_hsla(tokens.muted_foreground))
+                        .child("Branch"),
+                )
+                .child(MonoTag::new(
+                    "confirm-worktree-branch",
+                    worktree.branch.clone(),
+                )),
+        )
+        .child(body_line(
+            "confirm-worktree-verdict",
+            verdict,
+            false,
+            tokens,
+        ))
+        .child(inset(facts, tokens))
+        .child(caption("confirm-worktree-kept", WORKTREE_KEPT, tokens))
+        .into_any_element()
+}
+
+/// The work items of a worktree plan with work: each changed tracked file
+/// and each file that Git does not track, in a bounded list that scrolls,
+/// and the count of the entries that Git ignores. A plan with no work seen
+/// names only the ignored entries.
+fn worktree_work(
+    worktree: &WorktreeConfirmation,
+    (scroll, focus): (&ScrollHandle, &FocusHandle),
+    mono: &SharedString,
+    tokens: &Tokens,
+) -> AnyElement {
+    let ignored: String = format!(
+        "Entries that Git ignores go to the Trash with the directory: {}.",
+        worktree.ignored
+    );
+    if !worktree.with_work {
+        return caption("confirm-worktree-ignored", ignored, tokens);
+    }
+    let mut list = v_flex()
+        .id("confirm-worktree-work")
+        .role(Role::List)
+        .test_support()
+        .aria_label(format!(
+            "Work that goes to the Trash: {} changed tracked files and {} files that Git does not track. The arrow keys, Page Up, Page Down, Space, Home, and End scroll the list.",
+            worktree.changed.len(),
+            worktree.untracked.len()
+        ))
+        .track_focus(focus)
+        .track_scroll(scroll)
+        .max_h(px(TARGET_LIST_HEIGHT))
+        .overflow_y_scroll()
+        .gap(tokens::SPACE_1)
+        // The edge is always there, so the ring does not move the layout.
+        .border_2()
+        .border_color(gpui_kit::Hsla::transparent_black())
+        .focus_visible(move |style| style.border_color(to_hsla(tokens.brand)))
+        .on_key_down({
+            let key_scroll: ScrollHandle = scroll.clone();
+            move |event, window, cx| {
+                let offset = key_scroll.offset();
+                let max: f32 = f32::from(key_scroll.max_offset().y);
+                let page: f32 = (TARGET_LIST_HEIGHT - TARGET_ROW_STEP).max(TARGET_ROW_STEP);
+                if let Some(y) = list_scroll(
+                    event.keystroke.key.as_str(),
+                    f32::from(offset.y),
+                    max,
+                    TARGET_ROW_STEP,
+                    page,
+                ) {
+                    key_scroll.set_offset(point(offset.x, px(y)));
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            }
+        });
+    for (index, (kind, path)) in worktree
+        .changed
+        .iter()
+        .map(|path| ("changed", path))
+        .chain(worktree.untracked.iter().map(|path| ("not tracked", path)))
+        .enumerate()
+    {
+        let text: String = format!("{kind}  {path}");
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("confirm-worktree-item-{index}")))
+                .role(Role::ListItem)
+                .test_support()
+                .aria_label(text.clone())
+                .font_family(mono.clone())
+                .text_size(tokens::TEXT_CAPTION)
+                .child(text),
+        );
+    }
+    v_flex()
+        .gap(tokens::SPACE_1)
+        .child(body_line(
+            "confirm-worktree-work-title",
+            "The work below exists only in this worktree. It goes to the Trash with the directory; staged content that differs from these files is lost.",
+            false,
+            tokens,
+        ))
+        .child(inset(list, tokens))
+        .child(caption("confirm-worktree-ignored", ignored, tokens))
+        .into_any_element()
+}
+
+/// The second confirmation of a worktree plan with work: the apply button
+/// stays off until the user checks it.
+fn work_confirmation(model: &Entity<AppModel>, confirmed: bool, tokens: &Tokens) -> AnyElement {
+    let model: Entity<AppModel> = model.clone();
+    let label: &'static str = "I checked the listed work";
+    let consequence: &'static str = "It goes to the Trash with the directory, and staged content that differs from it is lost. The apply button stays off until this box is checked.";
+    v_flex()
+        .gap(tokens::SPACE_1)
+        .min_w_0()
+        .child(
+            h_flex()
+                .id("confirm-worktree-work-confirmed")
+                .test_support()
+                .aria_label(format!(
+                    "{label}. {consequence} ({})",
+                    if confirmed { "checked" } else { "not checked" }
+                ))
+                .child(Revealed::new(
+                    "confirm-worktree-work-confirmed-box",
+                    Checkbox::new("confirm-worktree-work-confirmed-box")
+                        .label(label)
+                        .checked(confirmed)
+                        .on_click(move |value, _, cx| {
+                            let value: bool = *value;
+                            model.update(cx, |model, cx| model.set_work_confirmed(value, cx));
+                        }),
+                )),
+        )
+        .child(caption(
+            "confirm-worktree-work-consequence",
+            consequence,
+            tokens,
+        ))
+        .into_any_element()
+}
+
+/// The apply button of a ready plan: it sends the plan and closes the
+/// dialog. `disabled` is true while a second confirmation is missing.
+fn apply_button(
+    proposal: &Arc<CleanupProposal>,
+    model: &Entity<AppModel>,
+    disabled: bool,
+) -> AnyElement {
+    let action = Action::Clean {
+        proposal: Arc::clone(proposal),
+    };
+    let sender: Entity<AppModel> = model.clone();
+    ActionButton::new("confirm-ok", apply_label(proposal))
+        .variant(ButtonVariant::Secondary)
+        .fit()
+        .disabled(disabled)
+        .on_click(move |_, window, cx| {
+            let action = action.clone();
+            sender.update(cx, |model, cx| model.run_action(action, cx));
+            window.close_dialog(cx);
+        })
+        .into_any_element()
+}
+
 fn cancel_button(model: Entity<AppModel>) -> AnyElement {
     ActionButton::new("confirm-cancel", "Cancel")
         .first_stop()
@@ -1444,6 +1769,11 @@ impl DialogTexts {
                 empty: "No selected entry is a candidate now, so there is no plan to apply. Nothing was recorded.",
                 expired: "The plan expired, so it cannot be sent. Make a new plan from a new reading of the selected entries.",
             },
+            PlanKind::Worktree => Self {
+                preparing: "Inspecting the worktree again and making the plan. Nothing is recorded yet.",
+                empty: "The worktree gives no plan now. Nothing was recorded.",
+                expired: "The plan expired, so it cannot be sent. Make a new plan from a new inspection of the worktree.",
+            },
             PlanKind::Evict | PlanKind::Owner => Self {
                 preparing: "Reading the rule and making the plan. Nothing is recorded yet.",
                 empty: "No entry of this rule is a candidate now, so there is no plan to apply. Nothing was recorded.",
@@ -1466,6 +1796,29 @@ pub fn open_trash(
     open_cleanup(model, TRASH_PLAN, PlanKind::Trash, window, cx);
 }
 
+/// Opens the removal plan of one linked worktree (`WT-03`) in the plan
+/// dialog of the worktree rule.
+pub fn open_worktree(
+    model: &Entity<AppModel>,
+    selection: WorktreeSelection,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // The selection is for the dialog that this call opens: while another
+    // plan dialog is open, nothing changes.
+    if model.read(cx).cleanup_book.open_rule().is_some() {
+        return;
+    }
+    model.update(cx, |model, _| model.set_worktree_selection(selection));
+    open_cleanup(
+        model,
+        svalnir_agent::rules::worktrees::WORKTREE_RULE_ID,
+        PlanKind::Worktree,
+        window,
+        cx,
+    );
+}
+
 /// Opens the plan dialog of `rule` and makes its plan in the background.
 /// The dialog shows the sealed plan; it sends nothing until the apply
 /// button is pressed, and it removes that button when the plan expires.
@@ -1485,6 +1838,9 @@ pub fn open_cleanup(
     let scroll: ScrollHandle = ScrollHandle::new();
     // The list is a focus stop, so that its scroll keys work.
     let focus: FocusHandle = cx.focus_handle().tab_stop(true);
+    // The list of the work of a worktree plan scrolls with the same keys.
+    let work_scroll: ScrollHandle = ScrollHandle::new();
+    let work_focus: FocusHandle = cx.focus_handle().tab_stop(true);
     let texts: DialogTexts = DialogTexts::of(kind);
     let revealer: std::rc::Rc<std::cell::RefCell<Revealer>> = std::rc::Rc::default();
     window.open_dialog(cx, move |dialog: Dialog, window, cx| {
@@ -1495,10 +1851,10 @@ pub fn open_cleanup(
         let now: SystemTime = SystemTime::now();
         let close_model: Entity<AppModel> = model.clone();
         let dialog = dialog
-            .title(if kind == PlanKind::Trash {
-                "Trash plan of the selected entries".to_owned()
-            } else {
-                format!("Plan of {rule}")
+            .title(match kind {
+                PlanKind::Trash => "Trash plan of the selected entries".to_owned(),
+                PlanKind::Worktree => "Removal plan of a linked worktree".to_owned(),
+                PlanKind::Evict | PlanKind::Owner => format!("Plan of {rule}"),
             })
             .overlay_closable(false)
             .close_button(false)
@@ -1549,23 +1905,28 @@ pub fn open_cleanup(
                     ]))
             }
             Some(CleanupDraft::Ready(proposal)) => {
-                let action = Action::Clean {
-                    proposal: Arc::clone(&proposal),
-                };
-                let sender: Entity<AppModel> = model.clone();
+                // A worktree plan with work needs the second confirmation.
+                let needs_confirmation: bool = proposal
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|worktree| worktree.with_work);
+                let confirmed: bool = model.read(cx).cleanup_book.work_confirmed;
                 dialog
-                    .child(plan_body(&proposal, now, &scroll, &focus, &mono, tokens))
+                    .child(plan_body(
+                        &proposal,
+                        (
+                            now,
+                            needs_confirmation
+                                .then(|| work_confirmation(&model, confirmed, tokens)),
+                        ),
+                        (&scroll, &focus),
+                        (&work_scroll, &work_focus),
+                        &mono,
+                        tokens,
+                    ))
                     .footer(footer(vec![
                         cancel_button(model.clone()),
-                        ActionButton::new("confirm-ok", apply_label(&proposal))
-                            .variant(ButtonVariant::Secondary)
-                            .fit()
-                            .on_click(move |_, window, cx| {
-                                let action = action.clone();
-                                sender.update(cx, |model, cx| model.run_action(action, cx));
-                                window.close_dialog(cx);
-                            })
-                            .into_any_element(),
+                        apply_button(&proposal, &model, needs_confirmation && !confirmed),
                     ]))
             }
         }
@@ -1586,6 +1947,7 @@ mod tests {
             partial: true,
             reason: None,
             exclude_path: None,
+            worktree: None,
         };
         assert_eq!(
             unit_size(&unit),

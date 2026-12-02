@@ -13,7 +13,8 @@ use super::{
     cleanup::{
         CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget,
         OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind, TRASH_PLAN,
-        TRASH_STATEMENT, TrashSelection, UnitRow, repository_warning,
+        TRASH_STATEMENT, TrashSelection, UnitRow, WorktreeConfirmation, WorktreeMark,
+        WorktreeSelection, repository_warning,
     },
 };
 use crate::data::model::{Measured, OperationPhase};
@@ -44,6 +45,7 @@ fn unit(path: &str, size: u64, kind: SizeKind, reason: Option<&str>) -> UnitRow 
         partial: false,
         reason: reason.map(str::to_owned),
         exclude_path: Some(path.to_owned()),
+        worktree: None,
     }
 }
 
@@ -246,25 +248,164 @@ fn pnpm_rule() -> RuleInspection {
     }
 }
 
+/// The fixture worktree with work: a changed file and a file that Git does
+/// not track.
+pub const WORKTREE_WITH_WORK: &str = "/Users/fixture/Projects/engine/.worktrees/fix-cache";
+
+/// The fixture worktree with no work seen, whose commit is in the default
+/// branch.
+pub const WORKTREE_LANDED: &str = "/Users/fixture/Projects/engine/.worktrees/landed-docs";
+
+/// The record of the fixture worktree whose directory is gone: its plan
+/// names the record and has it as its one target.
+pub const WORKTREE_GONE_RECORD: &str = "/Users/fixture/Projects/engine/.git/worktrees/gone-spike";
+
+fn worktree_mark(
+    available: bool,
+    needs_with_work: bool,
+    refusal: Option<&str>,
+    plan_path: &str,
+) -> WorktreeMark {
+    WorktreeMark {
+        available,
+        needs_with_work,
+        refusal: refusal.map(str::to_owned),
+        plan_path: std::path::PathBuf::from(plan_path),
+    }
+}
+
+fn worktree_unit(path: &str, mark: WorktreeMark) -> UnitRow {
+    UnitRow {
+        path: path.to_owned(),
+        size: None,
+        size_kind: SizeKind::AllocatedUpperBound,
+        partial: false,
+        reason: mark.refusal.clone(),
+        exclude_path: Some(path.to_owned()),
+        worktree: Some(mark),
+    }
+}
+
 fn worktree_rule() -> RuleInspection {
     RuleInspection {
         roots: vec![root("/Users/fixture/Projects", "examined")],
-        units: vec![UnitRow {
-            path: "/Users/fixture/Projects/engine/.worktrees/fix-cache".to_owned(),
-            size: None,
-            size_kind: SizeKind::AllocatedUpperBound,
-            partial: false,
-            reason: Some("uncommitted_changes".to_owned()),
-            exclude_path: Some("/Users/fixture/Projects/engine/.worktrees/fix-cache".to_owned()),
-        }],
+        units: vec![
+            worktree_unit(
+                WORKTREE_LANDED,
+                worktree_mark(true, false, None, WORKTREE_LANDED),
+            ),
+            worktree_unit(
+                WORKTREE_WITH_WORK,
+                worktree_mark(true, true, None, WORKTREE_WITH_WORK),
+            ),
+            worktree_unit(
+                "/Users/fixture/Projects/engine/.worktrees/locked-spike",
+                worktree_mark(
+                    false,
+                    false,
+                    Some("worktree_locked"),
+                    "/Users/fixture/Projects/engine/.worktrees/locked-spike",
+                ),
+            ),
+            // The directory is gone: the plan names the record.
+            worktree_unit(
+                "/Users/fixture/Projects/engine/.worktrees/gone-spike",
+                worktree_mark(true, false, None, WORKTREE_GONE_RECORD),
+            ),
+        ],
         ..base(
             "git.linked-worktree",
             RuleFamily::Worktree,
             "git",
-            false,
-            None,
+            true,
+            Some(PlanKind::Worktree),
         )
     }
+}
+
+/// The worktree plan of a fixture selection.
+fn worktree_proposal(
+    request: &CleanupRequest,
+    available: bool,
+) -> Result<CleanupProposal, ActionState> {
+    let selection: &WorktreeSelection = request
+        .worktree
+        .as_ref()
+        .ok_or_else(|| ActionState::refused("worktree_required"))?;
+    if !available {
+        return Err(ActionState::Unavailable(Unavailable::NoAgent));
+    }
+    let path: String = selection.path.display().to_string();
+    let with_work: bool = path == WORKTREE_WITH_WORK;
+    // A record names a worktree whose directory is gone: the record is the
+    // one target.
+    let record_only: bool = path == WORKTREE_GONE_RECORD;
+    if with_work && !selection.with_work {
+        return Err(ActionState::refused("worktree_has_work"));
+    }
+    let name: &str = path.rsplit('/').next().unwrap_or_default();
+    let record: String = format!("/Users/fixture/Projects/engine/.git/worktrees/{name}");
+    let mut targets: Vec<CleanupTarget> = vec![CleanupTarget {
+        path: record,
+        estimate: None,
+    }];
+    if !record_only {
+        targets.insert(
+            0,
+            CleanupTarget {
+                path: path.clone(),
+                estimate: None,
+            },
+        );
+    }
+    let (changed, untracked): (Vec<String>, Vec<String>) = if with_work {
+        (
+            vec!["src/cache.rs".to_owned()],
+            vec!["notes/plan.md".to_owned()],
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let facts: Vec<String> = vec![
+        format!(
+            "Landed in the default branch: {}",
+            if with_work { "no" } else { "yes" }
+        ),
+        "Commits that no branch has: 0".to_owned(),
+        "Staged changes: no".to_owned(),
+        format!("Changed tracked files: {}", changed.len()),
+        format!("Files that Git does not track: {}", untracked.len()),
+        "Entries that Git ignores: 1".to_owned(),
+        "Locked: no".to_owned(),
+    ];
+    Ok(CleanupProposal {
+        rule: request.rule.clone(),
+        kind: PlanKind::Worktree,
+        plan_id: Some("plan-fixture-worktree".to_owned()),
+        digest: Some(FIXTURE_DIGEST.to_owned()),
+        target_count: targets.len(),
+        estimate: None,
+        estimate_statement: TRASH_STATEMENT.to_owned(),
+        omitted_count: 0,
+        omitted: Vec::new(),
+        warnings: Vec::new(),
+        owner: None,
+        consequence: "The directory of the worktree and then its record move to the Trash. Git then no longer lists the worktree.".to_owned(),
+        permanent: false,
+        clear: false,
+        expires_at: SystemTime::now() + PLAN_LIFETIME,
+        plan: None,
+        worktree: Some(WorktreeConfirmation {
+            branch: name.to_owned(),
+            verdict: if with_work { "has_work" } else { "no_work_seen" }.to_owned(),
+            facts,
+            changed,
+            untracked,
+            ignored: 1,
+            with_work,
+        }),
+        targets,
+    })
 }
 
 fn xcode_rule() -> RuleInspection {
@@ -369,6 +510,7 @@ fn trash_proposal(
         clear: false,
         expires_at: SystemTime::now() + PLAN_LIFETIME,
         plan: None,
+        worktree: None,
         targets,
     })
 }
@@ -382,6 +524,9 @@ fn trash_proposal(
 pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProposal, ActionState> {
     if request.kind == PlanKind::Trash {
         return trash_proposal(request, available);
+    }
+    if request.kind == PlanKind::Worktree {
+        return worktree_proposal(request, available);
     }
     let rules: Vec<RuleInspection> = inspections();
     let rule: &RuleInspection = rules
@@ -426,8 +571,11 @@ pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProp
         PlanKind::Owner => {
             "The producer runs its own command on the scope. There is no undo. Svalnir measures the scope again after the command."
         }
-        // A rule has no Trash plan; `trash_proposal` makes it.
-        PlanKind::Trash => return Err(ActionState::refused("rule_mode_not_validated")),
+        // A rule has no Trash plan; `trash_proposal` and
+        // `worktree_proposal` make them.
+        PlanKind::Trash | PlanKind::Worktree => {
+            return Err(ActionState::refused("rule_mode_not_validated"));
+        }
     };
     let count: usize = targets.len();
     Ok(CleanupProposal {
@@ -447,6 +595,7 @@ pub fn proposal(request: &CleanupRequest, available: bool) -> Result<CleanupProp
         clear: rule.needs_clear,
         expires_at: SystemTime::now() + PLAN_LIFETIME,
         plan: None,
+        worktree: None,
         targets,
     })
 }
@@ -598,6 +747,7 @@ mod tests {
             options,
             cancel: svalnir_agent::scan::CancellationToken::new(),
             selection: None,
+            worktree: None,
         }
     }
 
@@ -731,5 +881,45 @@ mod tests {
                 rule.rule
             );
         }
+    }
+
+    #[test]
+    fn a_fixture_worktree_plan_has_two_targets_and_a_with_work_plan_needs_the_choice() {
+        use crate::actions::cleanup::WorktreeSelection;
+        let plan = |path: &str, with_work: bool| {
+            let mut request = request(
+                "git.linked-worktree",
+                PlanKind::Worktree,
+                CleanupOptions::default(),
+            );
+            request.worktree = Some(WorktreeSelection {
+                path: std::path::PathBuf::from(path),
+                with_work,
+            });
+            proposal(&request, true)
+        };
+        let landed = plan(WORKTREE_LANDED, false).unwrap();
+        assert_eq!(landed.target_count, 2);
+        assert_eq!(landed.estimate, None);
+        assert!(!landed.permanent);
+        assert!(!landed.worktree.as_ref().unwrap().with_work);
+        // A worktree with work needs the explicit choice.
+        assert_eq!(
+            plan(WORKTREE_WITH_WORK, false).err(),
+            Some(ActionState::refused("worktree_has_work"))
+        );
+        // A worktree whose directory is gone: the record alone.
+        let gone = plan(WORKTREE_GONE_RECORD, false).unwrap();
+        assert_eq!(gone.target_count, 1);
+        assert_eq!(gone.targets[0].path, WORKTREE_GONE_RECORD);
+        // Each available row names the path of its plan.
+        let rule = worktree_rule();
+        assert_eq!(
+            rule.units[3].worktree.as_ref().unwrap().plan_path,
+            std::path::PathBuf::from(WORKTREE_GONE_RECORD)
+        );
+        let work = plan(WORKTREE_WITH_WORK, true).unwrap();
+        assert!(work.worktree.as_ref().unwrap().with_work);
+        assert_eq!(work.worktree.as_ref().unwrap().untracked, ["notes/plan.md"]);
     }
 }

@@ -2438,6 +2438,7 @@ mod tests {
             kind,
             cancel: CancellationToken::new(),
             selection: None,
+            worktree: None,
             options: CleanupOptions {
                 include_clear,
                 ..CleanupOptions::default()
@@ -2646,6 +2647,7 @@ mod tests {
                 scan_id: scan_id.to_owned(),
                 entries,
             }),
+            worktree: None,
         }
     }
 

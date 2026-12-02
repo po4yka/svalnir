@@ -16,7 +16,8 @@ use super::{
     cleanup::{
         CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget, OwnerFacts, PlanKind,
         RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, TRASH_STATEMENT, UNIT_LIMIT,
-        UnitRow, exclusion_path, repository_warning,
+        UnitRow, WorktreeMark, WorktreeSelection, exclusion_path, repository_warning,
+        worktree_confirmation, worktree_plan_path,
     },
 };
 use std::{
@@ -232,6 +233,7 @@ fn cache_unit(path: &Path, measurement: &CacheMeasurement) -> UnitRow {
         partial: measurement.partial,
         reason: None,
         exclude_path: exclusion_path(Some(path)),
+        worktree: None,
     }
 }
 
@@ -257,6 +259,7 @@ fn refused_unit(path: &Path, reason: &str) -> UnitRow {
         partial: false,
         reason: Some(reason.to_owned()),
         exclude_path: exclusion_path(Some(path)),
+        worktree: None,
     }
 }
 
@@ -393,6 +396,7 @@ fn add_owner(inspection: &mut RuleInspection, owner: &OwnerInspection) {
                 partial: !measured.complete,
                 reason: None,
                 exclude_path: exclusion_path(owner.scope.path.as_deref()),
+                worktree: None,
             },
         );
     }
@@ -493,8 +497,31 @@ fn inspect_worktrees(
                     size: None,
                     size_kind: SizeKind::AllocatedUpperBound,
                     partial: false,
-                    reason: repository.refused.map(str::to_owned),
+                    // The reason of a refused repository, else the first
+                    // refusal of the removal mark of the worktree.
+                    reason: repository
+                        .refused
+                        .or(worktree.removal_plan.refusal)
+                        .map(str::to_owned),
                     exclude_path: exclusion_path(worktree.path.as_deref()),
+                    worktree: repository
+                        .refused
+                        .is_none()
+                        .then(|| {
+                            worktree_plan_path(
+                                worktree.presence
+                                    == svalnir_agent::rules::worktrees::WorktreePresence::Present,
+                                worktree.path.as_deref(),
+                                &worktree.record,
+                            )
+                        })
+                        .flatten()
+                        .map(|plan_path| WorktreeMark {
+                            available: worktree.removal_plan.available,
+                            needs_with_work: worktree.removal_plan.needs_with_work,
+                            refusal: worktree.removal_plan.refusal.map(str::to_owned),
+                            plan_path,
+                        }),
                 },
             );
         }
@@ -575,6 +602,7 @@ fn inspect_clear(
                 exclude_path: exclusion_path(Some(
                     &candidate.candidate.candidate.path.to_path_buf(),
                 )),
+                worktree: None,
             },
         );
     }
@@ -707,8 +735,19 @@ pub(super) fn inspect_rules(
     }
     // The linked Git worktrees.
     let worktrees: &Rule = registry.worktrees().rule();
-    let mut worktree: RuleInspection =
-        empty_inspection(worktrees, RuleFamily::Worktree, None, false);
+    // Each worktree that the mark permits has its own plan control; the
+    // plan needs the state `manual_action_validated` of the layout.
+    let mut worktree: RuleInspection = empty_inspection(
+        worktrees,
+        RuleFamily::Worktree,
+        Some(PlanKind::Worktree),
+        worktrees
+            .permits(
+                svalnir_agent::rules::worktrees::WORKTREE_LAYOUT,
+                &svalnir_core::rule::RuleMode::ManualTrash,
+            )
+            .is_ok(),
+    );
     inspect_worktrees(&host, registry, cancel, &mut worktree);
     rules.push(worktree);
     stopped()?;
@@ -754,8 +793,9 @@ pub(super) fn check_request(
     let checked: Result<(), RuleSelectionError> = match request.kind {
         PlanKind::Evict => cleanup::evict_rule(registry, &request.rule, include_clear).map(drop),
         PlanKind::Owner => cleanup::owner_rule(registry, &request.rule, include_clear).map(drop),
-        // A Trash plan of scan entries has no rule.
-        PlanKind::Trash => Ok(()),
+        // A Trash plan of scan entries has no rule, and the plan of a
+        // worktree resolves its rule when it is made.
+        PlanKind::Trash | PlanKind::Worktree => Ok(()),
     };
     checked.map_err(|error| ActionState::refused(error.code()))
 }
@@ -824,6 +864,7 @@ pub(super) fn build(
         PlanKind::Evict => build_evict(registry, request, &host, &plan_inputs, inputs.cancel)?,
         PlanKind::Owner => build_owner(registry, request, &host, &plan_inputs, inputs.cancel)?,
         PlanKind::Trash => return build_trash(request, inputs, &plan_inputs),
+        PlanKind::Worktree => return build_worktree(registry, request, &host, &plan_inputs),
     };
     proposal.clear = cleanup::needs_clear_consent(registry, &request.rule);
     Ok(proposal)
@@ -1014,6 +1055,42 @@ fn build_evict(
     let mut proposal: CleanupProposal =
         proposal_of(request, &outcome, &explain(&outcome, inputs.clock));
     add_discovery_notes(&mut proposal, &discovery, &below);
+    Ok(proposal)
+}
+
+/// Makes the plan of one linked worktree (`WT-03`) with the function that
+/// `clean plan --mode trash --rule git.linked-worktree --worktree PATH`
+/// uses: a new inspection of the worktree, the refusals of the rule, and
+/// the sealed binding. Nothing is recorded.
+fn build_worktree(
+    registry: &ReviewedRules,
+    request: &CleanupRequest,
+    host: &Host,
+    inputs: &ManualPlanInputs<'_>,
+) -> Result<CleanupProposal, ActionState> {
+    let selection: &WorktreeSelection = request
+        .worktree
+        .as_ref()
+        .ok_or_else(|| ActionState::refused("worktree_required"))?;
+    let planned: cleanup::WorktreePlan = cleanup::plan_worktree(
+        registry,
+        &host.manual(),
+        host.evidence.as_ref(),
+        &selection.path,
+        selection.with_work,
+        inputs,
+    )
+    .map_err(|error| match error {
+        cleanup::WorktreePlanError::Refused(code) => ActionState::refused(code),
+        cleanup::WorktreePlanError::Plan(error) => plan_refusal(&error),
+    })?;
+    let explanation: PlanExplanation = explain(&planned.outcome, inputs.clock);
+    let mut proposal: CleanupProposal = proposal_of(request, &planned.outcome, &explanation);
+    proposal.permanent = false;
+    // A move to the Trash is not reclaimed capacity.
+    proposal.estimate = None;
+    TRASH_STATEMENT.clone_into(&mut proposal.estimate_statement);
+    proposal.worktree = Some(worktree_confirmation(&planned.subject.binding));
     Ok(proposal)
 }
 
@@ -1232,6 +1309,7 @@ fn proposal_of(
             .as_deref()
             .map_or_else(SystemTime::now, super::live::expiry_wall),
         plan,
+        worktree: None,
         targets,
     }
 }
@@ -1315,6 +1393,7 @@ mod tests {
             options,
             cancel: CancellationToken::new(),
             selection: None,
+            worktree: None,
         }
     }
 

@@ -13,6 +13,7 @@ use crate::data::model::{Measured, OperationPhase};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 use svalnir_agent::scan::CancellationToken;
 use svalnir_core::action::Plan;
+use svalnir_core::file::LosslessPath;
 
 /// The most units of one rule that an inspection keeps for the view.
 pub const UNIT_LIMIT: usize = 32;
@@ -76,6 +77,10 @@ pub enum PlanKind {
     /// (`clean plan --mode trash --scan SCAN_ID --entry PATH`). The window
     /// offers no `permanent` plan of scan entries.
     Trash,
+    /// The move of one linked Git worktree and its record to the Trash
+    /// (`clean plan --mode trash --rule git.linked-worktree --worktree
+    /// PATH`, `docs/CLEANUP_RULES.md` section 12, "Removal mode").
+    Worktree,
 }
 
 impl PlanKind {
@@ -85,7 +90,7 @@ impl PlanKind {
         match self {
             Self::Evict => "evict",
             Self::Owner => "owner",
-            Self::Trash => "trash",
+            Self::Trash | Self::Worktree => "trash",
         }
     }
 }
@@ -147,7 +152,78 @@ pub struct UnitRow {
     /// and valid UTF-8, so that the configuration names this unit. `None`:
     /// the unit has no "Exclude" control.
     pub exclude_path: Option<String>,
+    /// For a linked worktree: whether the facts of the inspection permit a
+    /// removal plan. `None` for each other unit.
+    pub worktree: Option<WorktreeMark>,
 }
+
+/// The removal mark of one worktree of the inspection, from
+/// `svalnir_agent::rules::worktrees::removal_mark`. The plan makes the use
+/// check and the protections again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeMark {
+    /// Whether the facts permit a plan.
+    pub available: bool,
+    /// Whether the worktree has work, so that the plan needs the explicit
+    /// choice and the second confirmation.
+    pub needs_with_work: bool,
+    /// The stable code of the first refusal, when there is one.
+    pub refusal: Option<String>,
+    /// The path that a plan names: the directory of the worktree when it is
+    /// present, else its record `.git/worktrees/NAME`, as
+    /// `clean plan --worktree` takes it.
+    pub plan_path: std::path::PathBuf,
+}
+
+/// The path that a worktree plan names: the directory when it is present,
+/// else the record. `None` when the directory is present and has no path.
+#[must_use]
+pub fn worktree_plan_path(
+    present: bool,
+    directory: Option<&std::path::Path>,
+    record: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    if present {
+        directory.map(std::path::Path::to_path_buf)
+    } else {
+        Some(record.to_path_buf())
+    }
+}
+
+/// The worktree of a [`PlanKind::Worktree`] plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeSelection {
+    /// The directory of the worktree, or its record when the directory is
+    /// absent.
+    pub path: std::path::PathBuf,
+    /// The explicit choice for a worktree with work (`--with-work`).
+    pub with_work: bool,
+}
+
+/// What the confirmation of a worktree plan shows: the branch, the facts,
+/// the work items, and where the work stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeConfirmation {
+    /// The branch, or the detached commit.
+    pub branch: String,
+    /// The verdict: `no_work_seen` or `has_work`.
+    pub verdict: String,
+    /// Each fact as one line, for example "Landed: yes".
+    pub facts: Vec<String>,
+    /// The changed tracked files, relative to the worktree.
+    pub changed: Vec<String>,
+    /// The files that Git does not track and does not ignore.
+    pub untracked: Vec<String>,
+    /// The number of the entries that Git ignores.
+    pub ignored: usize,
+    /// Whether the plan is for a worktree with work: its apply needs the
+    /// second confirmation.
+    pub with_work: bool,
+}
+
+/// Where the work of a worktree stays after the two transfers
+/// (`docs/CLEANUP_RULES.md` section 12, "Removal mode").
+pub const WORKTREE_KEPT: &str = "The directory of the worktree goes to the Trash first, then its record in the repository. The Trash keeps the files of the work tree: the changed files, the files that Git does not track, and the entries that Git ignores. Staged content that differs from the work tree is not kept. A commit that no branch has is not kept either, so such a worktree gets no plan. Svalnir does not put the items back; you can move them from the Trash.";
 
 /// The exact path text of `path` for an exclusion: `None` for a path that
 /// is not absolute or not valid UTF-8, whose display text would name a
@@ -301,6 +377,9 @@ pub struct CleanupRequest {
     /// The saved scan and its selected entries of a [`PlanKind::Trash`]
     /// plan. `None` for a plan of a rule.
     pub selection: Option<TrashSelection>,
+    /// The worktree of a [`PlanKind::Worktree`] plan. `None` for each other
+    /// plan.
+    pub worktree: Option<WorktreeSelection>,
 }
 
 /// The key of the Trash plan of scan entries in the plan dialog and in the
@@ -405,6 +484,8 @@ pub struct CleanupProposal {
     /// The sealed plan. `None` for a fixture, and for a plan with no
     /// target.
     pub plan: Option<Arc<Plan>>,
+    /// The confirmation of a [`PlanKind::Worktree`] plan.
+    pub worktree: Option<WorktreeConfirmation>,
 }
 
 impl CleanupProposal {
@@ -445,6 +526,12 @@ pub struct CleanupBook {
     request: u64,
     /// The cancellation of the latest preparation.
     cancel: Option<CancellationToken>,
+    /// The second confirmation of a worktree plan with work: the user
+    /// checked that the listed work goes to the Trash. Each new plan and
+    /// each close clears it.
+    pub work_confirmed: bool,
+    /// The worktree of the next worktree plan of the window (`WT-03`).
+    pub worktree: Option<WorktreeSelection>,
 }
 
 impl CleanupBook {
@@ -468,6 +555,7 @@ impl CleanupBook {
         let cancel: CancellationToken = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         self.request = self.request.wrapping_add(1);
+        self.work_confirmed = false;
         (self.request, cancel)
     }
 
@@ -525,6 +613,7 @@ impl CleanupBook {
         }
         self.request = self.request.wrapping_add(1);
         self.dialog = None;
+        self.work_confirmed = false;
     }
 }
 
@@ -698,6 +787,98 @@ impl CleanupOutcome {
             ),
             _ => format!("{removed}. {capacity}."),
         }
+    }
+}
+
+/// The text of a known fact, or "not known" with its reason.
+fn fact_text<T>(
+    fact: &svalnir_core::action::WorktreeFact<T>,
+    known: impl Fn(&T) -> String,
+) -> String {
+    match fact {
+        svalnir_core::action::WorktreeFact::Known(value) => known(value),
+        svalnir_core::action::WorktreeFact::Unknown(reason) => format!("not known ({reason})"),
+    }
+}
+
+/// The confirmation of the worktree plan whose sealed binding is
+/// `binding`: the branch, the verdict, each fact, and the work items.
+#[must_use]
+pub fn worktree_confirmation(
+    binding: &svalnir_core::action::WorktreeBinding,
+) -> WorktreeConfirmation {
+    use svalnir_core::action::{WorktreeCount, WorktreeLanded, WorktreeVerdict};
+    let count = |count: &WorktreeCount| {
+        if count.more {
+            format!("{} or more", count.count)
+        } else {
+            count.count.to_string()
+        }
+    };
+    let yes_no = |value: &bool| if *value { "yes" } else { "no" }.to_owned();
+    let facts = &binding.facts;
+    let short: &str = binding
+        .head_commit
+        .get(..12)
+        .unwrap_or(&binding.head_commit);
+    WorktreeConfirmation {
+        branch: binding
+            .branch
+            .clone()
+            .unwrap_or_else(|| format!("detached HEAD at {short}")),
+        verdict: match binding.verdict {
+            WorktreeVerdict::NoWorkSeen => "no_work_seen",
+            WorktreeVerdict::HasWork => "has_work",
+            WorktreeVerdict::NotKnown => "not_known",
+        }
+        .to_owned(),
+        facts: vec![
+            format!(
+                "Landed in the default branch: {}",
+                fact_text(&facts.landed, |landed| match landed {
+                    WorktreeLanded::Yes => "yes".to_owned(),
+                    WorktreeLanded::No => "no".to_owned(),
+                })
+            ),
+            format!(
+                "Commits that no branch has: {}",
+                fact_text(&facts.unique_commits, u64::to_string)
+            ),
+            format!(
+                "Staged changes: {}",
+                fact_text(&facts.staged_changes, yes_no)
+            ),
+            format!(
+                "Changed tracked files: {}",
+                fact_text(&facts.changed_files, u64::to_string)
+            ),
+            format!(
+                "Files that Git does not track: {}",
+                fact_text(&facts.untracked_files, count)
+            ),
+            format!(
+                "Entries that Git ignores: {}",
+                fact_text(&facts.ignored_entries, count)
+            ),
+            format!("Locked: {}", yes_no(&facts.locked)),
+        ],
+        changed: binding
+            .work
+            .changed
+            .iter()
+            .map(LosslessPath::display_label)
+            .collect(),
+        untracked: binding
+            .work
+            .untracked
+            .iter()
+            .map(LosslessPath::display_label)
+            .collect(),
+        ignored: binding.work.ignored.len(),
+        // The second confirmation is for work that the sealed inspection
+        // found; a plan made with the option for a worktree whose work is
+        // gone has the verdict `no_work_seen` and needs none.
+        with_work: binding.with_work && binding.verdict == WorktreeVerdict::HasWork,
     }
 }
 
@@ -911,6 +1092,117 @@ mod tests {
         );
         rule.permits_plan = true;
         assert_eq!(rule.dim_reason(), None);
+    }
+
+    fn binding(with_work: bool) -> svalnir_core::action::WorktreeBinding {
+        use svalnir_core::action::{
+            WorktreeBinding, WorktreeCount, WorktreeFact, WorktreeFacts, WorktreeVerdict,
+            WorktreeWork,
+        };
+        use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
+        let path = |text: &str| LosslessPath::from_bytes(text).unwrap();
+        WorktreeBinding {
+            record: path("/repo/.git/worktrees/feature"),
+            record_object: FileObjectEvidence {
+                device: DeviceNumber::new(1),
+                inode: InodeNumber::new(2),
+            },
+            directory: None,
+            head_commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            branch: None,
+            facts: WorktreeFacts {
+                locked: false,
+                modules: false,
+                staged_changes: WorktreeFact::Known(false),
+                changed_files: WorktreeFact::Known(u64::from(with_work)),
+                untracked_files: WorktreeFact::Known(WorktreeCount {
+                    count: 0,
+                    more: false,
+                }),
+                ignored_entries: WorktreeFact::Known(WorktreeCount {
+                    count: 2,
+                    more: true,
+                }),
+                unique_commits: WorktreeFact::Known(0),
+                landed: WorktreeFact::Unknown("default_branch_not_known".to_owned()),
+            },
+            verdict: if with_work {
+                WorktreeVerdict::HasWork
+            } else {
+                WorktreeVerdict::NoWorkSeen
+            },
+            work: WorktreeWork {
+                changed: if with_work {
+                    vec![path("src/lib.rs")]
+                } else {
+                    Vec::new()
+                },
+                untracked: Vec::new(),
+                ignored: vec![path("target"), path(".env")],
+            },
+            with_work,
+        }
+    }
+
+    #[test]
+    fn the_worktree_confirmation_names_the_branch_the_facts_and_the_work() {
+        let shown = worktree_confirmation(&binding(true));
+        assert_eq!(shown.branch, "detached HEAD at 0123456789ab");
+        assert_eq!(shown.verdict, "has_work");
+        assert!(shown.with_work);
+        assert_eq!(shown.changed, ["src/lib.rs"]);
+        assert_eq!(shown.ignored, 2);
+        assert!(
+            shown.facts.contains(
+                &"Landed in the default branch: not known (default_branch_not_known)".to_owned()
+            ),
+            "{:?}",
+            shown.facts
+        );
+        assert!(
+            shown
+                .facts
+                .contains(&"Entries that Git ignores: 2 or more".to_owned())
+        );
+        let quiet = worktree_confirmation(&binding(false));
+        assert_eq!(quiet.verdict, "no_work_seen");
+        assert!(!quiet.with_work);
+        assert_eq!(quiet.changed, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_worktree_plan_names_the_directory_or_the_record_when_it_is_gone() {
+        use std::path::{Path, PathBuf};
+        let record: &Path = Path::new("/repo/.git/worktrees/feature");
+        let directory: &Path = Path::new("/work/feature");
+        assert_eq!(
+            worktree_plan_path(true, Some(directory), record),
+            Some(PathBuf::from(directory))
+        );
+        assert_eq!(
+            worktree_plan_path(false, Some(directory), record),
+            Some(PathBuf::from(record))
+        );
+        assert_eq!(worktree_plan_path(true, None, record), None);
+    }
+
+    #[test]
+    fn a_plan_with_the_option_and_no_work_now_needs_no_second_confirmation() {
+        let mut sealed = binding(false);
+        sealed.with_work = true;
+        assert!(!worktree_confirmation(&sealed).with_work);
+    }
+
+    #[test]
+    fn the_second_confirmation_is_cleared_by_each_plan_and_each_close() {
+        let mut book = CleanupBook::default();
+        assert!(book.open("git.linked-worktree").is_some());
+        book.work_confirmed = true;
+        assert!(book.renew("git.linked-worktree").is_some());
+        assert!(!book.work_confirmed);
+        book.work_confirmed = true;
+        book.close();
+        assert!(!book.work_confirmed);
     }
 }
 

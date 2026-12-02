@@ -16,7 +16,7 @@ use crate::actions::{
     Action, ActionBook, ActionPort, ActionState, Proposal, Slot,
     cleanup::{
         CleanupBook, CleanupDraft, CleanupOptions, CleanupRequest, CleanupSnapshot, PlanKind,
-        TrashSelection,
+        TrashSelection, WorktreeSelection,
     },
 };
 use crate::ui::data_state::capture_age;
@@ -1242,6 +1242,20 @@ impl AppModel {
         self.trash_selection = Some(selection);
     }
 
+    /// Sets the worktree that the next worktree plan of the window binds
+    /// (`WT-03`). The plan dialog of the worktree rule reads it when it
+    /// makes the plan.
+    pub fn set_worktree_selection(&mut self, selection: WorktreeSelection) {
+        self.cleanup_book.worktree = Some(selection);
+    }
+
+    /// Sets the second confirmation of a worktree plan with work: the user
+    /// checked that the listed work goes to the Trash.
+    pub fn set_work_confirmed(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+        self.cleanup_book.work_confirmed = confirmed;
+        cx.notify();
+    }
+
     /// Makes a new plan in the open plan dialog of `rule`.
     pub fn renew_cleanup(&mut self, rule: &str, kind: PlanKind, cx: &mut Context<Self>) {
         if let Some((request, cancel)) = self.cleanup_book.renew(rule) {
@@ -1266,6 +1280,9 @@ impl AppModel {
             cancel,
             selection: (kind == PlanKind::Trash)
                 .then(|| self.trash_selection.clone())
+                .flatten(),
+            worktree: (kind == PlanKind::Worktree)
+                .then(|| self.cleanup_book.worktree.clone())
                 .flatten(),
         };
         cx.spawn(async move |this, cx: &mut AsyncApp| {

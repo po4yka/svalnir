@@ -202,7 +202,7 @@ impl Action {
             Self::Clean { proposal } => match proposal.kind {
                 cleanup::PlanKind::Evict => "Remove",
                 cleanup::PlanKind::Owner => "Run",
-                cleanup::PlanKind::Trash => "Move to Trash",
+                cleanup::PlanKind::Trash | cleanup::PlanKind::Worktree => "Move to Trash",
             },
             Self::Exclude { add: true, .. } => "Exclude",
             Self::Exclude { add: false, .. } => "Remove exclusion",

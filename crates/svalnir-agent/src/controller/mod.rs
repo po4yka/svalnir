@@ -72,10 +72,10 @@ pub use self::model::{
     ApplyReport, AutomaticApply, BlockedReason, CONTROLLER_STATE_VERSION,
     CONTROLLER_STATUS_VERSION, CandidateSet, ControllerState, ControllerStatus, DiskIncidentRecord,
     Guard, GuardPhase, GuardStatus, Health, IncidentStatus, Intent, MAX_APPLICATION_COOLDOWNS,
-    MAX_PREPARED_CANDIDATES, MAX_REPORTS, MAX_STATUS_REASONS, MemoryIncidentRecord, MonotonicMark,
-    Notification, Observations, OperationResult, Outstanding, PreparationMode, PreparedCandidate,
-    PriorState, QuietMark, ReduceReason, ReportedCondition, RuleUsage, StepInput, StepOutput,
-    Summary, TriggerKey, TriggerRecord,
+    MAX_PREPARED_CANDIDATES, MAX_REPORTS, MAX_STATUS_REASONS, MAX_UNKNOWN_OPERATIONS,
+    MemoryIncidentRecord, MonotonicMark, Notification, Observations, OperationResult, Outstanding,
+    PreparationMode, PreparedCandidate, PriorState, QuietMark, ReduceReason, ReportedCondition,
+    RuleUsage, StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, UnknownEffects,
 };
 pub use self::rearm::RearmFailure;
 pub use self::step::step;

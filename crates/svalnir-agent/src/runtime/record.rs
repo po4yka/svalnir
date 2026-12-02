@@ -49,7 +49,7 @@ pub enum RunState {
 }
 
 /// The policy that the agent evaluates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicySource {
     /// The policy revision in effect. `None`: the agent evaluates its
     /// configuration proposal and only observes.

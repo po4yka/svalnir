@@ -231,6 +231,104 @@ fn host_name() -> Option<String> {
     None
 }
 
+/// The largest part of the end of one log file in a report: 16 KiB.
+pub const LOG_END_BYTES: u64 = 16 * 1024;
+
+/// The body of the report section of the agent log: for the earlier file
+/// ([`earlier_log_path`](crate::runtime::log_file::earlier_log_path)) and
+/// then for the file at `log`, one line with the path and then at most the
+/// last [`LOG_END_BYTES`] of the file, from the start of a line. Each
+/// control character other than a line feed and a tab is escaped. A file
+/// that is absent or that cannot be read as a regular file has one line
+/// that says so. The caller redacts the text ([`render`]).
+#[must_use]
+pub fn agent_log_section(log: &Path) -> String {
+    let earlier: PathBuf = crate::runtime::log_file::earlier_log_path(log);
+    let mut out: String = String::new();
+    for path in [earlier.as_path(), log] {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&path.display().to_string());
+        match log_end(path, LOG_END_BYTES) {
+            Ok(None) => out.push_str(": absent\n"),
+            Ok(Some((text, whole))) => {
+                out.push_str(if whole {
+                    ": the whole file\n"
+                } else {
+                    ": the end of the file\n"
+                });
+                out.push_str(&escape_controls(&text));
+                if !text.is_empty() && !text.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Err(error) => {
+                let reason: String = format!(": not read ({:?})\n", error.kind());
+                out.push_str(&reason);
+            }
+        }
+    }
+    out
+}
+
+/// At most the last `limit` bytes of the regular file at `path`, from the
+/// start of a line, and whether that is the whole file. `None` when no
+/// file has the path. A symbolic link at `path` is not followed.
+fn log_end(path: &Path, limit: u64) -> std::io::Result<Option<(String, bool)>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut file: std::fs::File = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    let start: u64 = metadata.len().saturating_sub(limit);
+    let whole: bool = start == 0;
+    // One byte before the part shows whether the part starts at a line.
+    let read_from: u64 = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(read_from))?;
+    let mut bytes: Vec<u8> = Vec::new();
+    file.take(limit.saturating_add(start - read_from))
+        .read_to_end(&mut bytes)?;
+    // A part that starts inside a line starts at the next line.
+    let from: usize = if whole {
+        0
+    } else {
+        bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |at| at + 1)
+    };
+    Ok(Some((
+        String::from_utf8_lossy(&bytes[from..]).into_owned(),
+        whole,
+    )))
+}
+
+/// `text` with each control character other than a line feed and a tab
+/// written as its Unicode escape.
+fn escape_controls(text: &str) -> String {
+    let mut out: String = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() && character != '\n' && character != '\t' {
+            out.extend(character.escape_unicode());
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
 /// The text of a report: [`REPORT_TITLE`], [`REDACTION_NOTE`], and each
 /// section with its title. The titles and the sections are redacted with
 /// `identity`; the fixed first two lines are not, so a short name does not
@@ -253,7 +351,10 @@ pub fn render(sections: &[(&str, String)], identity: &HostIdentity) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{ACCOUNT_PLACEHOLDER, HOST_PLACEHOLDER, HostIdentity, render};
+    use super::{
+        ACCOUNT_PLACEHOLDER, HOST_PLACEHOLDER, HostIdentity, LOG_END_BYTES, agent_log_section,
+        render,
+    };
 
     fn fixture() -> HostIdentity {
         HostIdentity::new(
@@ -380,5 +481,57 @@ mod tests {
                 home.display()
             );
         }
+    }
+
+    #[test]
+    fn the_log_section_has_the_end_of_both_files_with_the_controls_escaped() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("agent.log");
+        // No file yet: each one is absent.
+        let text: String = agent_log_section(&log);
+        assert!(text.contains("agent.log.1: absent\n"), "{text}");
+        assert!(text.contains("agent.log: absent\n"), "{text}");
+
+        std::fs::write(
+            directory.path().join("agent.log.1"),
+            "earlier \u{1b}[31mred\n",
+        )
+        .unwrap();
+        // A file longer than the limit: only its end, from a line start.
+        let mut content: String = String::from("first line that is cut\n");
+        let filler: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+        while u64::try_from(content.len()).unwrap() < LOG_END_BYTES + 100 {
+            content.push_str(filler);
+        }
+        content.push_str("last line\n");
+        std::fs::write(&log, &content).unwrap();
+        let text: String = agent_log_section(&log);
+        let earlier_at: usize = text.find("agent.log.1: the whole file\n").unwrap();
+        let current_at: usize = text.find("agent.log: the end of the file\n").unwrap();
+        assert!(earlier_at < current_at, "{text}");
+        assert!(text.contains("earlier \\u{1b}[31mred\n"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        assert!(!text.contains("first line"), "{text}");
+        assert!(text.ends_with("last line\n"), "{text}");
+        let current: &str = &text[current_at..];
+        let body: &str = current.split_once('\n').unwrap().1;
+        assert!(
+            u64::try_from(body.len()).unwrap() <= LOG_END_BYTES,
+            "{}",
+            body.len()
+        );
+        assert!(body.starts_with(filler), "{body}");
+    }
+
+    #[test]
+    fn a_log_path_that_is_a_symbolic_link_is_not_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("secret.txt");
+        std::fs::write(&target, "secret\n").unwrap();
+        let log = directory.path().join("agent.log");
+        std::os::unix::fs::symlink(&target, &log).unwrap();
+        let text: String = agent_log_section(&log);
+        assert!(!text.contains("secret\n"), "{text}");
+        assert!(text.contains("agent.log: not read"), "{text}");
     }
 }

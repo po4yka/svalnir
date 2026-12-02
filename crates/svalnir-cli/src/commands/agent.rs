@@ -472,7 +472,7 @@ fn standing_guards(environment: &Environment) -> Option<Vec<&'static str>> {
     }
 }
 
-const UNINSTALL_NOTE: &str = "The service is not registered. The state directory, the journal, and the authority record stay; a guard that is enabled stays enabled in the record, and no agent acts on it. The log of the agent stays in its log directory; remove it yourself when you do not need it.";
+const UNINSTALL_NOTE: &str = "The service is not registered. The state directory, the journal, and the authority record stay; a guard that is enabled stays enabled in the record, and no agent acts on it. The log of the agent stays in its log directory, with the earlier file agent.log.1; remove them yourself when you do not need them.";
 
 impl ServiceChangeView {
     fn render(&self) -> String {

@@ -86,6 +86,10 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 _ => refusal(code::ACKNOWLEDGMENT_NOT_RECORDED, ErrorFamily::Recording),
             })?;
         self.release_acknowledged(operation_id, &time);
+        if self.acknowledged.len() >= super::core::MAX_SETTLED_OPERATIONS {
+            self.acknowledged.pop_front();
+        }
+        self.acknowledged.push_back(operation_id.clone());
         Ok(acknowledged)
     }
 

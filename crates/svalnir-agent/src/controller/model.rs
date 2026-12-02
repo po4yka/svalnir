@@ -22,8 +22,63 @@ use svalnir_core::time::{MonotonicNanos, WallTime};
 
 use crate::coordinator::{IncidentAllowance, TimeReading, TriggerStanding};
 
-/// The version of the stored [`ControllerState`].
-pub const CONTROLLER_STATE_VERSION: u32 = 1;
+/// The version of the stored [`ControllerState`]. Version 2 added the
+/// unknown effects of each incident record ([`UnknownEffects`]) and the
+/// incident discovery of a disk incident
+/// ([`DiskIncidentRecord::discovery_requested`]). A record of a different
+/// version is not read: each guard then waits for its recovery.
+pub const CONTROLLER_STATE_VERSION: u32 = 2;
+
+/// The largest number of operations that [`UnknownEffects`] names. A
+/// further one counts as an effect with no operation.
+pub const MAX_UNKNOWN_OPERATIONS: usize = 16;
+
+/// The effects of the automatic work of an incident that are not known,
+/// for the unknown outcome of the incident (`docs/POLICY_SPEC.md` section
+/// 14).
+///
+/// An acknowledgment of each named operation (`svalnir operations
+/// acknowledge`) is the decision of the user that the outcome stays
+/// unknown: the incident then has no unknown outcome, and a rearm can be
+/// admitted. An effect with no operation that the user can acknowledge,
+/// for example a plan that was in progress at a restart before the
+/// controller had its operation, ends only with the incident.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnknownEffects {
+    /// The operations whose outcome is not known and that the user did
+    /// not acknowledge. At most [`MAX_UNKNOWN_OPERATIONS`].
+    pub operations: Vec<OperationId>,
+    /// True when an effect that is not known has no operation in
+    /// [`Self::operations`].
+    pub without_operation: bool,
+}
+
+impl UnknownEffects {
+    /// Adds the effect of `operation`, or an effect with no operation.
+    pub fn add(&mut self, operation: Option<&OperationId>) {
+        match operation {
+            Some(operation) if self.operations.contains(operation) => {}
+            Some(operation) if self.operations.len() < MAX_UNKNOWN_OPERATIONS => {
+                self.operations.push(operation.clone());
+            }
+            _ => self.without_operation = true,
+        }
+    }
+
+    /// Removes `operation`. Returns `true` when it was named.
+    pub fn acknowledge(&mut self, operation: &OperationId) -> bool {
+        let before: usize = self.operations.len();
+        self.operations.retain(|named| named != operation);
+        self.operations.len() != before
+    }
+
+    /// True when no effect is left.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.operations.is_empty() && !self.without_operation
+    }
+}
 
 /// The version of the [`ControllerStatus`] record.
 pub const CONTROLLER_STATUS_VERSION: u32 = 1;
@@ -170,6 +225,14 @@ pub struct DiskIncidentRecord {
     /// True when an operation of the incident ended with an effect that is
     /// not known. It permits no further automatic work in the incident.
     pub unknown_outcome: bool,
+    /// The effects behind [`Self::unknown_outcome`]. The acknowledgment of
+    /// each named operation ends the unknown outcome.
+    pub unknown_effects: UnknownEffects,
+    /// True after the guard asked for the one bounded discovery of this
+    /// incident (`docs/POLICY_SPEC.md` section 9). It stays across a
+    /// restart, so a discovery that stopped is not started again in the
+    /// same incident.
+    pub discovery_requested: bool,
     /// The charge of each rule in the pass in progress.
     pub rule_usage: Vec<RuleUsage>,
     /// The time before which the next batch is not selected: the
@@ -207,6 +270,8 @@ pub struct MemoryIncidentRecord {
     pub established: bool,
     /// See [`DiskIncidentRecord::unknown_outcome`].
     pub unknown_outcome: bool,
+    /// See [`DiskIncidentRecord::unknown_effects`].
+    pub unknown_effects: UnknownEffects,
     /// The time before which the next target is not selected: the
     /// observation window after an action.
     pub observe_until: Option<Cooldown>,
@@ -442,6 +507,11 @@ impl ControllerState {
             }
             if was_acting {
                 record.unknown_outcome = true;
+                record.unknown_effects.add(
+                    interrupted
+                        .as_ref()
+                        .and_then(|plan| plan.operation_id.as_ref()),
+                );
             }
         }
         if let Some(record) = &mut state.memory_incident {
@@ -453,6 +523,11 @@ impl ControllerState {
             }
             if was_acting {
                 record.unknown_outcome = true;
+                record.unknown_effects.add(
+                    interrupted
+                        .as_ref()
+                        .and_then(|plan| plan.operation_id.as_ref()),
+                );
             }
         }
         // The reserved charges of the interrupted plan stay charged: a
@@ -522,6 +597,7 @@ impl ControllerState {
                 record.opened_in = epoch.clone();
                 record.established = true;
                 record.unknown_outcome = false;
+                record.unknown_effects = UnknownEffects::default();
                 record.rule_usage.clear();
                 record.domain.clone()
             };
@@ -544,6 +620,7 @@ impl ControllerState {
                 record.opened_in = epoch.clone();
                 record.established = true;
                 record.unknown_outcome = false;
+                record.unknown_effects = UnknownEffects::default();
                 if let Some(incident) = &mut self.policy.memory.incident {
                     incident.consumed_slots = 0;
                     incident.reserved_slots = 0;
@@ -552,6 +629,51 @@ impl ControllerState {
             }
             _ => false,
         }
+    }
+
+    /// The operations with an unknown outcome that the open incidents
+    /// name, for a read of their acknowledgments in the journal.
+    #[must_use]
+    pub fn unknown_operations(&self) -> Vec<OperationId> {
+        self.disk_incidents
+            .iter()
+            .map(|record| &record.unknown_effects)
+            .chain(
+                self.memory_incident
+                    .iter()
+                    .map(|record| &record.unknown_effects),
+            )
+            .flat_map(|effects| effects.operations.iter().cloned())
+            .collect()
+    }
+
+    /// Records the decision of the user that the outcome of `operation_id`
+    /// stays unknown: an acknowledgment of the operation
+    /// (`docs/POLICY_SPEC.md` section 14). The open incident that names the
+    /// operation forgets it, and the incident has no unknown outcome when
+    /// it names no other effect, so a rearm can be admitted. The operation
+    /// keeps its result. Returns `true` when a record changed; an operation
+    /// that no open incident names changes nothing.
+    pub fn record_acknowledgment(&mut self, operation_id: &OperationId) -> bool {
+        let mut changed: bool = false;
+        let records = self
+            .disk_incidents
+            .iter_mut()
+            .map(|record| (&mut record.unknown_effects, &mut record.unknown_outcome))
+            .chain(
+                self.memory_incident
+                    .iter_mut()
+                    .map(|record| (&mut record.unknown_effects, &mut record.unknown_outcome)),
+            );
+        for (effects, unknown_outcome) in records {
+            if effects.acknowledge(operation_id) {
+                changed = true;
+                if effects.is_empty() {
+                    *unknown_outcome = false;
+                }
+            }
+        }
+        changed
     }
 }
 
@@ -636,6 +758,12 @@ pub enum PreparationMode {
     KnownOnly,
     /// A bounded discovery, as optional work outside an emergency.
     Refresh,
+    /// The one bounded discovery of a disk incident with no known
+    /// candidate on its volume (`docs/POLICY_SPEC.md` section 9). It has
+    /// the bounds of [`Self::Refresh`] and runs on the worker thread, but
+    /// the open incident does not stop it. A plan is made only from the
+    /// examination of its result ([`Self::KnownOnly`]).
+    IncidentDiscovery,
 }
 
 /// The fresh observations of one step.
@@ -1059,5 +1187,54 @@ pub(super) fn stamp(time: &TimeReading, at: MonotonicNanos) -> EvidenceStamp {
         acquired_at: at,
         clock_domain: time.clock.clock_domain.clone(),
         boot_id: time.clock.boot_id.clone(),
+    }
+}
+
+#[cfg(test)]
+mod unknown_effects_tests {
+    use svalnir_core::id::OperationId;
+
+    use super::{MAX_UNKNOWN_OPERATIONS, UnknownEffects};
+
+    fn operation(index: usize) -> OperationId {
+        OperationId::new(format!("operation_{index}")).unwrap()
+    }
+
+    #[test]
+    fn an_acknowledgment_of_each_named_operation_empties_the_effects() {
+        let mut effects = UnknownEffects::default();
+        assert!(effects.is_empty());
+        effects.add(Some(&operation(1)));
+        effects.add(Some(&operation(1)));
+        effects.add(Some(&operation(2)));
+        assert_eq!(effects.operations, vec![operation(1), operation(2)]);
+        assert!(!effects.acknowledge(&operation(3)));
+        assert!(effects.acknowledge(&operation(1)));
+        assert!(!effects.is_empty());
+        assert!(effects.acknowledge(&operation(2)));
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn an_effect_with_no_operation_stays_after_each_acknowledgment() {
+        let mut effects = UnknownEffects::default();
+        effects.add(None);
+        effects.add(Some(&operation(1)));
+        assert!(effects.acknowledge(&operation(1)));
+        assert!(!effects.is_empty());
+        assert!(effects.without_operation);
+    }
+
+    #[test]
+    fn the_named_operations_are_bounded() {
+        let mut effects = UnknownEffects::default();
+        for index in 0..=MAX_UNKNOWN_OPERATIONS {
+            effects.add(Some(&operation(index)));
+        }
+        assert_eq!(effects.operations.len(), MAX_UNKNOWN_OPERATIONS);
+        // The operation over the bound is an effect with no operation, so
+        // the acknowledgment of each named one does not end the unknown
+        // outcome.
+        assert!(effects.without_operation);
     }
 }

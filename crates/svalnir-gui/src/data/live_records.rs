@@ -1432,6 +1432,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
             opened_in: ExecutorEpochId::new("epoch-test").unwrap_or_else(|error| panic!("{error}")),
             established: false,
             unknown_outcome: true,
+            unknown_effects: svalnir_agent::controller::UnknownEffects::default(),
             observe_until: None,
             backoff: Some(Cooldown {
                 cause: CooldownCause::NoEffectBackoff,

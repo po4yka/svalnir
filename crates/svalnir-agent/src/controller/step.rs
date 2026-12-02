@@ -40,8 +40,8 @@ use super::model::{
     IncidentStatus, Intent, MAX_PREPARED_CANDIDATES, MAX_REPORTS, MAX_STATUS_REASONS,
     MemoryIncidentRecord, MonotonicMark, Notification, OperationResult, Outstanding,
     PreparationMode, PreparedCandidate, QuietMark, ReduceReason, ReportedCondition, RuleUsage,
-    StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, is_restored_placeholder,
-    record_application_cooldown, stamp,
+    StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, UnknownEffects,
+    is_restored_placeholder, record_application_cooldown, stamp,
 };
 use crate::coordinator::{IncidentAllowance, Pacing, TriggerStanding};
 
@@ -542,7 +542,12 @@ impl<'a> Run<'a> {
         let Some(record) = record else {
             return false;
         };
-        record.unknown_outcome |= result.unknown_outcome;
+        if result.unknown_outcome {
+            record.unknown_outcome = true;
+            record
+                .unknown_effects
+                .add(outstanding.operation_id.as_ref());
+        }
         let domain: CapacityDomainKey = record.domain.clone();
         let incident: Option<&mut DiskIncident> = self
             .state
@@ -636,7 +641,12 @@ impl<'a> Run<'a> {
             None
         };
         if let Some(record) = &mut self.state.memory_incident {
-            record.unknown_outcome |= result.unknown_outcome;
+            if result.unknown_outcome {
+                record.unknown_outcome = true;
+                record
+                    .unknown_effects
+                    .add(outstanding.operation_id.as_ref());
+            }
             record.backoff = backoff;
         }
         low
@@ -832,6 +842,8 @@ impl<'a> Run<'a> {
                 opened_in: self.input.epoch.clone(),
                 established: true,
                 unknown_outcome: false,
+                unknown_effects: UnknownEffects::default(),
+                discovery_requested: false,
                 rule_usage: Vec::new(),
                 observe_until: None,
                 last_refusal: None,
@@ -874,6 +886,7 @@ impl<'a> Run<'a> {
                         opened_in: self.input.epoch.clone(),
                         established: true,
                         unknown_outcome: false,
+                        unknown_effects: UnknownEffects::default(),
                         observe_until: None,
                         backoff: None,
                         last_refusal: None,
@@ -1361,6 +1374,32 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// True when the latest candidate set has a candidate on `volume_id`.
+    fn knows_candidate_on(&self, volume_id: &VolumeId) -> bool {
+        self.input
+            .observations
+            .candidates
+            .as_ref()
+            .is_some_and(|set| {
+                set.candidates
+                    .iter()
+                    .any(|prepared| &prepared.candidate.candidate.volume_id == volume_id)
+            })
+    }
+
+    /// The conditions of the discovery of a disk incident, after the gate
+    /// of the guard: the conditions of a discovery in the warning band
+    /// other than the open incident. It does not start with memory
+    /// pressure, in a pause, in the restart backoff, at a stop, or when the
+    /// agent is over its own budget.
+    fn incident_discovery_permitted(&self, memory_quiet: bool) -> bool {
+        memory_quiet
+            && !self.input.health.stopping
+            && !self.input.health.restart_backoff
+            && !self.input.health.self_over_budget
+            && !self.state.paused
+    }
+
     fn decide_disk(&mut self, view: &DiskView, memory_quiet: bool) {
         let guard: Guard = Guard::Disk;
         let ready: Option<&VolumeTrigger> = view
@@ -1410,6 +1449,25 @@ impl<'a> Run<'a> {
             record.last_refusal.as_ref(),
         ) {
             self.block(guard, reason);
+            return;
+        }
+        // With no known candidate on the volume, for example after a start
+        // below the reclaim threshold, the incident gets its one bounded
+        // discovery. A plan comes only from the examination of its result.
+        if !record.discovery_requested
+            && !self.knows_candidate_on(volume_id)
+            && self.incident_discovery_permitted(memory_quiet)
+        {
+            if let Some(stored) = self
+                .state
+                .disk_incidents
+                .iter_mut()
+                .find(|stored| stored.incident_id == record.incident_id)
+            {
+                stored.discovery_requested = true;
+            }
+            self.block(guard, BlockedReason::CandidatesNotPrepared);
+            self.prepare(vec![volume_id.clone()], PreparationMode::IncidentDiscovery);
             return;
         }
         let Some(set) = self.usable_candidates() else {

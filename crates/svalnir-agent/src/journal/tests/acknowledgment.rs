@@ -12,8 +12,18 @@ use super::{
 /// Admits a one-step plan, consumes its dispatch, and records the
 /// operation as `UnknownOutcome`.
 pub(super) fn unknown_operation(journal: &mut OperationJournal, plan: &str, id: &str) -> Operation {
+    unknown_operation_of(journal, plan, id, "epoch_1")
+}
+
+/// [`unknown_operation`] of the registered coordinator `epoch_text`.
+pub(crate) fn unknown_operation_of(
+    journal: &mut OperationJournal,
+    plan: &str,
+    id: &str,
+    epoch_text: &str,
+) -> Operation {
     let plan = file_plan(plan, 1);
-    let mut operation = admit(journal, &plan, id, "epoch_1");
+    let mut operation = admit(journal, &plan, id, epoch_text);
     dispatch(journal, &plan, &mut operation, "s0");
     operation
         .settle_step(

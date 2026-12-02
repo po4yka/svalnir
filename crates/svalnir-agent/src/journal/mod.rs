@@ -153,7 +153,7 @@ mod revision;
 mod row;
 mod schema;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod transition;
 mod volatile;
 

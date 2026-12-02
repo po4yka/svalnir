@@ -275,14 +275,22 @@ fn a_disk_incident_goes_from_ready_to_acting_to_recovery_and_closes() {
     assert_eq!(applies(&output).len(), 0);
 
     // The trigger is ready and the runtime has no candidate set: the
-    // controller asks for the known candidates only.
+    // incident asks for its one bounded discovery.
     let output = bench.run(10 * SECOND, disk(5 * GIBIBYTE, &[]));
-    assert_eq!(preparations(&output), vec![PreparationMode::KnownOnly]);
+    assert_eq!(
+        preparations(&output),
+        vec![PreparationMode::IncidentDiscovery]
+    );
     assert_eq!(
         guard(&output, Guard::Disk).blocked,
         vec![BlockedReason::CandidatesNotPrepared]
     );
     assert_eq!(bench.state.disk_incidents.len(), 1);
+    assert!(bench.state.disk_incidents[0].discovery_requested);
+    // The next sample with no set asks for the known candidates only.
+    bench.advance(SAMPLE);
+    let output = bench.step(&disk(5 * GIBIBYTE, &[])(bench.now), &[]);
+    assert_eq!(preparations(&output), vec![PreparationMode::KnownOnly]);
 
     // With a prepared set the controller makes one plan of the first
     // batch.

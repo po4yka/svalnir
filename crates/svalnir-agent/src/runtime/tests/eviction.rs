@@ -10,7 +10,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use svalnir_core::action::{Journal as _, OperationState, TargetEffect};
@@ -89,6 +89,10 @@ impl CandidateSource for Synchronous {
     fn cancel(&mut self) {
         self.source.cancel();
     }
+
+    fn cancel_optional(&mut self) {
+        self.source.cancel_optional();
+    }
 }
 
 /// The measurements of a test: the available capacity is `LOW`, plus a
@@ -140,6 +144,8 @@ struct Bench {
     notes: Notes,
     coordinator_units: u32,
     lifetimes: u32,
+    /// The wait of the journal for a lock, when it is not the default.
+    busy_timeout: Option<std::time::Duration>,
 }
 
 impl Bench {
@@ -178,6 +184,7 @@ impl Bench {
             notes: Notes::default(),
             coordinator_units: 8,
             lifetimes: 0,
+            busy_timeout: None,
         }
     }
 
@@ -262,6 +269,9 @@ impl Bench {
             },
             journal: JournalOptions {
                 full_fsync: false,
+                busy_timeout: self
+                    .busy_timeout
+                    .unwrap_or(JournalOptions::default().busy_timeout),
                 ..JournalOptions::default()
             },
             status_interval: Nanoseconds::new(30 * SECOND),
@@ -590,24 +600,205 @@ fn the_rules_of_a_released_build_are_proposed_and_nothing_is_removed() {
     stop(&bench, driver);
 }
 
+impl Bench {
+    /// The number of requests of `mode` so far.
+    fn requests(&self, mode: PreparationMode) -> usize {
+        self.modes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|requested| **requested == mode)
+            .count()
+    }
+
+    /// Makes the next use check of the discovery wait until the test
+    /// sends on the returned channel or drops it. The flag is set when the
+    /// discovery waits.
+    fn hold_discovery(&self) -> (std::sync::mpsc::Sender<()>, Arc<AtomicBool>) {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let entered: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+        let flag: Arc<AtomicBool> = Arc::clone(&entered);
+        self.environment.before_next_use_check(move || {
+            flag.store(true, Ordering::SeqCst);
+            let _released: bool = wait
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .is_ok();
+        });
+        (release, entered)
+    }
+}
+
+/// Waits until `flag` is set, for at most 10 seconds of the host.
+fn wait_for(flag: &AtomicBool) {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !flag.load(Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < limit,
+            "the discovery did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
-fn with_no_discovery_before_the_incident_nothing_is_evicted() {
+fn an_agent_that_starts_below_the_reclaim_threshold_runs_one_discovery_and_evicts() {
     let mut bench = Bench::validated(&[]);
     bench.seed_authority();
     let mut driver = bench.start();
     // The capacity is below the reclaim threshold from the first sample:
-    // the guard asks only for the known candidates, and none is known. A
-    // resource emergency starts no discovery.
-    let reasons = bench.run_low(&mut driver, 20);
-    assert_eq!(bench.remaining().len(), 3);
+    // the agent has no known candidate. The incident gets one bounded
+    // discovery on the worker thread, and the guard evicts the candidates
+    // of its result after an examination.
+    let mut reasons: Vec<BlockedReason> = Vec::new();
+    for _ in 0..60 {
+        if bench.remaining().is_empty() {
+            break;
+        }
+        reasons.extend(bench.run_low(&mut driver, 1));
+    }
+    assert_eq!(bench.remaining(), Vec::<String>::new(), "{reasons:?}");
+    bench.run_low(&mut driver, 1);
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    assert_eq!(bench.requests(PreparationMode::Refresh), 0);
+    assert_ne!(bench.requests(PreparationMode::KnownOnly), 0);
+    let operations = bench.operations();
+    assert_ne!(operations.len(), 0);
+    for operation in &operations {
+        assert_eq!(operation.state(), &OperationState::Completed);
+    }
+    stop(&bench, driver);
+}
+
+#[test]
+fn a_later_sample_in_the_same_incident_starts_no_discovery() {
+    let mut bench = Bench::validated(&[]);
+    bench.seed_authority();
+    // A build runs: the discovery of the incident finds no eligible unit.
+    bench.environment.set_producer(ProducerProcesses::Running);
+    let mut driver = bench.start();
+    let reasons = bench.run_low(&mut driver, 40);
+    assert_eq!(bench.remaining().len(), 3, "{reasons:?}");
     assert_eq!(bench.operations().len(), 0);
-    let modes: Vec<PreparationMode> = bench.modes.lock().unwrap().clone();
-    assert!(!modes.contains(&PreparationMode::Refresh), "{modes:?}");
-    assert!(modes.contains(&PreparationMode::KnownOnly));
-    assert!(
-        reasons.contains(&BlockedReason::NoEligibleTarget),
-        "{reasons:?}"
-    );
+    // One discovery in the incident; each later sample asked for the known
+    // candidates only.
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    assert_eq!(bench.requests(PreparationMode::Refresh), 0);
+    let state: &ControllerState = driver.controller_state();
+    assert_eq!(state.disk_incidents.len(), 1);
+    assert!(state.disk_incidents[0].discovery_requested);
+    stop(&bench, driver);
+}
+
+#[test]
+fn the_evaluation_of_the_memory_guard_does_not_wait_for_the_incident_discovery() {
+    let mut bench = Bench::validated(&[]);
+    bench.seed_authority();
+    let (release, entered) = bench.hold_discovery();
+    let mut driver = bench.start();
+    for _ in 0..40 {
+        bench.run_low(&mut driver, 1);
+        if bench.requests(PreparationMode::IncidentDiscovery) == 1 {
+            break;
+        }
+    }
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    wait_for(&entered);
+    // The discovery waits on its worker thread. Each tick evaluates the
+    // memory guard and returns.
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        bench.run_low(&mut driver, 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(phase(&driver, Guard::Memory), GuardPhase::Normal);
+    }
+    assert_eq!(bench.remaining().len(), 3);
+    // The discovery ends, and the guard evicts from its result.
+    release.send(()).unwrap();
+    for _ in 0..60 {
+        if bench.remaining().is_empty() {
+            break;
+        }
+        bench.run_low(&mut driver, 1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(bench.remaining(), Vec::<String>::new());
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    stop(&bench, driver);
+}
+
+#[test]
+fn a_restart_during_the_incident_discovery_starts_no_second_one() {
+    let mut bench = Bench::validated(&[]);
+    bench.seed_authority();
+    let (release, entered) = bench.hold_discovery();
+    let mut driver = bench.start();
+    for _ in 0..40 {
+        bench.run_low(&mut driver, 1);
+        if bench.requests(PreparationMode::IncidentDiscovery) == 1 {
+            break;
+        }
+    }
+    wait_for(&entered);
+    // The journal has the request of the discovery.
+    let stored: ControllerState = bench
+        .journal()
+        .agent_record::<ControllerState>(AgentRecord::Controller)
+        .unwrap()
+        .unwrap()
+        .record;
+    assert!(stored.disk_incidents[0].discovery_requested);
+    // The agent stops while the discovery runs: the stop cancels it.
+    drop(release);
+    stop(&bench, driver);
+
+    let mut driver = bench.start();
+    let reasons = bench.run_low(&mut driver, 30);
+    assert_eq!(bench.remaining().len(), 3, "{reasons:?}");
+    assert_eq!(bench.operations().len(), 0);
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    assert_eq!(bench.requests(PreparationMode::Refresh), 0);
+    assert!(driver.controller_state().disk_incidents[0].discovery_requested);
+    stop(&bench, driver);
+}
+
+#[test]
+fn a_locked_journal_withdraws_the_request_and_the_next_evaluation_asks_again() {
+    let mut bench = Bench::validated(&[]);
+    bench.busy_timeout = Some(std::time::Duration::from_millis(50));
+    bench.seed_authority();
+    let mut driver = bench.start();
+    // A second connection holds the write lock for the time of each tick
+    // until the incident is open and ready.
+    let mut locked_ticks: u32 = 0;
+    for _ in 0..40 {
+        let other = rusqlite::Connection::open(journal_path(&bench.state)).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        driver.tick(Some(bench.sample(bench.measurements().available())));
+        other.execute_batch("ROLLBACK").unwrap();
+        drop(other);
+        bench.clock.advance(SAMPLE);
+        if !driver.controller_state().disk_incidents.is_empty() {
+            locked_ticks += 1;
+            if locked_ticks == 3 {
+                break;
+            }
+        }
+    }
+    assert_eq!(locked_ticks, 3);
+    // No discovery started, and the request is withdrawn.
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 0);
+    assert!(!driver.controller_state().disk_incidents[0].discovery_requested);
+    // The lock ends: the next evaluation asks again, and the journal has
+    // the request.
+    bench.run_low(&mut driver, 2);
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    let stored: ControllerState = bench
+        .journal()
+        .agent_record::<ControllerState>(AgentRecord::Controller)
+        .unwrap()
+        .unwrap()
+        .record;
+    assert!(stored.disk_incidents[0].discovery_requested);
     stop(&bench, driver);
 }
 

@@ -127,10 +127,11 @@ fn main() -> ExitCode {
             std::io::IsTerminal::is_terminal(&std::io::stderr())
                 && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
         )
-        // The service manager does not rotate the log file: the writer
-        // cuts it at its size limit.
-        // Only the log file of the agent below the checked home directory
-        // is cut, never a file that a person gave as the stream.
+        // The service manager does not rotate the log file: the agent opens
+        // it itself, and the writer renames it to `agent.log.1` at its size
+        // limit. Only the log file of the agent below the checked home
+        // directory is renamed or cut, never a file that a person gave as
+        // the stream.
         .with_writer(svalnir_agent::runtime::log_file::BoundedLog::standard_error(
             svalnir_agent::platform::account::verify_process_home()
                 .ok()

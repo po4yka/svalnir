@@ -108,8 +108,9 @@ pub trait CandidateSource: Send {
     /// [`PreparationMode::KnownOnly`] examines the candidates of an
     /// earlier discovery again and lists no directory. The call returns
     /// in a short, bounded time.
-    /// [`PreparationMode::Refresh`] asks for a bounded discovery. The
-    /// call does not wait for it: a source can run the discovery on a
+    /// [`PreparationMode::Refresh`] and
+    /// [`PreparationMode::IncidentDiscovery`] ask for a bounded discovery.
+    /// The call does not wait for it: a source can run the discovery on a
     /// different thread and give the set that it has now. `None` means
     /// that the source has no set: the disk guard then makes no plan.
     fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet>;
@@ -118,6 +119,15 @@ pub trait CandidateSource: Send {
     /// work is reduced (memory pressure, a pause, the budget of the agent)
     /// and at a stop. The default is a source with no background work.
     fn cancel(&mut self) {}
+
+    /// Stops a discovery that runs now as optional work
+    /// ([`PreparationMode::Refresh`]), and not the discovery of a disk
+    /// incident ([`PreparationMode::IncidentDiscovery`]). The driver calls
+    /// it while a disk or memory incident is open. The default is
+    /// [`CandidateSource::cancel`].
+    fn cancel_optional(&mut self) {
+        self.cancel();
+    }
 
     /// Reads the changes of the approved roots since the last call at
     /// `at`. Returns true when the set of the latest preparation does not

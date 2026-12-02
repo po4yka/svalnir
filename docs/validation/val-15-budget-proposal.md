@@ -13,7 +13,7 @@ Each row keeps the scope, the unit, the workload, the statistic, and the duratio
 
 | Measure | Proposed limit (not approved) | Unit and statistic | Basis |
 | --- | --- | --- | --- |
-| Agent log file | At most 8 MiB, in each state of the agent | Bytes, maximum over the run | `AGENT_LOG_LIMIT_BYTES`, `crates/svalnir-agent/src/runtime/log_file.rs` |
+| Agent log file | At most 8 MiB for `agent.log` and 8 MiB for `agent.log.1`, in each state of the agent | Bytes, maximum over the run | `AGENT_LOG_LIMIT_BYTES`, `crates/svalnir-agent/src/runtime/log_file.rs` |
 | Write-ahead log of the store after a checkpoint | At most 4 MiB after each checkpoint | Bytes, maximum after a checkpoint | `JOURNAL_SIZE_LIMIT_BYTES`, `crates/svalnir-agent/src/store/mod.rs`. The high-water mark between two checkpoints has no basis: open |
 | Settled operations in the memory of the coordinator | At most 256 | Count, maximum | `MAX_RETAINED_OPERATIONS`, `crates/svalnir-agent/src/coordinator/board.rs` |
 | Targets of one plan | At most 4096 | Count, maximum | `MAX_PLAN_TARGETS`, `crates/svalnir-core/src/action/plan.rs` |

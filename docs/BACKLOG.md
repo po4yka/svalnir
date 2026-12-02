@@ -1803,6 +1803,7 @@ P1 · S · M3 · merges 0
 - **Behavior**: The discovery has the bounds of a discovery in the warning band and runs on the worker thread. A plan is made only from the examination of its result. The guard starts no second discovery in the same incident.
 - **Changes**: `svalnir-agent` (`runtime`, `controller`). Specification first: `docs/POLICY_SPEC.md` section 9 (the decision is there), `docs/INTERFACES.md` section 4.
 - **Accept**: Fixture tests: an agent that starts below `reclaim_below` runs one discovery and evicts a fixture candidate of a test lifecycle state; a later sample in the same incident starts no discovery; the evaluation of the memory guard does not wait for the discovery.
+- **State**: In code on 2026-12-02, not validated on a host. `PreparationMode::IncidentDiscovery`: when the latest candidate set has no candidate on the volume of a ready disk incident, the controller asks for one discovery and records `discovery_requested` in the incident record (controller record version 2, no migration). The driver starts it only when the journal has that record, else it withdraws the request; the open incident does not stop it, a request that the driver does not carry out is withdrawn, and a running discovery of the warning band becomes it only with the same scope and the volume. Fixture tests of `runtime::tests::eviction` cover the four Accept cases, a restart during the discovery, and a locked journal.
 
 ### REL-08 — An acknowledgment resolves the unknown outcome of an incident
 
@@ -1812,6 +1813,7 @@ P1 · S · M3 · merges 0
 - **Behavior**: `operations acknowledge` and the Acknowledge control of History record the decision of the user in the controller record of the incident of the operation. A rearm is then possible. The operation keeps its result `UnknownOutcome`, and its leases are released as now.
 - **Changes**: `svalnir-agent` (`controller`, `coordinator`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/POLICY_SPEC.md` section 14, `docs/INTERFACES.md` section 4.
 - **Accept**: A test: a rearm is refused with `incident_outcome_unknown`, the acknowledgment is recorded, and a rearm is then admitted; `history` shows the acknowledgment.
+- **State**: In code on 2026-12-02, not validated on a host. Each incident record names the operations of its unknown outcome (`UnknownEffects`, controller record version 2). The agent records an acknowledgment that its coordinator serves at once, and reads an acknowledgment of the journal at its start and before each rearm decision; the CLI and the GUI need no change. Tests of `runtime::tests::rearm`: the Accept sequence, an acknowledgment of an operation of no incident, and an acknowledgment with no agent. `history` shows `acknowledged_at` from the journal, as the existing CLI test `an_acknowledgment_releases_the_leases_of_an_unknown_operation_and_keeps_its_result` checks.
 
 ### REL-09 — An earlier file of the agent log
 
@@ -1821,6 +1823,7 @@ P2 · S · M3 · merges 0
 - **Behavior**: The agent opens its log file itself. At 8 MiB it renames the file to `agent.log.1`, which replaces an earlier one, and opens a new file, so at most 16 MiB of log stays. `agent uninstall` keeps both files, and `doctor --report` includes the redacted end of both.
 - **Changes**: `svalnir-agent` (`runtime`, the renderer of the `LaunchAgent` definition), `svalnir-cli`. Specification first: `docs/INTERFACES.md` section 4.
 - **Accept**: A test with a small limit: two renames keep one `agent.log.1`; the next host run examines the limit under `launchd`.
+- **State**: In code on 2026-12-02, not validated on a host. `runtime::log_file`: the agent opens the log file itself when its standard error stream is that file, makes the new file at `agent.log.new` first, renames the log to `agent.log.1` and the new file to `agent.log` at the limit, and moves descriptor 2 to the new file; a step that fails cuts the file as before, and a new file that cannot be made changes no name. The `LaunchAgent` definition keeps `StandardErrorPath`, so a line before that open goes to the log. `doctor --report` has the section "Agent log" (`client::report::agent_log_section`); the Copy report button of the GPUI client does not. Tests with temporary files: two renames, a rename that fails, a new file that cannot be made, a replaced log path. Not examined under `launchd`.
 
 ### REL-10 — The same stop and cancel in the two clients
 

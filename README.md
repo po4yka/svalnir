@@ -780,7 +780,7 @@ Other required failure behavior includes:
 
 Svalnir's core operates locally and offline.
 
-The intended local state consists of configuration, scan indexes, compact metric history, rule metadata, operation records, and logs. User-session data lives under `~/Library/Application Support/Svalnir/`, with bounded logs in `~/Library/Logs/Svalnir/`, the one log location of the agent (owner decision of 2026-11-19). The `LaunchAgent` definition that `agent install` writes sends the standard error stream of the agent to `agent.log` in that directory, and the agent cuts the file at 8 MiB ([INTERFACES.md](docs/INTERFACES.md) section 4). System-helper state, after the first release, uses a separate protected location.
+The intended local state consists of configuration, scan indexes, compact metric history, rule metadata, operation records, and logs. User-session data lives under `~/Library/Application Support/Svalnir/`, with bounded logs in `~/Library/Logs/Svalnir/`, the one log location of the agent (owner decision of 2026-11-19). The `LaunchAgent` definition that `agent install` writes sends the standard error stream of the agent to `agent.log` in that directory, and the agent renames the file to `agent.log.1` at 8 MiB, so at most two files of about 8 MiB stay ([INTERFACES.md](docs/INTERFACES.md) section 4). System-helper state, after the first release, uses a separate protected location.
 
 Resource analysis primarily needs metadata. File contents are read only for a requested feature that needs them, such as later duplicate verification. Command arguments and environment variables can contain credentials; they are excluded from ordinary telemetry and history.
 

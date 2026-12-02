@@ -17,7 +17,7 @@ use svalnir_core::config::{ValidatedConfig, parse_and_validate};
 use svalnir_core::digest::ContentDigest;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::grant::{AuthorityState, ControlClock, InstanceInhibition, MeasurementFloor};
-use svalnir_core::id::{ExecutorEpochId, OperationId, RuleId};
+use svalnir_core::id::{ExecutorEpochId, IncidentId, OperationId, RuleId};
 use svalnir_core::observation::Observation;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{ByteDelta, Bytes, Nanoseconds};
@@ -35,7 +35,7 @@ use super::record::{
 use crate::controller::{
     ApplyReport, AuthorityRecords, AutomaticApply, ControllerState, ControllerStatus, Guard,
     GuardPhase, Health, Intent, Observations, OperationResult, PreparationMode, PriorState,
-    SharedAuthority, StepInput, StepOutput, TriggerKey, step,
+    ReduceReason, SharedAuthority, StepInput, StepOutput, TriggerKey, step,
 };
 use crate::coordinator::{
     ApplicationExecutor, ApplyOutcome, ApplyRequest, Coordinator, CoordinatorConfig, Dependencies,
@@ -251,6 +251,11 @@ pub struct Driver {
     automation_not_before: Option<MonotonicNanos>,
     record_health: RecordHealth,
     optional_reduced: bool,
+    /// The acknowledgments of the coordinator that named an operation of
+    /// no open incident at their first record. They are recorded again
+    /// once after the next step, which can add the operation to its
+    /// incident in the same tick.
+    unmatched_acknowledgments: Vec<OperationId>,
     stopping: bool,
     last_status: Option<ControllerStatus>,
     last_status_at: Option<MonotonicNanos>,
@@ -412,7 +417,9 @@ impl Restored {
             None,
             time.wall,
         )) == Persisted::Failed;
-        let state: ControllerState = ControllerState::restore(prior);
+        let mut state: ControllerState = ControllerState::restore(prior);
+        // An acknowledgment that a client recorded while no agent ran.
+        record_journal_acknowledgments(records, &mut state, None);
         // The record of a running agent is not the record of a clean stop.
         let view: ControllerState = state.durable_view();
         let persisted: Persisted = Persisted::of(&records.put_agent_record(
@@ -455,6 +462,39 @@ pub(super) fn read_outcome<T>(
             Ok(RecordRead::Undecodable)
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Records in `state` the acknowledgment of each operation with an unknown
+/// outcome that the journal has: of each open incident, or only of
+/// `incident` when it is given. A read that fails changes nothing; the
+/// next read tries again.
+fn record_journal_acknowledgments(
+    records: &OperationJournal,
+    state: &mut ControllerState,
+    incident: Option<&IncidentId>,
+) {
+    let named: Vec<OperationId> = match incident {
+        None => state.unknown_operations(),
+        Some(incident) => state
+            .disk_incidents
+            .iter()
+            .filter(|record| &record.incident_id == incident)
+            .map(|record| &record.unknown_effects)
+            .chain(
+                state
+                    .memory_incident
+                    .iter()
+                    .filter(|record| &record.incident_id == incident)
+                    .map(|record| &record.unknown_effects),
+            )
+            .flat_map(|effects| effects.operations.iter().cloned())
+            .collect(),
+    };
+    for operation_id in named {
+        if let Ok(Some(_)) = records.acknowledgment(&operation_id) {
+            state.record_acknowledgment(&operation_id);
+        }
     }
 }
 
@@ -607,15 +647,13 @@ impl Driver {
             authority_unread: false,
             authority_states_unseen: false,
             unseen_change_floor: None,
-            policy: PolicySource {
-                revision: None,
-                problem: None,
-            },
+            policy: PolicySource::default(),
             lifecycle,
             started_at: time.wall,
             automation_not_before,
             record_health: RecordHealth::at_start(journal_unavailable),
             optional_reduced: false,
+            unmatched_acknowledgments: Vec::new(),
             stopping: false,
             last_status: None,
             last_status_at: None,
@@ -1014,6 +1052,14 @@ impl Driver {
         else {
             return false;
         };
+        // The journal has each acknowledgment, also one that a client
+        // recorded while no agent ran. A read that fails leaves the
+        // unknown outcome, and the rearm is then refused.
+        record_journal_acknowledgments(
+            &self.records,
+            &mut self.state,
+            Some(&pending.request.incident_id),
+        );
         if self.load_authority() {
             self.floor_unseen_states(time);
         }
@@ -1059,6 +1105,49 @@ impl Driver {
             coordinator.complete_rearm(pending.request_id, completion);
         }
         true
+    }
+
+    /// Withdraws each request of the discovery of a disk incident that the
+    /// step just made and that the driver did not carry out: a locked
+    /// journal, or a reduction of the optional work that the step did not
+    /// see. The write at the end of the step stores the withdrawal, and the
+    /// controller asks again at its next evaluation.
+    fn withdraw_discovery_requests(&mut self, requested_before: &[IncidentId]) {
+        for record in &mut self.state.disk_incidents {
+            if record.discovery_requested && !requested_before.contains(&record.incident_id) {
+                record.discovery_requested = false;
+            }
+        }
+    }
+
+    /// Records in the controller state each acknowledgment that the
+    /// coordinator of this lifetime recorded since the last call
+    /// (`docs/POLICY_SPEC.md` section 14), and writes the state when it
+    /// changed. Returns `true` when the state changed. A write that fails
+    /// is written again at the next change of the state; the journal keeps
+    /// the acknowledgment, and the next start reads it again.
+    fn record_acknowledgments(&mut self, time: &TimeReading) -> bool {
+        // An acknowledgment that matched no incident is tried one time
+        // more, then dropped: the journal keeps it for a later read.
+        let mut taken: Vec<OperationId> = std::mem::take(&mut self.unmatched_acknowledgments);
+        let retried: usize = taken.len();
+        if let Some(coordinator) = self.coordinator.as_mut() {
+            taken.extend(coordinator.take_acknowledged());
+        }
+        let mut changed: bool = false;
+        for (index, operation_id) in taken.into_iter().enumerate() {
+            if self.state.record_acknowledgment(&operation_id) {
+                changed = true;
+            } else if index >= retried
+                && self.unmatched_acknowledgments.len() < crate::controller::MAX_UNKNOWN_OPERATIONS
+            {
+                self.unmatched_acknowledgments.push(operation_id);
+            }
+        }
+        if changed {
+            self.persist(time);
+        }
+        changed
     }
 
     /// Sets the measurement floor of this instance at `time` when a read
@@ -1210,6 +1299,7 @@ impl Driver {
         }
         let (mut worked, mut wake_at) = self.run_coordinator();
         self.notify_settled(&time);
+        let acknowledged: bool = self.record_acknowledgments(&time);
         let rearmed: bool = self.serve_rearm(&time);
         worked |= rearmed;
         self.collect_finished(&time);
@@ -1229,6 +1319,7 @@ impl Driver {
         let evaluate: bool = has_new_sample
             || authority_changed
             || rearmed
+            || acknowledged
             || invalidated
             || stale
             || self.stopping
@@ -1239,6 +1330,11 @@ impl Driver {
         if evaluate {
             let (acted, new_status) = self.evaluate(&time);
             status = Some(new_status);
+            // The step can have added the operation of an acknowledgment
+            // of this tick to its incident.
+            if !self.unmatched_acknowledgments.is_empty() {
+                self.record_acknowledgments(&time);
+            }
             if acted {
                 let (again, wake) = self.run_coordinator();
                 worked |= acted || again;
@@ -1284,6 +1380,16 @@ impl Driver {
             .is_some_and(|not_before| time.clock.now < not_before);
         let inhibition: InstanceInhibition = self.inhibition();
         let reports: Vec<ApplyReport> = std::mem::take(&mut self.reports);
+        // The incidents whose discovery was requested before this step: a
+        // request of this step that the driver does not carry out is
+        // withdrawn.
+        let requested_before: Vec<IncidentId> = self
+            .state
+            .disk_incidents
+            .iter()
+            .filter(|record| record.discovery_requested)
+            .map(|record| record.incident_id.clone())
+            .collect();
         let output: StepOutput = {
             let records = self.authority.records();
             let input: StepInput<'_> = StepInput {
@@ -1317,7 +1423,15 @@ impl Driver {
         let persisted: Persisted = self.persist(time);
 
         let mut acted: bool = false;
-        self.optional_reduced = false;
+        // The reduction of the optional work applies to each intent of the
+        // step. It stops a running discovery after the requests, so that a
+        // discovery of the warning band that runs when an incident opens
+        // can become the discovery of the incident.
+        let reduce: Option<ReduceReason> = output.intents.iter().find_map(|intent| match intent {
+            Intent::ReduceOptionalWork(reason) => Some(*reason),
+            _ => None,
+        });
+        self.optional_reduced = reduce.is_some();
         for intent in output.intents {
             match intent {
                 Intent::Apply(apply) => {
@@ -1325,9 +1439,22 @@ impl Driver {
                     acted = true;
                 }
                 Intent::PrepareCandidates { volumes, mode } => {
-                    // A discovery is optional work. The known candidates
-                    // are examined in each case.
-                    if mode == PreparationMode::KnownOnly || !self.optional_reduced {
+                    let permitted: bool = match mode {
+                        // The known candidates are examined in each case.
+                        PreparationMode::KnownOnly => true,
+                        // A discovery of the warning band is optional work.
+                        PreparationMode::Refresh => reduce.is_none(),
+                        // The discovery of a disk incident is not optional
+                        // work, but the other reductions stop it. It counts
+                        // only when the journal has its request, so that a
+                        // restart does not start a second one in the same
+                        // incident.
+                        PreparationMode::IncidentDiscovery => {
+                            matches!(reduce, None | Some(ReduceReason::IncidentOpen))
+                                && persisted == Persisted::Written
+                        }
+                    };
+                    if permitted {
                         let request: Preparation<'_> = Preparation {
                             volumes: &volumes,
                             mode,
@@ -1336,18 +1463,25 @@ impl Driver {
                         };
                         self.observations.candidates = self.candidates.prepare(&request);
                         acted = true;
+                    } else if mode == PreparationMode::IncidentDiscovery {
+                        self.withdraw_discovery_requests(&requested_before);
                     }
                 }
                 Intent::Notify(notification) => {
                     self.notifier.notify(&notification, time.clock.now);
                 }
-                Intent::ReduceOptionalWork(_) => {
-                    self.optional_reduced = true;
-                    // A discovery that runs now is optional work.
-                    self.candidates.cancel();
-                }
-                Intent::Idle => {}
+                // Applied after the loop.
+                Intent::ReduceOptionalWork(_) | Intent::Idle => {}
             }
+        }
+        match reduce {
+            // A discovery that runs now is optional work, other than the
+            // discovery of a disk incident.
+            Some(ReduceReason::IncidentOpen) => self.candidates.cancel_optional(),
+            Some(ReduceReason::SimultaneousPressure | ReduceReason::SelfBudget) => {
+                self.candidates.cancel();
+            }
+            None => {}
         }
         // The admission of this step is a part of the durable state.
         self.persist(time);

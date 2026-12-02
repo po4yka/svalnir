@@ -195,6 +195,7 @@ fn memory_incident() -> MemoryIncidentRecord {
         opened_in: ExecutorEpochId::new("epoch_1").unwrap(),
         established: true,
         unknown_outcome: false,
+        unknown_effects: crate::controller::UnknownEffects::default(),
         observe_until: Some(Cooldown {
             cause: CooldownCause::ApplicationRelaunch,
             ..cooldown(BOOT, 120)

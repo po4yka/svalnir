@@ -484,11 +484,17 @@ pub(crate) fn run(
     };
     if arguments.report {
         let (versions, agent) = status_lines(invocation);
+        // The end of the two log files of the agent, read only.
+        let log: String = invocation.environment.agent_log_path().map_or_else(
+            || "The log path is not known: the home directory is not known.".to_owned(),
+            |log| report::agent_log_section(&log),
+        );
         let text: String = report::render(
             &[
                 ("Versions", versions),
                 ("Agent status", agent),
                 ("Doctor", render_view(&view)),
+                ("Agent log", log),
             ],
             &invocation.environment.seams.host_identity(),
         );

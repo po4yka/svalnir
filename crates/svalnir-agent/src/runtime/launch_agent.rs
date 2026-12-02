@@ -58,6 +58,9 @@ pub struct LaunchAgentDefinition {
     /// The absolute path of the file that gets the standard error stream:
     /// the structured log of the agent, [`agent_log_path`] of the checked
     /// home directory. The service manager does not make its directory.
+    /// The agent opens the same file itself and renames it to `agent.log.1`
+    /// at its size limit ([`super::log_file`]), so a line before that open,
+    /// for example the refusal of `HOME`, also goes to this file.
     pub log: PathBuf,
 }
 

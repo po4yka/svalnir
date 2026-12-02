@@ -1702,6 +1702,15 @@ mod host {
             vec!["fixture-account".to_owned()],
             vec!["Fixture-Host.local".to_owned()],
         ));
+        // The two log files of the agent, each with a value to redact.
+        let log = environment.agent_log_path().unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, format!("INFO the agent read {}\n", state.display())).unwrap();
+        std::fs::write(
+            svalnir_agent::runtime::log_file::earlier_log_path(&log),
+            "INFO an earlier record of Fixture-Host\n",
+        )
+        .unwrap();
         let raw = run_with(&environment, &["doctor"]);
         assert!(
             raw.stdout.contains(&*home.to_string_lossy()),
@@ -1737,6 +1746,11 @@ mod host {
                 "{text}"
             );
             assert!(text.contains("no status record"), "{text}");
+            // The end of both log files, the earlier one first.
+            let earlier: usize = text.find("an earlier record of <host>").unwrap();
+            let current: usize = text.find("the agent read ~/<account>/state").unwrap();
+            assert!(earlier < current, "{text}");
+            assert!(text.contains("== Agent log =="), "{text}");
         }
     }
 

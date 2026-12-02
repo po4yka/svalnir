@@ -1014,10 +1014,12 @@ fn an_automatic_eviction_removes_the_candidates_of_the_test_rule_and_recovers() 
     assert!(!first.exists() && !second.exists(), "after {ticks} ticks");
     // The window of 30 seconds qualified before the first removal.
     assert!(ticks >= 7, "{ticks}");
-    // The emergency used the known candidates. No discovery started.
+    // The incident started with no known candidate: it asked for its one
+    // discovery, and then for the known candidates only.
     let modes: Vec<PreparationMode> = bench.modes.lock().unwrap().clone();
-    assert_ne!(modes.len(), 0);
-    assert!(modes.iter().all(|mode| *mode == PreparationMode::KnownOnly));
+    let (first, later) = modes.split_first().unwrap();
+    assert_eq!(*first, PreparationMode::IncidentDiscovery);
+    assert!(later.iter().all(|mode| *mode == PreparationMode::KnownOnly));
     // Nothing was moved to the Trash of the fixture: an eviction is a
     // removal.
     assert_eq!(fs::read_dir(&bench.trash).unwrap().count(), 0);
@@ -2063,6 +2065,7 @@ fn the_open_incidents_of_the_controller_are_named_to_the_journal_prune() {
         opened_in: ExecutorEpochId::new("epoch_1").unwrap(),
         established: true,
         unknown_outcome: false,
+        unknown_effects: crate::controller::UnknownEffects::default(),
         observe_until: None,
         backoff: None,
         last_refusal: None,

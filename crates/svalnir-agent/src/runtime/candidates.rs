@@ -12,6 +12,13 @@
 //!   directory listing or a tree measurement: the controller continues to
 //!   evaluate the memory guard. A later request takes the finished result.
 //!   [`CandidateSource::cancel`] stops the worker at its next name.
+//! - [`PreparationMode::IncidentDiscovery`] is the same discovery for a
+//!   disk incident with no known candidate. A discovery of the warning
+//!   band that runs, was not stopped, has the same scope, and examines the
+//!   volume becomes that discovery; otherwise the discovery starts at the
+//!   first request after the running one ends.
+//!   [`CandidateSource::cancel_optional`] does not stop it, and
+//!   [`CandidateSource::cancel`] does.
 //! - [`PreparationMode::KnownOnly`] examines the candidates of the latest
 //!   discovery again on the calling thread. It lists no directory and
 //!   measures no tree, and it has a short time bound. This is the only
@@ -67,6 +74,11 @@ struct Worker {
     /// The rules and the exclusions of the request that started the
     /// discovery.
     scope: Scope,
+    /// True for the discovery of a disk incident: optional work does not
+    /// include it.
+    incident: bool,
+    /// The volumes that the discovery examines.
+    volumes: Vec<VolumeId>,
 }
 
 /// The part of the configuration that a discovery depends on: the approved
@@ -88,6 +100,9 @@ pub struct RuleCandidateSource {
     /// The rules and the exclusions of the latest request.
     scope: Option<Scope>,
     worker: Option<Worker>,
+    /// The volumes of a discovery of a disk incident that starts when the
+    /// stopped discovery of [`Self::worker`] ends.
+    pending_incident: Option<Vec<VolumeId>>,
     /// The event stream on the approved roots.
     watch: CatalogWatch,
     /// The time of the latest invalidation that no complete discovery
@@ -155,6 +170,7 @@ impl RuleCandidateSource {
             latest: None,
             scope: None,
             worker: None,
+            pending_incident: None,
             watch: CatalogWatch::new(Box::new(UnsupportedStream)),
             invalidated_at: None,
         }
@@ -248,7 +264,14 @@ impl RuleCandidateSource {
         }
     }
 
-    fn start(&mut self, host: DiscoveryHost, rules: Vec<RuleId>, request: &Preparation<'_>) {
+    fn start(
+        &mut self,
+        host: DiscoveryHost,
+        rules: Vec<RuleId>,
+        volumes: Vec<VolumeId>,
+        request: &Preparation<'_>,
+        incident: bool,
+    ) {
         // The stream runs before the discovery starts, so each change after
         // the start of the discovery has an event, and the discovery is
         // the reconciliation of a new stream.
@@ -258,8 +281,8 @@ impl RuleCandidateSource {
         let registry: ReviewedRules = self.registry.clone();
         let environment: SharedEnvironment = Arc::clone(&self.environment);
         let limits: DiscoveryLimits = self.limits;
-        let volumes: Vec<VolumeId> = request.volumes.to_vec();
         let token: CancellationToken = cancel.clone();
+        let examined: Vec<VolumeId> = volumes.clone();
         let scope: Scope = (rules.clone(), host.user_exclusions.clone());
         let spawned = std::thread::Builder::new()
             .name("svalnir-rule-discovery".to_owned())
@@ -288,6 +311,8 @@ impl RuleCandidateSource {
                 handle,
                 started_at: request.time.clock.now,
                 scope,
+                incident,
+                volumes: examined,
             });
         }
     }
@@ -305,12 +330,43 @@ impl CandidateSource for RuleCandidateSource {
         }
         self.scope = Some(scope.clone());
         self.take_finished(&scope);
+        // A discovery of the warning band: no incident waits.
+        if request.mode == PreparationMode::Refresh {
+            self.pending_incident = None;
+        }
+        // The discovery of an incident that waited for a stopped discovery
+        // to end.
+        if self.worker.is_none()
+            && let Some(volumes) = self.pending_incident.take()
+        {
+            self.start(host.clone(), rules.clone(), volumes, request, true);
+        }
         match request.mode {
             PreparationMode::Refresh => {
                 if self.worker.is_none() {
-                    self.start(host, rules, request);
+                    self.start(host, rules, request.volumes.to_vec(), request, false);
                 }
             }
+            PreparationMode::IncidentDiscovery => match &mut self.worker {
+                None => self.start(host, rules, request.volumes.to_vec(), request, true),
+                // A discovery that runs, was not stopped, has the same scope,
+                // and examines each volume of the request has the bounds and
+                // the result of the discovery of the incident.
+                Some(worker)
+                    if !worker.cancel.is_cancelled()
+                        && worker.scope == scope
+                        && request
+                            .volumes
+                            .iter()
+                            .all(|volume| worker.volumes.contains(volume)) =>
+                {
+                    worker.incident = true;
+                }
+                // Otherwise it starts when the running discovery ends. A
+                // discovery of the warning band is stopped at the end of
+                // the step.
+                Some(_) => self.pending_incident = Some(request.volumes.to_vec()),
+            },
             PreparationMode::KnownOnly => {
                 let cancel: CancellationToken = CancellationToken::new();
                 let discovery: EvictionDiscovery = self.registry.discover_for_eviction(
@@ -336,7 +392,14 @@ impl CandidateSource for RuleCandidateSource {
     }
 
     fn cancel(&mut self) {
+        self.pending_incident = None;
         if let Some(worker) = &self.worker {
+            worker.cancel.cancel();
+        }
+    }
+
+    fn cancel_optional(&mut self) {
+        if let Some(worker) = self.worker.as_ref().filter(|worker| !worker.incident) {
             worker.cancel.cancel();
         }
     }
@@ -402,6 +465,13 @@ mod tests {
     /// A source for a home directory with one project, in a temporary
     /// directory, and the volume of that directory.
     fn source() -> (tempfile::TempDir, RuleCandidateSource, VolumeId) {
+        source_with(FixtureEnvironment::days_later(30))
+    }
+
+    /// [`source`] with the fixture environment `environment`.
+    fn source_with(
+        environment: FixtureEnvironment,
+    ) -> (tempfile::TempDir, RuleCandidateSource, VolumeId) {
         let directory = tempfile::tempdir().unwrap();
         let base: PathBuf = std::fs::canonicalize(directory.path()).unwrap();
         let home: PathBuf = base.join("home");
@@ -416,7 +486,7 @@ mod tests {
             ReviewedRules::with_fixture_lifecycle(&automatic_eviction_validated()).unwrap(),
             user(),
             ProtectedLocations::resolve(Some(&home), Some(&state)),
-            Arc::new(FixtureEnvironment::days_later(30)),
+            Arc::new(environment),
             DiscoveryLimits::default(),
         );
         (directory, source, volume)
@@ -461,6 +531,92 @@ mod tests {
             count(&mut source, PreparationMode::KnownOnly, &volume, &config, 3),
             Some((true, 3))
         );
+    }
+
+    #[test]
+    fn the_discovery_of_an_incident_is_not_optional_work() {
+        let (_directory, mut source, volume) = source();
+        let config = approved();
+        count(
+            &mut source,
+            PreparationMode::IncidentDiscovery,
+            &volume,
+            &config,
+            1,
+        );
+        assert!(source.worker.as_ref().unwrap().incident);
+        // An open incident stops optional work, not this discovery.
+        source.cancel_optional();
+        let set = source.wait_for_discovery().unwrap();
+        assert!(set.complete);
+        assert_eq!(set.candidates.len(), 3);
+        // A stop of the agent stops it.
+        count(
+            &mut source,
+            PreparationMode::IncidentDiscovery,
+            &volume,
+            &config,
+            2,
+        );
+        source.cancel();
+        assert!(source.worker.as_ref().unwrap().cancel.is_cancelled());
+        source.wait_for_discovery();
+    }
+
+    #[test]
+    fn a_running_discovery_of_the_warning_band_becomes_the_discovery_of_the_incident() {
+        let (_directory, mut source, volume) = source();
+        let config = approved();
+        count(&mut source, PreparationMode::Refresh, &volume, &config, 1);
+        assert!(!source.worker.as_ref().unwrap().incident);
+        count(
+            &mut source,
+            PreparationMode::IncidentDiscovery,
+            &volume,
+            &config,
+            2,
+        );
+        assert!(source.worker.as_ref().unwrap().incident);
+        source.cancel_optional();
+        let set = source.wait_for_discovery().unwrap();
+        assert!(set.complete);
+        assert_eq!(set.candidates.len(), 3);
+    }
+
+    #[test]
+    fn the_discovery_of_an_incident_starts_after_a_stopped_discovery_ends() {
+        let environment = FixtureEnvironment::days_later(30);
+        // The first discovery waits at its first use check until the test
+        // lets it go on.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        environment.before_next_use_check(move || {
+            let _released: bool = wait
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .is_ok();
+        });
+        let (_directory, mut source, volume) = source_with(environment);
+        let config = approved();
+        count(&mut source, PreparationMode::Refresh, &volume, &config, 1);
+        source.cancel_optional();
+        // The stopped discovery still has the worker: the discovery of the
+        // incident waits for its end.
+        count(
+            &mut source,
+            PreparationMode::IncidentDiscovery,
+            &volume,
+            &config,
+            2,
+        );
+        assert!(source.pending_incident.is_some());
+        release.send(()).unwrap();
+        source.wait_for_discovery();
+        // The next request starts it.
+        count(&mut source, PreparationMode::KnownOnly, &volume, &config, 3);
+        assert!(source.pending_incident.is_none());
+        assert!(source.worker.as_ref().unwrap().incident);
+        let set = source.wait_for_discovery().unwrap();
+        assert!(set.complete);
+        assert_eq!(set.candidates.len(), 3);
     }
 
     #[test]

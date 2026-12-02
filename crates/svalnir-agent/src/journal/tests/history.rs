@@ -47,6 +47,7 @@ fn controller_with_open_incident() -> ControllerState {
             opened_in: ExecutorEpochId::new("epoch_1").unwrap(),
             established: true,
             unknown_outcome: false,
+            unknown_effects: crate::controller::UnknownEffects::default(),
             observe_until: None,
             backoff: None,
             last_refusal: None,

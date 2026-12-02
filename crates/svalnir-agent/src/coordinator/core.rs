@@ -366,6 +366,11 @@ pub struct Coordinator<J: CoordinatorJournal> {
     /// not take yet ([`Coordinator::take_settled`]). At most
     /// [`MAX_SETTLED_OPERATIONS`]; the oldest goes first.
     pub(super) settled: VecDeque<SettledOperation>,
+    /// The operations that the journal has an acknowledgment of from this
+    /// lifetime and that the caller did not take yet
+    /// ([`Coordinator::take_acknowledged`]). At most
+    /// [`MAX_SETTLED_OPERATIONS`]; the oldest goes first.
+    pub(super) acknowledged: VecDeque<OperationId>,
     pub(super) reconciliation_pending: bool,
     pub(super) start: CoordinationStart,
     /// A claimed request that a pending reconciliation stopped.
@@ -643,6 +648,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             plans: BTreeMap::new(),
             parked: BTreeMap::new(),
             settled: VecDeque::new(),
+            acknowledged: VecDeque::new(),
             reconciliation_pending: start.reconciliation_pending || unsettled,
             start,
             held_request: None,
@@ -1773,6 +1779,17 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// entries above [`MAX_SETTLED_OPERATIONS`], not a settled state.
     pub fn take_settled(&mut self) -> Vec<SettledOperation> {
         self.settled.drain(..).collect()
+    }
+
+    /// Takes the operations that this lifetime acknowledged since the last
+    /// call, oldest first: the controller of the agent records each
+    /// acknowledgment in the record of the incident of the operation
+    /// (`docs/POLICY_SPEC.md` section 14). A repeated acknowledgment is
+    /// given again. A caller that does not call it loses the oldest entries
+    /// above [`MAX_SETTLED_OPERATIONS`]; the journal keeps each
+    /// acknowledgment.
+    pub fn take_acknowledged(&mut self) -> Vec<OperationId> {
+        self.acknowledged.drain(..).collect()
     }
 
     /// Keeps `operation` of `plan` for [`Coordinator::take_settled`]. The

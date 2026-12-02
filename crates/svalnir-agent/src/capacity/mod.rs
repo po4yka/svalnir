@@ -19,10 +19,13 @@ pub mod estimate;
 pub mod groups;
 pub mod history;
 pub mod report;
+pub mod snapshots;
 pub mod trash;
 
 #[cfg(test)]
 mod groups_tests;
+#[cfg(test)]
+mod snapshots_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

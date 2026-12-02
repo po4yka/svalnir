@@ -930,6 +930,25 @@ impl Seams {
         }
     }
 
+    /// The tools of the list of the local snapshots of `report`. A test
+    /// build runs no tool of the host: each tool gives no list.
+    #[expect(
+        clippy::unused_self,
+        reason = "the tools do not depend on the seams of a test"
+    )]
+    pub(crate) fn snapshot_tools(
+        &self,
+    ) -> &'static dyn svalnir_agent::capacity::snapshots::SnapshotTools {
+        #[cfg(test)]
+        {
+            &svalnir_agent::capacity::snapshots::NoSnapshotTools
+        }
+        #[cfg(not(test))]
+        {
+            &svalnir_agent::capacity::snapshots::SystemSnapshotTools
+        }
+    }
+
     /// The Full Disk Access state of this process for the consent gate of a
     /// scan.
     #[cfg_attr(

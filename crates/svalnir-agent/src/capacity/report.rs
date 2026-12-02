@@ -10,10 +10,9 @@
 //! estimate. The report is read-only: it removes no snapshot and changes
 //! nothing on the host.
 //!
-//! The local snapshots are always unavailable in this build. The one
-//! interface that lists them, `fs_snapshot_list(2)`, needs superuser
-//! privileges and an entitlement (its manual page in the macOS 27.2 SDK),
-//! and the report calls no privileged tool.
+//! The local snapshots come from the list of the fixed system tools
+//! ([`super::snapshots`]). A snapshot has no size in that reading, and a
+//! list that no tool gave is unavailable, never a count of zero.
 
 use serde::Serialize;
 use svalnir_core::id::ScanId;
@@ -25,12 +24,13 @@ use svalnir_core::quantity::{ByteDelta, Bytes, EntryCount};
 use svalnir_core::time::WallTime;
 use svalnir_core::volume::VolumeIdentity;
 
+use super::snapshots::{SnapshotCount, SnapshotList, SnapshotReading};
 use crate::platform::memory::context::{CollectError, CollectionContext, MetricSpec, Provenance};
 use crate::platform::volume::{FoundationCapacity, VolumeCapacity};
 use crate::scan::ScanResult;
 
-/// The detail of the snapshot entry: why this build has no snapshot count.
-pub const SNAPSHOT_LIST_DETAIL: &str = "snapshot_list_needs_superuser_and_entitlement";
+/// The detail of a snapshot count of the Time Machine snapshots only.
+pub const TIME_MACHINE_ONLY_DETAIL: &str = "time_machine_snapshots_only";
 /// The detail of the scan entries when no saved scan of the volume exists.
 pub const NO_SCAN_DETAIL: &str = "no_saved_scan_of_the_volume";
 /// The detail of the scan entries when the saved scan has no volume
@@ -88,6 +88,8 @@ pub struct CapacityReport {
     pub not_explained_by_scan: CapacityEntry<Bytes>,
     /// `disk.local_snapshot_count`.
     pub local_snapshots: CapacityEntry<EntryCount>,
+    /// The local snapshots, with the result of each tool.
+    pub snapshot_list: SnapshotList,
     /// `disk.important_minus_available_bytes`.
     pub important_minus_available: CapacityEntry<ByteDelta>,
     /// [`REPORT_NOTE`].
@@ -183,13 +185,26 @@ fn important_minus_available(
     Ok(important.delta_from(*available))
 }
 
-/// The snapshot entry. This build calls no snapshot interface, so the entry
-/// is always unavailable and never a count of zero.
+/// The snapshot entry: the count of `snapshots`, or unavailable with the
+/// failure of `tmutil` when no tool gave a list, never a count of zero.
 fn snapshot_entry(
     context: &CollectionContext,
     scope: &Scope,
     sample: &Sample,
+    snapshots: &SnapshotReading,
 ) -> CapacityEntry<EntryCount> {
+    let count = |count: usize| EntryCount::new(u64::try_from(count).unwrap_or(u64::MAX));
+    let (reading, detail): (Reading<EntryCount>, Option<&'static str>) = match snapshots.count {
+        SnapshotCount::All(total) => (Reading::Available(count(total)), None),
+        SnapshotCount::TimeMachineOnly(total) => (
+            Reading::Available(count(total)),
+            Some(TIME_MACHINE_ONLY_DETAIL),
+        ),
+        SnapshotCount::Unavailable(failure) => (
+            Reading::Unavailable(UnavailableReason::TransientFailure),
+            Some(failure),
+        ),
+    };
     CapacityEntry {
         label: SNAPSHOTS_LABEL,
         observation: context.observation(
@@ -199,15 +214,15 @@ fn snapshot_entry(
                 MetricKind::Gauge,
             ),
             scope.clone(),
-            Reading::Unavailable(UnavailableReason::Unsupported),
+            reading,
             Provenance {
                 adapter: &context.adapters.fs_snapshot,
-                native_api: "fs_snapshot_list",
-                native_field: "not called",
+                native_api: "tmutil listlocalsnapshots, diskutil apfs listSnapshots -plist",
+                native_field: "snapshot names",
             },
             sample,
         ),
-        detail: Some(SNAPSHOT_LIST_DETAIL),
+        detail,
     }
 }
 
@@ -226,6 +241,7 @@ pub fn capacity_report(
     capacity: &VolumeCapacity,
     foundation: &FoundationCapacity,
     scan: Option<&ScanResult>,
+    snapshots: &SnapshotReading,
 ) -> Result<CapacityReport, CollectError> {
     let acquisition = context.begin()?;
     let sample: Sample = context.finish(acquisition)?;
@@ -276,7 +292,8 @@ pub fn capacity_report(
         detail: unexplained_detail,
     };
 
-    let local_snapshots: CapacityEntry<EntryCount> = snapshot_entry(context, &scope, &sample);
+    let local_snapshots: CapacityEntry<EntryCount> =
+        snapshot_entry(context, &scope, &sample, snapshots);
     let important_minus_available = CapacityEntry {
         label: FOUNDATION_LABEL,
         observation: context.observation(
@@ -304,6 +321,7 @@ pub fn capacity_report(
         explained_by_scan,
         not_explained_by_scan,
         local_snapshots,
+        snapshot_list: snapshots.list.clone(),
         important_minus_available,
         note: REPORT_NOTE,
     })

@@ -1266,6 +1266,7 @@ pub(crate) fn report(
             limit: arguments.limit,
             threshold: arguments.threshold,
             groups: Some(group_sources(invocation.environment)),
+            snapshot_tools: invocation.environment.seams.snapshot_tools(),
         },
         saved.as_ref().map(|saved| &saved.scan),
         invocation
@@ -1487,6 +1488,6 @@ mod tests {
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["trash"]["unavailable"], "home_not_known");
         assert_eq!(json["recorded_finished_at"], "2026-01-02T03:04:05Z");
-        assert_eq!(json["capacity"]["schema_version"], 2);
+        assert_eq!(json["capacity"]["schema_version"], 3);
     }
 }

@@ -536,6 +536,7 @@ P2 · S · M4 · merges 2
 - **Changes**: `svalnir-agent` (`capacity`, a tool adapter). Specification first: `docs/RESOURCE_MODEL.md`. The present statement "always unavailable" changes.
 - **Safety**: C-READ: both are fixed, root-owned system tools, started with a constrained environment and a time limit.
 - **Accept**: Recorded tool outputs give the list; a tool failure or a timeout gives "unavailable" with a reason, not zero.
+- **State**: In code on 2026-12-02, not validated on a host: `svalnir_agent::capacity::snapshots` runs `/usr/bin/tmutil listlocalsnapshots` and `/usr/sbin/diskutil apfs listSnapshots -plist` on the mount point (root-owned tools only, an empty environment, 10 s, 256 KiB), and `report` has the count of `local_snapshots` (with the detail `time_machine_snapshots_only` when only `tmutil` gave a list) and `snapshot_list` with the name, the date of a Time Machine name, the tools that listed it, and the statement that a snapshot has no size (capacity schema version 3; `docs/RESOURCE_MODEL.md` section 7, "Local snapshots"). Tests: recorded outputs of each tool give the names and the dates; two lists give one count of each name; a failure, a timeout, an untrusted tool, and an output of another form give unavailable with a reason, never zero. A test build of the CLI runs no tool. On the host of this session both tools listed no snapshot. The window has no view of the capacity report.
 
 ### STOR-18 — Manual removal of local snapshots
 

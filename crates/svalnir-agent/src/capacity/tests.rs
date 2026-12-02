@@ -16,7 +16,7 @@ use super::estimate::{EstimateLimits, NoEstimateReason, TimeToThreshold, forecas
 use super::history::{CapacityHistory, capacity_history, series_points};
 use super::report::{
     NO_SCAN_DETAIL, NO_SCAN_VOLUME_DETAIL, OTHER_VOLUME_DETAIL, SCAN_EXCEEDS_USED_DETAIL,
-    SNAPSHOT_LIST_DETAIL, capacity_report,
+    capacity_report,
 };
 use crate::platform::memory::context::{CollectionContext, testing};
 use crate::platform::volume::identity::testing::apfs_mount;
@@ -327,7 +327,15 @@ fn the_report_has_separate_entries_from_the_injected_readings() {
     let (raw, _) = volume();
     let (identity, capacity, foundation) = readings(&context, Ok(raw), Ok(1_500_000_000));
     let scan: ScanResult = scan_of(Some(identity.clone()), 457_600_000, Coverage::Complete);
-    let report = capacity_report(&context, &identity, &capacity, &foundation, Some(&scan)).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        Some(&scan),
+        &no_snapshots(),
+    )
+    .unwrap();
 
     let explained = &report.explained_by_scan.observation;
     assert_eq!(explained.metric_id, metric::DISK_SCAN_EXPLAINED_BYTES);
@@ -364,7 +372,15 @@ fn the_local_snapshots_are_unavailable_with_a_named_reason_and_are_not_zero() {
     let (context, _clock) = testing::context();
     let (raw, _) = volume();
     let (identity, capacity, foundation) = readings(&context, Ok(raw), Ok(0));
-    let report = capacity_report(&context, &identity, &capacity, &foundation, None).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        None,
+        &no_snapshots(),
+    )
+    .unwrap();
     let snapshots = &report.local_snapshots;
     assert_eq!(
         snapshots.observation.metric_id,
@@ -374,10 +390,16 @@ fn the_local_snapshots_are_unavailable_with_a_named_reason_and_are_not_zero() {
     assert_eq!(snapshots.observation.value(), None);
     assert_eq!(
         snapshots.observation.reason(),
-        Some(&UnavailableReason::Unsupported)
+        Some(&UnavailableReason::TransientFailure)
     );
-    assert_eq!(snapshots.detail, Some(SNAPSHOT_LIST_DETAIL));
-    assert_eq!(snapshots.observation.source.native_api, "fs_snapshot_list");
+    assert_eq!(snapshots.detail, Some("tmutil_not_started"));
+    assert!(
+        snapshots
+            .observation
+            .source
+            .native_api
+            .contains("tmutil listlocalsnapshots")
+    );
 }
 
 #[test]
@@ -385,7 +407,15 @@ fn with_no_scan_the_scan_entries_are_not_collected() {
     let (context, _clock) = testing::context();
     let (raw, _) = volume();
     let (identity, capacity, foundation) = readings(&context, Ok(raw), Ok(0));
-    let report = capacity_report(&context, &identity, &capacity, &foundation, None).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        None,
+        &no_snapshots(),
+    )
+    .unwrap();
     for entry in [&report.explained_by_scan, &report.not_explained_by_scan] {
         assert_eq!(
             entry.observation.reason(),
@@ -414,8 +444,15 @@ fn a_scan_of_another_volume_explains_nothing_of_this_one() {
         (None, NO_SCAN_VOLUME_DETAIL),
     ] {
         let scan: ScanResult = scan_of(scanned, 1, Coverage::Complete);
-        let report =
-            capacity_report(&context, &identity, &capacity, &foundation, Some(&scan)).unwrap();
+        let report = capacity_report(
+            &context,
+            &identity,
+            &capacity,
+            &foundation,
+            Some(&scan),
+            &no_snapshots(),
+        )
+        .unwrap();
         for entry in [&report.explained_by_scan, &report.not_explained_by_scan] {
             assert_eq!(
                 entry.observation.reason(),
@@ -432,7 +469,15 @@ fn a_partial_scan_gives_partial_entries() {
     let (raw, _) = volume();
     let (identity, capacity, foundation) = readings(&context, Ok(raw), Ok(0));
     let scan: ScanResult = scan_of(Some(identity.clone()), 1_000, Coverage::Partial);
-    let report = capacity_report(&context, &identity, &capacity, &foundation, Some(&scan)).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        Some(&scan),
+        &no_snapshots(),
+    )
+    .unwrap();
     assert_eq!(
         report.explained_by_scan.observation.coverage,
         Coverage::Partial
@@ -450,7 +495,15 @@ fn a_scan_larger_than_the_used_capacity_gives_no_unexplained_value() {
     let (raw, _) = volume();
     let (identity, capacity, foundation) = readings(&context, Ok(raw), Ok(0));
     let scan: ScanResult = scan_of(Some(identity.clone()), 3_000_000_000, Coverage::Complete);
-    let report = capacity_report(&context, &identity, &capacity, &foundation, Some(&scan)).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        Some(&scan),
+        &no_snapshots(),
+    )
+    .unwrap();
     assert!(report.explained_by_scan.observation.is_available());
     let unexplained = &report.not_explained_by_scan;
     assert_eq!(
@@ -469,7 +522,15 @@ fn a_failed_capacity_query_makes_the_derived_entries_unavailable_and_not_zero() 
         Err(UnavailableReason::TransientFailure),
     );
     let scan: ScanResult = scan_of(Some(identity.clone()), 1_000, Coverage::Complete);
-    let report = capacity_report(&context, &identity, &capacity, &foundation, Some(&scan)).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        Some(&scan),
+        &no_snapshots(),
+    )
+    .unwrap();
     assert!(report.explained_by_scan.observation.is_available());
     assert_eq!(
         report.not_explained_by_scan.observation.reason(),
@@ -483,7 +544,15 @@ fn a_failed_capacity_query_makes_the_derived_entries_unavailable_and_not_zero() 
     // The Foundation value with no `statfs` value: the reason of `statfs`.
     let (identity, capacity, foundation) =
         readings(&context, Err(UnavailableReason::ResourceGone), Ok(7));
-    let report = capacity_report(&context, &identity, &capacity, &foundation, None).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        None,
+        &no_snapshots(),
+    )
+    .unwrap();
     assert_eq!(
         report.important_minus_available.observation.reason(),
         Some(&UnavailableReason::ResourceGone)
@@ -495,7 +564,15 @@ fn the_report_serializes_each_entry_as_a_canonical_observation() {
     let (context, _clock) = testing::context();
     let (raw, _) = volume();
     let (identity, capacity, foundation) = readings(&context, Ok(raw), Ok(1_500_000_000));
-    let report = capacity_report(&context, &identity, &capacity, &foundation, None).unwrap();
+    let report = capacity_report(
+        &context,
+        &identity,
+        &capacity,
+        &foundation,
+        None,
+        &no_snapshots(),
+    )
+    .unwrap();
     let value = serde_json::to_value(&report).unwrap();
     for (entry, id) in [
         ("explained_by_scan", "disk.scan_explained_bytes"),
@@ -534,8 +611,20 @@ fn the_report_serializes_each_entry_as_a_canonical_observation() {
     );
     assert_eq!(
         value["local_snapshots"]["observation"]["reason"],
-        "unsupported"
+        "transient_failure"
     );
-    assert_eq!(value["local_snapshots"]["detail"], SNAPSHOT_LIST_DETAIL);
+    assert_eq!(value["local_snapshots"]["detail"], "tmutil_not_started");
+    assert_eq!(
+        value["snapshot_list"]["statement"],
+        super::snapshots::SNAPSHOT_STATEMENT
+    );
     assert!(value["note"].as_str().unwrap().contains("Do not add"));
+}
+
+/// A reading with no tool: each tool did not start.
+fn no_snapshots() -> super::snapshots::SnapshotReading {
+    super::snapshots::read_snapshots(
+        &super::snapshots::NoSnapshotTools,
+        std::path::Path::new("/"),
+    )
 }

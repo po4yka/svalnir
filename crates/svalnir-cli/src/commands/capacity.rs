@@ -16,6 +16,9 @@ pub(crate) use svalnir_agent::capacity::groups::GroupSources;
 use svalnir_agent::capacity::groups::{
     CapacityGroups, GroupReadings, GroupValue, assemble_groups, read_groups,
 };
+use svalnir_agent::capacity::snapshots::{
+    NoSnapshotTools, SnapshotReading, SnapshotTools, read_snapshots,
+};
 use svalnir_agent::capacity::{
     CapacityEntry, CapacityHistory, CapacityReport, EstimateLimits, NoEstimateReason, SeriesPoint,
     ThresholdForecast, TimeToThreshold, capacity_history, capacity_report, forecast, series_points,
@@ -37,7 +40,7 @@ use crate::text::{
 };
 
 /// The version of the field set of the capacity part.
-pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 3;
 
 /// The number of the newest saved scans that a report examines for a scan
 /// of the startup data volume.
@@ -114,6 +117,8 @@ pub(crate) struct CapacityInputs<'a> {
     pub(crate) limits: EstimateLimits,
     /// The readings of the capacity groups, when they were read.
     pub(crate) groups: Option<GroupReadings>,
+    /// The local snapshots of the volume.
+    pub(crate) snapshots: SnapshotReading,
 }
 
 /// The volume of a disk reading.
@@ -132,7 +137,14 @@ pub(crate) fn assemble(inputs: CapacityInputs<'_>) -> CapacityView {
             identity,
             capacity,
             foundation,
-        } => match capacity_report(inputs.context, identity, capacity, foundation, inputs.scan) {
+        } => match capacity_report(
+            inputs.context,
+            identity,
+            capacity,
+            foundation,
+            inputs.scan,
+            &inputs.snapshots,
+        ) {
             Ok(report) => (Some(report), None),
             Err(error) => (None, Some(error.to_string())),
         },
@@ -250,6 +262,8 @@ pub(crate) struct CapacityRequest {
     pub(crate) threshold: Option<Bytes>,
     /// The sources of the capacity groups, or `None` to read no group.
     pub(crate) groups: Option<GroupSources>,
+    /// The tools of the list of the local snapshots.
+    pub(crate) snapshot_tools: &'static dyn SnapshotTools,
 }
 
 /// Reads the host and the catalog store and makes the capacity part.
@@ -340,8 +354,15 @@ pub(crate) fn collect(
         )),
         _ => None,
     };
+    let snapshots: SnapshotReading = match identity_of(&disk) {
+        Some(identity) => {
+            read_snapshots(request.snapshot_tools, &identity.mount_point.to_path_buf())
+        }
+        None => read_snapshots(&NoSnapshotTools, Path::new("/")),
+    };
     assemble(CapacityInputs {
         groups,
+        snapshots,
         context: host.context(),
         disk: &disk,
         scan: scan.or(newest.as_ref()),
@@ -429,6 +450,20 @@ fn render_report(out: &mut String, report: &CapacityReport) {
         &report.local_snapshots,
         ToString::to_string,
     );
+    for snapshot in &report.snapshot_list.entries {
+        put_line!(
+            out,
+            "    Snapshot: {}{}",
+            snapshot.name,
+            snapshot
+                .date
+                .as_ref()
+                .map_or_else(String::new, |date| format!("   {date} (local time)"))
+        );
+    }
+    if !report.snapshot_list.entries.is_empty() {
+        put_line!(out, "    {}", report.snapshot_list.statement);
+    }
     entry_text(
         out,
         "Important - available",
@@ -732,6 +767,10 @@ pub(crate) mod tests {
             threshold_source: ThresholdSource::ConfigurationTemplate,
             limits: EstimateLimits::for_sample_interval(Nanoseconds::new(MINUTE)),
             groups: None,
+            snapshots: svalnir_agent::capacity::snapshots::read_snapshots(
+                &svalnir_agent::capacity::snapshots::NoSnapshotTools,
+                std::path::Path::new("/"),
+            ),
         }
     }
 
@@ -782,7 +821,7 @@ pub(crate) mod tests {
     #[test]
     fn the_structured_output_has_a_versioned_field_set() {
         let value = serde_json::to_value(view()).unwrap();
-        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["schema_version"], 3);
         assert!(value["groups"].is_null());
         assert_eq!(value["selector"], "startup-data");
         assert_eq!(value["window_ns"], "86400000000000");
@@ -810,7 +849,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             report["local_snapshots"]["observation"]["reason"],
-            "unsupported"
+            "transient_failure"
         );
         assert_eq!(value["history"]["metric_id"], "disk.available_bytes");
         assert_eq!(value["history"]["samples"].as_array().unwrap().len(), 20);
@@ -829,7 +868,7 @@ pub(crate) mod tests {
         for expected in [
             "Explained by the scan",
             "unavailable (not_collected) [no_saved_scan_of_the_volume]",
-            "unavailable (unsupported) [snapshot_list_needs_superuser_and_entitlement]",
+            "unavailable (transient_failure) [tmutil_not_started]",
             "+30.0 GiB (estimate)",
             "20 stored, 0 unavailable",
             "Time until 20.0 GiB available (estimate)",

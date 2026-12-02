@@ -223,6 +223,22 @@ macro_rules! start_read {
     };
 }
 
+/// The process detail dialog that is open (`GUI-01`, `GUI-09`).
+#[derive(Debug, Default)]
+pub struct DetailDialog {
+    /// The subject of the dialog and its detail, read on request.
+    pub detail: Option<(crate::actions::detail::DetailSubject, DetailState)>,
+    /// The command line of the process of the dialog, read on request
+    /// (`GUI-09`). It is kept only while the dialog is open.
+    pub command_line: Option<crate::actions::detail::CommandLineState>,
+    /// The number of the latest read of the detail: a result of an earlier
+    /// read is not kept.
+    detail_request: u64,
+    /// The number of the latest read of the command line, apart from the
+    /// reads of the detail, so that one does not drop the other.
+    command_line_request: u64,
+}
+
 /// The detail of the open detail dialog.
 #[derive(Debug, Clone)]
 pub enum DetailState {
@@ -315,18 +331,8 @@ pub struct AppModel {
     pub processes: Loadable<ProcessesSnapshot>,
     /// The coding-agent sessions. `Loading` until a screen asks.
     pub sessions: Loadable<crate::data::sessions::SessionsSnapshot>,
-    /// The process detail dialog that is open (`GUI-01`, `GUI-09`): its
-    /// subject and its detail, read on request.
-    pub detail: Option<(crate::actions::detail::DetailSubject, DetailState)>,
-    /// The command line of the process of the open detail, read on request
-    /// (`GUI-09`). It is kept only while the dialog is open.
-    pub command_line: Option<crate::actions::detail::CommandLineState>,
-    /// The number of the latest read of the detail: a result of an earlier
-    /// read is not kept.
-    detail_request: u64,
-    /// The number of the latest read of the command line, apart from the
-    /// reads of the detail, so that one does not drop the other.
-    command_line_request: u64,
+    /// The process detail dialog that is open (`GUI-01`, `GUI-09`).
+    pub detail_dialog: DetailDialog,
     /// The authority record. `Loading` until a screen asks.
     pub automation: Loadable<AutomationSnapshot>,
     /// The controller record of the agent. `Loading` until a screen asks.
@@ -477,10 +483,7 @@ impl AppModel {
             memory: Loadable::Loading,
             processes: Loadable::Loading,
             sessions: Loadable::Loading,
-            detail: None,
-            command_line: None,
-            detail_request: 0,
-            command_line_request: 0,
+            detail_dialog: DetailDialog::default(),
             automation: Loadable::Loading,
             controller: Loadable::Loading,
             history_records: Loadable::Loading,
@@ -1000,21 +1003,22 @@ impl AppModel {
         subject: crate::actions::detail::DetailSubject,
         cx: &mut Context<Self>,
     ) {
-        self.detail = Some((subject, DetailState::Reading));
-        self.command_line = None;
-        self.command_line_request = self.command_line_request.wrapping_add(1);
+        self.detail_dialog.detail = Some((subject, DetailState::Reading));
+        self.detail_dialog.command_line = None;
+        self.detail_dialog.command_line_request =
+            self.detail_dialog.command_line_request.wrapping_add(1);
         self.read_detail(cx);
     }
 
     /// Reads the detail of the open dialog again, for example after a
     /// change of a protection.
     fn read_detail(&mut self, cx: &mut Context<Self>) {
-        let Some((subject, _)) = &self.detail else {
+        let Some((subject, _)) = &self.detail_dialog.detail else {
             return;
         };
         let subject = subject.clone();
-        self.detail_request = self.detail_request.wrapping_add(1);
-        let request: u64 = self.detail_request;
+        self.detail_dialog.detail_request = self.detail_dialog.detail_request.wrapping_add(1);
+        let request: u64 = self.detail_dialog.detail_request;
         let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
         cx.notify();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
@@ -1023,10 +1027,10 @@ impl AppModel {
                 .await;
             if this
                 .update(cx, |model, cx| {
-                    if model.detail_request != request {
+                    if model.detail_dialog.detail_request != request {
                         return;
                     }
-                    if let Some((_, state)) = &mut model.detail {
+                    if let Some((_, state)) = &mut model.detail_dialog.detail {
                         *state = match result {
                             Ok(detail) => DetailState::Ready(Arc::new(detail)),
                             Err(state) => DetailState::Failed(state),
@@ -1045,15 +1049,16 @@ impl AppModel {
     /// Reads the command line of the process of the open detail now
     /// (`GUI-09`). The value is shown in the dialog only.
     pub fn read_command_line(&mut self, cx: &mut Context<Self>) {
-        let Some((_, DetailState::Ready(detail))) = &self.detail else {
+        let Some((_, DetailState::Ready(detail))) = &self.detail_dialog.detail else {
             return;
         };
         let Some((pid, start)) = detail.generation else {
             return;
         };
-        self.command_line = Some(crate::actions::detail::CommandLineState::Reading);
-        self.command_line_request = self.command_line_request.wrapping_add(1);
-        let request: u64 = self.command_line_request;
+        self.detail_dialog.command_line = Some(crate::actions::detail::CommandLineState::Reading);
+        self.detail_dialog.command_line_request =
+            self.detail_dialog.command_line_request.wrapping_add(1);
+        let request: u64 = self.detail_dialog.command_line_request;
         let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
         cx.notify();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
@@ -1062,8 +1067,10 @@ impl AppModel {
                 .await;
             if this
                 .update(cx, |model, cx| {
-                    if model.command_line_request == request && model.detail.is_some() {
-                        model.command_line = Some(line);
+                    if model.detail_dialog.command_line_request == request
+                        && model.detail_dialog.detail.is_some()
+                    {
+                        model.detail_dialog.command_line = Some(line);
                         cx.notify();
                     }
                 })
@@ -1077,10 +1084,11 @@ impl AppModel {
 
     /// Closes the detail dialog. The command line goes with it.
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
-        self.detail = None;
-        self.command_line = None;
-        self.detail_request = self.detail_request.wrapping_add(1);
-        self.command_line_request = self.command_line_request.wrapping_add(1);
+        self.detail_dialog.detail = None;
+        self.detail_dialog.command_line = None;
+        self.detail_dialog.detail_request = self.detail_dialog.detail_request.wrapping_add(1);
+        self.detail_dialog.command_line_request =
+            self.detail_dialog.command_line_request.wrapping_add(1);
         cx.notify();
     }
 

@@ -245,7 +245,7 @@ pub fn open_detail(
         let close_model: Entity<AppModel> = model.clone();
         let footer_model: Entity<AppModel> = model.clone();
         let state: &AppModel = model.read(cx);
-        let body: AnyElement = match &state.detail {
+        let body: AnyElement = match &state.detail_dialog.detail {
             None | Some((_, DetailState::Reading)) => body_line(
                 "detail-reading",
                 "Reading the process and the configuration in effect.",
@@ -272,9 +272,13 @@ pub fn open_detail(
                     body = body.child(caption("detail-note", note.clone(), tokens));
                 }
                 body = body.child(caption("detail-protection-note", PROTECTION_NOTE, tokens));
-                if let Some(block) =
-                    command_line_block(detail, &model, state.command_line.as_ref(), &mono, tokens)
-                {
+                if let Some(block) = command_line_block(
+                    detail,
+                    &model,
+                    state.detail_dialog.command_line.as_ref(),
+                    &mono,
+                    tokens,
+                ) {
                     body = body.child(block);
                 }
                 body.into_any_element()

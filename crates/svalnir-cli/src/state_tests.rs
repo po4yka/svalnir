@@ -311,7 +311,7 @@ fn the_base_versions_agree_with_the_constants_of_the_build() {
     let constants: BTreeMap<&str, u32> = BTreeMap::from([
         ("Operation journal", JOURNAL_VERSION),
         (
-            "Catalog store of metric samples and scan records",
+            "Catalog store of metric samples, scan records, and directory indexes",
             svalnir_agent::store::STATE_STORE_VERSION,
         ),
         (

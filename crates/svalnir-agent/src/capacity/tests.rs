@@ -318,6 +318,9 @@ fn scan_of(identity: Option<VolumeIdentity>, allocated: u64, coverage: Coverage)
         regions: Vec::new(),
         regions_omitted: EntryCount::new(0),
         categories: crate::scan::CategoryBreakdown::not_requested(),
+        phase: crate::scan::ScanPhase::Final,
+        directory_index: None,
+        index: Vec::new(),
     }
 }
 

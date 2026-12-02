@@ -144,6 +144,7 @@ fn request(root: &Path, limits: ScanLimits) -> ScanRequest {
         volume: None,
         categories: None,
         consent: None,
+        deferred: Vec::new(),
     }
 }
 
@@ -1553,7 +1554,9 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(8));
+    assert_eq!(value["schema_version"], json!(9));
+    assert_eq!(value["phase"], json!("final"));
+    assert_eq!(value["directory_index"], Value::Null);
     assert_eq!(value["scan_id"], json!("scan_test"));
     // Each largest directory has the modification time of its object.
     let directory = &value["largest_directories"][0];

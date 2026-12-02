@@ -68,7 +68,10 @@ mod batch;
 mod categories;
 mod consent;
 mod control;
+mod deferred;
 mod digest;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod index;
 mod model;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native;
@@ -87,19 +90,23 @@ mod category_tests;
 mod consent_tests;
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod phase_tests;
+#[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests;
 
 pub use consent::{ConsentGate, FullDiskAccess, GuardedArea};
 pub use control::{CancellationToken, NoObserver, ScanClock, ScanObserver, WallScanClock};
+pub use deferred::default_deferred_folders;
 pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{
-    CategoryBreakdown, CategoryTotal, CategoryUnavailable, DirectoryRecord, EntryKind, EntryRecord,
-    LargeDirectory, LargeFile, MAX_DEPTH_LIMIT, MAX_HARD_LINK_OBJECTS_LIMIT,
-    MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT, MAX_SCAN_WORKERS,
-    METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES, METRIC_SCAN_EXCLUSIVE_BYTES,
-    METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation, PrivateBytes,
-    PrivateSizeUnavailable, RecognizedLocation, RegionCause, RegionKind,
-    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanObservations,
+    CategoryBreakdown, CategoryTotal, CategoryUnavailable, DirectoryIndexSummary, DirectoryRecord,
+    EntryKind, EntryRecord, IndexedDirectory, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT,
+    MAX_HARD_LINK_OBJECTS_LIMIT, MAX_INDEXED_DIRECTORIES, MAX_LARGEST_ITEMS_LIMIT,
+    MAX_RECORDED_REGIONS_LIMIT, MAX_SCAN_WORKERS, METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES,
+    METRIC_SCAN_EXCLUSIVE_BYTES, METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation,
+    PrivateBytes, PrivateSizeUnavailable, RecognizedLocation, RegionCause, RegionKind,
+    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanObservations, ScanPhase,
     ScanRegion, ScanRequest, ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence,
     SharedStorageEvidence, user_scan_workers,
 };

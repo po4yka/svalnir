@@ -1,11 +1,13 @@
 //! Fixed data for screenshots and tests. Values are not measurements.
 
+use super::folder_index::FolderRow;
 use super::{
     DataSource,
     model::{
         AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
-        ChildSize, GapRow, GuardRow, HostSnapshot, LargeItem, Measured, OperationPhase,
-        OperationRow, PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
+        ChildSize, FolderIndex, GapRow, GuardRow, HostSnapshot, LargeItem, Measured,
+        OperationPhase, OperationRow, PressureLevel, ProvisionalNote, ScanEnd, ScanProgress,
+        ScanSummary, ServiceSnapshot,
     },
 };
 use super::{
@@ -137,6 +139,120 @@ const SAVED_SCAN_AGE: Duration = Duration::from_hours(51);
 
 /// The folders of the scan fixture: the name, the size in tenths of a GB, and
 /// the density (allocated over logical) in percent.
+/// The category of a fixture folder.
+fn fixture_category(name: &str) -> StorageCategory {
+    match name {
+        "Library" => StorageCategory::Applications,
+        "Developer" => StorageCategory::DeveloperData,
+        "Pictures" => StorageCategory::Pictures,
+        "Documents" => StorageCategory::Documents,
+        "Movies" | "Music" => StorageCategory::Media,
+        ".Trash" => StorageCategory::Trash,
+        _ => StorageCategory::Other,
+    }
+}
+
+/// The provisional note of the fixture scan: the folders of
+/// `Library/Containers` are open regions.
+fn fixture_provisional(root: &Path) -> ProvisionalNote {
+    let containers: PathBuf = root.join("Library/Containers");
+    let open: Vec<PathBuf> = [
+        "com.example.mail",
+        "com.example.notes",
+        "com.example.photos",
+        "com.example.music",
+        "com.example.maps",
+        "com.example.weather",
+        "com.example.books",
+        "com.example.news",
+    ]
+    .iter()
+    .map(|name| containers.join(name))
+    .collect();
+    ProvisionalNote {
+        logical: 180 * GB,
+        allocated: 190 * GB,
+        open_count: 37,
+        open,
+    }
+}
+
+/// The names of the subfolders of each fixture folder in the index, with
+/// their part of the folder in percent.
+const SUBFOLDERS: [(&str, u64); 4] = [
+    ("Containers", 46),
+    ("Caches", 24),
+    ("Application Support", 18),
+    ("Logs", 4),
+];
+
+/// The directory index of a fixture scan: the root, each folder child, and
+/// four subfolders of each, with the rest of a folder as its direct files.
+fn fixture_index(root: &Path, summary: &ScanSummary) -> Arc<FolderIndex> {
+    let folders: Vec<&ChildSize> = summary
+        .children
+        .iter()
+        .filter(|child| child.is_directory)
+        .collect();
+    let files: Vec<&ChildSize> = summary
+        .children
+        .iter()
+        .filter(|child| !child.is_directory)
+        .collect();
+    let mut rows: Vec<FolderRow> = vec![FolderRow {
+        parent: None,
+        name: Vec::new(),
+        logical: summary.total_logical,
+        allocated: summary.total_allocated,
+        entries: summary.entries_examined,
+        file_logical: files.iter().map(|child| child.logical).sum(),
+        file_allocated: files.iter().map(|child| child.allocated).sum(),
+        files: u64::try_from(files.len()).unwrap_or(0),
+        subdirectories: u64::try_from(folders.len()).unwrap_or(0),
+        modified: None,
+        category: Some(StorageCategory::Other),
+        partial: !summary.complete,
+    }];
+    for folder in &folders {
+        rows.push(FolderRow {
+            parent: Some(0),
+            name: folder.name.as_bytes().to_vec(),
+            logical: folder.logical,
+            allocated: folder.allocated,
+            entries: folder.entries.unwrap_or(0),
+            file_logical: folder.logical / 12,
+            file_allocated: folder.allocated / 12,
+            files: 9,
+            // One subfolder more than the index has: the screen says that
+            // the index has no record of it.
+            subdirectories: u64::try_from(SUBFOLDERS.len()).unwrap_or(0) + 1,
+            modified: folder.modified,
+            category: folder.category,
+            partial: false,
+        });
+    }
+    for (position, folder) in folders.iter().enumerate() {
+        let parent: u32 = u32::try_from(position + 1).unwrap_or(0);
+        for (rank, (name, percent)) in SUBFOLDERS.iter().enumerate() {
+            rows.push(FolderRow {
+                parent: Some(parent),
+                name: name.as_bytes().to_vec(),
+                logical: folder.logical / 100 * percent,
+                allocated: folder.allocated / 100 * percent,
+                entries: folder.entries.unwrap_or(0) / 100 * percent,
+                file_logical: folder.logical / 100 * percent,
+                file_allocated: folder.allocated / 100 * percent,
+                files: 20 + u64::try_from(rank).unwrap_or(0),
+                subdirectories: 0,
+                modified: folder.modified,
+                category: folder.category,
+                partial: false,
+            });
+        }
+    }
+    Arc::new(FolderIndex::new(root.to_path_buf(), rows, 200_000, 0))
+}
+
 const FOLDERS: [(&str, u64, u64); 7] = [
     ("Library", 614, 80),
     ("Developer", 482, 55),
@@ -227,6 +343,8 @@ pub struct FixtureSource {
     /// The age of the newest saved scan of the default root, when the
     /// fixture has one (`SCAN-09`).
     saved_scan_age: Option<Duration>,
+    /// The paths that `measure_child` measured, in order (`STOR-14`).
+    measured: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 /// The time between two readings of the `drift` sequence.
@@ -303,6 +421,7 @@ impl FixtureSource {
             folders: Arc::new(Mutex::new(FolderChoice::Chosen(Vec::new()))),
             consent_denied: false,
             saved_scan_age: None,
+            measured: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -328,6 +447,16 @@ impl FixtureSource {
     pub const fn with_consent_denied(mut self, denied: bool) -> Self {
         self.consent_denied = denied;
         self
+    }
+
+    /// The paths that the new measurements after an operation measured, in
+    /// order (`STOR-14`).
+    #[must_use]
+    pub fn measured_children(&self) -> Vec<PathBuf> {
+        self.measured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Gives the default root a newest saved scan of the age `age`, which
@@ -597,6 +726,45 @@ impl DataSource for FixtureSource {
         fixture_records::diagnostics(self.scenario)
     }
 
+    fn measure_child(
+        &self,
+        path: &Path,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<ChildSize>, String> {
+        self.measured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_path_buf());
+        let name: String = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        // After the fixture operation, a folder has a third of its size, and
+        // an item is gone.
+        if name.starts_with("item-") {
+            return Ok(None);
+        }
+        let Some((_, tenth_gb, percent)) = FOLDERS.iter().find(|(folder, _, _)| *folder == name)
+        else {
+            return Ok(None);
+        };
+        let allocated: u64 = (tenth_gb * GB / 10 + GB / 100) / 3;
+        Ok(Some(ChildSize {
+            name: name.clone(),
+            path: path.to_path_buf(),
+            is_directory: true,
+            logical: allocated * 100 / percent,
+            allocated,
+            entries: Some(allocated / 400_000),
+            modified: Some(SystemTime::now()),
+            category: Some(fixture_category(&name)),
+            group: None,
+        }))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture scan with its progress, its index, and its note"
+    )]
     fn scan(
         &self,
         root: &Path,
@@ -635,6 +803,10 @@ impl DataSource for FixtureSource {
                     // The density of the folder is allocated over logical.
                     logical: allocated * 100 / percent,
                     allocated,
+                    entries: None,
+                    modified: None,
+                    category: None,
+                    group: None,
                 }
             })
             .collect();
@@ -645,7 +817,19 @@ impl DataSource for FixtureSource {
                 is_directory: index % 2 == 0,
                 logical: 50_000_000 + index * 1_000_000,
                 allocated: 52_000_000 + index * 1_000_000,
+                entries: None,
+                modified: None,
+                category: None,
+                group: None,
             });
+        }
+        // One time for each scan of the source, so that two scans compare.
+        let now: SystemTime = *self.base.get_or_init(SystemTime::now);
+        for (rank, child) in children.iter_mut().enumerate() {
+            let days: u64 = u64::try_from(rank).unwrap_or(0) * 3 + 1;
+            child.modified = now.checked_sub(Duration::from_secs(days * 86_400));
+            child.entries = Some(child.allocated / 400_000);
+            child.category = Some(fixture_category(&child.name));
         }
         let steps: u64 = 12;
         for step in 1..=steps {
@@ -669,6 +853,9 @@ impl DataSource for FixtureSource {
                 logical: grown.iter().map(|child| child.logical).sum(),
                 allocated: grown.iter().map(|child| child.allocated).sum(),
                 children: grown,
+                // From the middle of the scan, the first phase is over: the
+                // fixture gives the note of a two-phase scan (`SCAN-06`).
+                provisional: (step >= 2).then(|| fixture_provisional(root)),
             });
             if !self.pacing.is_zero() {
                 std::thread::sleep(self.pacing);
@@ -676,7 +863,7 @@ impl DataSource for FixtureSource {
         }
         let total_logical: u64 = children.iter().map(|child| child.logical).sum();
         let total_allocated: u64 = children.iter().map(|child| child.allocated).sum();
-        Ok(ScanSummary {
+        let mut summary = ScanSummary {
             root: root.to_path_buf(),
             children,
             total_logical,
@@ -699,7 +886,15 @@ impl DataSource for FixtureSource {
             )),
             save_problem: None,
             saved: false,
-        })
+            index: None,
+            index_position: None,
+            stale: std::collections::BTreeSet::new(),
+            remeasured: std::collections::BTreeSet::new(),
+        };
+        let index: Arc<FolderIndex> = fixture_index(root, &summary);
+        summary.index = Some(index);
+        summary.index_position = Some(0);
+        Ok(summary)
     }
 
     fn newest_saved_scan(&self, root: &Path) -> Result<Option<ScanSummary>, String> {
@@ -720,6 +915,10 @@ impl DataSource for FixtureSource {
                     is_directory: true,
                     logical: allocated * 100 / percent,
                     allocated,
+                    entries: None,
+                    modified: None,
+                    category: None,
+                    group: None,
                 }
             })
             .collect();
@@ -749,6 +948,10 @@ impl DataSource for FixtureSource {
             scan_id: Some("scan_fixture_saved".to_owned()),
             save_problem: None,
             saved: true,
+            index: None,
+            index_position: None,
+            stale: std::collections::BTreeSet::new(),
+            remeasured: std::collections::BTreeSet::new(),
         }))
     }
 

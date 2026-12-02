@@ -794,7 +794,8 @@ fn region_reason(cause: RegionCause) -> SkipReason {
         | RegionCause::Cancelled
         | RegionCause::Deadline
         | RegionCause::HardLinkLimit
-        | RegionCause::Overflow => SkipReason::MeasurementIncomplete,
+        | RegionCause::Overflow
+        | RegionCause::Deferred => SkipReason::MeasurementIncomplete,
     }
 }
 
@@ -850,6 +851,7 @@ fn measure_unit(
         max_duration: None,
         // The agent measures with one worker.
         workers: 1,
+        max_indexed_directories: 0,
     };
     let request: ScanRequest = ScanRequest {
         scan_id: ScanId::new(UNIT_SCAN_ID)
@@ -860,6 +862,7 @@ fn measure_unit(
         volume: None,
         categories: None,
         consent: None,
+        deferred: Vec::new(),
     };
     let scan_cancel: CancellationToken = CancellationToken::new();
     let mut observer: UnitObserver<'_> = UnitObserver {

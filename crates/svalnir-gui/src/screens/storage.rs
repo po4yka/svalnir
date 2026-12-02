@@ -7,8 +7,8 @@ use crate::{
     },
     data::{
         model::{
-            CategoryState, HostSnapshot, LargeItem, Loadable, Measured, ScanEnd, ScanProgress,
-            ScanState, ScanSummary, SizeMetric, TrashSnapshot,
+            CategoryState, HostSnapshot, LargeItem, Loadable, Measured, ProvisionalNote, ScanEnd,
+            ScanProgress, ScanState, ScanSummary, SizeMetric, TrashSnapshot,
         },
         store::AppModel,
     },
@@ -23,7 +23,7 @@ use crate::{
         ExcludeHandler, PathSource, fixed, path_keys, path_menu, path_menu_with_exclude,
     },
     ui::{
-        action_button::{ActionButton, ButtonVariant},
+        action_button::{ActionButton, ButtonSize, ButtonVariant},
         action_status::action_status,
         data_state::{UNAVAILABLE_TEXT, date_text, format_age, format_bytes, used_capacity},
         entry::card_entry,
@@ -38,7 +38,7 @@ use crate::{
     },
     viz::hover::{FocusTarget, free_tip, path_note, segment_tip, volume_tips},
     viz::{
-        breakdown::{DEFAULT_SEGMENTS, Segment, breakdown},
+        breakdown::{DEFAULT_SEGMENTS, Segment, breakdown, open_areas, open_other},
         capacity_grid::CapacityGrid,
         categories::category_items,
         cell_ring::{CellRing, STEPS},
@@ -79,6 +79,10 @@ use std::{
 use svalnir_agent::client::storage::FolderChoice;
 use svalnir_core::config::{ExclusionScope, GuardedFolder};
 
+#[path = "storage_table.rs"]
+pub mod table;
+use table::TableState;
+
 /// The time source of the animations; a test replaces it.
 #[derive(Clone)]
 pub struct Clock(Rc<dyn Fn() -> Instant>);
@@ -113,6 +117,8 @@ struct FillKey {
     root: PathBuf,
     layout: StorageLayout,
     metric: SizeMetric,
+    /// Whether "Other" is open in the tiles layout (`STOR-15`).
+    other_open: bool,
 }
 
 /// How the folder chart groups the bytes of a scan.
@@ -230,6 +236,12 @@ pub struct StorageScreen {
     phase: f32,
     twinkle: Option<gpui_kit::Task<()>>,
     last_render: Instant,
+    /// Whether the segment "Other" is open in the tiles layout (`STOR-15`).
+    other_open: bool,
+    /// The folder table (`STOR-09`).
+    table: TableState,
+    /// The subscription of the filter field of the table.
+    table_watch: Vec<gpui_kit::Subscription>,
 }
 
 impl StorageScreen {
@@ -272,6 +284,12 @@ impl StorageScreen {
             twinkle: None,
             last_render: Instant::now(),
             nav: NavLayout::default(),
+            other_open: false,
+            table: TableState {
+                focus: Some(cx.focus_handle().tab_stop(true)),
+                ..TableState::default()
+            },
+            table_watch: Vec::new(),
         }
     }
 
@@ -441,6 +459,7 @@ impl StorageScreen {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.other_open = false;
         if let Some(root) = self.root(cx) {
             self.focused = None;
             self.model
@@ -463,14 +482,54 @@ impl StorageScreen {
     ) {
         self.path_stack.push(path);
         self.scale = expected;
-        self.start(cx);
+        self.navigate(cx);
     }
 
-    /// Pops to `level` (0 is the default root) and scans that folder.
+    /// Whether the segment "Other" is open in the tiles layout (`STOR-15`).
+    #[must_use]
+    pub const fn other_open(&self) -> bool {
+        self.other_open
+    }
+
+    /// Opens "Other" in the tiles layout, as a click on it does (`STOR-15`).
+    pub fn open_other(&mut self, cx: &mut Context<Self>) {
+        if self.layout == StorageLayout::Tiles {
+            self.other_open = true;
+            cx.notify();
+        }
+    }
+
+    /// Closes an open "Other" (`STOR-15`).
+    pub fn close_other(&mut self, cx: &mut Context<Self>) {
+        self.other_open = false;
+        cx.notify();
+    }
+
+    /// Pops to `level` (0 is the default root) and shows that folder.
     pub fn pop_to(&mut self, level: usize, cx: &mut Context<Self>) {
         self.path_stack.truncate(level);
         self.scale = None;
-        self.start(cx);
+        self.navigate(cx);
+    }
+
+    /// Shows the folder at the top of the path stack: from the directory
+    /// index of the last scan when it has the folder, with no new scan
+    /// (`SCAN-07`), else with a scan.
+    fn navigate(&mut self, cx: &mut Context<Self>) {
+        self.other_open = false;
+        self.table.reset();
+        let Some(root) = self.root(cx) else {
+            return;
+        };
+        let opened: bool = self
+            .model
+            .update(cx, |model, cx| model.open_from_index(&root, cx));
+        if opened {
+            self.focused = None;
+            cx.notify();
+        } else {
+            self.start(cx);
+        }
     }
 }
 
@@ -582,6 +641,27 @@ pub fn list_mark_after(key: &str, mark: usize, count: usize) -> Option<usize> {
         "end" => Some(last),
         _ => None,
     }
+}
+
+/// `segments` with the tag of a child that an operation changed after the
+/// scan (`STOR-14`): "changed" until a new measurement, then "measured
+/// again".
+#[must_use]
+pub fn mark_changed(mut segments: Vec<Segment>, summary: &ScanSummary) -> Vec<Segment> {
+    for segment in &mut segments {
+        let Some(child) = segment
+            .source_index
+            .and_then(|index| summary.children.get(index))
+        else {
+            continue;
+        };
+        if summary.stale.contains(&child.path) {
+            segment.label = format!("{} · changed", segment.label);
+        } else if summary.remeasured.contains(&child.path) {
+            segment.label = format!("{} · measured again", segment.label);
+        }
+    }
+    segments
 }
 
 /// The path of the chart item at `index`: the child of the scan for a child
@@ -696,6 +776,72 @@ fn large_row<R: ParentElement + IntoElement>(
             ),
     )
     .into_any_element()
+}
+
+/// The note of a provisional result: the pill, the totals of the first
+/// phase, and the open regions (`SCAN-06`; `DESIGN.md` §8, "Provisional").
+fn provisional_note(note: &ProvisionalNote, tokens: &Tokens) -> AnyElement {
+    let names: Vec<String> = note
+        .open
+        .iter()
+        .map(|path| {
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let more: String = if note.open_count > names.len() {
+        format!(", and {} more", note.open_count - names.len())
+    } else {
+        String::new()
+    };
+    let folder: String = note
+        .open
+        .first()
+        .and_then(|path| path.parent())
+        .map_or_else(String::new, |parent| format!(" in {}", parent.display()));
+    let text: String = format!(
+        "The first phase measured {} allocated. The second phase measures {} open folders{folder}: {}{more}. The final result replaces this one.",
+        {
+            let (value, unit) = format_bytes(note.allocated);
+            format!("{value} {unit}")
+        },
+        note.open_count,
+        names.join(", "),
+    );
+    h_flex()
+        .id("scan-provisional")
+        .test_support()
+        .aria_label(format!("Provisional result. {text}"))
+        .gap(tokens::SPACE_2)
+        .items_start()
+        .child(StatusPill::new("Provisional", Tone::Warning))
+        .child(
+            div()
+                // The caption wraps in the width of the card.
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(text),
+        )
+        .into_any_element()
+}
+
+/// The caption of a folder that the window opened from the directory
+/// index of a scan (`SCAN-07`).
+fn from_index_text(summary: &ScanSummary, now: SystemTime) -> String {
+    let base: String = summary
+        .index
+        .as_ref()
+        .map_or_else(String::new, |index| index.root.display().to_string());
+    let age: String = now
+        .duration_since(summary.finished_at)
+        .map_or_else(|_| "just now".to_owned(), format_age);
+    format!(
+        "From the index of the scan of {base} ({age}), with no new scan. The files can be different now: Rescan measures this folder again."
+    )
 }
 
 /// The content width from which the ring has its legend at the right.
@@ -822,6 +968,7 @@ fn volume_strip(used: &Measured<u64>, total: &Measured<u64>, width: f32, dark: b
         inert: false,
         density: None,
         change: None,
+        area: None,
     }];
     let free: u64 = total.saturating_sub(*used);
     let (field, labels) = layout_field(
@@ -936,6 +1083,7 @@ fn running_field(
             inert: false,
             density: None,
             change: None,
+            area: None,
         })
         .filter(|item| item.bytes > 0)
         .collect();
@@ -990,6 +1138,7 @@ impl StorageScreen {
             root: summary.root.clone(),
             layout: self.layout,
             metric: self.metric,
+            other_open: self.other_open,
         };
         let now: Instant = self.clock.now();
         if self.fill_key.as_ref() != Some(&key) {
@@ -1036,6 +1185,7 @@ impl StorageScreen {
             root: summary.root.clone(),
             layout: self.layout,
             metric: self.metric,
+            other_open: self.other_open,
         };
         let now: Instant = self.clock.now();
         if self.fill_key.as_ref() != Some(&key) {
@@ -1088,6 +1238,7 @@ impl StorageScreen {
 
     /// Selects the layout of the folder chart.
     pub fn set_layout(&mut self, layout: StorageLayout, cx: &mut Context<Self>) {
+        self.other_open = false;
         if self.layout != layout {
             self.layout = layout;
             cx.notify();
@@ -1533,11 +1684,16 @@ impl StorageScreen {
             (CategoryState::Unavailable(reason), true) => Some(reason.clone()),
             _ => None,
         };
+        let tiles: bool = self.layout == StorageLayout::Tiles;
         let segments: Vec<Segment> = if by_category {
             Vec::new()
+        } else if self.other_open && tiles {
+            open_other(&summary.children, self.metric, DEFAULT_SEGMENTS)
         } else {
             breakdown(&summary.children, self.metric, DEFAULT_SEGMENTS)
         };
+        let segments: Vec<Segment> = mark_changed(segments, summary);
+        let areas: Vec<Option<u64>> = open_areas(&segments);
         let mut color_index: usize = 0;
         // The ghost compares with the scan before this one, only when both
         // are comparable.
@@ -1598,9 +1754,30 @@ impl StorageScreen {
                     change: segment
                         .source_index
                         .and_then(|i| delta.as_ref().and_then(|d| d.changes.get(i).copied())),
+                    area: None,
                 }
             })
             .collect();
+        // An open "Other" (`STOR-15`): its members are neutral and take two
+        // thirds of the chart; "Other" opens with a click or Enter in the
+        // tiles layout. A changed child is muted (`STOR-14`).
+        for ((item, segment), area) in items.iter_mut().zip(&segments).zip(&areas) {
+            item.area = *area;
+            if segment.in_other {
+                item.color = Hsla::from(palette::neutral_color(dark));
+            }
+            // The smaller "Other" of an open "Other" does not open again.
+            if segment.is_other && !segment.in_other && tiles {
+                item.activatable = true;
+            }
+            if segment
+                .source_index
+                .and_then(|i| summary.children.get(i))
+                .is_some_and(|child| summary.stale.contains(&child.path))
+            {
+                item.inert = true;
+            }
+        }
         items.extend(category_rows);
         // Free space and "Not scanned" only for the default root, with a
         // measured volume. "Not scanned" is the used space of the volume
@@ -1630,6 +1807,7 @@ impl StorageScreen {
                         inert: true,
                         density: None,
                         change: None,
+                        area: None,
                     });
                 }
             }
@@ -1667,6 +1845,13 @@ impl StorageScreen {
             let Some(segment) = select_segments.get(index) else {
                 return;
             };
+            if segment.is_other && !segment.in_other && tiles {
+                select_this.update(app, |screen, cx| {
+                    screen.other_open = true;
+                    cx.notify();
+                });
+                return;
+            }
             let Some(child) = segment
                 .source_index
                 .and_then(|i| select_summary.children.get(i))
@@ -2442,13 +2627,61 @@ impl Render for StorageScreen {
         let width: f32 =
             (f32::from(window.viewport_size().width) - self.nav.sidebar_width() - CHROME_WIDTH)
                 .max(0.0);
-        let (host, scan, notice): (Loadable<HostSnapshot>, ScanState, Option<String>) = {
+        let (host, scan, notice, index_notice): (
+            Loadable<HostSnapshot>,
+            ScanState,
+            Option<String>,
+            Option<String>,
+        ) = {
             let model: &AppModel = self.model.read(cx);
             (
                 model.host.clone(),
                 model.scan.clone(),
                 model.scan_notice.clone(),
+                model.index_notice.clone(),
             )
+        };
+        // A folder that the index has no record of says so while its scan
+        // runs (`SCAN-07`).
+        let index_notice: Option<AnyElement> = index_notice
+            .filter(|_| matches!(scan, ScanState::Running { .. }))
+            .map(|text| caption("scan-index-notice", text, tokens));
+        let provisional: Option<AnyElement> = match &scan {
+            ScanState::Running { progress, .. } => progress
+                .provisional
+                .as_ref()
+                .map(|note| provisional_note(note, tokens)),
+            _ => None,
+        };
+        let index_caption: Option<AnyElement> = match &scan {
+            ScanState::Done(summary) if summary.from_index() => Some(caption(
+                "scan-from-index",
+                from_index_text(summary, SystemTime::now()),
+                tokens,
+            )),
+            _ => None,
+        };
+        let table: Option<AnyElement> = match &scan {
+            ScanState::Done(summary) if self.grouping == Grouping::Folders => {
+                let close: Option<AnyElement> =
+                    (self.other_open && self.layout == StorageLayout::Tiles).then(|| {
+                        ActionButton::new("storage-close-other", "Close Other")
+                            .accessible_label("Close Other: show its members as one segment again")
+                            .variant(ButtonVariant::Quiet)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|screen, _, _, cx| screen.close_other(cx)))
+                            .into_any_element()
+                    });
+                let summary: Arc<ScanSummary> = Arc::clone(summary);
+                Some(
+                    v_flex()
+                        .gap(tokens::SPACE_3)
+                        .children(close)
+                        .child(self.folder_table(&summary, &mono, window, cx, tokens))
+                        .into_any_element(),
+                )
+            }
+            _ => None,
         };
         // The state line of the last write of the choice of the guarded
         // folders shows in each scan state.
@@ -2589,8 +2822,12 @@ impl Render for StorageScreen {
                                     action_status("folder-choice-state", &state, tokens)
                                 }))
                                 .children(metric_caption)
+                                .children(index_notice)
+                                .children(provisional)
+                                .children(index_caption)
                                 .children(crumb)
-                                .child(body),
+                                .child(body)
+                                .children(table),
                         ),
                         1,
                         self.activation,

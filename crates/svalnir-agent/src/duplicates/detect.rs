@@ -301,6 +301,7 @@ fn walk_root(
         volume: None,
         categories: None,
         consent: consent.cloned(),
+        deferred: Vec::new(),
     };
     let mut collector = Collector {
         request,

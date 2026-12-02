@@ -50,8 +50,8 @@ const MAX_NAME_SUFFIX: u32 = 99;
 pub enum VersionState {
     /// The version of this build.
     Current,
-    /// An earlier version. The catalog store migrates it; the journal has
-    /// no migration.
+    /// An earlier version, which this build does not read: no stored
+    /// format has a migration from a development version.
     Older,
     /// A later version, which this build does not read.
     Newer,
@@ -107,7 +107,7 @@ pub struct StateVersions {
     /// The catalog store `catalog.sqlite`.
     pub catalog: StoredVersion,
     /// Whether this build does not read the state directory: the journal
-    /// has a different version, or the catalog store a later one.
+    /// or the catalog store has a different version.
     pub set_aside: bool,
     /// [`SET_ASIDE_COMMAND`] when [`Self::set_aside`] is true.
     pub set_aside_command: Option<&'static str>,
@@ -149,7 +149,7 @@ impl StateVersions {
                 }
             };
         let set_aside: bool = matches!(journal.state, VersionState::Older | VersionState::Newer)
-            || catalog.state == VersionState::Newer;
+            || matches!(catalog.state, VersionState::Older | VersionState::Newer);
         Self {
             journal,
             catalog,

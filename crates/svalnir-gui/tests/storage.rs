@@ -878,7 +878,7 @@ fn the_largest_items_list_files_and_folders_and_the_keys_reach_each_row(cx: &mut
     cx.update(nav::bind_keys);
     let (handle, _view) = cx.update(|cx| {
         open_main_window(
-            Bounds::new(Point::default(), size(px(1120.0), px(2400.0))),
+            Bounds::new(Point::default(), size(px(1120.0), px(3000.0))),
             Arc::new(FixtureSource::new(FixtureScenario::Healthy)),
             None,
             cx,
@@ -1039,7 +1039,7 @@ fn open_tall(source: FixtureSource, cx: &mut TestAppContext) -> AnyWindowHandle 
     cx.update(nav::bind_keys);
     let (handle, _view) = cx.update(|cx| {
         open_main_window(
-            Bounds::new(Point::default(), size(px(1120.0), px(2400.0))),
+            Bounds::new(Point::default(), size(px(1120.0), px(3000.0))),
             Arc::new(source),
             None,
             cx,

@@ -16,10 +16,10 @@ use svalnir_agent::client::storage::{
 use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
 use svalnir_agent::scan::{
-    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, LargeFile, NoObserver,
-    PrivateAllocation, PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion,
-    ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
-    run_scan, user_scan_workers,
+    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, LargeFile,
+    MAX_INDEXED_DIRECTORIES, NoObserver, PrivateAllocation, PrivateBytes,
+    SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion, ScanError, ScanLimits, ScanObservations,
+    ScanRequest, ScanResult, ScanTimestamp, WallScanClock, run_scan, user_scan_workers,
 };
 use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
 use svalnir_core::file::LosslessPath;
@@ -1036,11 +1036,15 @@ pub(crate) fn scan_root(
         limits: ScanLimits {
             max_duration,
             workers,
+            // A saved scan keeps the directory index for the Storage screen
+            // (`docs/RESOURCE_MODEL.md` section 8, "Directory index").
+            max_indexed_directories: if save { MAX_INDEXED_DIRECTORIES } else { 0 },
             ..ScanLimits::default()
         },
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
         categories: Some(storage_context(environment, &mut warnings)),
         consent: consent_gate(environment),
+        deferred: Vec::new(),
     };
     let result: ScanResult = match run_with_interrupt(&request, clock, &environment.interrupt) {
         // The identity is evidence, not a requirement: scan without it.
@@ -1076,9 +1080,12 @@ pub(crate) fn scan_root(
                     plan_id: None,
                     next_action: NextAction::None,
                 })?;
-            store
-                .insert_scan(&record)
-                .map_err(|error| store_error(&error))?;
+            svalnir_agent::client::storage::insert_with_index(
+                store,
+                &record,
+                &svalnir_agent::client::storage::index_rows(&result),
+            )
+            .map_err(|error| store_error(&error))?;
             // The record is committed. A retention failure does not undo it,
             // and the size rule of the retention can remove the new record.
             if let (_, Some(retention)) = catalog_limits()

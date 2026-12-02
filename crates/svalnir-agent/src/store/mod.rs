@@ -12,7 +12,8 @@
 //! # Use
 //!
 //! [`Store::open`] opens the database at the path that the caller gives and
-//! migrates it to [`STATE_STORE_VERSION`]. The store does not find a default
+//! makes a new database of [`STATE_STORE_VERSION`]; it refuses a database of
+//! another version. The store does not find a default
 //! path and does not make a directory. A `Store` is one connection; it is
 //! `Send` and not `Sync`.
 //!
@@ -51,6 +52,7 @@
 //! writes to the log, so that retention fails with [`StoreError::Full`] or
 //! [`StoreError::Io`] on a volume that has no space.
 
+mod directory;
 mod error;
 mod migration;
 mod query;
@@ -67,6 +69,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 use svalnir_core::quantity::{Bytes, EntryCount};
 
+pub use self::directory::{DirectoryRow, MAX_INDEX_ROWS};
 pub use self::error::StoreError;
 pub use self::migration::STATE_STORE_VERSION;
 use self::migration::{MIGRATIONS, Migration};
@@ -157,8 +160,9 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`StoreError::InvalidPath`] for an empty path or `:memory:`.
-    /// Returns [`StoreError::NewerVersion`] or [`StoreError::NotAStateStore`]
-    /// for a database that this build must not use; the content of the
+    /// Returns [`StoreError::NewerVersion`], [`StoreError::OlderVersion`], or
+    /// [`StoreError::NotAStateStore`] for a database that this build must not
+    /// use; the content of the
     /// database is then not changed (`SQLite` can make or remove the
     /// write-ahead log files of a database that is in that mode). Returns [`StoreError::Migration`] when a migration
     /// fails; the database then keeps its previous version. Returns a
@@ -227,12 +231,13 @@ impl Store {
         migrations: &[Migration],
         is_file: bool,
     ) -> Result<Self, StoreError> {
-        // Refuse a defective migration list, a database of a newer build,
-        // or a database of a different application before a setting can
-        // change the file.
+        // Refuse a defective migration list, a database of a newer or an
+        // earlier build, or a database of a different application before a
+        // setting can change the file.
         let supported: u32 = migration::supported_version(migrations)?;
         connection.busy_timeout(options.busy_timeout)?;
-        migration::recorded_version(&connection, supported)?;
+        let found: u32 = migration::recorded_version(&connection, supported)?;
+        migration::refuse_earlier(found, migrations, supported)?;
 
         // `SQLite` reports the mode in effect and does not fail when it
         // cannot set `WAL`. An in-memory database reports `memory`, which is

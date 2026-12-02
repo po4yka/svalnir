@@ -176,6 +176,10 @@ mod tests {
             is_directory: true,
             logical: bytes,
             allocated: bytes,
+            entries: None,
+            modified: None,
+            category: None,
+            group: None,
         }
     }
 
@@ -204,6 +208,10 @@ mod tests {
             scan_id: None,
             save_problem: None,
             saved: false,
+            index: None,
+            index_position: None,
+            stale: BTreeSet::new(),
+            remeasured: BTreeSet::new(),
         }
     }
 

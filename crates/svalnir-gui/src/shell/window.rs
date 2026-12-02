@@ -369,6 +369,12 @@ impl MainWindow {
         self.screens.get(screen.index()).map(AnyView::entity_id)
     }
 
+    /// The Storage screen.
+    #[must_use]
+    pub const fn storage(&self) -> &Entity<StorageScreen> {
+        &self.storage
+    }
+
     /// Selects the layout of the folder chart of the Storage screen.
     pub fn set_storage_layout(
         &mut self,
@@ -576,11 +582,14 @@ impl MainWindow {
 /// The reads that only `screen` needs. The capability probes of Diagnostics
 /// run when the screen comes to the front and at an explicit refresh.
 /// Overview and Storage read the controller record for its open incidents,
-/// which stop their continuous effects.
+/// which stop their continuous effects. Storage also reads the history, so
+/// that an operation that settles marks the rows of the shown scan
+/// (`STOR-14`).
 #[must_use]
 pub const fn topics_of(screen: Screen) -> &'static [Topic] {
     match screen {
-        Screen::Overview | Screen::Storage => &[Topic::Controller, Topic::Trash],
+        Screen::Overview => &[Topic::Controller, Topic::Trash],
+        Screen::Storage => &[Topic::Controller, Topic::Trash, Topic::History],
         Screen::Memory => &[Topic::Memory, Topic::Processes, Topic::Controller],
         Screen::Applications => &[Topic::Processes, Topic::Controller],
         Screen::Automation => &[Topic::Automation, Topic::Controller],

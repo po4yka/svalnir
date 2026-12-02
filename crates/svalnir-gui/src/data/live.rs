@@ -1,11 +1,13 @@
 //! The live source: the shared read layer of the agent library, in process.
 
+use super::folder_index::FolderRow;
 use super::{
     DataSource,
     model::{
         AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
-        ChildSize, GapRow, GuardRow, HostSnapshot, LargeItem, Measured, OperationPhase,
-        OperationRow, PressureLevel, ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
+        ChildSize, FolderIndex, GapRow, GuardRow, HostSnapshot, LargeItem, Measured,
+        OperationPhase, OperationRow, PROVISIONAL_OPEN_SHOWN, PressureLevel, ProvisionalNote,
+        ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
     },
 };
 use super::{
@@ -34,14 +36,15 @@ use svalnir_agent::{
     runtime::{AgentStatus, RunState, journal_path},
     scan::{
         CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, DirectoryRecord,
-        EntryKind, EntryRecord, RegionCause, ScanCompletion, ScanError, ScanLimits, ScanObserver,
-        ScanRequest, ScanResult, WallScanClock, run_scan,
+        EntryKind, EntryRecord, MAX_INDEXED_DIRECTORIES, NoObserver, RegionCause, ScanCompletion,
+        ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult, WallScanClock,
+        default_deferred_folders, run_scan,
     },
-    store::{Store, StoreOptions},
+    store::{DirectoryRow, Store, StoreOptions},
 };
 use svalnir_core::{
     config::ValidatedConfig, file::LosslessPath, grant::AuthorityState, id::ScanId,
-    observation::Coverage, time::WallTime,
+    observation::Coverage, storage::StorageCategory, time::WallTime,
 };
 use svalnir_core::{observation::Observation, quantity::Bytes, state::PressureState};
 
@@ -155,9 +158,12 @@ impl LiveSource {
         let now: WallTime = WallTime::try_from(SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH);
         let record = svalnir_agent::client::storage::scan_record(result, now)
             .map_err(|_| "the scan result cannot be encoded".to_owned())?;
-        store
-            .insert_scan(&record)
-            .map_err(|error| format!("the scan record is not saved: {error}"))?;
+        svalnir_agent::client::storage::insert_with_index(
+            &mut store,
+            &record,
+            &svalnir_agent::client::storage::index_rows(result),
+        )
+        .map_err(|error| format!("the scan record is not saved: {error}"))?;
         if let Some(retention) = retention {
             // The record is committed; a failed retention does not undo it.
             let _report = store.apply_retention(now, &retention);
@@ -188,6 +194,27 @@ impl LiveSource {
             .map_err(|error| format!("the root is not valid: {error}"))?;
         newest_saved_scan(&store, Some(&root))
             .map_err(|error| format!("the saved scans cannot be read: {error}"))
+    }
+
+    /// The newest saved scan of `root`, as [`Self::newest_saved`] reads it,
+    /// with the rows of its directory index. A failed read of the rows
+    /// gives the scan with no index.
+    fn newest_saved_with_index(
+        &self,
+        root: &Path,
+    ) -> Result<Option<(SavedScan, Vec<DirectoryRow>)>, String> {
+        let Some(saved) = self.newest_saved(root)? else {
+            return Ok(None);
+        };
+        let rows: Vec<DirectoryRow> = self
+            .state_directory
+            .as_ref()
+            .and_then(|directory| {
+                Store::open(&directory.join(CATALOG_FILE), &StoreOptions::default()).ok()
+            })
+            .and_then(|store| store.scan_directories(&saved.scan_id).ok())
+            .unwrap_or_default();
+        Ok(Some((saved, rows)))
     }
 
     fn active_config(&self) -> Option<ValidatedConfig> {
@@ -457,7 +484,12 @@ impl DataSource for LiveSource {
         let mut request = ScanRequest {
             scan_id,
             root: lossless,
-            limits: ScanLimits::default(),
+            limits: ScanLimits {
+                // The index lets the screen open a folder with no new scan
+                // (`SCAN-07`).
+                max_indexed_directories: MAX_INDEXED_DIRECTORIES,
+                ..ScanLimits::default()
+            },
             volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
             // The same classifier context as `svalnir scan`, with the
             // configuration of the revision in effect.
@@ -469,6 +501,10 @@ impl DataSource for LiveSource {
             // The window opens no consent-gated area without Full Disk
             // Access, so macOS shows no prompt for it.
             consent: consent_gate(self.state_directory.as_deref()),
+            // The application containers come in a second phase, after a
+            // provisional result (`SCAN-06`).
+            deferred: account_home()
+                .map_or_else(Vec::new, |home| default_deferred_folders(root, &home)),
         };
         let mut observer = ChildObserver::new(root, progress);
         let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut observer) {
@@ -483,6 +519,7 @@ impl DataSource for LiveSource {
         .map_err(|error| format!("the scan did not run: {error}"))?;
         let (children, unsized_children) = observer.into_children();
         let mut summary: ScanSummary = summarize(root, &result, children, unsized_children);
+        attach_index(&mut summary, folder_index(root, &result));
         // A scan that was not cancelled is saved as `scan --save` saves it,
         // so that a Trash plan can name its entries (`STOR-13`).
         if result.completion != ScanCompletion::Cancelled {
@@ -492,6 +529,75 @@ impl DataSource for LiveSource {
             }
         }
         Ok(summary)
+    }
+
+    fn measure_child(
+        &self,
+        path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ChildSize>, String> {
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("the child cannot be read: {error}")),
+        };
+        let name: String = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        if !metadata.is_dir() {
+            use std::os::unix::fs::MetadataExt as _;
+            return Ok(Some(ChildSize {
+                name,
+                path: path.to_path_buf(),
+                is_directory: false,
+                logical: metadata.len(),
+                allocated: metadata.blocks().saturating_mul(512),
+                entries: None,
+                modified: metadata.modified().ok(),
+                category: None,
+                group: None,
+            }));
+        }
+        let lossless: LosslessPath = LosslessPath::from_path(path)
+            .map_err(|error| format!("the path is not valid: {error}"))?;
+        let request = ScanRequest {
+            scan_id: ScanId::new("scan_remeasure")
+                .map_err(|_| "the scan identity cannot be made".to_owned())?,
+            root: lossless,
+            limits: ScanLimits {
+                max_entries: svalnir_core::quantity::EntryCount::new(super::REMEASURE_MAX_ENTRIES),
+                ..ScanLimits::default()
+            },
+            volume: None,
+            categories: None,
+            consent: consent_gate(self.state_directory.as_deref()),
+            deferred: Vec::new(),
+        };
+        let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut NoObserver) {
+            Ok(result) => result,
+            Err(ScanError::RootUnavailable(error))
+                if error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("the child was not measured: {error}")),
+        };
+        // A measurement that stopped is not the size of the child: the
+        // stale mark stays.
+        if result.completion != ScanCompletion::Finished {
+            return Err("the new measurement stopped before its end".to_owned());
+        }
+        Ok(Some(ChildSize {
+            name,
+            path: path.to_path_buf(),
+            is_directory: true,
+            logical: result.totals.logical_bytes.get(),
+            allocated: result.totals.allocated_bytes.get(),
+            entries: Some(result.totals.entries.get()),
+            modified: metadata.modified().ok(),
+            category: None,
+            group: None,
+        }))
     }
 
     fn folder_choice(&self) -> Result<FolderChoice, String> {
@@ -521,8 +627,18 @@ impl DataSource for LiveSource {
     }
 
     fn newest_saved_scan(&self, root: &Path) -> Result<Option<ScanSummary>, String> {
-        let newest: Option<SavedScan> = self.newest_saved(root)?;
-        Ok(newest.map(|saved| saved_summary(root, &saved)))
+        let newest = self.newest_saved_with_index(root)?;
+        Ok(newest.map(|(saved, rows)| {
+            let mut summary: ScanSummary = saved_summary(root, &saved);
+            if let Some(index) = saved_folder_index(root, &saved, rows) {
+                // The index has each direct child of the root, which the
+                // lists of the largest items do not.
+                summary.children = index.children_of(0);
+                summary.index = Some(index);
+                summary.index_position = Some(0);
+            }
+            summary
+        }))
     }
 
     fn default_scan_root(&self) -> Option<PathBuf> {
@@ -567,6 +683,8 @@ struct ChildObserver<'a> {
     current: Option<PathBuf>,
     last_report: Option<Instant>,
     progress: &'a dyn Fn(ScanProgress),
+    /// The provisional result of the first phase, when the scan gave one.
+    provisional: Option<ProvisionalNote>,
 }
 
 impl<'a> ChildObserver<'a> {
@@ -582,6 +700,7 @@ impl<'a> ChildObserver<'a> {
             current: None,
             last_report: None,
             progress,
+            provisional: None,
         }
     }
 
@@ -626,6 +745,12 @@ impl<'a> ChildObserver<'a> {
             .last_report
             .is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL);
         if due {
+            self.publish();
+        }
+    }
+
+    fn publish(&mut self) {
+        {
             self.last_report = Some(Instant::now());
             (self.progress)(ScanProgress {
                 entries: self.entries,
@@ -633,6 +758,7 @@ impl<'a> ChildObserver<'a> {
                 logical: self.logical,
                 allocated: self.allocated,
                 children: self.snapshot_children(),
+                provisional: self.provisional.clone(),
             });
         }
     }
@@ -673,6 +799,10 @@ impl ScanObserver for ChildObserver<'_> {
                 is_directory: false,
                 logical,
                 allocated,
+                entries: None,
+                modified: entry.modified.map(system_time),
+                category: None,
+                group: None,
             };
             self.record(key, child);
         }
@@ -687,10 +817,143 @@ impl ScanObserver for ChildObserver<'_> {
                 is_directory: true,
                 logical: directory.logical_bytes.get(),
                 allocated: directory.allocated_bytes.get(),
+                entries: Some(directory.entries.get()),
+                modified: None,
+                category: None,
+                group: None,
             };
             self.record(key, child);
         }
     }
+
+    /// The first phase of a two-phase scan ended (`SCAN-06`). The folders
+    /// above a deferred folder have no record until the end of the scan, so
+    /// a direct child of the root among them takes its provisional figures
+    /// from the list of the largest directories.
+    fn provisional(&mut self, result: &ScanResult) {
+        for directory in &result.largest_directories {
+            let path: PathBuf = directory.path.to_path_buf();
+            if let Some(key) = self.child_key(&path)
+                && !self.children.contains_key(&key)
+            {
+                let child = ChildSize {
+                    name: key.to_string_lossy().into_owned(),
+                    path,
+                    is_directory: true,
+                    logical: directory.logical_bytes.get(),
+                    allocated: directory.allocated_bytes.get(),
+                    entries: Some(directory.entries.get()),
+                    modified: directory.modified.map(system_time),
+                    category: None,
+                    group: None,
+                };
+                self.record(key, child);
+            }
+        }
+        let open: Vec<PathBuf> = result
+            .regions
+            .iter()
+            .filter(|region| region.cause == RegionCause::Deferred)
+            .map(|region| region.path.to_path_buf())
+            .collect();
+        self.provisional = Some(ProvisionalNote {
+            logical: result.totals.logical_bytes.get(),
+            allocated: result.totals.allocated_bytes.get(),
+            open_count: open.len(),
+            open: open.into_iter().take(PROVISIONAL_OPEN_SHOWN).collect(),
+        });
+        self.publish();
+    }
+}
+
+/// The directory index of `result` for the window, when the scan kept one.
+fn folder_index(root: &Path, result: &ScanResult) -> Option<Arc<FolderIndex>> {
+    let summary = result.directory_index?;
+    let rows: Vec<FolderRow> = result
+        .index
+        .iter()
+        .map(|directory| FolderRow {
+            parent: directory.parent,
+            name: directory.name.clone(),
+            logical: directory.logical_bytes.get(),
+            allocated: directory.allocated_bytes.get(),
+            entries: directory.entries.get(),
+            file_logical: directory.file_logical_bytes.get(),
+            file_allocated: directory.file_allocated_bytes.get(),
+            files: directory.files.get(),
+            subdirectories: directory.subdirectories.get(),
+            modified: directory.modified.map(system_time),
+            category: directory.category,
+            partial: directory.partial,
+        })
+        .collect();
+    Some(Arc::new(FolderIndex::new(
+        root.to_path_buf(),
+        rows,
+        summary.limit,
+        summary.omitted.get(),
+    )))
+}
+
+/// The directory index of a saved scan from the rows of the catalog store.
+fn saved_folder_index(
+    root: &Path,
+    saved: &SavedScan,
+    rows: Vec<DirectoryRow>,
+) -> Option<Arc<FolderIndex>> {
+    let summary = saved.result.directory_index?;
+    // A record that the size limit of the store saved with no index.
+    if rows.is_empty() {
+        return None;
+    }
+    let rows: Vec<FolderRow> = rows
+        .into_iter()
+        .map(|row| FolderRow {
+            parent: row.parent,
+            name: row.name,
+            logical: row.logical_bytes.get(),
+            allocated: row.allocated_bytes.get(),
+            entries: row.entries.get(),
+            file_logical: row.file_logical_bytes.get(),
+            file_allocated: row.file_allocated_bytes.get(),
+            files: row.files.get(),
+            subdirectories: row.subdirectories.get(),
+            modified: row.modified.map(system_time),
+            category: row.category.as_deref().and_then(|id| {
+                StorageCategory::ALL
+                    .into_iter()
+                    .find(|category| category.id() == id)
+            }),
+            partial: row.partial,
+        })
+        .collect();
+    Some(Arc::new(FolderIndex::new(
+        root.to_path_buf(),
+        rows,
+        summary.limit,
+        summary.omitted.get(),
+    )))
+}
+
+/// Gives `summary` its index, and the entry count, the time, and the
+/// category of each child folder that the index has.
+pub(crate) fn attach_index(summary: &mut ScanSummary, index: Option<Arc<FolderIndex>>) {
+    let Some(index) = index else {
+        return;
+    };
+    let from_index: Vec<ChildSize> = index.children_of(0);
+    for child in &mut summary.children {
+        if let Some(indexed) = from_index
+            .iter()
+            .find(|indexed| indexed.group.is_none() && indexed.path == child.path)
+        {
+            child.entries = indexed.entries;
+            child.modified = indexed.modified;
+            child.category = indexed.category;
+        }
+    }
+    summary.index = Some(index);
+    summary.index_position = Some(0);
 }
 
 const fn cause_text(cause: RegionCause) -> &'static str {
@@ -710,6 +973,7 @@ const fn cause_text(cause: RegionCause) -> &'static str {
         RegionCause::Deadline => "time limit reached",
         RegionCause::HardLinkLimit => "hard-link limit",
         RegionCause::Overflow => "total too large",
+        RegionCause::Deferred => "measured in the second phase",
     }
 }
 
@@ -738,6 +1002,10 @@ fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
                 is_directory: true,
                 logical: directory.logical_bytes.get(),
                 allocated: directory.allocated_bytes.get(),
+                entries: None,
+                modified: None,
+                category: None,
+                group: None,
             })
         });
     let files = saved.result.largest_files.iter().filter_map(|file| {
@@ -748,6 +1016,10 @@ fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
             is_directory: false,
             logical: file.logical_bytes.get(),
             allocated: file.allocated_bytes.get(),
+            entries: None,
+            modified: None,
+            category: None,
+            group: None,
         })
     });
     let children: Vec<ChildSize> = directories.chain(files).collect();
@@ -843,6 +1115,10 @@ fn summarize(
         scan_id: None,
         save_problem: None,
         saved: false,
+        index: None,
+        index_position: None,
+        stale: std::collections::BTreeSet::new(),
+        remeasured: std::collections::BTreeSet::new(),
     }
 }
 
@@ -1022,6 +1298,7 @@ mod saved_scan_tests {
             volume: None,
             categories: None,
             consent: None,
+            deferred: Vec::new(),
         };
         let mut result: ScanResult = run_scan(
             &request,

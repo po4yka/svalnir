@@ -668,6 +668,9 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
         regions,
         regions_omitted: EntryCount::new(0),
         categories,
+        phase: svalnir_agent::scan::ScanPhase::Final,
+        directory_index: None,
+        index: Vec::new(),
     }
 }
 

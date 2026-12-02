@@ -55,6 +55,7 @@ fn compare(left: (Rank, &[u8]), right: (Rank, &[u8])) -> Ordering {
     left.0.cmp(&right.0).then_with(|| right.1.cmp(left.1))
 }
 
+#[derive(Clone)]
 struct Slot<T>(T);
 
 impl<T: Ranked> Ord for Slot<T> {
@@ -82,6 +83,7 @@ impl<T: Ranked> Eq for Slot<T> {}
 
 /// The `limit` largest items that the list received. The list never holds
 /// more than `limit` items.
+#[derive(Clone)]
 pub(super) struct TopList<T: Ranked> {
     limit: usize,
     /// A min-heap: the top of the heap is the smallest item of the list.

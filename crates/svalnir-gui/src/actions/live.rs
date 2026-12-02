@@ -2392,6 +2392,7 @@ mod tests {
             volume: None,
             categories: None,
             consent: None,
+            deferred: Vec::new(),
         };
         let result = run_scan(
             &request,

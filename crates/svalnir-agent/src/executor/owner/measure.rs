@@ -64,10 +64,12 @@ pub fn measure_scope(
             max_duration: None,
             // The agent measures with one worker.
             workers: 1,
+            max_indexed_directories: 0,
         },
         volume: None,
         categories: None,
         consent: None,
+        deferred: Vec::new(),
     };
     let result: ScanResult = run_scan(&request, cancel, clock, &mut NoObserver).ok()?;
     let complete: bool = matches!(result.completion, ScanCompletion::Finished)

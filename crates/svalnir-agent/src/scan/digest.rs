@@ -134,6 +134,7 @@ impl LimitsView {
             max_recognized_locations,
             max_duration,
             workers: _,
+            max_indexed_directories: _,
         } = *limits;
         Self {
             max_depth,

@@ -11,27 +11,32 @@
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
-use std::os::fd::{AsFd as _, BorrowedFd};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::Instant;
 
 use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath, PathError};
+use svalnir_core::id::ScanId;
 use svalnir_core::observation::Coverage;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::storage::{Classification, Classifier, FileKind, LeafKind, Placement, RuleId};
+use svalnir_core::storage::{
+    Classification, Classifier, FileKind, LeafKind, Placement, RuleId, StorageCategory,
+};
 use svalnir_core::time::WallTime;
 
 use super::batch::{self, BATCH_ENTRIES, BatchPlan, Batches, MAX_PENDING_ENTRIES, Prepared, Probe};
 use super::categories::{AboveRoot, Ancestry, AncestryProbe, CategoryTally};
 use super::consent::{ConsentGate, GuardedArea};
 use super::control::{CancellationToken, ScanClock, ScanObserver};
+use super::index::{IndexBuilder, IndexCandidate};
 use super::model::{
-    CategoryBreakdown, DirectoryRecord, EntryKind, EntryRecord, LargeDirectory, LargeFile,
-    MountBoundary, PrivateAllocation, PrivateSizeUnavailable, RecognizedLocation, RegionCause,
-    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanRegion, ScanRequest,
-    ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
+    CategoryBreakdown, DirectoryIndexSummary, DirectoryRecord, EntryKind, EntryRecord,
+    IndexedDirectory, LargeDirectory, LargeFile, MountBoundary, PrivateAllocation,
+    PrivateSizeUnavailable, RecognizedLocation, RegionCause, SCAN_RESULT_SCHEMA_VERSION,
+    ScanCompletion, ScanError, ScanLimits, ScanPhase, ScanRegion, ScanRequest, ScanResult,
+    ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
 };
 use super::native::{self, DirectoryListing, Listing, PrivateAttributes, RawMetadata};
 use super::private::{
@@ -215,6 +220,108 @@ struct Frame {
     listing_ended: bool,
     /// The read error of the listing after the entries of `pending`.
     listing_error: Option<io::Error>,
+    /// The totals of the direct names that are not directories.
+    files: Subtree,
+    /// The number of direct names that are directories.
+    subdirectories: EntryCount,
+    /// Whether a deferred directory is below this directory (first phase).
+    holds_deferred: bool,
+    /// For a frame of the second phase that the scan opened again only to
+    /// reach the deferred directories: the position of its record in
+    /// `held`. The traversal does not read the names of such a frame, and
+    /// its subtree is the addition of the second phase.
+    held: Option<usize>,
+}
+
+/// A child directory of a deferred folder, which the first phase did not
+/// open.
+struct DeferredDirectory {
+    /// The path of the deferred folder.
+    folder: Vec<u8>,
+    /// The name, as the listing gave it.
+    name: Vec<u8>,
+    metadata: RawMetadata,
+    object: FileObjectEvidence,
+    depth: u32,
+    own_allocated: Bytes,
+    addition: Subtree,
+    /// The category of the directory object, as the classifier places a
+    /// directory that the scan does not open. A directory that the second
+    /// phase never opens adds its own object to it, as one phase does.
+    unopened_category: Option<StorageCategory>,
+    /// The rule of a recognized location at the directory, for the same
+    /// case.
+    unopened_location: Option<RuleId>,
+}
+
+/// A directory above a deferred directory. The scan gives its record to
+/// the observer, the lists, and the index after the second phase, with the
+/// final totals.
+struct HeldDirectory {
+    path: Vec<u8>,
+    depth: u32,
+    object: FileObjectEvidence,
+    own_allocated: Bytes,
+    subtree: Subtree,
+    files: Subtree,
+    subdirectories: EntryCount,
+    partial: bool,
+    placement: Option<Placement>,
+    recognized: Option<RuleId>,
+    modified: Option<WallTime>,
+}
+
+/// The fields of a result that do not come from the traversal.
+struct ResultBase {
+    scan_id: ScanId,
+    root: LosslessPath,
+    volume: ScanVolumeEvidence,
+    started: ScanTimestamp,
+    finished: ScanTimestamp,
+    elapsed: Option<Nanoseconds>,
+}
+
+/// The totals of a directory that the scan left.
+struct FinishedDirectory {
+    depth: u32,
+    object: FileObjectEvidence,
+    logical: Bytes,
+    allocated: Bytes,
+    entries: EntryCount,
+    partial: bool,
+    files: Subtree,
+    subdirectories: EntryCount,
+    category: Option<StorageCategory>,
+    recognized: Option<RuleId>,
+    modified: Option<WallTime>,
+    is_root: bool,
+}
+
+/// The path bytes with no `/` at the end, except for the path `/`.
+fn trimmed(path: &[u8]) -> &[u8] {
+    match path.strip_suffix(b"/") {
+        Some(rest) if !rest.is_empty() => trimmed(rest),
+        _ => path,
+    }
+}
+
+/// Whether the directory `above` is `path` or a directory above it.
+fn is_at_or_above(above: &[u8], path: &[u8]) -> bool {
+    let above: &[u8] = trimmed(above);
+    let path: &[u8] = trimmed(path);
+    path == above
+        || (path.starts_with(above)
+            && (above.ends_with(b"/") || path.get(above.len()) == Some(&b'/')))
+}
+
+/// The region cause of a scan that stopped, or `None` for a finished scan.
+const fn stop_cause(completion: ScanCompletion) -> Option<RegionCause> {
+    match completion {
+        ScanCompletion::Finished => None,
+        ScanCompletion::Cancelled => Some(RegionCause::Cancelled),
+        ScanCompletion::EntryLimitReached => Some(RegionCause::EntryLimit),
+        ScanCompletion::DeadlineReached => Some(RegionCause::Deadline),
+    }
 }
 
 /// The directories of the stack for a marker question of the classifier.
@@ -288,6 +395,7 @@ fn elapsed_on_clock(started: &ScanTimestamp, now: &ScanTimestamp, begun: Instant
 }
 
 /// The totals of the root, after the traversal left it.
+#[derive(Debug, Clone, Copy)]
 struct RootSummary {
     logical: Bytes,
     allocated: Bytes,
@@ -348,6 +456,21 @@ struct Walker<'a> {
     above_root: AboveRoot,
     /// The consent gate of the request.
     consent: Option<ConsentGate>,
+    /// The bounded directory index, when the request asks for one.
+    index: Option<IndexBuilder>,
+    /// The deferred folders of the request, with no `/` at the end.
+    deferred_folders: Vec<Vec<u8>>,
+    /// The deferred directories that the first phase found, in the
+    /// sequence of the traversal.
+    deferred: Vec<DeferredDirectory>,
+    /// The directories above a deferred directory, in the sequence in which
+    /// the first phase left them.
+    held: Vec<HeldDirectory>,
+    /// Whether the scan is in its second phase.
+    second_phase: bool,
+    /// A descriptor of the root for the second phase, when the request has
+    /// a deferred folder.
+    root_descriptor: Option<OwnedFd>,
 }
 
 impl Walker<'_> {
@@ -383,7 +506,20 @@ impl Walker<'_> {
             pending: VecDeque::new(),
             listing_ended: false,
             listing_error: None,
+            files: Subtree::default(),
+            subdirectories: EntryCount::ZERO,
+            holds_deferred: false,
+            held: None,
         });
+        if !self.deferred_folders.is_empty() {
+            // A new open of the root has its own offset. A failure leaves
+            // the second phase with no root: each deferred directory is
+            // then a region.
+            self.root_descriptor = self
+                .stack
+                .last()
+                .and_then(|frame| native::open_child(frame.stream.descriptor(), c".").ok());
+        }
         if let Some(own) = own_allocated {
             self.private.add_allocated(own);
         }
@@ -689,6 +825,11 @@ impl Walker<'_> {
         // the other totals, in the hard-link set, and in the counts.
         let (sum, overflow) = frame.subtree.plus(addition);
         frame.subtree = sum;
+        if metadata.kind == EntryKind::Directory {
+            bump(&mut frame.subdirectories);
+        } else {
+            frame.files = frame.files.plus(addition).0;
+        }
         if overflow {
             self.record(RegionCause::Overflow, None);
         }
@@ -861,6 +1002,10 @@ impl Walker<'_> {
     /// does not open becomes a region. In each case, `addition` (the sizes
     /// and the name of the directory object) goes to the category of the
     /// directory.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the deferral of the first phase and the open of one directory"
+    )]
     fn descend(
         &mut self,
         measured: &RawMetadata,
@@ -869,6 +1014,34 @@ impl Walker<'_> {
         own_allocated: Bytes,
         addition: Subtree,
     ) {
+        if !self.second_phase && self.defers_current_directory() {
+            let folder_len: usize = self.stack.last().map_or(0, |frame| frame.path_len);
+            let unopened: Option<Placement> = self.place_child(None);
+            let unopened_location: Option<RuleId> = unopened.as_ref().and_then(|placement| {
+                let rule: RuleId = placement.matched()?;
+                let parent: Option<RuleId> = self
+                    .stack
+                    .last()
+                    .and_then(|frame| frame.placement.as_ref())
+                    .and_then(Placement::location);
+                (Some(rule) != parent).then_some(rule)
+            });
+            self.deferred.push(DeferredDirectory {
+                folder: self.path[..folder_len].to_vec(),
+                name: self.name.clone(),
+                metadata: *measured,
+                object,
+                depth,
+                own_allocated,
+                addition,
+                unopened_category: unopened.as_ref().map(Placement::category),
+                unopened_location,
+            });
+            for frame in &mut self.stack {
+                frame.holds_deferred = true;
+            }
+            return;
+        }
         // A closed gate is checked first: the scan does not open a gated
         // area, so macOS shows no prompt.
         let closed: Option<GuardedArea> = self
@@ -953,7 +1126,22 @@ impl Walker<'_> {
             pending: VecDeque::new(),
             listing_ended: false,
             listing_error: None,
+            files: Subtree::default(),
+            subdirectories: EntryCount::ZERO,
+            holds_deferred: false,
+            held: None,
         });
+    }
+
+    /// Whether the current directory is a deferred folder of the request.
+    fn defers_current_directory(&self) -> bool {
+        let Some(frame) = self.stack.last() else {
+            return false;
+        };
+        let current: &[u8] = trimmed(&self.path[..frame.path_len]);
+        self.deferred_folders
+            .iter()
+            .any(|folder| folder.as_slice() == current)
     }
 
     /// Leaves the current directory: closes it, gives its totals to the
@@ -974,15 +1162,6 @@ impl Walker<'_> {
                 self.record(RegionCause::Overflow, None);
                 frame.subtree.allocated
             });
-        if let Some(rule) = frame.recognized {
-            self.offer_location(
-                rule,
-                frame.subtree.logical,
-                allocated,
-                frame.subtree.entries,
-                coverage_of(partial),
-            );
-        }
         let has_parent: bool = match self.stack.last_mut() {
             Some(parent) => {
                 parent.partial |= partial;
@@ -995,37 +1174,107 @@ impl Walker<'_> {
             }
             None => false,
         };
+        if frame.holds_deferred && !self.second_phase {
+            if !has_parent {
+                // The totals of the first phase, for the provisional result.
+                self.root = Some(RootSummary {
+                    logical: frame.subtree.logical,
+                    allocated,
+                    entries: frame.subtree.entries,
+                    partial,
+                });
+            }
+            self.held.push(HeldDirectory {
+                path: self.path.clone(),
+                depth: frame.depth,
+                object: frame.object,
+                own_allocated: frame.own_allocated,
+                subtree: frame.subtree,
+                files: frame.files,
+                subdirectories: frame.subdirectories,
+                partial,
+                placement: frame.placement,
+                recognized: frame.recognized,
+                modified: frame.modified,
+            });
+            return;
+        }
+        self.publish_directory(&FinishedDirectory {
+            depth: frame.depth,
+            object: frame.object,
+            logical: frame.subtree.logical,
+            allocated,
+            entries: frame.subtree.entries,
+            partial,
+            files: frame.files,
+            subdirectories: frame.subdirectories,
+            category: frame.placement.as_ref().map(Placement::category),
+            recognized: frame.recognized,
+            modified: frame.modified,
+            is_root: !has_parent,
+        });
+    }
+
+    /// Gives the totals of the directory at the path buffer to the list of
+    /// recognized locations, the observer, the index, and the list of the
+    /// largest directories, or makes them the totals of the root.
+    fn publish_directory(&mut self, directory: &FinishedDirectory) {
+        if let Some(rule) = directory.recognized {
+            self.offer_location(
+                rule,
+                directory.logical,
+                directory.allocated,
+                directory.entries,
+                coverage_of(directory.partial),
+            );
+        }
         self.observer.directory_finished(&DirectoryRecord {
             path: as_path(&self.path),
-            depth: frame.depth,
-            logical_bytes: frame.subtree.logical,
-            allocated_bytes: allocated,
-            entries: frame.subtree.entries,
-            coverage: coverage_of(partial),
-            object: frame.object,
+            depth: directory.depth,
+            logical_bytes: directory.logical,
+            allocated_bytes: directory.allocated,
+            entries: directory.entries,
+            coverage: coverage_of(directory.partial),
+            object: directory.object,
         });
-        if !has_parent {
+        if let Some(index) = self.index.as_mut() {
+            index.offer(IndexCandidate {
+                path: self.path.clone(),
+                depth: directory.depth,
+                logical_bytes: directory.logical,
+                allocated_bytes: directory.allocated,
+                entries: directory.entries,
+                file_logical_bytes: directory.files.logical,
+                file_allocated_bytes: directory.files.allocated,
+                files: directory.files.entries,
+                subdirectories: directory.subdirectories,
+                modified: directory.modified,
+                category: directory.category,
+                partial: directory.partial,
+            });
+        }
+        if directory.is_root {
             self.root = Some(RootSummary {
-                logical: frame.subtree.logical,
-                allocated,
-                entries: frame.subtree.entries,
-                partial,
+                logical: directory.logical,
+                allocated: directory.allocated,
+                entries: directory.entries,
+                partial: directory.partial,
             });
             return;
         }
         if self
             .largest_directories
-            .admits((allocated, frame.subtree.logical), &self.path)
+            .admits((directory.allocated, directory.logical), &self.path)
             && let Ok(path) = LosslessPath::from_bytes(self.path.as_slice())
         {
             self.largest_directories.offer(LargeDirectory {
                 path,
-                logical_bytes: frame.subtree.logical,
-                allocated_bytes: allocated,
-                entries: frame.subtree.entries,
-                coverage: coverage_of(partial),
-                object: frame.object,
-                modified: frame.modified,
+                logical_bytes: directory.logical,
+                allocated_bytes: directory.allocated,
+                entries: directory.entries,
+                coverage: coverage_of(directory.partial),
+                object: directory.object,
+                modified: directory.modified,
             });
         }
     }
@@ -1033,17 +1282,16 @@ impl Walker<'_> {
     /// Stops the scan in the current directory. Each open directory keeps
     /// the totals that it has and becomes partial.
     fn stop(&mut self, completion: ScanCompletion) -> ScanCompletion {
-        let cause: RegionCause = match completion {
-            ScanCompletion::Finished => return completion,
-            ScanCompletion::Cancelled => RegionCause::Cancelled,
-            ScanCompletion::EntryLimitReached => RegionCause::EntryLimit,
-            ScanCompletion::DeadlineReached => RegionCause::Deadline,
+        let Some(cause) = stop_cause(completion) else {
+            return completion;
         };
         if let Some(frame) = self.stack.last() {
             self.path.truncate(frame.path_len);
         }
         self.record(cause, None);
-        while !self.stack.is_empty() {
+        // A frame that the second phase opened again stays: the second
+        // phase closes it and adds its subtree to its record.
+        while self.stack.last().is_some_and(|frame| frame.held.is_none()) {
             self.finish_directory();
         }
         completion
@@ -1131,9 +1379,379 @@ impl Walker<'_> {
         frame.pending.extend(entries);
     }
 
+    /// Records the deferred directory `directory` as a region of `cause`
+    /// and makes each directory above it partial.
+    fn record_deferred(&mut self, directory: &DeferredDirectory, cause: RegionCause) {
+        self.path.clear();
+        self.path.extend_from_slice(&directory.folder);
+        join_name(&mut self.path, directory.folder.len(), &directory.name);
+        self.record(cause, None);
+        // As one phase does for a directory that it does not open: its own
+        // object counts in its category and as a recognized location.
+        if let Some(category) = directory.unopened_category {
+            self.tally.add(
+                category,
+                directory.addition.logical,
+                directory.addition.allocated,
+                directory.addition.entries,
+            );
+        }
+        if let Some(rule) = directory.unopened_location {
+            self.offer_location(
+                rule,
+                Bytes::ZERO,
+                directory.own_allocated,
+                EntryCount::ZERO,
+                Coverage::Partial,
+            );
+        }
+        for held in &mut self.held {
+            if is_at_or_above(&held.path, &directory.folder) {
+                held.partial = true;
+            }
+        }
+    }
+
+    /// Measures the deferred directories: the second phase of the scan.
+    fn run_second_phase(&mut self) -> ScanCompletion {
+        self.second_phase = true;
+        let mut groups: Vec<Vec<DeferredDirectory>> = Vec::new();
+        for directory in std::mem::take(&mut self.deferred) {
+            match groups.last_mut() {
+                Some(group) if group[0].folder == directory.folder => group.push(directory),
+                _ => groups.push(vec![directory]),
+            }
+        }
+        let mut groups = groups.into_iter();
+        while let Some(group) = groups.next() {
+            let completion: ScanCompletion = self.measure_group(group);
+            if let Some(cause) = stop_cause(completion) {
+                for directory in groups.flatten() {
+                    self.record_deferred(&directory, cause);
+                }
+                return completion;
+            }
+        }
+        ScanCompletion::Finished
+    }
+
+    /// Opens the folder of `group` again from the root and measures each
+    /// directory of the group.
+    fn measure_group(&mut self, group: Vec<DeferredDirectory>) -> ScanCompletion {
+        let Some(folder) = group.first().map(|directory| directory.folder.clone()) else {
+            return ScanCompletion::Finished;
+        };
+        if let Err(cause) = self.reopen_folder(&folder) {
+            self.close_reopened();
+            for directory in &group {
+                self.record_deferred(directory, cause);
+            }
+            return ScanCompletion::Finished;
+        }
+        let mut completion: ScanCompletion = ScanCompletion::Finished;
+        let mut rest = group.into_iter();
+        for directory in rest.by_ref() {
+            let stopped: Option<ScanCompletion> = if self.cancel.is_cancelled() {
+                Some(ScanCompletion::Cancelled)
+            } else if self.deadline.as_ref().is_some_and(Deadline::passed) {
+                Some(ScanCompletion::DeadlineReached)
+            } else {
+                None
+            };
+            if let Some(stopped) = stopped {
+                completion = stopped;
+                if let Some(cause) = stop_cause(stopped) {
+                    self.record_deferred(&directory, cause);
+                }
+                break;
+            }
+            self.path.clear();
+            self.path.extend_from_slice(&folder);
+            join_name(&mut self.path, folder.len(), &directory.name);
+            self.name.clone_from(&directory.name);
+            self.descend(
+                &directory.metadata,
+                directory.object,
+                directory.depth,
+                directory.own_allocated,
+                directory.addition,
+            );
+            completion = self.walk();
+            if completion != ScanCompletion::Finished {
+                break;
+            }
+        }
+        if let Some(cause) = stop_cause(completion) {
+            for directory in rest {
+                self.record_deferred(&directory, cause);
+            }
+        }
+        self.close_reopened();
+        completion
+    }
+
+    /// Opens each directory from the root to `folder` again, one name at a
+    /// time with no symbolic link followed, compares each with the object of
+    /// the first phase, and puts each on the stack as a frame that the
+    /// traversal does not read.
+    fn reopen_folder(&mut self, folder: &[u8]) -> Result<(), RegionCause> {
+        let failed = |error: io::Error| cause_of(&error);
+        let mut chain: Vec<usize> = (0..self.held.len())
+            .filter(|position| is_at_or_above(&self.held[*position].path, folder))
+            .collect();
+        chain.sort_by_key(|position| self.held[*position].depth);
+        let starts_at_root: bool = chain
+            .first()
+            .is_some_and(|position| self.held[*position].depth == 0);
+        let ends_at_folder: bool = chain
+            .last()
+            .is_some_and(|position| trimmed(&self.held[*position].path) == trimmed(folder));
+        if !starts_at_root || !ends_at_folder {
+            return Err(RegionCause::ReadFailed);
+        }
+        for (step, position) in chain.iter().copied().enumerate() {
+            let descriptor: OwnedFd = match self.stack.last() {
+                None if step == 0 => {
+                    let root: &OwnedFd = self
+                        .root_descriptor
+                        .as_ref()
+                        .ok_or(RegionCause::ReadFailed)?;
+                    native::open_child(root.as_fd(), c".").map_err(failed)?
+                }
+                Some(parent) if step > 0 => {
+                    let above: &[u8] = trimmed(&self.held[chain[step - 1]].path);
+                    let mut name: &[u8] = trimmed(&self.held[position].path[above.len()..]);
+                    while let Some(rest) = name.strip_prefix(b"/") {
+                        name = rest;
+                    }
+                    // One name of the chain: a name with `/` would leave the
+                    // open parent directory.
+                    if name.is_empty() || name.contains(&b'/') {
+                        return Err(RegionCause::ReadFailed);
+                    }
+                    let name: CString = CString::new(name).map_err(|_| RegionCause::ReadFailed)?;
+                    native::open_child(parent.stream.descriptor(), &name).map_err(failed)?
+                }
+                _ => return Err(RegionCause::ReadFailed),
+            };
+            let opened: RawMetadata =
+                native::stat_descriptor(descriptor.as_fd()).map_err(failed)?;
+            let held: &HeldDirectory = &self.held[position];
+            if opened.kind != EntryKind::Directory
+                || opened.device != Some(held.object.device)
+                || InodeNumber::new(opened.inode) != held.object.inode
+            {
+                return Err(RegionCause::IdentityChanged);
+            }
+            let stream: Listing = Listing::open(descriptor, self.listing).map_err(failed)?;
+            let frame = Frame {
+                stream,
+                path_len: held.path.len(),
+                depth: held.depth,
+                object: held.object,
+                own_allocated: Bytes::ZERO,
+                subtree: Subtree::default(),
+                partial: false,
+                placement: held.placement.clone(),
+                recognized: None,
+                modified: held.modified,
+                pending: VecDeque::new(),
+                listing_ended: true,
+                listing_error: None,
+                files: Subtree::default(),
+                subdirectories: EntryCount::ZERO,
+                holds_deferred: false,
+                held: Some(position),
+            };
+            self.stack.push(frame);
+        }
+        Ok(())
+    }
+
+    /// Closes the frames that the second phase opened again, and adds the
+    /// subtree of each to its record and to the frame above it.
+    fn close_reopened(&mut self) {
+        while let Some(frame) = self.stack.pop() {
+            if let Some(parent) = self.stack.last_mut() {
+                parent.partial |= frame.partial;
+                parent.subtree = parent.subtree.plus(frame.subtree).0;
+            }
+            let Some(held) = frame.held.and_then(|position| self.held.get_mut(position)) else {
+                continue;
+            };
+            let (sum, overflow) = held.subtree.plus(frame.subtree);
+            held.subtree = sum;
+            held.partial |= frame.partial || overflow;
+        }
+    }
+
+    /// Gives the records of the directories above the deferred directories
+    /// to the observer, the lists, and the index, the deepest first, with
+    /// their final totals.
+    fn publish_held(&mut self) {
+        let mut held: Vec<HeldDirectory> = std::mem::take(&mut self.held);
+        held.sort_by_key(|directory| std::cmp::Reverse(directory.depth));
+        for directory in held {
+            self.path.clear();
+            self.path.extend_from_slice(&directory.path);
+            let mut partial: bool = directory.partial;
+            let allocated: Bytes = directory
+                .own_allocated
+                .checked_add(directory.subtree.allocated)
+                .unwrap_or_else(|| {
+                    partial = true;
+                    directory.subtree.allocated
+                });
+            self.publish_directory(&FinishedDirectory {
+                depth: directory.depth,
+                object: directory.object,
+                logical: directory.subtree.logical,
+                allocated,
+                entries: directory.subtree.entries,
+                partial,
+                files: directory.files,
+                subdirectories: directory.subdirectories,
+                category: directory.placement.as_ref().map(Placement::category),
+                recognized: directory.recognized,
+                modified: directory.modified,
+                is_root: directory.depth == 0,
+            });
+        }
+    }
+
+    /// The provisional result of the first phase: the totals so far, the
+    /// directories above the deferred directories with their totals so far,
+    /// and one region with the cause `deferred` for each deferred
+    /// directory. The walker does not change.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one assembly of the result, as at the end of the scan"
+    )]
+    fn provisional_result(&self, base: ResultBase) -> ScanResult {
+        let mut largest_directories: TopList<LargeDirectory> = self.largest_directories.clone();
+        let mut locations: TopList<RecognizedLocation> = self.locations.clone();
+        let mut recognized: u64 = self.recognized;
+        for held in self.held.iter().filter(|held| held.depth > 0) {
+            let partial: bool = held.partial;
+            let Some(allocated) = held.own_allocated.checked_add(held.subtree.allocated) else {
+                continue;
+            };
+            let Ok(path) = LosslessPath::from_bytes(held.path.as_slice()) else {
+                continue;
+            };
+            if let Some(rule) = held.recognized {
+                recognized = recognized.saturating_add(1);
+                if locations.admits((allocated, held.subtree.logical), &held.path)
+                    && let Some(spec) = self
+                        .classifier
+                        .as_ref()
+                        .and_then(|classifier| classifier.rule(rule))
+                {
+                    locations.offer(RecognizedLocation {
+                        path: path.clone(),
+                        rule: spec.id.to_string(),
+                        label: spec.label.to_string(),
+                        category: spec.category,
+                        confidence: spec.confidence,
+                        logical_bytes: held.subtree.logical,
+                        allocated_bytes: allocated,
+                        entries: held.subtree.entries,
+                        coverage: coverage_of(partial),
+                    });
+                }
+            }
+            if largest_directories.admits((allocated, held.subtree.logical), &held.path) {
+                largest_directories.offer(LargeDirectory {
+                    path,
+                    logical_bytes: held.subtree.logical,
+                    allocated_bytes: allocated,
+                    entries: held.subtree.entries,
+                    coverage: coverage_of(partial),
+                    object: held.object,
+                    modified: held.modified,
+                });
+            }
+        }
+        let mut regions: Vec<ScanRegion> = self.regions.clone();
+        let mut regions_omitted: EntryCount = self.regions_omitted;
+        let mut path: Vec<u8> = Vec::new();
+        for directory in &self.deferred {
+            path.clear();
+            path.extend_from_slice(&directory.folder);
+            join_name(&mut path, directory.folder.len(), &directory.name);
+            match LosslessPath::from_bytes(path.as_slice()) {
+                Ok(path) if regions.len() < self.limits.max_recorded_regions => {
+                    regions.push(ScanRegion {
+                        path,
+                        cause: RegionCause::Deferred,
+                        native_errno: None,
+                        area: None,
+                    });
+                }
+                _ => bump(&mut regions_omitted),
+            }
+        }
+        let root: RootSummary = self.root.unwrap_or(RootSummary {
+            logical: Bytes::ZERO,
+            allocated: Bytes::ZERO,
+            entries: EntryCount::ZERO,
+            partial: true,
+        });
+        let categories: CategoryBreakdown = if self.classifier.is_some() {
+            // The objects of the deferred directories are in the totals, so
+            // each counts in its category, as for a directory that a scan
+            // does not open.
+            let mut tally: CategoryTally = self.tally.clone();
+            for directory in &self.deferred {
+                if let Some(category) = directory.unopened_category {
+                    tally.add(
+                        category,
+                        directory.addition.logical,
+                        directory.addition.allocated,
+                        directory.addition.entries,
+                    );
+                }
+            }
+            finish_categories(tally, locations, recognized, &root)
+        } else {
+            CategoryBreakdown::not_requested()
+        };
+        ScanResult {
+            schema_version: SCAN_RESULT_SCHEMA_VERSION,
+            scan_id: base.scan_id,
+            root: base.root,
+            volume: base.volume,
+            started: base.started,
+            finished: base.finished,
+            elapsed: base.elapsed,
+            completion: ScanCompletion::Finished,
+            coverage: Coverage::Partial,
+            limits: self.limits,
+            entries_examined: self.examined,
+            totals: ScanTotals {
+                logical_bytes: root.logical,
+                allocated_bytes: root.allocated,
+                entries: root.entries,
+                ..self.kinds
+            },
+            shared_storage: self.shared,
+            private_allocation: self.private.clone().finish(),
+            largest_files: self.largest_files.clone().into_largest_first(),
+            largest_directories: largest_directories.into_largest_first(),
+            boundaries: self.boundaries.clone(),
+            boundaries_omitted: self.boundaries_omitted,
+            regions,
+            regions_omitted,
+            categories,
+            phase: ScanPhase::Provisional,
+            directory_index: None,
+            index: Vec::new(),
+        }
+    }
+
     fn walk(&mut self) -> ScanCompletion {
         loop {
-            if self.stack.is_empty() {
+            if self.stack.last().is_none_or(|frame| frame.held.is_some()) {
                 return ScanCompletion::Finished;
             }
             if self.cancel.is_cancelled() {
@@ -1385,6 +2003,10 @@ pub(super) fn scan_with(
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the setup of the walker, its two phases, and the assembly of the result"
+)]
 pub(super) fn scan_listing_with(
     request: &ScanRequest,
     listing: DirectoryListing,
@@ -1443,14 +2065,55 @@ pub(super) fn scan_listing_with(
         recognized: 0,
         above_root: AboveRoot::default(),
         consent: request.consent.clone(),
+        index: IndexBuilder::new(request.limits.max_indexed_directories),
+        deferred_folders: request
+            .deferred
+            .iter()
+            .map(|folder| trimmed(folder.as_bytes()).to_vec())
+            .collect(),
+        deferred: Vec::new(),
+        held: Vec::new(),
+        second_phase: false,
+        root_descriptor: None,
     };
     walker.push_root(stream, &metadata, volume.root_object);
-    let completion: ScanCompletion = walker.walk();
+    let mut completion: ScanCompletion = walker.walk();
+    if !walker.held.is_empty() {
+        if completion == ScanCompletion::Finished {
+            let provisional: ScanResult = walker.provisional_result(ResultBase {
+                scan_id: request.scan_id.clone(),
+                root: request.root.clone(),
+                volume: volume.clone(),
+                started,
+                finished: clock.now(),
+                elapsed: u64::try_from(begun.elapsed().as_nanos())
+                    .ok()
+                    .map(Nanoseconds::new),
+            });
+            walker.observer.provisional(&provisional);
+            drop(provisional);
+            completion = walker.run_second_phase();
+        } else if let Some(cause) = stop_cause(completion) {
+            for directory in std::mem::take(&mut walker.deferred) {
+                walker.record_deferred(&directory, cause);
+            }
+        }
+        walker.publish_held();
+    }
+    walker.root_descriptor = None;
 
     let finished: ScanTimestamp = clock.now();
     let elapsed: Option<Nanoseconds> = u64::try_from(begun.elapsed().as_nanos())
         .ok()
         .map(Nanoseconds::new);
+    let (index, directory_index): (Vec<IndexedDirectory>, Option<DirectoryIndexSummary>) =
+        match walker.index.take() {
+            Some(builder) => {
+                let (rows, summary) = builder.finish();
+                (rows, Some(summary))
+            }
+            None => (Vec::new(), None),
+        };
     let root: RootSummary = walker.root.take().unwrap_or(RootSummary {
         logical: Bytes::ZERO,
         allocated: Bytes::ZERO,
@@ -1493,6 +2156,9 @@ pub(super) fn scan_listing_with(
         regions: walker.regions,
         regions_omitted: walker.regions_omitted,
         categories,
+        phase: ScanPhase::Final,
+        directory_index,
+        index,
     })
 }
 

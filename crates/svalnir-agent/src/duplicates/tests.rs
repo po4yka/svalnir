@@ -475,6 +475,7 @@ fn the_large_files_of_a_saved_scan_are_a_source() {
             volume: None,
             categories: None,
             consent: None,
+            deferred: Vec::new(),
         },
         &CancellationToken::new(),
         &WallScanClock,

@@ -304,6 +304,7 @@ fn read_location(
         volume: None,
         categories: None,
         consent: Some(gate.clone()),
+        deferred: Vec::new(),
     };
     let inner: CancellationToken = CancellationToken::new();
     let mut observer: TrashObserver<'_> = TrashObserver {

@@ -90,31 +90,41 @@ impl Store {
                 limit: MAX_SCAN_RESULT_BYTES,
             });
         }
-        serde_json::from_str::<IgnoredAny>(&record.result_json)
-            .map_err(StoreError::InvalidScanResult)?;
-        let started: (i64, i64) = wall_parts(record.started_at);
-        let finished: (i64, i64) = wall_parts(record.finished_at);
-        let inserted: usize = self.connection.execute(
-            "INSERT INTO scan_record (scan_id, root, started_unix_s, started_subsec_ns, \
-             finished_unix_s, finished_subsec_ns, result, result_size) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (scan_id) DO NOTHING",
-            params![
-                record.scan_id.as_str(),
-                record.root.as_bytes(),
-                started.0,
-                started.1,
-                finished.0,
-                finished.1,
-                record.result_json,
-                i64::try_from(record.result_json.len()).unwrap_or(i64::MAX),
-            ],
-        )?;
-        if inserted == 0 {
-            return Err(StoreError::DuplicateScan(record.scan_id.clone()));
-        }
-        Ok(())
+        insert_record(&self.connection, record)
     }
+}
 
+/// Inserts one scan record with `connection`, which can be a transaction.
+pub(super) fn insert_record(
+    connection: &rusqlite::Connection,
+    record: &ScanRecord,
+) -> Result<(), StoreError> {
+    serde_json::from_str::<IgnoredAny>(&record.result_json)
+        .map_err(StoreError::InvalidScanResult)?;
+    let started: (i64, i64) = wall_parts(record.started_at);
+    let finished: (i64, i64) = wall_parts(record.finished_at);
+    let inserted: usize = connection.execute(
+        "INSERT INTO scan_record (scan_id, root, started_unix_s, started_subsec_ns, \
+         finished_unix_s, finished_subsec_ns, result, result_size) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (scan_id) DO NOTHING",
+        params![
+            record.scan_id.as_str(),
+            record.root.as_bytes(),
+            started.0,
+            started.1,
+            finished.0,
+            finished.1,
+            record.result_json,
+            i64::try_from(record.result_json.len()).unwrap_or(i64::MAX),
+        ],
+    )?;
+    if inserted == 0 {
+        return Err(StoreError::DuplicateScan(record.scan_id.clone()));
+    }
+    Ok(())
+}
+
+impl Store {
     /// Reads one scan record with its result. Returns `None` when the store
     /// has no record with the identifier.
     ///

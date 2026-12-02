@@ -579,6 +579,7 @@ mod tests {
             volume: None,
             categories: None,
             consent: None,
+            deferred: Vec::new(),
         };
         let mut result: ScanResult = run_scan(
             &request,

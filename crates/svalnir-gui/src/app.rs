@@ -78,6 +78,12 @@ Options:
                        Full Disk Access
   --saved-scan         With --fixture only: the default root has a saved scan
                        of 50 hours ago, which Storage shows as its result
+  --storage-view NAME  With --fixture and --scan only: after the scan, show
+                       a view of Storage: index-folder (Library from the
+                       index), open-other (the tiles with Other open),
+                       changed (two children measured again after an
+                       operation), or provisional (a slow scan in its
+                       second phase)
   --open-trash         With --fixture only: open the Trash plan of two scan
                        entries
   --open-prune         With --fixture only: open the confirmation of the
@@ -192,6 +198,8 @@ pub struct LaunchOptions {
     pub no_full_disk_access: bool,
     /// With a fixture: the default root has a saved scan of 50 hours ago.
     pub saved_scan: bool,
+    /// With a fixture and a scan: a view of Storage after the scan.
+    pub storage_view: Option<StorageView>,
     /// With a fixture: open the Trash plan of two entries at launch.
     pub open_trash: bool,
     /// With a fixture: open the confirmation of the deletion of the history
@@ -411,6 +419,16 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
             "--no-folder-choice" => options.no_folder_choice = true,
             "--no-full-disk-access" => options.no_full_disk_access = true,
             "--saved-scan" => options.saved_scan = true,
+            "--storage-view" => {
+                let name: String = args
+                    .next()
+                    .ok_or_else(|| "`--storage-view` needs a name".to_owned())?;
+                options.storage_view = Some(StorageView::parse(&name).ok_or_else(|| {
+                    format!(
+                        "unknown --storage-view `{name}`; use index-folder, open-other, changed, or provisional"
+                    )
+                })?);
+            }
             "--open-trash" => options.open_trash = true,
             "--open-prune" => options.open_prune = true,
             "--help" | "-h" => options.help = true,
@@ -465,6 +483,9 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
     }
     if options.saved_scan && options.fixture.is_none() {
         return Err("`--saved-scan` needs `--fixture`".to_owned());
+    }
+    if options.storage_view.is_some() && (options.fixture.is_none() || options.scan.is_none()) {
+        return Err("`--storage-view` needs `--fixture` and `--scan`".to_owned());
     }
     if options.first_run.is_some() && options.fixture.is_none() {
         return Err("`--first-run` is valid only with `--fixture`".to_owned());
@@ -712,6 +733,77 @@ fn apply_launch_actions(
     }
 }
 
+/// A view of Storage for a screenshot after a fixture scan (`SCAN-06`,
+/// `SCAN-07`, `STOR-14`, `STOR-15`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageView {
+    /// The folder `Library` from the directory index.
+    IndexFolder,
+    /// The tiles layout with "Other" open.
+    OpenOther,
+    /// Two children measured again after an operation.
+    Changed,
+    /// A slow scan, which shows its provisional note.
+    Provisional,
+}
+
+impl StorageView {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "index-folder" => Some(Self::IndexFolder),
+            "open-other" => Some(Self::OpenOther),
+            "changed" => Some(Self::Changed),
+            "provisional" => Some(Self::Provisional),
+            _ => None,
+        }
+    }
+}
+
+/// Waits for the fixture scan of `root` to end, then shows `storage_view`.
+/// The fixture path records nothing.
+fn show_storage_view(
+    view: &Entity<MainWindow>,
+    root: PathBuf,
+    storage_view: StorageView,
+    cx: &mut App,
+) {
+    if storage_view == StorageView::Provisional {
+        return;
+    }
+    let model: Entity<AppModel> = view.read(cx).model().clone();
+    let storage: Entity<crate::screens::storage::StorageScreen> = view.read(cx).storage().clone();
+    cx.spawn(async move |cx| {
+        for _ in 0..600 {
+            cx.background_executor()
+                // design-lint: allow(the poll interval of a launch option, not motion)
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let done: bool = model.read_with(cx, |model, _| {
+                matches!(model.scan, crate::data::model::ScanState::Done(_))
+            });
+            if done {
+                break;
+            }
+        }
+        storage.update(cx, |storage, cx| match storage_view {
+            StorageView::IndexFolder => storage.push(root.join("Library"), cx),
+            StorageView::OpenOther => {
+                storage.set_layout(StorageLayout::Tiles, cx);
+                storage.open_other(cx);
+            }
+            StorageView::Changed => {
+                let changed: std::collections::BTreeSet<PathBuf> =
+                    [root.join("Developer"), root.join("item-03")]
+                        .into_iter()
+                        .collect();
+                model.update(cx, |model, cx| model.mark_children_stale(&changed, cx));
+            }
+            StorageView::Provisional => {}
+        });
+    })
+    .detach();
+}
+
 /// Opens the confirmation of the deletion of the history older than 30
 /// days, for a screenshot of the dialog (`HIST-01`). The fixture path
 /// deletes nothing.
@@ -901,7 +993,13 @@ fn launch_source(options: &LaunchOptions) -> Arc<dyn DataSource> {
         Some(scenario) => Arc::new(
             FixtureSource::new(scenario)
                 // design-lint: allow(the pacing of the fixture source, not motion)
-                .with_pacing(std::time::Duration::from_millis(120))
+                .with_pacing(std::time::Duration::from_millis(
+                    if options.storage_view == Some(StorageView::Provisional) {
+                        1_500
+                    } else {
+                        120
+                    },
+                ))
                 .with_seeded_readings(options.readings.unwrap_or(0))
                 .with_local_time()
                 .with_actions(
@@ -1038,6 +1136,9 @@ pub fn run() -> ExitCode {
                 model.set_rescan_once(rescan);
                 model.start_scan(root, cx);
             });
+            if let Some(storage_view) = options.storage_view {
+                show_storage_view(&view, root.clone(), storage_view, cx);
+            }
         }
         // A window that is not in front gets no frame, so its values stay
         // at the first paint.
@@ -1154,6 +1255,7 @@ mod tests {
                 no_folder_choice: false,
                 no_full_disk_access: false,
                 saved_scan: false,
+                storage_view: None,
                 open_trash: false,
                 open_prune: false,
                 readings: Some(40),

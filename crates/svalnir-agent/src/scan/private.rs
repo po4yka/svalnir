@@ -173,7 +173,7 @@ fn bump(count: &mut EntryCount) {
 }
 
 /// The running calculation of the private allocated bytes of one scan.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct PrivateTally {
     /// The sum of the private parts, or the first cause of unavailability.
     sum: Result<Bytes, PrivateSizeUnavailable>,

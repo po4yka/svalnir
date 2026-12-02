@@ -15,7 +15,8 @@ use svalnir_core::time::WallTime;
 use crate::rules::projects::storage_layouts;
 use crate::scan::{SCAN_RESULT_SCHEMA_VERSION, ScanResult};
 use crate::store::{
-    QueryLimit, RetentionPolicy, ScanQuery, ScanRecord, Store, StoreError, StoreOptions,
+    DirectoryRow, QueryLimit, RetentionPolicy, ScanQuery, ScanRecord, Store, StoreError,
+    StoreOptions,
 };
 
 /// The number of the newest saved scans that [`newest_saved_scan`] reads.
@@ -191,6 +192,87 @@ pub fn scan_record(result: &ScanResult, now: WallTime) -> Result<ScanRecord, ser
     })
 }
 
+/// The rows of the directory index of `result` for the catalog store
+/// (`docs/RESOURCE_MODEL.md` section 8, "Directory index"). Empty when the
+/// scan kept no index.
+#[must_use]
+pub fn index_rows(result: &ScanResult) -> Vec<DirectoryRow> {
+    result
+        .index
+        .iter()
+        .enumerate()
+        .filter_map(|(position, directory)| {
+            Some(DirectoryRow {
+                position: u32::try_from(position).ok()?,
+                parent: directory.parent,
+                name: directory.name.clone(),
+                logical_bytes: directory.logical_bytes,
+                allocated_bytes: directory.allocated_bytes,
+                entries: directory.entries,
+                file_logical_bytes: directory.file_logical_bytes,
+                file_allocated_bytes: directory.file_allocated_bytes,
+                files: directory.files,
+                subdirectories: directory.subdirectories,
+                modified: directory.modified,
+                category: directory.category.map(|category| category.id().to_owned()),
+                partial: directory.partial,
+            })
+        })
+        .collect()
+}
+
+/// Saves `result` and its directory index in `store` in one transaction.
+///
+/// # Errors
+///
+/// Returns the error of the encoding, or the error of
+/// [`Store::insert_scan_with_index`].
+pub fn save_scan(
+    store: &mut Store,
+    result: &ScanResult,
+    now: WallTime,
+) -> Result<(), SaveScanError> {
+    let record: ScanRecord = scan_record(result, now).map_err(SaveScanError::Encode)?;
+    insert_with_index(store, &record, &index_rows(result))
+        .map(|_| ())
+        .map_err(SaveScanError::Store)
+}
+
+/// Saves `record` with the rows of its directory index in one transaction.
+/// When the size limit of the store refuses the rows, the record is saved
+/// with no index, and a reader of the record finds no row of its index.
+/// Returns whether the index was saved.
+///
+/// # Errors
+///
+/// Returns the error of [`Store::insert_scan_with_index`], or of
+/// [`Store::insert_scan`] for the save with no index.
+pub fn insert_with_index(
+    store: &mut Store,
+    record: &ScanRecord,
+    rows: &[DirectoryRow],
+) -> Result<bool, StoreError> {
+    match store.insert_scan_with_index(record, rows) {
+        Ok(()) => Ok(true),
+        Err(StoreError::Full(_)) if !rows.is_empty() => {
+            store.insert_scan(record)?;
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Why a scan was not saved.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveScanError {
+    /// The result did not encode as JSON.
+    #[error("the scan result does not encode: {0}")]
+    Encode(#[source] serde_json::Error),
+    /// The store refused the record or failed.
+    #[error(transparent)]
+    Store(StoreError),
+}
+
 /// A saved scan record with its decoded result.
 #[derive(Debug, Clone)]
 pub struct SavedScan {
@@ -316,6 +398,7 @@ mod tests {
             volume: None,
             categories: None,
             consent: None,
+            deferred: Vec::new(),
         };
         let mut result = crate::scan::run_scan(
             &request,

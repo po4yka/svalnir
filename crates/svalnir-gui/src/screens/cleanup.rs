@@ -1004,6 +1004,7 @@ fn reclaim_chart(
             inert: rule.dim_reason().is_some(),
             density: None,
             change: None,
+            area: None,
         })
         .collect();
     let total: u64 = items

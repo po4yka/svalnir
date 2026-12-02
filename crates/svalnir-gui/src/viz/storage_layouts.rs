@@ -76,6 +76,9 @@ pub struct ChartItem {
     pub density: Option<f32>,
     /// The change since the earlier scan; `None` draws no ghost.
     pub change: Option<Change>,
+    /// The area of the item in the layout, when it is not its size: the
+    /// members of an open "Other" (`STOR-15`). `None`: the size.
+    pub area: Option<u64>,
 }
 
 /// The density of a folder: allocated over logical size, at most 1. A logical
@@ -135,7 +138,7 @@ pub fn layout_field(
     rows: u16,
 ) -> (LedField, Vec<TileLabel>) {
     let (columns, rows): (u16, u16) = clamp_lattice(columns, rows);
-    let weights: Vec<u64> = items.iter().map(|i| i.bytes).collect();
+    let weights: Vec<u64> = items.iter().map(|i| i.area.unwrap_or(i.bytes)).collect();
     let free: Option<u64> = free_bytes.filter(|&f| f > 0);
     let mut free_rect: Option<CellRect> = None;
     let rects: Vec<CellRect> = match layout {
@@ -346,6 +349,7 @@ mod tests {
                 inert: false,
                 density: None,
                 change: None,
+                area: None,
             })
             .collect()
     }

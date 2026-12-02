@@ -220,6 +220,7 @@ pub fn measure(
         volume: None,
         categories: None,
         consent: gate.cloned(),
+        deferred: Vec::new(),
     };
     match run_scan(&request, cancel, clock, &mut NoObserver) {
         Ok(result) => SizeReading::Measured {

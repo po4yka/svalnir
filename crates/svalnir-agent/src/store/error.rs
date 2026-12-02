@@ -49,6 +49,19 @@ pub enum StoreError {
         /// The newest version that this build can read and write.
         supported: u32,
     },
+    /// An earlier build of the development series wrote the database. The
+    /// store has no migration from a development version, so this build
+    /// did not change its content.
+    #[error(
+        "the state store has version {found}, and this build reads only version {supported}; \
+         set the state directory aside with `svalnir state set-aside`"
+    )]
+    OlderVersion {
+        /// The version that the database records.
+        found: u32,
+        /// The version that this build reads and writes.
+        supported: u32,
+    },
     /// The file is an `SQLite` database that Svalnir did not make. This
     /// build did not change its content.
     #[error("the database is not a Svalnir state store")]
@@ -104,6 +117,10 @@ pub enum StoreError {
         /// The limit.
         limit: usize,
     },
+    /// The rows of a directory index are not a tree in the order of their
+    /// positions, or are more than the bound. Nothing was written.
+    #[error("the directory index is not valid: {0}")]
+    InvalidIndex(&'static str),
     /// The query limit is zero or larger than the maximum.
     #[error("the query limit {limit} is not in the range 1 to {maximum}")]
     InvalidLimit {

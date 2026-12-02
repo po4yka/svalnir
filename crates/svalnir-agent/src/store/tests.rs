@@ -23,9 +23,9 @@ use svalnir_core::time::{MonotonicNanos, WallTime};
 
 use super::migration::{APPLICATION_ID, MIGRATIONS, Migration};
 use super::{
-    EncodedSample, MAX_SAMPLE_BATCH, MAX_SCAN_RESULT_BYTES, QueryLimit, RetentionPolicy,
-    STATE_STORE_VERSION, SampleQuery, ScanQuery, ScanRecord, Store, StoreError, StoreOptions,
-    TimeOrder, TimeRange,
+    DirectoryRow, EncodedSample, MAX_SAMPLE_BATCH, MAX_SCAN_RESULT_BYTES, QueryLimit,
+    RetentionPolicy, STATE_STORE_VERSION, SampleQuery, ScanQuery, ScanRecord, Store, StoreError,
+    StoreOptions, TimeOrder, TimeRange,
 };
 
 /// A directory under the system temporary directory, removed on drop.
@@ -235,6 +235,34 @@ fn a_database_of_a_newer_version_is_refused_and_not_changed() {
 }
 
 #[test]
+fn a_database_of_an_earlier_version_is_refused_and_not_changed() {
+    // Version 1 had no directory index. The store has no migration from a
+    // development version (`docs/INTERFACES.md` section 2).
+    let directory = TempDir::new();
+    let path = directory.database();
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        connection.pragma_update(None, "user_version", 1).unwrap();
+        connection
+            .execute_batch("CREATE TABLE scan_record (scan_id TEXT)")
+            .unwrap();
+    }
+    let before: Vec<u8> = fs::read(&path).unwrap();
+
+    let error = Store::open(&path, &options()).unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::OlderVersion { found: 1, supported }
+            if supported == STATE_STORE_VERSION
+    ));
+    assert!(error.to_string().contains("svalnir state set-aside"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn a_database_of_a_different_application_is_refused_and_not_changed() {
     let directory = TempDir::new();
     let path = directory.database();
@@ -254,7 +282,7 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     const FAILING: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 2,
+            version: 3,
             sql: "CREATE TABLE extra (a INTEGER) STRICT; \
                   INSERT INTO extra VALUES (1); \
                   INSERT INTO no_such_table VALUES (1);",
@@ -270,9 +298,9 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     let error = Store::open_with_migrations(&path, &options(), FAILING).unwrap_err();
     assert!(matches!(
         &error,
-        StoreError::Migration { version: 2, source } if matches!(**source, StoreError::Sqlite(_))
+        StoreError::Migration { version: 3, source } if matches!(**source, StoreError::Sqlite(_))
     ));
-    assert_eq!(user_version(&path), 1);
+    assert_eq!(user_version(&path), 2);
     let extra_tables: i64 = Connection::open(&path)
         .unwrap()
         .query_row(
@@ -284,7 +312,7 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     assert_eq!(extra_tables, 0);
 
     let store = Store::open(&path, &options()).unwrap();
-    assert_eq!(store.version().unwrap(), 1);
+    assert_eq!(store.version().unwrap(), 2);
     assert_eq!(store.sample_count().unwrap(), EntryCount::new(2));
 }
 
@@ -293,15 +321,15 @@ fn a_failed_migration_of_a_new_database_keeps_the_steps_before_it() {
     const FAILING: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 2,
+            version: 3,
             sql: "CREATE TABLE extra (a INTEGER) STRICT; SELECT * FROM no_such_table;",
         },
     ];
     let directory = TempDir::new();
     let path = directory.database();
     let error = Store::open_with_migrations(&path, &options(), FAILING).unwrap_err();
-    assert!(matches!(error, StoreError::Migration { version: 2, .. }));
-    assert_eq!(user_version(&path), 1);
+    assert!(matches!(error, StoreError::Migration { version: 3, .. }));
+    assert_eq!(user_version(&path), 2);
 }
 
 #[test]
@@ -309,7 +337,7 @@ fn a_later_migration_runs_on_an_existing_store_and_an_older_build_refuses_it() {
     const NEXT: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 2,
+            version: 3,
             sql: "CREATE TABLE extra (a INTEGER) STRICT;",
         },
     ];
@@ -321,15 +349,15 @@ fn a_later_migration_runs_on_an_existing_store_and_an_older_build_refuses_it() {
     }
     {
         let store = Store::open_with_migrations(&path, &options(), NEXT).unwrap();
-        assert_eq!(store.version().unwrap(), 2);
+        assert_eq!(store.version().unwrap(), 3);
         assert_eq!(store.sample_count().unwrap(), EntryCount::new(2));
     }
     let error = Store::open(&path, &options()).unwrap_err();
     assert!(matches!(
         error,
         StoreError::NewerVersion {
-            found: 2,
-            supported: 1
+            found: 3,
+            supported: 2
         }
     ));
 }
@@ -339,14 +367,14 @@ fn a_migration_list_that_is_out_of_order_is_refused() {
     const UNORDERED: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 3,
+            version: 4,
             sql: "CREATE TABLE extra (a INTEGER) STRICT;",
         },
     ];
     let directory = TempDir::new();
     let path = directory.database();
     let error = Store::open_with_migrations(&path, &options(), UNORDERED).unwrap_err();
-    assert!(matches!(error, StoreError::MigrationOrder { version: 3 }));
+    assert!(matches!(error, StoreError::MigrationOrder { version: 4 }));
     // The refusal comes before the store opens the file.
     assert!(!path.exists());
 }
@@ -1086,4 +1114,113 @@ fn the_samples_before_a_time_are_counted_then_deleted_once() {
     assert_eq!(store.scan_count().unwrap(), EntryCount::new(1));
     assert_eq!(store.count_samples_before(before).unwrap(), 0);
     assert_eq!(store.delete_samples_before(before).unwrap(), 0);
+}
+
+fn directory_row(position: u32, parent: Option<u32>, name: &[u8], allocated: u64) -> DirectoryRow {
+    DirectoryRow {
+        position,
+        parent,
+        name: name.to_vec(),
+        logical_bytes: Bytes::new(allocated / 2),
+        allocated_bytes: Bytes::new(allocated),
+        entries: EntryCount::new(3),
+        file_logical_bytes: Bytes::new(10),
+        file_allocated_bytes: Bytes::new(4_096),
+        files: EntryCount::new(1),
+        subdirectories: EntryCount::new(2),
+        modified: Some(WallTime::from_unix(1_700_000_000, 123_456_789).unwrap()),
+        category: Some("documents".to_owned()),
+        partial: position == 2,
+    }
+}
+
+#[test]
+fn a_directory_index_round_trips_and_goes_with_its_scan() {
+    let directory = TempDir::new();
+    let mut store = Store::open(&directory.database(), &options()).unwrap();
+    let rows: Vec<DirectoryRow> = vec![
+        directory_row(0, None, b"", 100_000),
+        directory_row(1, Some(0), b"small", 10_000),
+        directory_row(2, Some(0), b"large \xff", 80_000),
+        directory_row(3, Some(2), b"inner", 70_000),
+    ];
+    store
+        .insert_scan_with_index(&scan_record("scan-index", 100), &rows)
+        .unwrap();
+    let scan_id = ScanId::new("scan-index").unwrap();
+    assert_eq!(
+        store.scan_directory_count(&scan_id).unwrap(),
+        EntryCount::new(4)
+    );
+    assert_eq!(
+        store.scan_directory(&scan_id, 0).unwrap(),
+        Some(rows[0].clone())
+    );
+    assert_eq!(store.scan_directory(&scan_id, 9).unwrap(), None);
+    // The children come with the largest first.
+    let children: Vec<DirectoryRow> = store
+        .scan_directory_children(&scan_id, 0, QueryLimit::new(10).unwrap())
+        .unwrap();
+    assert_eq!(children, vec![rows[2].clone(), rows[1].clone()]);
+    assert_eq!(
+        store
+            .scan_directory_children(&scan_id, 0, QueryLimit::new(1).unwrap())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert_eq!(store.scan_directories(&scan_id).unwrap(), rows);
+
+    assert!(store.delete_scan(&scan_id).unwrap());
+    assert_eq!(
+        store.scan_directory_count(&scan_id).unwrap(),
+        EntryCount::ZERO
+    );
+}
+
+#[test]
+fn an_index_that_is_not_a_tree_in_order_is_refused_and_nothing_is_written() {
+    let directory = TempDir::new();
+    let mut store = Store::open(&directory.database(), &options()).unwrap();
+    for rows in [
+        vec![directory_row(0, Some(0), b"", 1)],
+        vec![
+            directory_row(0, None, b"", 1),
+            directory_row(2, Some(0), b"a", 1),
+        ],
+        vec![
+            directory_row(0, None, b"", 1),
+            directory_row(1, Some(1), b"a", 1),
+        ],
+        vec![
+            directory_row(0, None, b"", 1),
+            directory_row(1, None, b"a", 1),
+        ],
+    ] {
+        let error = store
+            .insert_scan_with_index(&scan_record("scan-bad", 100), &rows)
+            .unwrap_err();
+        assert!(matches!(error, StoreError::InvalidIndex(_)), "{error}");
+    }
+    assert_eq!(store.scan_count().unwrap(), EntryCount::ZERO);
+}
+
+#[test]
+fn a_duplicate_scan_writes_no_index_row() {
+    let directory = TempDir::new();
+    let mut store = Store::open(&directory.database(), &options()).unwrap();
+    store.insert_scan(&scan_record("scan-dup", 100)).unwrap();
+    let error = store
+        .insert_scan_with_index(
+            &scan_record("scan-dup", 200),
+            &[directory_row(0, None, b"", 1)],
+        )
+        .unwrap_err();
+    assert!(matches!(error, StoreError::DuplicateScan(_)));
+    let scan_id = ScanId::new("scan-dup").unwrap();
+    assert_eq!(
+        store.scan_directory_count(&scan_id).unwrap(),
+        EntryCount::ZERO
+    );
 }

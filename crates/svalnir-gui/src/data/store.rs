@@ -20,6 +20,9 @@ use crate::actions::{
     },
 };
 use crate::ui::data_state::capture_age;
+
+#[path = "store_storage.rs"]
+pub mod storage;
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task};
 use std::{
     collections::HashSet,
@@ -202,6 +205,7 @@ macro_rules! start_read {
                     .update(cx, |model, cx| {
                         model.in_flight.$flag = false;
                         ($store)(model, result);
+                        model.check_operations(cx);
                         // A reading can be old when it arrives.
                         model.mark_stale();
                         cx.notify();
@@ -345,6 +349,22 @@ pub struct AppModel {
     pub scan: ScanState,
     /// A refusal that does not replace a finished result.
     pub scan_notice: Option<String>,
+    /// The summary of the scan root whose directory index the Storage
+    /// screen opens folders from with no new scan (`SCAN-07`).
+    pub index_base: Option<Arc<ScanSummary>>,
+    /// Why the last folder did not open from the index; the screen shows it
+    /// while the scan of the folder runs.
+    pub index_notice: Option<String>,
+    /// The operations whose targets took stale marks, for each shown folder
+    /// (`STOR-14`): each operation counts one time in a folder.
+    pub(super) handled_operations: std::collections::HashMap<PathBuf, HashSet<String>>,
+    /// The folders that the window opened from the index of `index_base`,
+    /// with their marks and new measurements.
+    pub(super) folder_views: std::collections::HashMap<PathBuf, Arc<ScanSummary>>,
+    /// The history that the last stale check read.
+    pub(super) checked_history: Option<Arc<HistorySnapshot>>,
+    pub(super) remeasure_cancel: Option<CancellationToken>,
+    pub(super) remeasure_task: Option<Task<()>>,
     /// The categories of the newest saved scan of the default root, read
     /// once after the default root is known. `Ready(None)`: no saved scan of
     /// the root has categories.
@@ -442,6 +462,13 @@ impl AppModel {
             inspection_run: 0,
             scan: ScanState::Idle,
             scan_notice: None,
+            index_base: None,
+            index_notice: None,
+            handled_operations: std::collections::HashMap::new(),
+            folder_views: std::collections::HashMap::new(),
+            checked_history: None,
+            remeasure_cancel: None,
+            remeasure_task: None,
             saved_categories: Loadable::Loading,
             trash: Loadable::Loading,
             trash_read_at: None,
@@ -503,7 +530,9 @@ impl AppModel {
                     // keeps its state. A store that cannot be read gives no
                     // saved result; the categories report the reason.
                     if let (ScanState::Idle, Ok(Some(summary))) = (&model.scan, saved_scan) {
-                        model.scan = ScanState::Done(Arc::new(summary));
+                        let summary: Arc<ScanSummary> = Arc::new(summary);
+                        model.keep_index(&summary);
+                        model.scan = ScanState::Done(summary);
                     }
                     cx.notify();
                 })
@@ -604,6 +633,7 @@ impl AppModel {
         }
         self.pending_scan = None;
         self.scan_notice = None;
+        self.stop_remeasure();
         let cancel: CancellationToken = CancellationToken::new();
         self.scan_cancel = Some(cancel.clone());
         self.scan = ScanState::Running {
@@ -632,6 +662,7 @@ impl AppModel {
                         Ok(summary) => {
                             let summary: Arc<ScanSummary> = Arc::new(summary);
                             record_scan(&mut model.scan_records, &summary);
+                            model.keep_index(&summary);
                             ScanState::Done(summary)
                         }
                         Err(reason) => ScanState::Failed {
@@ -1421,6 +1452,10 @@ mod tests {
             scan_id: None,
             save_problem: None,
             saved: false,
+            index: None,
+            index_position: None,
+            stale: std::collections::BTreeSet::new(),
+            remeasured: std::collections::BTreeSet::new(),
         })
     }
 

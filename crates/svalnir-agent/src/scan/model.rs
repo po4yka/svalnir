@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 8;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 9;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -48,6 +48,9 @@ pub const MAX_RECORDED_REGIONS_LIMIT: usize = 100_000;
 pub const MAX_HARD_LINK_OBJECTS_LIMIT: usize = 16_000_000;
 /// The largest permitted [`ScanLimits::workers`].
 pub const MAX_SCAN_WORKERS: u32 = 8;
+/// The largest value of [`ScanLimits::max_indexed_directories`]: the bound
+/// of the directory index of one scan (owner decision of 2026-11-30).
+pub const MAX_INDEXED_DIRECTORIES: usize = 200_000;
 /// The most workers of a scan that the user starts
 /// ([`user_scan_workers`]).
 const USER_SCAN_WORKERS: u32 = 4;
@@ -109,6 +112,10 @@ pub struct ScanLimits {
     /// so the result is the result of one worker. 0 is read as 1. The
     /// agent uses 1.
     pub workers: u32,
+    /// The largest number of directories in the directory index of the
+    /// scan (`docs/RESOURCE_MODEL.md` section 8, "Directory index"). 0
+    /// keeps no index. The index keeps the largest directories first.
+    pub max_indexed_directories: usize,
 }
 
 impl Default for ScanLimits {
@@ -124,6 +131,7 @@ impl Default for ScanLimits {
             max_recognized_locations: 100,
             max_duration: None,
             workers: 1,
+            max_indexed_directories: 0,
         }
     }
 }
@@ -161,6 +169,9 @@ impl ScanLimits {
         if self.workers > MAX_SCAN_WORKERS {
             return too_large("workers");
         }
+        if self.max_indexed_directories > MAX_INDEXED_DIRECTORIES {
+            return too_large("max_indexed_directories");
+        }
         Ok(())
     }
 }
@@ -188,6 +199,11 @@ pub struct ScanRequest {
     /// opens no gated area. `None`: no gate, for a root that the caller
     /// knows to be outside the gated areas, such as a rule unit.
     pub consent: Option<ConsentGate>,
+    /// The deferred folders (`docs/RESOURCE_MODEL.md` section 8, "Two-phase
+    /// scan"): the scan opens a child directory of one of these folders only
+    /// in its second phase, after it gives the observer a provisional
+    /// result. Empty: one phase.
+    pub deferred: Vec<LosslessPath>,
 }
 
 /// The reason a scan did not start.
@@ -378,6 +394,10 @@ pub enum RegionCause {
     /// A total of this directory is larger than the largest byte or entry
     /// count.
     Overflow,
+    /// The directory is a child of a deferred folder, and the provisional
+    /// result of the first phase does not include it. A final result has
+    /// no region of this cause.
+    Deferred,
 }
 
 impl RegionCause {
@@ -398,7 +418,8 @@ impl RegionCause {
             | Self::Cancelled
             | Self::Deadline
             | Self::HardLinkLimit
-            | Self::Overflow => RegionKind::Incomplete,
+            | Self::Overflow
+            | Self::Deferred => RegionKind::Incomplete,
         }
     }
 
@@ -418,7 +439,8 @@ impl RegionCause {
             | Self::EntryLimit
             | Self::Cancelled
             | Self::Deadline
-            | Self::HardLinkLimit => UnavailableReason::NotCollected,
+            | Self::HardLinkLimit
+            | Self::Deferred => UnavailableReason::NotCollected,
         }
     }
 }
@@ -803,6 +825,72 @@ pub struct ScanResult {
     /// or why the scan has none. A category is an attribution for a person:
     /// it is not a policy input and never permits a removal.
     pub categories: CategoryBreakdown,
+    /// Whether the result is the provisional result of the first phase of
+    /// a two-phase scan or the final result.
+    pub phase: ScanPhase,
+    /// The summary of the directory index, or `None` when the request asked
+    /// for no index ([`ScanLimits::max_indexed_directories`] of 0).
+    pub directory_index: Option<DirectoryIndexSummary>,
+    /// The rows of the directory index, the root first, each after its
+    /// parent. They are not in the JSON text of the result: the catalog
+    /// store keeps them in a table of their own.
+    #[serde(skip)]
+    pub index: Vec<IndexedDirectory>,
+}
+
+/// The phase of a scan result (`docs/RESOURCE_MODEL.md` section 8,
+/// "Two-phase scan").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanPhase {
+    /// The result of the scan. The scan measured each folder that it could.
+    Final,
+    /// The result of the first phase of a two-phase scan. The regions with
+    /// the cause [`RegionCause::Deferred`] are the open regions, which the
+    /// second phase measures.
+    Provisional,
+}
+
+/// The summary of the directory index of a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryIndexSummary {
+    /// The bound of the request.
+    pub limit: usize,
+    /// The number of directories in the index.
+    pub indexed: EntryCount,
+    /// The number of measured directories that are not in the index.
+    pub omitted: EntryCount,
+}
+
+/// One directory of the directory index of a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedDirectory {
+    /// The position of the parent in the index; `None` for the root.
+    pub parent: Option<u32>,
+    /// The name in the parent, with each byte; empty for the root.
+    pub name: Vec<u8>,
+    /// The logical total of the subtree.
+    pub logical_bytes: Bytes,
+    /// The allocated total of the subtree, with the directory object.
+    pub allocated_bytes: Bytes,
+    /// The names below the directory.
+    pub entries: EntryCount,
+    /// The logical bytes of the direct names that are not directories.
+    pub file_logical_bytes: Bytes,
+    /// The allocated bytes of the direct names that are not directories.
+    pub file_allocated_bytes: Bytes,
+    /// The number of direct names that are not directories.
+    pub files: EntryCount,
+    /// The number of direct names that are directories.
+    pub subdirectories: EntryCount,
+    /// `st_mtime` of the directory object.
+    pub modified: Option<WallTime>,
+    /// The storage category of the directory object, when the scan has a
+    /// classifier.
+    pub category: Option<StorageCategory>,
+    /// Whether a region below the directory is missing.
+    pub partial: bool,
 }
 
 /// The totals of one storage category.

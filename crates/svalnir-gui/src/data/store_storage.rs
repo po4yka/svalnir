@@ -1,0 +1,496 @@
+//! The folders of the Storage screen that need no new full scan: a folder
+//! from the directory index of a scan (`SCAN-07`), and the stale marks and
+//! the bounded new measurement after an operation settles (`STOR-14`).
+
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use gpui_kit::{AppContext as _, AsyncApp, Context};
+use svalnir_agent::scan::CancellationToken;
+
+use super::{AppModel, ScanGate, scan_allowed};
+use crate::data::DataSource;
+use crate::data::folder_index::IndexLookup;
+use crate::data::model::{ChildSize, Loadable, OperationPhase, ScanState, ScanSummary};
+use crate::data::records::{HistorySnapshot, OperationDetail};
+
+/// The most children of one shown folder that one new measurement after an
+/// operation measures (`STOR-14`). The other stale children keep the mark.
+pub const REMEASURE_MAX_CHILDREN: usize = 16;
+
+/// The direct child of `root` that contains `path`, or `None` when `path`
+/// is not below `root`.
+#[must_use]
+pub fn child_containing(root: &Path, path: &Path) -> Option<PathBuf> {
+    let relative: &Path = path.strip_prefix(root).ok()?;
+    match relative.components().next()? {
+        Component::Normal(name) => Some(root.join(name)),
+        _ => None,
+    }
+}
+
+/// The children of `summary` that contain a target of an operation of
+/// `operations` that settled, that was admitted after the scan started, and
+/// that is not in `handled`. Each such operation is added to `handled`.
+pub fn stale_children<S: std::hash::BuildHasher>(
+    summary: &ScanSummary,
+    operations: &[OperationDetail],
+    handled: &mut std::collections::HashSet<String, S>,
+) -> BTreeSet<PathBuf> {
+    let started: SystemTime = summary
+        .finished_at
+        .checked_sub(summary.elapsed.unwrap_or_default())
+        .unwrap_or(summary.finished_at);
+    let mut stale: BTreeSet<PathBuf> = BTreeSet::new();
+    for operation in operations {
+        let settled: bool = !matches!(
+            operation.phase,
+            OperationPhase::Pending | OperationPhase::Running
+        );
+        if !settled || operation.admitted_at < started || handled.contains(&operation.operation_id)
+        {
+            continue;
+        }
+        handled.insert(operation.operation_id.clone());
+        for target in &operation.targets {
+            // Only a child with a row of its own: a target in a group row of
+            // the index (the direct files, the folders with no record) has
+            // no row to mark, and Rescan measures it.
+            if let Some(child) = target
+                .path
+                .as_deref()
+                .and_then(|path| child_containing(&summary.root, path))
+                .filter(|child| {
+                    summary
+                        .children
+                        .iter()
+                        .any(|row| row.group.is_none() && &row.path == child)
+                })
+            {
+                stale.insert(child);
+            }
+        }
+    }
+    stale
+}
+
+/// `summary` with the children of `stale` marked stale.
+fn with_stale(summary: &ScanSummary, stale: &BTreeSet<PathBuf>) -> ScanSummary {
+    let mut next: ScanSummary = summary.clone();
+    for path in stale {
+        next.remeasured.remove(path);
+        next.stale.insert(path.clone());
+    }
+    next
+}
+
+/// `summary` with the new measurements of `results`. A measured child
+/// replaces the old one, and the totals change by the difference; a child
+/// that is gone leaves the list. A failed measurement keeps the stale mark.
+#[must_use]
+pub fn with_measurements(
+    summary: &ScanSummary,
+    results: Vec<(PathBuf, Result<Option<ChildSize>, String>)>,
+) -> ScanSummary {
+    let mut next: ScanSummary = summary.clone();
+    for (path, result) in results {
+        let Ok(measured) = result else {
+            continue;
+        };
+        // A child with no row of its own has no figures to replace.
+        let Some(position) = next
+            .children
+            .iter()
+            .position(|child| child.group.is_none() && child.path == path)
+        else {
+            continue;
+        };
+        let (old_logical, old_allocated): (u64, u64) = next
+            .children
+            .get(position)
+            .map_or((0, 0), |child| (child.logical, child.allocated));
+        let (new_logical, new_allocated): (u64, u64) = measured
+            .as_ref()
+            .map_or((0, 0), |child| (child.logical, child.allocated));
+        next.total_logical = next
+            .total_logical
+            .saturating_sub(old_logical)
+            .saturating_add(new_logical);
+        next.total_allocated = next
+            .total_allocated
+            .saturating_sub(old_allocated)
+            .saturating_add(new_allocated);
+        match measured {
+            Some(mut child) => {
+                if let Some(previous) = next.children.get(position) {
+                    child.category = child.category.or(previous.category);
+                    child.name.clone_from(&previous.name);
+                }
+                if let Some(slot) = next.children.get_mut(position) {
+                    *slot = child;
+                }
+            }
+            None => {
+                next.children.remove(position);
+            }
+        }
+        next.stale.remove(&path);
+        next.remeasured.insert(path);
+    }
+    next
+}
+
+impl AppModel {
+    /// Keeps the index of `summary` when it is the result of a scan root
+    /// with an index.
+    pub(super) fn keep_index(&mut self, summary: &Arc<ScanSummary>) {
+        if summary.index.is_some() && summary.index_position == Some(0) {
+            self.index_base = Some(Arc::clone(summary));
+            self.folder_views.clear();
+        }
+        // The new scan has the effect of each earlier operation below it.
+        self.handled_operations
+            .retain(|root, _| !root.starts_with(&summary.root));
+        self.index_notice = None;
+    }
+
+    /// Shows `next` and keeps it as the view of its folder, so that its
+    /// marks and new measurements stay when the user comes back to it.
+    fn replace_shown(&mut self, next: Arc<ScanSummary>) {
+        if let Some(base) = &self.index_base
+            && base.root == next.root
+        {
+            self.index_base = Some(Arc::clone(&next));
+        }
+        if let Some(view) = self.folder_views.get_mut(&next.root) {
+            *view = Arc::clone(&next);
+        }
+        self.scan = ScanState::Done(next);
+    }
+
+    /// Shows the folder `root` from the directory index of the last scan,
+    /// with no new scan (`SCAN-07`). Returns `false` when the index has no
+    /// record of the folder; the model then says why in `index_notice` when
+    /// the folder is below the root of the index.
+    pub fn open_from_index(&mut self, root: &Path, cx: &mut Context<Self>) -> bool {
+        self.index_notice = None;
+        if matches!(self.scan, ScanState::Running { .. }) {
+            return false;
+        }
+        let Some(base) = self.index_base.clone() else {
+            return false;
+        };
+        let Some(index) = base.index.clone() else {
+            return false;
+        };
+        let shown: Option<Arc<ScanSummary>> = match index.lookup(root) {
+            IndexLookup::Found(0) => Some(Arc::clone(&base)),
+            IndexLookup::Found(position) => match self.folder_views.get(root) {
+                Some(view) => Some(Arc::clone(view)),
+                None => index.summary_of(position, &base).map(|view| {
+                    let view: Arc<ScanSummary> = Arc::new(view);
+                    self.folder_views
+                        .insert(root.to_path_buf(), Arc::clone(&view));
+                    view
+                }),
+            },
+            IndexLookup::NotIndexed => {
+                self.index_notice = Some(format!(
+                    "The index of the scan of {} has no record of this folder: it is outside \
+                     the bound of {} folders, or the scan did not open it. A new scan measures it.",
+                    base.root.display(),
+                    index.limit
+                ));
+                None
+            }
+            IndexLookup::Outside => None,
+        };
+        let Some(shown) = shown else {
+            cx.notify();
+            return false;
+        };
+        self.stop_remeasure();
+        self.scan = ScanState::Done(shown);
+        // The history is checked again for this folder; an operation that
+        // it already counted does not count again.
+        self.checked_history = None;
+        self.check_operations(cx);
+        cx.notify();
+        true
+    }
+
+    /// Marks the children of the shown scan that contain a target of an
+    /// operation that settled after the scan, and measures them again
+    /// (`STOR-14`). The model calls it after each read.
+    pub(super) fn check_operations(&mut self, cx: &mut Context<Self>) {
+        let history: Arc<HistorySnapshot> = match &self.history_records {
+            Loadable::Ready(history) | Loadable::Stale(history) => Arc::clone(history),
+            Loadable::Loading | Loadable::Unavailable(_) => return,
+        };
+        if self
+            .checked_history
+            .as_ref()
+            .is_some_and(|checked| Arc::ptr_eq(checked, &history))
+        {
+            return;
+        }
+        self.checked_history = Some(Arc::clone(&history));
+        let ScanState::Done(summary) = &self.scan else {
+            return;
+        };
+        let handled = self
+            .handled_operations
+            .entry(summary.root.clone())
+            .or_default();
+        let stale: BTreeSet<PathBuf> = stale_children(summary, &history.operations, handled);
+        if stale.is_empty() {
+            return;
+        }
+        self.mark_children_stale(&stale, cx);
+    }
+
+    /// Marks the children `stale` of the shown scan and starts their new
+    /// measurement.
+    pub fn mark_children_stale(&mut self, stale: &BTreeSet<PathBuf>, cx: &mut Context<Self>) {
+        let ScanState::Done(summary) = &self.scan else {
+            return;
+        };
+        let next: Arc<ScanSummary> = Arc::new(with_stale(summary, stale));
+        self.replace_shown(next);
+        // A measurement that runs does not have the new marks: it starts
+        // again with each stale child.
+        self.stop_remeasure();
+        self.start_remeasure(cx);
+        cx.notify();
+    }
+
+    /// Stops a new measurement that runs.
+    pub(super) fn stop_remeasure(&mut self) {
+        if let Some(cancel) = self.remeasure_cancel.take() {
+            cancel.cancel();
+        }
+        self.remeasure_task = None;
+    }
+
+    /// Measures the stale children of the shown scan again on a background
+    /// thread, at most [`REMEASURE_MAX_CHILDREN`], each with the bound of
+    /// [`DataSource::measure_child`]. Under memory pressure nothing runs, and
+    /// the marks stay.
+    fn start_remeasure(&mut self, cx: &mut Context<Self>) {
+        if self.remeasure_task.is_some() || scan_allowed(&self.host) != ScanGate::Start {
+            return;
+        }
+        let ScanState::Done(summary) = &self.scan else {
+            return;
+        };
+        let targets: Vec<PathBuf> = summary
+            .stale
+            .iter()
+            .take(REMEASURE_MAX_CHILDREN)
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let root: PathBuf = summary.root.clone();
+        let cancel: CancellationToken = CancellationToken::new();
+        self.remeasure_cancel = Some(cancel.clone());
+        let source: Arc<dyn DataSource> = Arc::clone(&self.source);
+        let job = cx.background_spawn(async move {
+            targets
+                .into_iter()
+                .take_while(|_| !cancel.is_cancelled())
+                .map(|path| {
+                    let result = source.measure_child(&path, &cancel);
+                    (path, result)
+                })
+                .collect::<Vec<(PathBuf, Result<Option<ChildSize>, String>)>>()
+        });
+        self.remeasure_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let results = job.await;
+            let _alive: bool = this
+                .update(cx, |model, cx| {
+                    model.remeasure_task = None;
+                    model.remeasure_cancel = None;
+                    if let ScanState::Done(summary) = &model.scan
+                        && summary.root == root
+                    {
+                        let next: Arc<ScanSummary> = Arc::new(with_measurements(summary, results));
+                        if let Some(base) = &model.index_base
+                            && base.root == next.root
+                        {
+                            model.index_base = Some(Arc::clone(&next));
+                        }
+                        model.scan = ScanState::Done(next);
+                    }
+                    cx.notify();
+                })
+                .is_ok();
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeSet, HashSet};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    use super::{child_containing, stale_children, with_measurements};
+    use crate::data::model::{CategoryState, ChildSize, OperationPhase, ScanEnd, ScanSummary};
+    use crate::data::records::{OperationDetail, TargetDetail};
+
+    fn child(name: &str, allocated: u64) -> ChildSize {
+        ChildSize {
+            name: name.to_owned(),
+            path: PathBuf::from("/r").join(name),
+            is_directory: true,
+            logical: allocated,
+            allocated,
+            entries: None,
+            modified: None,
+            category: None,
+            group: None,
+        }
+    }
+
+    fn summary() -> ScanSummary {
+        ScanSummary {
+            root: PathBuf::from("/r"),
+            children: vec![child("a", 100), child("b", 50), child("c", 20)],
+            total_logical: 170,
+            total_allocated: 170,
+            entries_examined: 3,
+            complete: true,
+            ended: ScanEnd::Finished,
+            gaps: Vec::new(),
+            elapsed: Some(Duration::from_secs(10)),
+            finished_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+            categories: CategoryState::Unavailable(String::new()),
+            largest_files: Vec::new(),
+            largest_directories: Vec::new(),
+            scan_id: None,
+            save_problem: None,
+            saved: false,
+            index: None,
+            index_position: None,
+            stale: BTreeSet::new(),
+            remeasured: BTreeSet::new(),
+        }
+    }
+
+    fn operation(
+        id: &str,
+        phase: OperationPhase,
+        admitted: u64,
+        paths: &[&str],
+    ) -> OperationDetail {
+        OperationDetail {
+            operation_id: id.to_owned(),
+            phase,
+            state_text: String::new(),
+            admitted_at: SystemTime::UNIX_EPOCH + Duration::from_secs(admitted),
+            trigger: "manual".to_owned(),
+            automatic: false,
+            origin: "gui".to_owned(),
+            client_name: None,
+            action_classes: Vec::new(),
+            steps: Vec::new(),
+            effects: Vec::new(),
+            resources: Vec::new(),
+            plan_id: "plan".to_owned(),
+            step_details: Vec::new(),
+            targets: paths
+                .iter()
+                .map(|path| TargetDetail {
+                    target_id: (*path).to_owned(),
+                    member: None,
+                    effect: "removed".to_owned(),
+                    dispatch: "submitted".to_owned(),
+                    stop_reason: "none".to_owned(),
+                    attribution: "caused".to_owned(),
+                    error: None,
+                    path: Some(PathBuf::from(path)),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_settled_operation_marks_the_children_that_contain_its_targets() {
+        let mut handled: HashSet<String> = HashSet::new();
+        let operations = vec![
+            operation(
+                "op-1",
+                OperationPhase::Completed,
+                2_000,
+                &["/r/a/x/y", "/r/c", "/elsewhere/z"],
+            ),
+            // Before the scan started: its effect is in the scan.
+            operation("op-2", OperationPhase::Completed, 500, &["/r/b/old"]),
+            // Not settled yet.
+            operation("op-3", OperationPhase::Running, 2_000, &["/r/b/new"]),
+            // Below no child with a row of its own.
+            operation("op-4", OperationPhase::Completed, 2_000, &["/r/zzz/file"]),
+        ];
+        let stale = stale_children(&summary(), &operations, &mut handled);
+        assert_eq!(
+            stale,
+            BTreeSet::from([PathBuf::from("/r/a"), PathBuf::from("/r/c")])
+        );
+        assert!(handled.contains("op-1"));
+        assert!(!handled.contains("op-3"));
+        // An operation counts one time.
+        assert!(stale_children(&summary(), &operations, &mut handled).is_empty());
+    }
+
+    #[test]
+    fn a_new_measurement_changes_only_its_child_and_the_totals() {
+        let mut shown: ScanSummary = summary();
+        shown.stale = BTreeSet::from([
+            PathBuf::from("/r/a"),
+            PathBuf::from("/r/c"),
+            PathBuf::from("/r/b"),
+        ]);
+        let next = with_measurements(
+            &shown,
+            vec![
+                (PathBuf::from("/r/a"), Ok(Some(child("a", 40)))),
+                (PathBuf::from("/r/c"), Ok(None)),
+                (PathBuf::from("/r/b"), Err("failed".to_owned())),
+                // No row: no change of the totals.
+                (PathBuf::from("/r/new"), Ok(Some(child("new", 5)))),
+            ],
+        );
+        assert_eq!(next.total_allocated, 90);
+        assert_eq!(next.children.len(), 2);
+        assert_eq!(next.children[0].allocated, 40);
+        assert_eq!(next.stale, BTreeSet::from([PathBuf::from("/r/b")]));
+        assert_eq!(
+            next.remeasured,
+            BTreeSet::from([PathBuf::from("/r/a"), PathBuf::from("/r/c")])
+        );
+    }
+
+    #[test]
+    fn only_a_path_below_the_root_has_a_child() {
+        let root = Path::new("/r");
+        assert_eq!(
+            child_containing(root, Path::new("/r/a/b")),
+            Some(PathBuf::from("/r/a"))
+        );
+        assert_eq!(child_containing(root, Path::new("/r")), None);
+        assert_eq!(child_containing(root, Path::new("/s/a")), None);
+    }
+
+    #[test]
+    fn the_storage_screen_reads_the_history() {
+        // The stale marks need the operations while Storage shows.
+        assert!(
+            crate::shell::window::topics_of(crate::shell::nav::Screen::Storage)
+                .contains(&crate::data::store::Topic::History)
+        );
+    }
+}

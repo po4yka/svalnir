@@ -68,6 +68,7 @@ impl Fixture {
                 full_disk_access: access,
                 left_out: Vec::new(),
             }),
+            deferred: Vec::new(),
         }
     }
 

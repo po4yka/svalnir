@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use svalnir_core::time::WallTime;
 
-use super::model::{DirectoryRecord, EntryRecord, ScanTimestamp};
+use super::model::{DirectoryRecord, EntryRecord, ScanResult, ScanTimestamp};
 
 /// A flag that stops a scan.
 ///
@@ -86,6 +86,15 @@ pub trait ScanObserver {
     /// directory.
     fn directory_finished(&mut self, directory: &DirectoryRecord<'_>) {
         let _ = directory;
+    }
+
+    /// The first phase of a two-phase scan ended
+    /// (`docs/RESOURCE_MODEL.md` section 8, "Two-phase scan"). The result has
+    /// the phase [`ScanPhase::Provisional`](super::ScanPhase) and one region
+    /// for each deferred directory. The scan then measures the deferred
+    /// directories and returns the final result.
+    fn provisional(&mut self, result: &ScanResult) {
+        let _ = result;
     }
 }
 

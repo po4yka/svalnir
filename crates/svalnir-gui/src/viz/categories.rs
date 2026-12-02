@@ -29,6 +29,7 @@ pub fn category_items(rows: &[CategoryRow], metric: SizeMetric, dark: bool) -> V
             inert: false,
             density: None,
             change: None,
+            area: None,
         })
         .collect()
 }
@@ -71,6 +72,7 @@ pub fn volume_items(view: &CategoryView, used: u64, dark: bool) -> (Vec<ChartIte
             inert: true,
             density: None,
             change: None,
+            area: None,
         });
     }
     (items, false)

@@ -4,11 +4,14 @@
 //! [`Measured::Unavailable`] with a reason.
 
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 use svalnir_core::storage::StorageCategory;
+
+pub use super::folder_index::FolderIndex;
 
 use svalnir_core::{action::OperationState, grant::GuardStanding};
 
@@ -475,6 +478,26 @@ pub struct ChildSize {
     pub logical: u64,
     /// The allocated size in bytes.
     pub allocated: u64,
+    /// The names below a folder, or the names of a group, when the scan
+    /// gives them.
+    pub entries: Option<u64>,
+    /// The modification time of the child object, when the scan gives it.
+    pub modified: Option<SystemTime>,
+    /// The storage category of the child object, when the scan gives it.
+    pub category: Option<StorageCategory>,
+    /// `None` for one child; a group of the index for a row that is not one
+    /// child.
+    pub group: Option<ChildGroup>,
+}
+
+/// A row of the children of a folder that is not one child
+/// (`docs/RESOURCE_MODEL.md` section 8, "Directory index").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildGroup {
+    /// The direct names of the folder that are not folders.
+    DirectFiles,
+    /// The folders that the index has no record of, with the folder object.
+    NotIndexed,
 }
 
 impl ChildSize {
@@ -553,6 +576,28 @@ pub struct ScanSummary {
     /// `children` are only the directories and files that its lists of the
     /// largest items name directly below the root.
     pub saved: bool,
+    /// The directory index of the scan, when it kept one
+    /// (`docs/RESOURCE_MODEL.md` section 8, "Directory index").
+    pub index: Option<Arc<FolderIndex>>,
+    /// The position of the root of this summary in `index`: 0 for the scan
+    /// root; another position for a folder that the window opened from the
+    /// index with no new scan.
+    pub index_position: Option<u32>,
+    /// The children that contain a target of an operation that settled after
+    /// the scan: their figures are stale until a new measurement
+    /// (`STOR-14`).
+    pub stale: BTreeSet<PathBuf>,
+    /// The children that the window measured again after an operation.
+    pub remeasured: BTreeSet<PathBuf>,
+}
+
+impl ScanSummary {
+    /// Whether the summary is a folder that the window opened from the
+    /// index of a scan of a folder above it, with no new scan.
+    #[must_use]
+    pub fn from_index(&self) -> bool {
+        self.index_position.is_some_and(|position| position > 0)
+    }
 }
 
 /// One entry of a list of the largest items of a scan.
@@ -672,7 +717,27 @@ pub struct ScanProgress {
     /// The direct children measured so far: at most 32, the largest by
     /// allocated size, in the order in which the scan first saw them.
     pub children: Vec<ChildSize>,
+    /// The provisional result of the first phase of a two-phase scan, when
+    /// the scan gave one (`SCAN-06`).
+    pub provisional: Option<ProvisionalNote>,
 }
+
+/// The provisional result of the first phase of a two-phase scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProvisionalNote {
+    /// The logical total of the first phase.
+    pub logical: u64,
+    /// The allocated total of the first phase.
+    pub allocated: u64,
+    /// The open regions: the deferred folders that the second phase
+    /// measures, at most [`PROVISIONAL_OPEN_SHOWN`].
+    pub open: Vec<PathBuf>,
+    /// The number of open regions.
+    pub open_count: usize,
+}
+
+/// The most open regions that a provisional note keeps.
+pub const PROVISIONAL_OPEN_SHOWN: usize = 8;
 
 /// The state of the scan of the Storage screen.
 #[derive(Debug, Clone)]

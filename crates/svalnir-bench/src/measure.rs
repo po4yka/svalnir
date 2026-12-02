@@ -323,6 +323,7 @@ pub fn bench_request(root: &Path) -> Result<ScanRequest, MeasureError> {
             layouts: storage_layouts(&[]),
         }),
         consent: None,
+        deferred: Vec::new(),
     })
 }
 

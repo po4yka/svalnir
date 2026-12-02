@@ -111,6 +111,7 @@ pub fn measure(
         // The size is the only figure of an exclusion: no category totals.
         categories: None,
         consent: gate.cloned(),
+        deferred: Vec::new(),
     };
     match run_scan(&request, cancel, clock, &mut NoObserver) {
         Ok(result) => match result.completion {

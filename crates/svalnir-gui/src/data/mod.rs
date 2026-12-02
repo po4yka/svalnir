@@ -3,6 +3,7 @@
 pub mod first_run;
 pub mod fixture;
 mod fixture_records;
+pub mod folder_index;
 pub mod live;
 pub(crate) mod live_records;
 pub mod model;
@@ -14,8 +15,8 @@ use crate::actions::{
     fixture::{ActionScript, FixturePort},
 };
 use model::{
-    AgentSnapshot, CategoryView, HostSnapshot, ScanProgress, ScanSummary, ServiceSnapshot,
-    TrashSnapshot,
+    AgentSnapshot, CategoryView, ChildSize, HostSnapshot, ScanProgress, ScanSummary,
+    ServiceSnapshot, TrashSnapshot,
 };
 use records::{
     AutomationSnapshot, ControllerSnapshot, DiagnosticsSnapshot, HistorySnapshot, MemorySnapshot,
@@ -30,6 +31,10 @@ use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
 
 /// A source of snapshots. The methods can block; the model calls them only
 /// from a background thread.
+/// The most names that the new measurement of one child after an operation
+/// examines (`STOR-14`). A larger child stays partial.
+pub const REMEASURE_MAX_ENTRIES: u64 = 2_000_000;
+
 pub trait DataSource: Send + Sync + Debug {
     /// Reads the host.
     ///
@@ -88,6 +93,22 @@ pub trait DataSource: Send + Sync + Debug {
         cancel: &CancellationToken,
         progress: &dyn Fn(ScanProgress),
     ) -> Result<ScanSummary, String>;
+
+    /// Measures one child of a shown scan again after an operation
+    /// (`STOR-14`): a bounded scan of `path` alone, with at most
+    /// [`REMEASURE_MAX_ENTRIES`] names. `Ok(None)` when the child is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the measurement cannot run.
+    fn measure_child(
+        &self,
+        path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ChildSize>, String> {
+        let _ = (path, cancel);
+        Err("not measured".to_owned())
+    }
 
     /// Reads the Trash of the user with a bound (`docs/RESOURCE_MODEL.md`
     /// section 7, "Trash reading"). The read opens no consent-gated folder

@@ -106,6 +106,8 @@ Options:
                        detail, detail-group, or command-line
   --scroll-end         Scroll the screen to its end at launch, for a
                        screenshot of its last cards
+  --scroll-y POINTS    Scroll the screen down by POINTS at launch, for a
+                       screenshot of a card in the middle
   --tab COUNT          Press Tab COUNT times (1 to 200) after the window
                        settles, for a screenshot of the keyboard focus
   --help               Print this text
@@ -182,6 +184,8 @@ pub struct LaunchOptions {
     pub open_dialog: Option<LaunchDialog>,
     /// Whether the screen scrolls to its end at launch.
     pub scroll_end: bool,
+    /// The points that the screen scrolls down at launch.
+    pub scroll_y: Option<u16>,
     /// The Tab presses at launch after the window settles (0 is none).
     pub tab: u8,
     /// The section that the window scrolls to at launch.
@@ -378,6 +382,14 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                 })?);
             }
             "--scroll-end" => options.scroll_end = true,
+            "--scroll-y" => {
+                let text: String = args
+                    .next()
+                    .ok_or_else(|| "`--scroll-y` needs a number of points".to_owned())?;
+                options.scroll_y = Some(text.parse::<u16>().map_err(|_| {
+                    format!("`--scroll-y` needs points from 0 to 65535, not `{text}`")
+                })?);
+            }
             "--tab" => {
                 let count: String = args
                     .next()
@@ -776,6 +788,17 @@ fn apply_launch_actions(
     }
     if let (true, Some(scenario)) = (options.open_stop, options.fixture) {
         open_fixture_stop(handle, view, scenario, cx);
+    }
+    if let Some(points) = options.scroll_y {
+        let view: Entity<MainWindow> = view.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                // design-lint: allow(the start delay of a screenshot run, not motion)
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            view.update(cx, |view, cx| view.scroll_down_by(f32::from(points), cx));
+        })
+        .detach();
     }
     if options.scroll_end {
         // The cards get their height from their first reads, so the scroll
@@ -1399,6 +1422,7 @@ mod tests {
                 about: true,
                 open_dialog: None,
                 scroll_end: true,
+                scroll_y: None,
                 tab: 0,
                 section: Some(Section::Cleanup),
                 open_plan: Some("go.build-cache".to_owned()),

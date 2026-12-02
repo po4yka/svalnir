@@ -222,6 +222,16 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Scrolls the content area down by `points`, within its bounds. A
+    /// launch option for screenshots only (`--scroll-y`).
+    pub fn scroll_down_by(&mut self, points: f32, cx: &mut Context<Self>) {
+        let offset = self.scroll.offset();
+        let max: f32 = f32::from(self.scroll.max_offset().y).max(0.0);
+        self.scroll
+            .set_offset(point(offset.x, px(-points.clamp(0.0, max))));
+        cx.notify();
+    }
+
     /// Scrolls the content area to its end. A launch option for
     /// screenshots only (`--scroll-end`).
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {

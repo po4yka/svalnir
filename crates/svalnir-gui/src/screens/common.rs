@@ -282,6 +282,10 @@ pub fn inset(content: impl IntoElement, tokens: &Tokens) -> AnyElement {
 
 /// One fact: a muted label at the left and a mono value at the right. The
 /// row has the label "{label}: {value}".
+///
+/// Both parts can shrink and wrap. A label that could not shrink pushed a
+/// short value of a narrow card to a width of one character, so the value
+/// showed one character on each line.
 pub fn fact(
     id: impl Into<SharedString>,
     label: &str,
@@ -302,7 +306,7 @@ pub fn fact(
         .text_size(tokens::TEXT_DATA)
         .child(
             div()
-                .flex_shrink_0()
+                .min_w_0()
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(label.to_owned()),
         )
@@ -342,7 +346,7 @@ pub fn fact_with_copy(
         .text_size(tokens::TEXT_DATA)
         .child(
             div()
-                .flex_shrink_0()
+                .min_w_0()
                 .text_color(to_hsla(tokens.muted_foreground))
                 .child(label.to_owned()),
         )

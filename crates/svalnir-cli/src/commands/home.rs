@@ -60,7 +60,9 @@ fn changes_state(command: &Command) -> bool {
             | AgentCommand::Uninstall { .. } => true,
             AgentCommand::Status => false,
         },
-        Command::Cli { .. } | Command::Setup | Command::Uninstall(_) => true,
+        Command::Cli { .. } | Command::Setup | Command::Uninstall(_) | Command::State { .. } => {
+            true
+        }
         // A deletion of the history changes state; a read does not.
         Command::History(arguments) => arguments.command.is_some(),
         Command::Memory { command } => match command {
@@ -176,6 +178,7 @@ mod tests {
             &["agent", "resume"],
             &["agent", "install"],
             &["agent", "uninstall"],
+            &["state", "set-aside"],
         ] {
             assert!(changes_state(&command(arguments)), "{arguments:?}");
         }

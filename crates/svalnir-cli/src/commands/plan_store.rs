@@ -31,7 +31,7 @@ use crate::output::{ErrorBody, ErrorFamily, ErrorStage, NextAction};
 /// format: a document of a different version is refused, with no
 /// migration. Version 4 has the after-sample state of each capacity
 /// observation (`CLN-12`).
-const DOCUMENT_VERSION: u32 = 4;
+pub(crate) const DOCUMENT_VERSION: u32 = 4;
 
 /// The code of a stored plan or plan document of a different schema
 /// version.

@@ -122,9 +122,11 @@ impl StartFailureReason {
                 "the state directory is a symbolic link, is not a directory, has a different owner, or permits access to the group or to other users"
             }
             Self::JournalOlderVersion => {
-                "the operation journal is of an earlier build and has no migration"
+                "the operation journal is of an earlier build and has no migration; `svalnir state set-aside` sets the state directory aside"
             }
-            Self::JournalNewerVersion => "the operation journal is of a newer build",
+            Self::JournalNewerVersion => {
+                "the operation journal is of a newer build; use that build, or set the state directory aside with `svalnir state set-aside`"
+            }
             Self::JournalNotRecognized => {
                 "the file at the journal path is not an operation journal"
             }

@@ -236,6 +236,22 @@ Exercise upgrades with pending plans, incomplete operations, reduced storage, re
 
 Verify build provenance, pinned dependencies/lockfile, required license/source/notice materials, and absence of test-only privileged APIs. Changed signing identities or helper interfaces require renewed affected integration evidence.
 
+Repository tests of the upgrade steps of [ARCHITECTURE.md](ARCHITECTURE.md) section 14 (backlog tasks `REL-04` and `REL-13`). They use temporary state directories and disposable agent processes of a debug build. They are not evidence for the family, which needs signed installed artifacts; they are the checks that the family repeats on such artifacts.
+
+| Upgrade step | Test | Crate |
+| --- | --- | --- |
+| The agent refuses a journal of an earlier version, writes only the start-failure record, which names `svalnir state set-aside`, and changes no byte of the journal | `an_agent_refuses_a_journal_of_an_earlier_version_and_changes_no_file` (`tests/upgrade.rs`) | `svalnir-agent` |
+| An older agent refuses a journal of a later version in the same way | `an_older_agent_refuses_a_journal_of_a_later_version_and_changes_no_file` (`tests/upgrade.rs`) | `svalnir-agent` |
+| After the set-aside, a new agent makes a new state directory and runs; the moved journal keeps its version | `after_the_set_aside_a_new_agent_starts_with_a_new_state_directory` (`tests/upgrade.rs`) | `svalnir-agent` |
+| A paused agent with a pending plan and an `UnknownOutcome` operation keeps the pause, the plan, the result, and the leases across a stop and a start of a new executor lifetime on the same journal | `a_paused_agent_keeps_the_pause_the_pending_plan_and_the_leases_across_a_replacement` (`runtime::tests::upgrade`) | `svalnir-agent` |
+| The set-aside moves each file and removes nothing; it refuses no state directory, a held coordinator lock, a symbolic link, a directory that is not private, a journal that is not a journal, and a state that the build reads; it does not replace an existing name and does not move a directory that replaced the bound one | `client::state::tests` | `svalnir-agent` |
+| The CLI refuses a journal of an earlier or a later version with its code and a message that names the set-aside command, and changes no file; `doctor` names the command | `the_commands_refuse_a_journal_of_a_different_version_and_write_nothing`, `doctor_names_no_command_for_a_state_that_this_build_reads` (`state_tests`) | `svalnir-cli` |
+| `state set-aside` moves the state directory, and refuses with no change for each refusal of `docs/INTERFACES.md` section 4 | `a_state_directory_of_an_earlier_version_is_set_aside_with_each_file`, `the_set_aside_refuses_and_changes_nothing` (`state_tests`) | `svalnir-cli` |
+| The table of the base versions agrees with the constants of the build | `the_base_versions_agree_with_the_constants_of_the_build` (`state_tests`) | `svalnir-cli` |
+| The GPUI client refuses a pause, a resume, and a disable on a journal of an earlier or a later version with `journal_version_not_supported`, whose reason names the set-aside command, and changes no byte of the journal | `a_journal_of_a_different_version_is_refused_and_not_changed` (`actions::live::tests`) | `svalnir-gui` |
+
+The replacement of the binaries in the fourth test is a stop of the driver and a new driver on the same journal in one test process; no host run replaced installed artifacts.
+
 ## 7. Crash-boundary matrix
 
 A fault harness must distinguish whether external submission is known to have occurred. Crashing at an application-code checkpoint and cutting power exercise different failures; neither should be reported as the other.

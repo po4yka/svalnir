@@ -82,6 +82,9 @@ mod project_evict_tests;
 #[cfg(unix)]
 mod setup_tests;
 #[cfg(test)]
+#[cfg(target_os = "macos")]
+mod state_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;

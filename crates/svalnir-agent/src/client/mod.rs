@@ -14,8 +14,10 @@
 //! the plan builder calls of the manual cleanup plans that the clients
 //! share. [`link`] makes and removes the link of the CLI in
 //! `~/.local/bin`, [`location`] selects the default state directory, log
-//! directory, and `LaunchAgent` label of a build, and [`setup`] has the
-//! steps of the first run and the activation of a configuration revision.
+//! directory, and `LaunchAgent` label of a build, [`setup`] has the
+//! steps of the first run and the activation of a configuration revision,
+//! and [`state`] reads the versions of a state directory and sets aside a
+//! state directory that the build does not read.
 
 #[cfg(unix)]
 pub mod cleanup;
@@ -25,6 +27,8 @@ pub mod link;
 pub mod location;
 pub mod report;
 pub mod setup;
+#[cfg(unix)]
+pub mod state;
 pub mod storage;
 
 use std::path::Path;

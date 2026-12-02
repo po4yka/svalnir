@@ -171,8 +171,6 @@ impl CoordinatorLock {
         database: &Path,
         role: CoordinatorRole,
     ) -> Result<Self, CoordinatorLockError> {
-        use std::io::{Seek as _, SeekFrom, Write as _};
-
         let mut options = lock_file_options();
         options.write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -184,9 +182,68 @@ impl CoordinatorLock {
         // One resolution of the path: the recorded database path is the
         // one whose lock file is locked.
         let database: PathBuf = canonical_path(database);
-        let mut file: File = options
+        let file: File = options
             .open(coordinator_lock_path(&database))
             .map_err(CoordinatorLockError::Io)?;
+        Self::lock_file(file, database, role)
+    }
+
+    /// Takes the coordinator lock of the journal `database` with the lock
+    /// file in the open directory `directory`, and makes the lock file
+    /// when it does not exist. The file is opened by its name in that
+    /// directory, so no symbolic link of the path is followed and the lock
+    /// is the lock of that directory. `database` is the path that the value
+    /// records; its last name gives the name of the lock file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::try_acquire`]. A `database` with no file name
+    /// gives [`CoordinatorLockError::Io`].
+    #[cfg(unix)]
+    pub fn try_acquire_at(
+        directory: std::os::fd::BorrowedFd<'_>,
+        database: &Path,
+        role: CoordinatorRole,
+    ) -> Result<Self, CoordinatorLockError> {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _};
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let name = coordinator_lock_path(database)
+            .file_name()
+            .and_then(|name| std::ffi::CString::new(name.as_bytes()).ok())
+            .ok_or_else(|| CoordinatorLockError::Io(std::io::ErrorKind::InvalidInput.into()))?;
+        // SAFETY: `directory` is open for the call, and `name` is a
+        // NUL-terminated string that lives for the call. The flags have
+        // `O_CREAT`, so the call takes the mode as its fourth argument.
+        let descriptor: libc::c_int = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDWR
+                    | libc::O_CREAT
+                    | libc::O_NOFOLLOW
+                    | libc::O_NONBLOCK
+                    | libc::O_CLOEXEC,
+                libc::c_uint::from(0o600_u16),
+            )
+        };
+        if descriptor < 0 {
+            return Err(CoordinatorLockError::Io(std::io::Error::last_os_error()));
+        }
+        // SAFETY: the descriptor is not negative, so `openat` opened it,
+        // and no other owner has it.
+        let file: File = unsafe { File::from_raw_fd(descriptor) };
+        Self::lock_file(file, database.to_path_buf(), role)
+    }
+
+    /// Locks the open lock file and writes the role of the holder in it.
+    fn lock_file(
+        mut file: File,
+        database: PathBuf,
+        role: CoordinatorRole,
+    ) -> Result<Self, CoordinatorLockError> {
+        use std::io::{Seek as _, SeekFrom, Write as _};
+
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(CoordinatorLockError::Held),
@@ -315,6 +372,15 @@ impl CoordinatorLock {
     /// path; the lock does not detect it.
     pub fn database(&self) -> &Path {
         &self.database
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsFd for CoordinatorLock {
+    /// The open lock file, so that a caller can compare it with the file
+    /// at a path. The lock is held while the value exists.
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
     }
 }
 

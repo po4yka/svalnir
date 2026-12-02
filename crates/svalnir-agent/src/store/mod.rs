@@ -168,6 +168,34 @@ impl Store {
         Self::open_with_migrations(path, options, MIGRATIONS)
     }
 
+    /// Reads the version that the store file at `path` records, also a
+    /// version that this build does not read. `None`: no file is at the
+    /// path. An earlier version is one that [`Store::open`] migrates.
+    ///
+    /// The read opens the database read-only, makes no file, and runs no
+    /// migration. `SQLite` can make the `-wal` and `-shm` files of a
+    /// database in the write-ahead log mode; the main file is not changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NotAStateStore`] for an object at the path
+    /// that is not a regular file or for a database that Svalnir did not
+    /// make, and a storage error.
+    pub fn stored_version(path: &Path) -> Result<Option<u32>, StoreError> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(metadata) if !metadata.is_file() => return Err(StoreError::NotAStateStore),
+            // Each other result goes to the open, which reports a failure.
+            _ => {}
+        }
+        let connection: Connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        // Each version is returned: the largest one is the bound.
+        migration::recorded_version(&connection, u32::MAX).map(Some)
+    }
+
     /// Opens a new database in memory, for tests and for a run that must
     /// not write a file.
     ///

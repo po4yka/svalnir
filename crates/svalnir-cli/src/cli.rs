@@ -113,6 +113,11 @@ pub enum Command {
     /// Remove each registered part of Svalnir from this host. The state
     /// directory and the log stay unless `--remove-state` is given.
     Uninstall(UninstallArgs),
+    /// Manage the state directory of this build.
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
+    },
     /// Make or remove the link of this command in `~/.local/bin`.
     Cli {
         #[command(subcommand)]
@@ -182,6 +187,9 @@ impl Command {
             },
             Self::Setup => "setup",
             Self::Uninstall(_) => "uninstall",
+            Self::State {
+                command: StateCommand::SetAside(_),
+            } => "state set-aside",
             Self::Cli { command } => match command {
                 CliCommand::Link => "cli link",
                 CliCommand::Unlink => "cli unlink",
@@ -224,6 +232,22 @@ impl Command {
     pub fn is_streaming(&self) -> bool {
         matches!(self, Self::Monitor(_))
     }
+}
+
+/// The state directory.
+#[derive(Debug, Subcommand)]
+pub enum StateCommand {
+    /// Move a state directory that this build does not read to a name
+    /// beside it, with the version and the date. Nothing is removed.
+    SetAside(StateSetAsideArgs),
+}
+
+/// Options of `state set-aside`.
+#[derive(Debug, Args)]
+pub struct StateSetAsideArgs {
+    /// Approve the set-aside without a prompt.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 /// The link of the CLI.

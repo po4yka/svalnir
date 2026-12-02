@@ -41,7 +41,7 @@ pub enum StoreError {
     /// away so that a new store is made.
     #[error(
         "the state store has version {found}, and this build supports versions up to {supported}; \
-         use a newer build or move the file away"
+         use a newer build, or set the state directory aside with `svalnir state set-aside`"
     )]
     NewerVersion {
         /// The version that the database records.

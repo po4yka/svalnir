@@ -11,8 +11,8 @@
 //! takes the coordinator lock.
 
 use super::{
-    ADMISSION_GRACE, Action, ActionPort, ActionState, AuthorityPath, StopProposal, StopTarget,
-    UNEXPECTED_COMPLETION, Unavailable,
+    ADMISSION_GRACE, Action, ActionPort, ActionState, AuthorityPath, JOURNAL_VERSION_NOT_SUPPORTED,
+    StopProposal, StopTarget, UNEXPECTED_COMPLETION, Unavailable,
     cleanup::{CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot},
     live_cleanup,
 };
@@ -545,7 +545,7 @@ impl ActionPort for LivePort {
         let journal: OperationJournal = match observe::open_existing_journal_read_only(&path) {
             Ok(Some(journal)) => journal,
             Ok(None) => return Err(ActionState::Unavailable(Unavailable::NoJournal)),
-            Err(_) => return Err(ActionState::refused("journal_unavailable")),
+            Err(error) => return Err(existing_journal_refusal(&error)),
         };
         let stored: StoredAuthority = read_authority(&journal)?;
         let ActiveConfig { active, config, .. } = client::active_config(&journal, &stored.state)
@@ -734,7 +734,7 @@ impl ActionPort for LivePort {
         let journal: OperationJournal = match observe::open_existing_journal_read_only(&path) {
             Ok(Some(journal)) => journal,
             Ok(None) => return Err(ActionState::Unavailable(Unavailable::NoJournal)),
-            Err(_) => return Err(ActionState::refused("journal_unavailable")),
+            Err(error) => return Err(existing_journal_refusal(&error)),
         };
         let stored: StoredAuthority = read_authority(&journal)?;
         let ActiveConfig { active, config, .. } = client::active_config(&journal, &stored.state)
@@ -801,8 +801,7 @@ fn open_for_writes(path: &Path) -> Result<OperationJournal, ActionState> {
     match observe::open_existing_journal(path, &JournalOptions::default()) {
         Ok(Some(journal)) => Ok(journal),
         Ok(None) => Err(ActionState::Unavailable(Unavailable::NoJournal)),
-        Err(observe::ExistingJournalError::Open(error)) => Err(journal_refusal(&error)),
-        Err(_) => Err(ActionState::refused("journal_unavailable")),
+        Err(error) => Err(existing_journal_refusal(&error)),
     }
 }
 
@@ -928,6 +927,14 @@ fn admission_of(completion: RequestCompletion, now: Instant) -> ActionState {
     }
 }
 
+/// The refusal of a failed open of an existing journal.
+fn existing_journal_refusal(error: &observe::ExistingJournalError) -> ActionState {
+    match error {
+        observe::ExistingJournalError::Open(error) => journal_refusal(error),
+        _ => ActionState::refused("journal_unavailable"),
+    }
+}
+
 /// The refusal of a journal failure.
 fn journal_refusal(error: &OperationJournalError) -> ActionState {
     ActionState::refused(match error {
@@ -938,6 +945,9 @@ fn journal_refusal(error: &OperationJournalError) -> ActionState {
         }
         OperationJournalError::Conflict => "journal_conflict",
         OperationJournalError::NotFound => "operation_not_found",
+        OperationJournalError::NewerVersion { .. } | OperationJournalError::OlderVersion { .. } => {
+            JOURNAL_VERSION_NOT_SUPPORTED
+        }
         _ => "journal_unavailable",
     })
 }
@@ -1409,6 +1419,42 @@ mod tests {
             "{again:?}"
         );
         assert_eq!(stored_authority(&path).revision, 2);
+    }
+
+    /// REL-13: a journal of an earlier or a later version is refused with
+    /// a reason that names the set-aside command, and the window changes
+    /// no byte of it. The test writes the version into the `user_version`
+    /// field of the database header (offset 60, big-endian).
+    #[test]
+    fn a_journal_of_a_different_version_is_refused_and_not_changed() {
+        use svalnir_agent::journal::JOURNAL_VERSION;
+        for version in [JOURNAL_VERSION - 1, JOURNAL_VERSION + 1] {
+            let (directory, path) = state_directory();
+            let mut bytes: Vec<u8> = std::fs::read(&path).unwrap_or_else(|e| panic!("{e}"));
+            bytes[60..64].copy_from_slice(&version.to_be_bytes());
+            std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("{e}"));
+            let port = LivePort::new(Some(directory.path().to_owned()));
+            for action in [
+                Action::Pause { duration: None },
+                Action::Resume,
+                Action::Disable {
+                    policy: PolicyId::MemoryGuard,
+                },
+            ] {
+                match port.submit(&action) {
+                    ActionState::Refused { code, reason } => {
+                        assert_eq!(code, JOURNAL_VERSION_NOT_SUPPORTED, "{action:?}");
+                        assert!(reason.contains("svalnir state set-aside"), "{reason}");
+                    }
+                    other => panic!("{action:?}: {other:?}"),
+                }
+                assert_eq!(
+                    std::fs::read(&path).unwrap_or_else(|e| panic!("{e}")),
+                    bytes,
+                    "{action:?}"
+                );
+            }
+        }
     }
 
     #[test]

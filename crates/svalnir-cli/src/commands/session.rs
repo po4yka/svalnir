@@ -163,12 +163,12 @@ pub(crate) fn journal_error(error: &OperationJournalError) -> ErrorBody {
         OperationJournalError::NewerVersion { .. } => (
             "journal_newer_version",
             ErrorFamily::Recording,
-            "the operation journal is of a newer build of Svalnir; this build does not change it",
+            "the operation journal is of a newer build of Svalnir; this build does not change it; use that build, or set the state directory aside with `svalnir state set-aside`",
         ),
         OperationJournalError::OlderVersion { .. } => (
             "journal_older_version",
             ErrorFamily::Recording,
-            "the operation journal is of an earlier build of Svalnir and has no migration; this build does not change it",
+            "the operation journal is of an earlier build of Svalnir and has no migration; this build does not change it; `svalnir state set-aside` sets the state directory aside",
         ),
         OperationJournalError::SchemaNotCurrent { .. } => (
             "journal_not_current",

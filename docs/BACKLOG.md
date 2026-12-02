@@ -1769,6 +1769,7 @@ P1 · M · M3 · merges 0
 - **Behavior**: A command (proposed name `svalnir state set-aside`) renames a state directory of a version that the build does not read to a name beside it with the version and the date. It refuses while a process holds the coordinator lock or the agent is registered and running, and it removes nothing. The version error of the agent, of the CLI, and of the GUI names the command, and `doctor` shows it. The release checklist records the base version of each stored format.
 - **Changes**: `svalnir-agent` (`client`), `svalnir-cli`, `svalnir-gui` (the error text). Specification first: `docs/INTERFACES.md`, `docs/ARCHITECTURE.md` section 14.
 - **Accept**: Tests with a fixture state directory of another version: the command moves it and removes nothing; it refuses while a test process holds the lock and when no state directory exists; the version error names the command.
+- **State**: In code on 2026-12-02, not validated on a host. `svalnir state set-aside [--yes]` (`docs/INTERFACES.md` section 4) moves the state directory of the build (`Svalnir`, or `Svalnir Development` for a debug build, or `SVALNIR_STATE_DIR`) to `NAME.set-aside-YYYY-MM-DD-journal-vN` (or `-catalog-vN`) beside it, with `renameatx_np` and `RENAME_EXCL` in the open parent directory while it holds the coordinator lock, and removes nothing (`client::state`). It refuses no state directory, a directory that is not private, a loaded service of the agent, a held lock, a journal that cannot be read, and a state that the build reads. The version errors of the agent (start-failure record), of the CLI, and of the GPUI client (`journal_version_not_supported`) name the command, and `doctor` has `state_versions`. The agent now refuses a journal of a different version before it makes the catalog store. The base versions are in `docs/INTERFACES.md` section 2, and a test compares them with the constants.
 
 ### REL-05 — Performance budgets for approval
 
@@ -1852,6 +1853,7 @@ P1 · M · M3 · merges 0
 - **Changes**: the tests of `svalnir-agent` and `svalnir-cli`, `docs/VALIDATION.md`.
 - **Accept**: The tests pass; the record of VAL-16 names them.
 - **Depends**: `REL-04`.
+- **State**: In code on 2026-12-02, not validated on a host. The tests are in `svalnir-agent` (`tests/upgrade.rs`, `runtime::tests::upgrade`, `client::state::tests`), `svalnir-cli` (`state_tests`), and `svalnir-gui` (`actions::live::tests`); `docs/VALIDATION.md` section 6, VAL-16, names them. The replacement of the binaries is simulated in one test process; no host run replaced installed artifacts.
 
 ### REL-14 — Keyboard, focus, and labels of the client
 

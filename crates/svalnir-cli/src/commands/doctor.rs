@@ -24,6 +24,7 @@ use super::{CommandFailure, Invocation};
 use crate::cli::DoctorArgs;
 use crate::output::{ExitStatus, Kind};
 use crate::text::{escape, put_line, table};
+use svalnir_agent::client::state::StateVersions;
 
 /// Renders the report as text.
 pub(crate) fn render(report: &CapabilityReport) -> String {
@@ -339,6 +340,9 @@ struct DoctorView {
     agent_notifications: AgentNotificationsView,
     agent_catalog_watch: AgentCatalogWatchView,
     agent_start_failure: StartFailureView,
+    /// The versions of the stored databases of the state directory. `None`
+    /// when the state directory is not known.
+    state_versions: Option<StateVersions>,
 }
 
 fn render_view(view: &DoctorView) -> String {
@@ -349,6 +353,10 @@ fn render_view(view: &DoctorView) -> String {
     view.agent_catalog_watch.render(&mut out);
     out.push('\n');
     view.agent_start_failure.render(&mut out);
+    if let Some(versions) = &view.state_versions {
+        out.push('\n');
+        super::state::render_versions(&mut out, versions);
+    }
     out
 }
 
@@ -468,6 +476,11 @@ pub(crate) fn run(
         agent_notifications: AgentNotificationsView::of(&agent),
         agent_catalog_watch: AgentCatalogWatchView::of(&agent),
         agent_start_failure: StartFailureView::read(invocation.environment),
+        state_versions: invocation
+            .environment
+            .state_directory()
+            .ok()
+            .map(|directory| StateVersions::read(&directory)),
     };
     if arguments.report {
         let (versions, agent) = status_lines(invocation);

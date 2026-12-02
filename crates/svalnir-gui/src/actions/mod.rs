@@ -620,6 +620,11 @@ impl ActionState {
 /// changed.
 pub const UNEXPECTED_COMPLETION: &str = "unexpected_completion";
 
+/// The code of a journal of a version that this build does not read. The
+/// text names the command that sets the state directory aside
+/// (`docs/INTERFACES.md` section 4).
+pub const JOURNAL_VERSION_NOT_SUPPORTED: &str = "journal_version_not_supported";
+
 /// The sentence of an accepted cancel of an operation.
 pub const CANCEL_ACCEPTED: &str = "The stop fence is recorded. The agent dispatches no further step. A call that was issued is not recalled, so the operation can end as Partial, Incomplete, or UnknownOutcome.";
 
@@ -687,6 +692,9 @@ pub fn reason_of(code: &str) -> &'static str {
             "The discovery of the rule did not end, so no plan was made from a part of it"
         }
         "journal_unavailable" => "The operation journal cannot be opened",
+        JOURNAL_VERSION_NOT_SUPPORTED => {
+            "The operation journal is of a different version of Svalnir, which this build does not read or change. Run `svalnir state set-aside` to set the state directory aside"
+        }
         "process_reading_unavailable" => "The processes of this user cannot be read",
         UNEXPECTED_COMPLETION => {
             "The agent answered with a result of a different kind, so its effect is not known here. See History"

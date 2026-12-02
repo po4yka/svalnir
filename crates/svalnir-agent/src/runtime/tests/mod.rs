@@ -14,6 +14,7 @@ mod busy;
 mod eviction;
 mod rearm;
 mod records;
+mod upgrade;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
@@ -363,6 +364,31 @@ impl TrashBackend for TempTrash {
     }
 }
 
+/// The Trash backend of the bench: [`TempTrash`]. While the switch is set,
+/// it moves the entry to a directory beside the Trash of the fixture and
+/// replies with no result.
+#[derive(Debug)]
+struct SwitchTrash(TempTrash, Arc<AtomicBool>);
+
+impl TrashBackend for SwitchTrash {
+    fn move_to_trash(&self, request: &TrashRequest<'_>) -> TrashReply {
+        if self.1.load(Ordering::SeqCst) {
+            // The entry leaves its path and does not arrive in the Trash of
+            // the fixture, so no later observation resolves the step.
+            let source: PathBuf = request.path.to_path_buf();
+            assert!(source.starts_with(self.0.0.parent().unwrap()));
+            let lost: PathBuf = self.0.0.with_file_name("lost");
+            fs::create_dir_all(&lost).unwrap();
+            fs::rename(&source, lost.join(source.file_name().unwrap())).unwrap();
+            // A different object takes the name, so the absence of the entry
+            // does not show that it moved.
+            fs::write(&source, b"another object").unwrap();
+            return TrashReply::Unknown;
+        }
+        self.0.move_to_trash(request)
+    }
+}
+
 /// The environment of the tests with the synthetic rule of the controller
 /// tests: the producer of that rule is not active. A build knows no
 /// producer evidence for a rule that is not in its registry.
@@ -532,6 +558,9 @@ struct Bench {
     state: PathBuf,
     root: PathBuf,
     trash: PathBuf,
+    /// When set, the Trash backend moves the entry and replies with no
+    /// result, so the step has an unknown outcome.
+    trash_unknown: Arc<AtomicBool>,
     home: PathBuf,
     clock: TestClock,
     registry: Registry,
@@ -570,6 +599,7 @@ impl Bench {
             state,
             root,
             trash,
+            trash_unknown: Arc::new(AtomicBool::new(false)),
             home,
             clock,
             registry,
@@ -663,7 +693,10 @@ impl Bench {
                 home_directory: LosslessPath::from_path(&self.home).unwrap(),
                 limits: ExecutorLimits::default(),
             },
-            Box::new(TempTrash(self.trash.clone())),
+            Box::new(SwitchTrash(
+                TempTrash(self.trash.clone()),
+                Arc::clone(&self.trash_unknown),
+            )),
         )
         .unwrap();
         DriverParts {

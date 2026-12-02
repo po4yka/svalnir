@@ -149,7 +149,8 @@ pub enum OperationJournalError {
     /// content.
     #[error(
         "the operation journal has version {found}, and this build supports versions up to \
-         {supported}; use a newer build"
+         {supported}; use a newer build, or set the state directory aside with \
+         `svalnir state set-aside`"
     )]
     NewerVersion {
         /// The version that the database records.
@@ -161,7 +162,8 @@ pub enum OperationJournalError {
     /// and this build did not change its content.
     #[error(
         "the operation journal has version {found}, and this build supports version {supported} \
-         only; the journal has no migration"
+         only; the journal has no migration; set the state directory aside with \
+         `svalnir state set-aside`"
     )]
     OlderVersion {
         /// The version that the database records.

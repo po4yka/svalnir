@@ -166,7 +166,9 @@ mod agent {
     use std::time::Duration;
 
     use svalnir_agent::coordinator::CoordinatorConfig;
-    use svalnir_agent::journal::{CoordinatorRole, JournalOptions};
+    use svalnir_agent::journal::{
+        CoordinatorRole, JOURNAL_VERSION, JournalOptions, OperationJournal,
+    };
     use svalnir_agent::platform::account::verify_process_home;
     use svalnir_agent::platform::memory::{PressureEvent, PressureSubscription};
     use svalnir_agent::platform::run_loop::{
@@ -179,7 +181,7 @@ mod agent {
     };
     use svalnir_agent::runtime::{
         AgentClock, Driver, DriverError, DriverSettings, DriverStart, ServiceSettings,
-        ShutdownReport, StopHandle, run as run_service,
+        ShutdownReport, StopHandle, journal_path, run as run_service,
     };
     use svalnir_agent::store::{Store, StoreOptions};
     use svalnir_core::config::{MAX_DOCUMENT_BYTES, ValidatedConfig, parse_and_validate};
@@ -374,6 +376,30 @@ mod agent {
             ExecutorEpochId::new(format!("agent-{}-{started:x}", std::process::id())).map_err(
                 |_| StartFailed::Transient("the identity of the executor lifetime is not valid"),
             )?;
+        // A journal that this build does not read is refused before the
+        // start makes a file in the state directory: the catalog store
+        // below is made when it does not exist. A version of 0 is a new,
+        // empty database, which the driver makes a journal.
+        match OperationJournal::stored_version(&journal_path(&options.state_directory)) {
+            Ok(Some(found)) if found != 0 && found < JOURNAL_VERSION => {
+                return Err(StartFailed::Permanent(
+                    StartFailureReason::JournalOlderVersion,
+                ));
+            }
+            Ok(Some(found)) if found > JOURNAL_VERSION => {
+                return Err(StartFailed::Permanent(
+                    StartFailureReason::JournalNewerVersion,
+                ));
+            }
+            Err(error) => {
+                if let Some(reason) = StartFailureReason::of_journal(&error) {
+                    return Err(StartFailed::Permanent(reason));
+                }
+                // A transient error, for example a busy journal: the
+                // driver opens the journal and reports it.
+            }
+            Ok(_) => {}
+        }
         // Retained samples are optional: with no store the agent keeps
         // none.
         let store: Option<Store> = Store::open(

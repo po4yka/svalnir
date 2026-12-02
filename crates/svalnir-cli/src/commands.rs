@@ -16,6 +16,7 @@
 //! | `cli_link` | `cli link` and `cli unlink` |
 //! | `setup` | `setup`, the guided first run |
 //! | `uninstall` | `uninstall`, the removal of each registered part |
+//! | `state` | `state set-aside`, the set-aside of a state directory that the build does not read |
 //! | `session`, `plan_store`, `plan_view`, `operation_view` | The journal connection and the authority record, the plan documents, and the shared views |
 //!
 //! Milestone 2 has no socket. A command reads and writes the operation
@@ -29,7 +30,7 @@ use serde::Serialize;
 
 use crate::cli::{
     AgentCommand, CleanCommand, CleanMode, Cli, CliCommand, Command, ConfigCommand, Format,
-    MemoryCommand, OperationsCommand, PolicyCommand, ProcessesCommand, SwapCommand,
+    MemoryCommand, OperationsCommand, PolicyCommand, ProcessesCommand, StateCommand, SwapCommand,
 };
 use crate::environment::Environment;
 use crate::interrupt::Interrupt;
@@ -79,6 +80,8 @@ pub(crate) mod sessions;
 #[cfg(unix)]
 pub(crate) mod setup;
 mod start_failure;
+#[cfg(unix)]
+pub(crate) mod state;
 #[cfg(target_os = "macos")]
 pub(crate) mod stop;
 #[cfg(unix)]
@@ -309,6 +312,18 @@ fn dispatch_read_only(
     })
 }
 
+/// `license`: the notice and the text of the license.
+fn license(invocation: &mut Invocation<'_>) -> Result<ExitStatus, CommandFailure> {
+    let report = LicenseReport {
+        spdx_id: LICENSE_SPDX_ID,
+        text: LICENSE_TEXT,
+    };
+    invocation.emit(Kind::Report, &report, |report| {
+        format!("{LICENSE_NOTICE}\n{}", report.text)
+    })?;
+    Ok(ExitStatus::Success)
+}
+
 fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, CommandFailure> {
     if let Some(result) = dispatch_read_only(&cli.command, invocation) {
         return result;
@@ -316,16 +331,7 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
     home::check(&cli.command, invocation.environment)?;
     match &cli.command {
         Command::Completions(arguments) => completions(arguments, invocation),
-        Command::License => {
-            let report = LicenseReport {
-                spdx_id: LICENSE_SPDX_ID,
-                text: LICENSE_TEXT,
-            };
-            invocation.emit(Kind::Report, &report, |report| {
-                format!("{LICENSE_NOTICE}\n{}", report.text)
-            })?;
-            Ok(ExitStatus::Success)
-        }
+        Command::License => license(invocation),
         #[cfg(unix)]
         Command::Clean {
             command: CleanCommand::Inspect(arguments),
@@ -385,6 +391,10 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         Command::Setup => setup::run(invocation),
         #[cfg(unix)]
         Command::Uninstall(arguments) => uninstall::run(arguments, invocation),
+        #[cfg(unix)]
+        Command::State {
+            command: StateCommand::SetAside(arguments),
+        } => state::set_aside(arguments, invocation),
         #[cfg(unix)]
         Command::Cli {
             command: CliCommand::Link,

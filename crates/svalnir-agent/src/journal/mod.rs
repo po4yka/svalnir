@@ -524,6 +524,43 @@ impl OperationJournal {
         })
     }
 
+    /// Reads the version that the journal file at `path` records, also a
+    /// version that this build does not read. `None`: no file is at the
+    /// path.
+    ///
+    /// The read opens the database read-only, makes no file and no schema,
+    /// and sets no pragma that writes. `SQLite` can make the `-wal` and
+    /// `-shm` files of a journal in the write-ahead log mode; the main
+    /// file is not changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperationJournalError::NotAJournal`] for an object at the
+    /// path that is not a regular file or for a database that is not an
+    /// operation journal, and a storage error (for example
+    /// [`OperationJournalError::Busy`] or [`OperationJournalError::Corrupt`]).
+    pub fn stored_version(path: &Path) -> Result<Option<u32>, OperationJournalError> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(OperationJournalError::File(error)),
+            Ok(metadata) if !metadata.is_file() => return Err(OperationJournalError::NotAJournal),
+            Ok(_) => {}
+        }
+        let connection: Connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(JournalOptions::default().busy_timeout)?;
+        match schema::recorded_version(&connection) {
+            Ok(found)
+            | Err(
+                OperationJournalError::NewerVersion { found, .. }
+                | OperationJournalError::OlderVersion { found, .. },
+            ) => Ok(Some(found)),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The path that the journal was opened with.
     pub fn path(&self) -> &Path {
         &self.path

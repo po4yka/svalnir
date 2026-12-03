@@ -40,7 +40,7 @@ const GB: u64 = 1_000_000_000;
 const CATEGORY_SHARES: [u64; 12] = [92, 168, 104, 86, 61, 97, 188, 121, 31, 44, 0, 8];
 
 /// The category rows that split `allocated` and `logical` by
-/// [`CATEGORY_SHARES`]; the last row takes the remainder, so each sum is
+/// `CATEGORY_SHARES`; the last row takes the remainder, so each sum is
 /// the total.
 #[must_use]
 pub fn fixture_categories(allocated: u64, logical: u64) -> Vec<CategoryRow> {

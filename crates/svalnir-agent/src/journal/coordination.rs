@@ -298,10 +298,22 @@ impl CoordinatorLock {
     /// waits for that interval only after a first reading of the agent
     /// role.
     pub fn confirmed_holder_role(database: &Path) -> CoordinatorRole {
+        Self::confirmed_holder_role_after(database, || {
+            std::thread::sleep(ROLE_CONFIRMATION_INTERVAL);
+        })
+    }
+
+    /// [`CoordinatorLock::confirmed_holder_role`] with `wait` between the
+    /// two readings, so that a test can change the lock file at that point
+    /// with no race of two threads.
+    pub(super) fn confirmed_holder_role_after(
+        database: &Path,
+        wait: impl FnOnce(),
+    ) -> CoordinatorRole {
         if Self::holder_role(database) != CoordinatorRole::Agent {
             return CoordinatorRole::Client;
         }
-        std::thread::sleep(ROLE_CONFIRMATION_INTERVAL);
+        wait();
         match Self::probe(database) {
             Ok(LockState::Held(CoordinatorRole::Agent)) => CoordinatorRole::Agent,
             _ => CoordinatorRole::Client,

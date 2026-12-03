@@ -310,7 +310,7 @@ pub fn common_git_dir(git_dir: &Path) -> Option<PathBuf> {
 /// checkouts with one common Git directory are ranked by the newest time
 /// of their activity, the newest first, and by the path of the work tree
 /// for one time. A project activity with no time, with a reason of
-/// [`UNRANKED_REASONS`], or with no common Git directory has no rank. Each
+/// `UNRANKED_REASONS`, or with no common Git directory has no rank. Each
 /// unit of one work tree has the same rank.
 pub fn rank_checkouts<'a>(recencies: impl IntoIterator<Item = &'a mut ProjectRecency>) {
     use std::collections::BTreeMap;

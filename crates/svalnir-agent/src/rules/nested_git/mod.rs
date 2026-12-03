@@ -825,7 +825,7 @@ fn refusal_of(problem: &DetectionProblem) -> RepositoryRefusal {
 ///
 /// A problem of the walk refuses the unit. A repository refuses the unit,
 /// unless `checkouts` is given and the repository is a checkout that
-/// [`swiftpm::check_checkout`] accepts with its submodules, or a mirror
+/// `swiftpm::check_checkout` accepts with its submodules, or a mirror
 /// that [`swiftpm::check_mirror`] accepts. Each accepted repository is in
 /// the result, with the path of its Git object relative to the unit and the
 /// identity that the walk measured, and each accepted submodule gives the

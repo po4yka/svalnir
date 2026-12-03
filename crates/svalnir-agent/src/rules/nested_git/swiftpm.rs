@@ -8,7 +8,7 @@
 //! of `Package.resolved`. A clone is thus a repository that can be made
 //! again only when it holds nothing that the pins do not restore.
 //!
-//! [`check_checkout`] accepts a checkout only when each of these is true:
+//! `check_checkout` accepts a checkout only when each of these is true:
 //!
 //! - Its `.git` directory is the object that the walk measured.
 //! - A pin of `Package.resolved` has the identity of the checkout: the
@@ -30,7 +30,7 @@
 //!   remote-tracking reference of `origin`, from `HEAD` (with a pin only), or
 //!   from a tag that the mirror has with the same object.
 //! - Each `.git` file below its work tree and each Git directory in
-//!   `.git/modules` is a submodule that [`check_submodules`] accepts.
+//!   `.git/modules` is a submodule that `check_submodules` accepts.
 //! - With no pin, its origin is a remote URL, or a mirror that
 //!   [`check_mirror`] accepts beside it.
 //!
@@ -856,7 +856,7 @@ pub(super) struct SubmoduleMarker {
     pub(super) object: Option<FileObjectEvidence>,
 }
 
-/// One submodule that [`check_submodules`] accepts, with the two Git
+/// One submodule that `check_submodules` accepts, with the two Git
 /// objects that the plan admits. The paths are relative to the work tree
 /// of the checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]

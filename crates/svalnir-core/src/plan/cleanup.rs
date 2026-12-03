@@ -592,8 +592,8 @@ pub struct DuplicateSelection<'a> {
 /// # Errors
 ///
 /// Returns the errors of [`build_cleanup_plan`], and
-/// [`PlanBuildError::Plan(PlanError::Binding)`] when the mode is not `trash` or an entry of
-/// the plan has no record in `selection`.
+/// [`PlanBuildError::Plan`] with [`PlanError::Binding`] when the mode is
+/// not `trash` or an entry of the plan has no record in `selection`.
 pub fn build_duplicate_plan(
     context: &PlanContext<'_>,
     request: &CleanupRequest<'_>,

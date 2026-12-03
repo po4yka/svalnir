@@ -227,7 +227,7 @@ pub trait AuthoritySource: Debug {
     ///
     /// `stop` is read between the blocks of each read; a stopped read fails
     /// the check. The default reads the two files
-    /// ([`crate::duplicates::recheck`]): the check needs no record of the
+    /// ([`crate::duplicates::recheck()`]): the check needs no record of the
     /// authority.
     fn duplicate_recheck(
         &self,

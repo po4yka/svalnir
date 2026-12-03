@@ -1246,7 +1246,7 @@ impl AppModel {
     }
 
     /// Sets the entries of a saved scan that the next Trash plan of the
-    /// window binds (`STOR-13`). The plan dialog of the key [`TRASH_PLAN`]
+    /// window binds (`STOR-13`). The plan dialog of the key [`TRASH_PLAN`](crate::actions::cleanup::TRASH_PLAN)
     /// reads it when it makes the plan.
     pub fn set_trash_selection(&mut self, selection: TrashSelection) {
         self.trash_selection = Some(selection);

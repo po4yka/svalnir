@@ -100,16 +100,18 @@ fn a_stale_agent_text_under_the_lock_of_a_client_is_not_confirmed_as_an_agent() 
     // does not give the agent role.
     std::fs::write(coordinator_lock_path(&path), "agent").unwrap();
     assert_eq!(CoordinatorLock::holder_role(&path), CoordinatorRole::Agent);
-    let lock_path = coordinator_lock_path(&path);
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(lock_path, "client").unwrap();
-    });
+    // The client writes its role between the two readings. The test
+    // writes it in the wait itself, so no timing of a thread decides the
+    // result.
+    let mut written: bool = false;
     assert_eq!(
-        CoordinatorLock::confirmed_holder_role(&path),
+        CoordinatorLock::confirmed_holder_role_after(&path, || {
+            std::fs::write(coordinator_lock_path(&path), "client").unwrap();
+            written = true;
+        }),
         CoordinatorRole::Client
     );
-    writer.join().unwrap();
+    assert!(written, "the first reading did not give the agent role");
     drop(client);
     // The text of an agent with no holder is not an agent that runs.
     std::fs::write(coordinator_lock_path(&path), "agent").unwrap();

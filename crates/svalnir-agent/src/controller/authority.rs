@@ -21,14 +21,16 @@ use svalnir_core::grant::{
 use svalnir_core::id::{IncidentId, PlanId};
 use svalnir_core::plan::{CleanupMode, PlanMode};
 use svalnir_core::policy::{
-    ControlPlaneProcess, LeftoverLimit, ProtectionContext, ProtectionFact, hard_protection,
-    process_target_protection,
+    ControlPlaneProcess, ForegroundStatus, LeftoverLimit, ProtectionContext, ProtectionFact,
+    hard_protection, process_target_protection,
 };
 use svalnir_core::process::{ProcessIdentity, Uid};
 use svalnir_core::rule::{RuleMode, RuleRef, RuleRegistry};
 
 use super::model::{TriggerKey, TriggerRecord};
-use crate::coordinator::{AuthoritySource, RevisionSnapshot, TimeReading, TriggerStanding};
+use crate::coordinator::{
+    AuthoritySource, ForegroundCheck, RevisionSnapshot, TimeReading, TriggerStanding,
+};
 use crate::executor::fs::ApprovedRoots;
 use crate::protection::ProtectedLocations;
 use crate::rules::projects::{
@@ -95,6 +97,11 @@ pub struct AuthorityRecords {
     /// read again with the same list. With none, a repository with no
     /// `refs/remotes/origin/HEAD` has no default branch.
     pub worktree_default_branches: Vec<String>,
+    /// `[memory_guard].protect_foreground` of the policy revision in
+    /// effect, for the foreground check before each step of an automatic
+    /// plan. The default is `true`: with no configuration known, an
+    /// unknown setting does not turn the protection off.
+    pub protect_foreground: bool,
 }
 
 impl fmt::Debug for AuthorityRecords {
@@ -128,6 +135,7 @@ impl AuthorityRecords {
             project_layouts: Vec::new(),
             project_agents: PaseoAgents::new(false, None),
             worktree_default_branches: Vec::new(),
+            protect_foreground: true,
         }
     }
 
@@ -269,6 +277,23 @@ impl AuthoritySource for SharedAuthority {
         match (processes, limit) {
             ([process], Some(limit)) => process_target_protection(process, &context, Some(limit)),
             _ => hard_protection(processes, &context),
+        }
+    }
+
+    fn foreground(&self, processes: &[ProcessIdentity]) -> ForegroundCheck {
+        // The reading of the running applications is outside the critical
+        // section.
+        let (protect, environment) = {
+            let records = self.records();
+            (records.protect_foreground, records.environment.clone())
+        };
+        if !protect {
+            return ForegroundCheck::Permitted;
+        }
+        match environment.map(|environment| environment.foreground(processes)) {
+            Some(ForegroundStatus::Background) => ForegroundCheck::Permitted,
+            Some(ForegroundStatus::Foreground) => ForegroundCheck::Foreground,
+            Some(ForegroundStatus::Unknown) | None => ForegroundCheck::Unknown,
         }
     }
 

@@ -114,6 +114,12 @@ pub mod code {
     pub const GRACE_NOT_ESTABLISHED: &str = "grace_not_established";
     /// The graceful step left no member that a force step can act on.
     pub const FORCE_NOT_APPLICABLE: &str = "force_not_applicable";
+    /// A process of the target of an automatic step belongs to the active
+    /// application, and foreground protection is on.
+    pub const TARGET_FOREGROUND: &str = "target_foreground";
+    /// The foreground state of the target of an automatic step is not
+    /// known, and foreground protection is on.
+    pub const FOREGROUND_UNKNOWN: &str = "foreground_unknown";
     /// The effect of an earlier step is not known.
     pub const RECONCILE_BEFORE_FORCE: &str = "reconcile_before_force";
     /// The executor lifetime of the operation ended before the step.

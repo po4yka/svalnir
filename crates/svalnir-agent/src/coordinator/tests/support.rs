@@ -50,9 +50,9 @@ use tempfile::TempDir;
 
 use super::super::{
     ApplyOutcome, ApplyRequest, AuthoritySource, Clock, Coordinator, CoordinatorConfig,
-    CoordinatorJournal, Dependencies, FileProbe, IdSource, Idle, IncidentAllowance, Measurements,
-    OperationView, Pacing, Phase, RevisionSnapshot, Start, TargetProbe, TimeReading,
-    TriggerStanding,
+    CoordinatorJournal, Dependencies, FileProbe, ForegroundCheck, IdSource, Idle,
+    IncidentAllowance, Measurements, OperationView, Pacing, Phase, RevisionSnapshot, Start,
+    TargetProbe, TimeReading, TriggerStanding,
 };
 use crate::executor::fs::{
     ApprovedRoot, ApprovedRoots, ExecutorLimits, FsExecutor, FsExecutorConfig, TrashBackend,
@@ -257,6 +257,9 @@ pub(super) struct Records {
     pub(super) incidents: BTreeMap<IncidentId, IncidentBudget>,
     /// `None` gives [`TriggerStanding::Unknown`].
     pub(super) trigger_holds: Option<bool>,
+    /// The foreground protection of each automatic step. The default
+    /// permits it.
+    pub(super) foreground: ForegroundCheck,
     pub(super) protection: ProtectionFact,
     pub(super) registry: NoRules,
     /// The locations of the catalog of protected file locations. The
@@ -333,6 +336,7 @@ impl TestAuthority {
             inhibition: none,
             incidents: BTreeMap::new(),
             trigger_holds: Some(true),
+            foreground: ForegroundCheck::Permitted,
             protection: ProtectionFact::NotProtected,
             registry,
             locations: ProtectedLocations::from_resolved(
@@ -475,6 +479,10 @@ impl AuthoritySource for TestAuthority {
         _limit: Option<svalnir_core::policy::LeftoverLimit>,
     ) -> ProtectionFact {
         self.records().protection
+    }
+
+    fn foreground(&self, _processes: &[ProcessIdentity]) -> ForegroundCheck {
+        self.records().foreground
     }
 
     fn protected_locations(&self) -> ProtectedLocations {

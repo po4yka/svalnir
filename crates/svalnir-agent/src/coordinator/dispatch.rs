@@ -30,7 +30,7 @@ use super::core::{
 };
 use super::error::{action_error, action_error_with, code};
 use super::ledger::Benefit;
-use super::ports::{CoordinatorJournal, TimeReading, TriggerStanding};
+use super::ports::{CoordinatorJournal, ForegroundCheck, TimeReading, TriggerStanding};
 use crate::executor::fs::{
     AdmittedStep, ExecutionFault, FsTargetOutcome, ProcessedWork, StepOutcome, Stop,
 };
@@ -1641,6 +1641,22 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             self.end_without_call(active, step, None, charged, reason.clone(), None)?;
             return Ok(StepEnd::Stop(reason, None));
         }
+        // Foreground protection, read again immediately before the call of
+        // each step of an automatic plan: an application that became the
+        // active application in the grace period, for example to answer a
+        // save dialog, gets no force step.
+        if let Some((text, family)) = self.foreground_refusal(active, &processes) {
+            let error = Self::step_error(active, step, text, family, ActionStage::Dispatch);
+            self.end_without_call(
+                active,
+                step,
+                None,
+                charged,
+                StopReason::TargetSkipped,
+                Some(error),
+            )?;
+            return Ok(StepEnd::Next);
+        }
         // The record is that of the graceful step of this operation: the
         // map of the operation has it, and the executor compares the two
         // identities with the envelope of the force step.
@@ -1672,6 +1688,27 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         // is observed in the later calls of `step`.
         let run: Result<StepRun, ExecutorError> = self.application.begin(input);
         self.after_begin(active, step, run, charged, time)
+    }
+
+    /// The foreground protection of a step of an automatic plan
+    /// (`docs/POLICY_SPEC.md` section 10, `docs/ACTION_CONTRACTS.md`
+    /// section 8). `None` permits the call. A manual plan has no foreground
+    /// protection: the user chose the target.
+    fn foreground_refusal(
+        &self,
+        active: &Active,
+        processes: &[ProcessIdentity],
+    ) -> Option<(&'static str, ErrorFamily)> {
+        if !active.is_automatic() {
+            return None;
+        }
+        match self.authority.foreground(processes) {
+            ForegroundCheck::Permitted => None,
+            ForegroundCheck::Foreground => {
+                Some((code::TARGET_FOREGROUND, ErrorFamily::Eligibility))
+            }
+            ForegroundCheck::Unknown => Some((code::FOREGROUND_UNKNOWN, ErrorFamily::Evidence)),
+        }
     }
 
     /// Starts the grace period of a target again when the clock had a

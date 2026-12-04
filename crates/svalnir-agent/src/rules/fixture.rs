@@ -183,6 +183,15 @@ impl ScanClock for FixtureEnvironment {
 }
 
 impl DiscoveryEnvironment for FixtureEnvironment {
+    /// A fixture has no running application in the foreground: each target
+    /// is in the background.
+    fn foreground(
+        &self,
+        _processes: &[svalnir_core::process::ProcessIdentity],
+    ) -> svalnir_core::policy::ForegroundStatus {
+        svalnir_core::policy::ForegroundStatus::Background
+    }
+
     /// The producer state that the test set
     /// ([`FixtureEnvironment::set_producer`]), for each producer.
     fn producer_processes(&self, principal: Uid, _names: &[&str]) -> ProducerProcesses {

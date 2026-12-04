@@ -795,6 +795,12 @@ impl Driver {
         let branches: Vec<String> = effective.as_ref().map_or_else(Vec::new, |config| {
             config.cleanup().projects.worktree_default_branches.clone()
         });
+        // The foreground protection of the memory guard, for the check
+        // before each step of an automatic plan. With no configuration in
+        // effect, the protection stays on.
+        let protect_foreground: bool = effective
+            .as_ref()
+            .is_none_or(|config| config.memory_guard().protect_foreground);
         self.effective = effective;
         let mut records = self.authority.records();
         records.state = state;
@@ -802,6 +808,7 @@ impl Driver {
         records.protections = protections;
         records.project_agents = agents;
         records.worktree_default_branches = branches;
+        records.protect_foreground = protect_foreground;
         true
     }
 

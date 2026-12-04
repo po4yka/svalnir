@@ -134,8 +134,8 @@ pub(crate) use eviction::{ACCESS_NOT_GRANTED, access_refused, in_guarded_locatio
 pub use eviction::{
     BoundRoot, DiscoveryEnvironment, DiscoveryHost, EvictionCandidate, EvictionDiscovery,
     EvictionRequest, ProducerActivity, RootProblem, RootReport, RootResult, SharedEnvironment,
-    SourceEnvironment, automatic_roots, bind_root, producer_processes, resolve_roots, root_id_of,
-    xcode_evidence,
+    SourceEnvironment, automatic_roots, bind_root, foreground_of, producer_processes,
+    resolve_roots, root_id_of, xcode_evidence,
 };
 #[cfg(unix)]
 pub use expired_temporary::{

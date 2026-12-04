@@ -8,7 +8,7 @@ use svalnir_core::action::{
 
 use svalnir_core::quantity::EntryCount;
 
-use super::super::{Phase, StopAcknowledgement};
+use super::super::{ForegroundCheck, Phase, StopAcknowledgement, code};
 use super::support::{
     Bench, FailPoint, GRACE, START, admitted, allowance, automatic_request, automatic_stop_plan,
     cleanup_plan, incident_id, open_journal, run, stop_plan, stored_request,
@@ -571,4 +571,123 @@ fn a_cancel_between_two_entries_of_a_directory_target_leaves_the_rest_of_the_tre
     assert_eq!(bench.intents(), 1);
     // The work of the removed part stays in the totals.
     assert!(view.work.removed_entries > EntryCount::ZERO);
+}
+
+/// The force step of `view`, which foreground protection refused with
+/// `code` before its call.
+fn assert_force_refused(view: &super::super::OperationView, code: &str) {
+    let steps = view.operation.steps();
+    assert_eq!(steps[0].results()[0].effect, TargetEffect::StillRunning);
+    let force = &steps[1].results()[0];
+    assert_eq!(force.effect, TargetEffect::Skipped);
+    assert_eq!(force.stop_reason, StopReason::TargetSkipped);
+    assert_eq!(force.failure.as_ref().unwrap().code.as_str(), code);
+    assert!(!steps[1].progress().dispatch().is_possibly_submitted());
+}
+
+#[test]
+fn an_application_that_becomes_active_in_the_grace_period_gets_no_force_step() {
+    // The user activates the application to answer its save dialog after
+    // the graceful request (`docs/ACTION_CONTRACTS.md` section 13).
+    let (bench, mut coordinator, operation_id) = waiting_for_grace();
+    bench.authority.records().foreground = ForegroundCheck::Foreground;
+    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    assert!(bench.clock.now() >= START + GRACE);
+    // Only the graceful request was called.
+    assert_eq!(bench.host.calls().len(), 1);
+    assert_force_refused(&view, code::TARGET_FOREGROUND);
+}
+
+#[test]
+fn an_unknown_foreground_state_before_the_force_step_stops_the_escalation() {
+    let (bench, mut coordinator, operation_id) = waiting_for_grace();
+    bench.authority.records().foreground = ForegroundCheck::Unknown;
+    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    assert_eq!(bench.host.calls().len(), 1);
+    assert_force_refused(&view, code::FOREGROUND_UNKNOWN);
+}
+
+#[test]
+fn an_automatic_plan_whose_target_is_active_gets_no_graceful_request() {
+    let mut bench = Bench::new();
+    let member = bench.host.spawn(4242);
+    let incident = incident_id("incident_1");
+    bench.authority.open_incident(&incident, bench.clock.now());
+    bench.authority.records().foreground = ForegroundCheck::Foreground;
+    let plan = automatic_stop_plan(
+        "plan_1",
+        &bench.authority,
+        &incident,
+        TriggerClass::GlobalCriticalMemory,
+        vec![member],
+        Escalation::ForceAfterGrace,
+        bench.clock.now(),
+    );
+    let mut coordinator = bench.start();
+    let request = automatic_request(&plan, allowance(&incident, coordinator.executor_epoch(), 3));
+    let operation_id = admitted(&mut coordinator, request);
+    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    assert_eq!(bench.host.calls().len(), 0);
+    let graceful = &view.operation.steps()[0].results()[0];
+    assert_eq!(graceful.effect, TargetEffect::Skipped);
+    assert_eq!(
+        graceful.failure.as_ref().unwrap().code.as_str(),
+        code::TARGET_FOREGROUND
+    );
+}
+
+#[test]
+fn a_manual_stop_of_the_active_application_is_not_refused_for_the_foreground() {
+    // The user chose the target of a manual plan: foreground protection is
+    // a rule of the automatic guard.
+    let mut bench = Bench::new();
+    let member = bench.host.spawn(4242);
+    bench.authority.records().foreground = ForegroundCheck::Foreground;
+    let plan = stop_plan("plan_1", vec![member], Escalation::None, bench.clock.now());
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let operation_id = admitted(&mut coordinator, stored_request(&plan));
+    run(&mut coordinator, &bench.clock, &operation_id);
+    assert_eq!(bench.host.calls().len(), 1);
+}
+
+#[test]
+fn the_foreground_status_of_a_target_comes_from_the_registered_process_of_its_application() {
+    use crate::platform::process::RunningApplication;
+    use crate::rules::foreground_of;
+    use svalnir_core::policy::ForegroundStatus;
+    use svalnir_core::process::Pid;
+
+    let application = |pid: i32, active: bool, terminated: bool| RunningApplication {
+        pid: Pid::new(pid).unwrap(),
+        bundle_identifier: Some("com.example.editor".to_owned()),
+        executable_path: None,
+        active,
+        terminated,
+    };
+    let members = [super::support::member(4242), super::support::member(4243)];
+    // The registered process of the active application is a member.
+    assert_eq!(
+        foreground_of(&[application(4242, true, false)], &members),
+        ForegroundStatus::Foreground
+    );
+    // A different application is active, and the application of the
+    // target runs in the background.
+    assert_eq!(
+        foreground_of(
+            &[application(4242, false, false), application(7, true, false)],
+            &members
+        ),
+        ForegroundStatus::Background
+    );
+    // No member is the registered process of a running application: a job,
+    // or an application that ended. This is not the background.
+    assert_eq!(
+        foreground_of(&[application(7, true, false)], &members),
+        ForegroundStatus::Unknown
+    );
+    assert_eq!(
+        foreground_of(&[application(4242, false, true)], &members),
+        ForegroundStatus::Unknown
+    );
 }

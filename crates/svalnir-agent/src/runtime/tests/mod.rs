@@ -411,6 +411,10 @@ impl crate::rules::DiscoveryEnvironment for TestRuleEnvironment {
         self.0.xcode_evidence(principal)
     }
 
+    fn foreground(&self, processes: &[ProcessIdentity]) -> svalnir_core::policy::ForegroundStatus {
+        self.0.foreground(processes)
+    }
+
     fn path_uses(
         &self,
         principal: svalnir_core::process::Uid,

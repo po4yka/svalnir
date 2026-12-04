@@ -92,6 +92,20 @@ pub enum TriggerStanding {
 /// The authority records and the policy facts that admission and each
 /// dispatch boundary read.
 ///
+/// The foreground protection of an automatic step, read now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundCheck {
+    /// Foreground protection is off in the policy revision in effect, or
+    /// no process of the target belongs to the active application.
+    Permitted,
+    /// A process of the target belongs to the active application, and
+    /// foreground protection is on.
+    Foreground,
+    /// The foreground state of the target is not known, and foreground
+    /// protection is on. This state is not `Permitted`.
+    Unknown,
+}
+
 /// The owner of the records (the controller and the agent runtime) changes
 /// them between two calls; the coordinator reads them again at each
 /// boundary and keeps no copy.
@@ -128,6 +142,14 @@ pub trait AuthoritySource: Debug {
         processes: &[ProcessIdentity],
         limit: Option<svalnir_core::policy::LeftoverLimit>,
     ) -> ProtectionFact;
+
+    /// The foreground protection of an automatic step on the processes of a
+    /// target: the members of an application target, or the one process
+    /// of a process target. The coordinator asks it immediately before the
+    /// call of each step of an automatic plan (`docs/POLICY_SPEC.md`
+    /// section 10, "Foreground protection is checked before each step").
+    /// Only [`ForegroundCheck::Permitted`] permits the call.
+    fn foreground(&self, processes: &[ProcessIdentity]) -> ForegroundCheck;
 
     /// The home directory of the user and the state directory of Svalnir,
     /// for the catalog of protected file locations

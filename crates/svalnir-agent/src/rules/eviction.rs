@@ -36,8 +36,8 @@ use svalnir_core::config::{UserLayout, ValidatedConfig};
 use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
 use svalnir_core::id::{RootId, RuleId, StepId, TargetId, VolumeId};
 use svalnir_core::plan::{CleanupEntry, RuleEvidence, SizeEstimate};
-use svalnir_core::policy::ProtectionFact;
-use svalnir_core::process::{Pid, Uid};
+use svalnir_core::policy::{ForegroundStatus, ProtectionFact};
+use svalnir_core::process::{Pid, ProcessIdentity, Uid};
 use svalnir_core::quantity::EntryCount;
 use svalnir_core::rule::{
     ApprovedRoot as DeclaredRoot, CandidateEligibility, Fact, RootBase, Rule, RuleCandidate,
@@ -66,7 +66,7 @@ use super::xcode::{
 };
 use crate::executor::fs::{ApprovedRoot, ApprovedRoots};
 use crate::platform::process::{
-    NO_CURRENT_NAME, PathInventory, ProcessSource, QueryFailure, RawVnode,
+    NO_CURRENT_NAME, PathInventory, ProcessSource, QueryFailure, RawVnode, RunningApplication,
     refused_process_passes_platform_gate,
 };
 use crate::platform::volume::volume_at;
@@ -654,6 +654,18 @@ pub trait DiscoveryEnvironment: ScanClock {
     /// The process evidence of `xcode.inactive-derived-data`, read now.
     fn xcode_evidence(&self, principal: Uid) -> XcodeEvidence;
 
+    /// The foreground status of the target with the processes `processes`,
+    /// read now from the running applications of Launch Services:
+    /// `Foreground` when a process is the registered process of the active
+    /// application, `Background` when no process is and a process is the
+    /// registered process of a running application that is not active, and
+    /// `Unknown` otherwise, as for a candidate of the memory guard. The
+    /// default knows no running application.
+    fn foreground(&self, processes: &[ProcessIdentity]) -> ForegroundStatus {
+        let _ = processes;
+        ForegroundStatus::Unknown
+    }
+
     /// The path-use inventory of the processes of `principal`, read now,
     /// with the paths in `scopes` only (`docs/CLEANUP_RULES.md` section 6).
     fn path_uses(&self, principal: Uid, scopes: &[UnitScope]) -> PathInventory;
@@ -837,6 +849,13 @@ impl<S: ProcessSource> DiscoveryEnvironment for SourceEnvironment<S> {
         xcode_evidence(&self.0, principal)
     }
 
+    fn foreground(&self, processes: &[ProcessIdentity]) -> ForegroundStatus {
+        let Ok(applications) = self.0.running_applications() else {
+            return ForegroundStatus::Unknown;
+        };
+        foreground_of(&applications, processes)
+    }
+
     fn path_uses(&self, principal: Uid, scopes: &[UnitScope]) -> PathInventory {
         inventory_of(&self.0, principal, scopes)
     }
@@ -857,6 +876,32 @@ impl<S: ProcessSource> DiscoveryEnvironment for SourceEnvironment<S> {
             |_: Pid| -> Result<(Uid, Uid), QueryFailure> { Err(QueryFailure::Unsupported) },
         );
         project_inventory(&self.0, principal, query, owner)
+    }
+}
+
+/// The foreground status of the target with the processes `processes`
+/// among the running applications `applications`
+/// ([`DiscoveryEnvironment::foreground`]).
+#[must_use]
+pub fn foreground_of(
+    applications: &[RunningApplication],
+    processes: &[ProcessIdentity],
+) -> ForegroundStatus {
+    let registered = |active: bool| {
+        applications.iter().any(|application| {
+            !application.terminated
+                && application.active == active
+                && processes
+                    .iter()
+                    .any(|process| process.pid == application.pid)
+        })
+    };
+    if registered(true) {
+        ForegroundStatus::Foreground
+    } else if registered(false) {
+        ForegroundStatus::Background
+    } else {
+        ForegroundStatus::Unknown
     }
 }
 

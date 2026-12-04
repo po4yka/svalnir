@@ -123,11 +123,6 @@ pub(super) fn record_application_cooldown(
     cooldowns.push(entry);
 }
 
-/// Whether the cooldown is the placeholder that a restore made.
-pub(super) fn is_restored_placeholder(entry: &ApplicationCooldown) -> bool {
-    entry.cooldown.clock_domain.as_str() == RESTORED_CLOCK_DOMAIN
-}
-
 /// The placeholder for an application whose stop a restart interrupted.
 fn restored_placeholder(application: &str) -> Option<ApplicationCooldown> {
     Some(ApplicationCooldown {

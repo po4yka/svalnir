@@ -117,7 +117,13 @@ pub const fn throttle_interval_seconds() -> u64 {
 /// `ThrottleInterval` is the base of
 /// the restart backoff, so `launchd` does not start the agent more often
 /// than the agent permits automatic work again. `ProcessType` is
-/// `Background`. The definition has no key that keeps the host awake.
+/// `Standard`: with `Background`, the system throttles the CPU, the I/O,
+/// and the timers of the agent and puts it in a low band of the memory
+/// pressure response, so the agent that responds to critical memory
+/// pressure or a full disk could be starved or ended before the
+/// applications that it acts on. A long walk of the agent sets the
+/// utility I/O tier on its own thread instead. The definition has no key
+/// that keeps the host awake.
 ///
 /// # Errors
 ///
@@ -184,7 +190,7 @@ pub fn render_for(
         "</integer>",
     ]);
     line(&["\t<key>ProcessType</key>"]);
-    line(&["\t<string>Background</string>"]);
+    line(&["\t<string>Standard</string>"]);
     line(&["\t<key>StandardErrorPath</key>"]);
     line(&["\t<string>", &log, "</string>"]);
     line(&["</dict>"]);
@@ -276,7 +282,7 @@ mod tests {
             "\t<key>ThrottleInterval</key>\n",
             "\t<integer>10</integer>\n",
             "\t<key>ProcessType</key>\n",
-            "\t<string>Background</string>\n",
+            "\t<string>Standard</string>\n",
             "\t<key>StandardErrorPath</key>\n",
             "\t<string>/Users/example/Library/Logs/Svalnir/agent.log</string>\n",
             "</dict>\n",

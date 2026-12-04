@@ -776,7 +776,7 @@ fn retention_by_age_deletes_only_the_older_samples() {
 }
 
 #[test]
-fn retention_by_size_deletes_the_oldest_samples_before_scan_records() {
+fn retention_by_size_deletes_the_older_scans_then_the_oldest_samples() {
     let mut store = memory();
     store.insert_scan(&scan_record("scan-old", 0)).unwrap();
     insert_series(&mut store, 0..3000);
@@ -792,7 +792,15 @@ fn retention_by_size_deletes_the_oldest_samples_before_scan_records() {
     let report = store.apply_retention(at(5000), &policy).unwrap();
     assert!(report.size_target_met);
     assert!(report.used_size <= target);
-    assert_eq!(report.scans_deleted_by_size, EntryCount::ZERO);
+    // The older scan goes first; the newest scan stays while samples
+    // remain.
+    assert_eq!(report.scans_deleted_by_size, EntryCount::new(1));
+    assert!(
+        store
+            .scan(&ScanId::new("scan-new").unwrap())
+            .unwrap()
+            .is_some()
+    );
     let deleted: u64 = report.samples_deleted_by_size.get();
     assert!(deleted > 0 && deleted < 3000);
 
@@ -803,7 +811,7 @@ fn retention_by_size_deletes_the_oldest_samples_before_scan_records() {
         rows[0].sample.captured_at(),
         at(i64::try_from(deleted).unwrap())
     );
-    assert_eq!(store.scan_count().unwrap(), EntryCount::new(2));
+    assert_eq!(store.scan_count().unwrap(), EntryCount::new(1));
 
     // Retention does not compact: the file keeps its size.
     let after = store.size().unwrap();
@@ -818,7 +826,7 @@ fn retention_by_size_deletes_the_oldest_samples_before_scan_records() {
     };
     let report = store.apply_retention(at(5000), &policy).unwrap();
     assert!(!report.size_target_met);
-    assert_eq!(report.scans_deleted_by_size, EntryCount::new(2));
+    assert_eq!(report.scans_deleted_by_size, EntryCount::new(1));
     assert_eq!(store.sample_count().unwrap(), EntryCount::ZERO);
     assert_eq!(store.scan_count().unwrap(), EntryCount::ZERO);
 }
@@ -884,6 +892,55 @@ fn a_full_store_gives_the_full_error_and_no_partial_row() {
     assert!(report.size_target_met);
     store.insert_sample(&free_bytes(2_000_000)).unwrap();
     assert!(store.size().unwrap().file <= Bytes::new(48 * 4096));
+}
+
+#[test]
+fn a_scan_that_does_not_fit_replaces_older_scans_and_keeps_the_samples() {
+    let directory = TempDir::new();
+    let limited = StoreOptions {
+        max_database_size: Some(Bytes::new(48 * 4096)),
+        ..options()
+    };
+    let mut store = Store::open(&directory.database(), &limited).unwrap();
+    store.insert_sample(&free_bytes(1)).unwrap();
+    let sized = |id: &str, started: i64| {
+        let mut record = scan_record(id, started);
+        record.result_json = format!("\"{}\"", "a".repeat(60 * 1024));
+        record
+    };
+    store.insert_scan(&sized("scan-a", 10)).unwrap();
+    store.insert_scan(&sized("scan-b", 20)).unwrap();
+    // The store has no room for a third scan of this size.
+    assert!(matches!(
+        store.insert_scan(&sized("scan-probe", 30)).unwrap_err(),
+        StoreError::Full(_)
+    ));
+
+    let saved = crate::client::storage::insert_with_index(&mut store, &sized("scan-c", 30), &[]);
+    assert!(!saved.unwrap());
+    // The oldest scan made the room; the newer scans and the samples stay.
+    assert!(
+        store
+            .scan(&ScanId::new("scan-a").unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .scan(&ScanId::new("scan-c").unwrap())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(store.sample_count().unwrap(), EntryCount::new(1));
+
+    // A record that does not fit in an empty store is still refused.
+    let mut huge = scan_record("scan-huge", 40);
+    huge.result_json = format!("\"{}\"", "a".repeat(256 * 1024));
+    assert!(matches!(
+        crate::client::storage::insert_with_index(&mut store, &huge, &[]).unwrap_err(),
+        StoreError::Full(_)
+    ));
+    assert_eq!(store.sample_count().unwrap(), EntryCount::new(1));
 }
 
 #[test]

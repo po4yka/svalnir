@@ -41,7 +41,7 @@ use super::model::{
     MemoryIncidentRecord, MonotonicMark, Notification, OperationResult, Outstanding,
     PreparationMode, PreparedCandidate, QuietMark, ReduceReason, ReportedCondition, RuleUsage,
     StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, UnknownEffects,
-    is_restored_placeholder, record_application_cooldown, stamp,
+    record_application_cooldown, stamp,
 };
 use crate::coordinator::{IncidentAllowance, Pacing, TriggerStanding};
 
@@ -87,6 +87,12 @@ fn reason_text(explanation: Explanation) -> String {
 fn after(now: MonotonicNanos, wait: Nanoseconds) -> MonotonicNanos {
     now.checked_add(wait)
         .unwrap_or(MonotonicNanos::new(u64::MAX))
+}
+
+/// Whether a cooldown is of a different boot or clock domain than the
+/// clock of the step, so its end cannot be compared with the clock.
+fn is_foreign(cooldown: &Cooldown, input: &StepInput<'_>) -> bool {
+    matches!(cooldown.status(&input.time.clock), CooldownStatus::Unknown)
 }
 
 /// Whether a cooldown inhibits work now. A cooldown of a different boot
@@ -288,45 +294,71 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Replaces the placeholder cooldowns that a restore made for the
-    /// application stops that a restart interrupted. A placeholder does not
-    /// know the budget of its stop, so the wait is the longest wait that the
-    /// configuration gives: the larger of the recovery time and the
-    /// largest cooldown of a budget.
-    fn settle_restored_cooldowns(&mut self) {
-        if !self
-            .state
-            .policy
-            .memory
-            .cooldowns
-            .iter()
-            .any(is_restored_placeholder)
-        {
-            return;
-        }
+    /// Moves each cooldown of a different boot or clock domain to the clock
+    /// of this step. Such a cooldown has the status unknown, and nothing
+    /// else replaces it: an application cooldown, the cooldown of a disk
+    /// incident, and the observation window and the backoff of an incident
+    /// would inhibit work for good after a restart of the host.
+    ///
+    /// The time that remains of such a cooldown is not known, and a
+    /// restart does not shorten a cooldown, so each one starts again in
+    /// full from now, with the longest wait that the configuration gives
+    /// for its kind. The placeholders that a restore made for the
+    /// application stops that a restart interrupted are of this kind: a
+    /// placeholder does not know the budget of its stop, so its wait is
+    /// the larger of the recovery time and the largest cooldown of a
+    /// budget.
+    fn settle_foreign_cooldowns(&mut self) {
         let now: MonotonicNanos = self.now();
-        let guard = self.input.config.memory_guard();
-        let wait: Duration = guard
+        let input: &StepInput<'_> = self.input;
+        let memory = input.config.memory_guard();
+        let disk = input.config.disk_guard();
+        let application_wait: Duration = memory
             .app_budgets
             .iter()
             .map(|budget| budget.cooldown)
-            .fold(guard.recovery_stable_for, Duration::max);
-        let until: MonotonicNanos = after(now, nanoseconds(wait));
-        let placeholders: Vec<String> = self
+            .fold(memory.recovery_stable_for, Duration::max);
+        let disk_wait: Duration = disk.pass_cooldown.max(disk.no_effect_backoff);
+        let rebase = |kept: &mut Cooldown, wait: Duration| {
+            if is_foreign(kept, input) {
+                *kept = cooldown(kept.cause, after(now, nanoseconds(wait)), input);
+            }
+        };
+        let rebase_option = |kept: &mut Option<Cooldown>, wait: Duration| {
+            if let Some(kept) = kept {
+                rebase(kept, wait);
+            }
+        };
+
+        let foreign: Vec<String> = self
             .state
             .policy
             .memory
             .cooldowns
             .iter()
-            .filter(|entry| is_restored_placeholder(entry))
+            .filter(|entry| is_foreign(&entry.cooldown, input))
             .map(|entry| entry.application.clone())
             .collect();
-        for application in placeholders {
+        for application in foreign {
             let entry: ApplicationCooldown = ApplicationCooldown {
                 application,
-                cooldown: cooldown(CooldownCause::ApplicationRelaunch, until, self.input),
+                cooldown: cooldown(
+                    CooldownCause::ApplicationRelaunch,
+                    after(now, nanoseconds(application_wait)),
+                    input,
+                ),
             };
             record_application_cooldown(&mut self.state.policy.memory.cooldowns, entry);
+        }
+        for incident in &mut self.state.policy.disk.incidents {
+            rebase_option(&mut incident.cooldown, disk_wait);
+        }
+        for record in &mut self.state.disk_incidents {
+            rebase_option(&mut record.observe_until, disk.observe_after_action);
+        }
+        if let Some(record) = &mut self.state.memory_incident {
+            rebase_option(&mut record.observe_until, memory.observe_after_action);
+            rebase_option(&mut record.backoff, memory.observe_after_action);
         }
     }
 
@@ -2365,7 +2397,7 @@ pub fn step(prior: &ControllerState, input: &StepInput<'_>) -> StepOutput {
         applied: false,
     };
     run.state.clean_stop = false;
-    run.settle_restored_cooldowns();
+    run.settle_foreign_cooldowns();
     run.pause();
     run.reports();
     let disk: Option<DiskView> = run.evaluate_disk();

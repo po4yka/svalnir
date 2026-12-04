@@ -76,6 +76,74 @@ pub fn sleep_between(
     }
 }
 
+/// The continuity of the host across a series of sleep-time readings, for
+/// a caller that reads the sleep time at each tick or collection.
+///
+/// The cumulative sleep time only grows, so a sleep is found by comparing
+/// each available reading with the latest available one: a reading that
+/// has no value does not hide a sleep, because the next reading with a
+/// value shows it. A single reading with no value is therefore not a
+/// discontinuity. The read of the sleep time fails when each of its
+/// attempts is interrupted, which a heavily loaded host does now and then;
+/// when each such failure was a discontinuity, each window of observation
+/// started again under load, which is when the guards need it. A reading
+/// that is unavailable because the host slept during the read is a
+/// discontinuity at once, and so is the
+/// [`SleepContinuity::MAX_UNAVAILABLE`]-th unavailable reading in a row,
+/// so a host that cannot read the sleep time at all keeps no window across
+/// a sleep that it cannot see for long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SleepContinuity {
+    /// The latest available sleep time.
+    last: Option<Nanoseconds>,
+    /// The number of readings in a row with no value since the latest
+    /// discontinuity or available reading.
+    unavailable: u32,
+}
+
+impl SleepContinuity {
+    /// The number of unavailable readings in a row that is a
+    /// discontinuity.
+    pub const MAX_UNAVAILABLE: u32 = 3;
+
+    /// The continuity that starts at `first`.
+    #[must_use]
+    pub fn starting_at(first: &Reading<Nanoseconds>) -> Self {
+        Self {
+            last: sleep_value(first).ok(),
+            unavailable: 0,
+        }
+    }
+
+    /// Takes the next reading. Returns `true` when the host slept, or may
+    /// have slept, since the earlier reading: a discontinuity.
+    pub fn observe(&mut self, reading: &Reading<Nanoseconds>) -> bool {
+        match reading {
+            Reading::Available(value) => {
+                self.unavailable = 0;
+                let slept: bool = self.last.is_some_and(|last| {
+                    sleep_between(&Reading::Available(last), &Reading::Available(*value)).is_err()
+                });
+                self.last = Some(*value);
+                slept
+            }
+            Reading::Unavailable(UnavailableReason::ClockDiscontinuity) => {
+                self.unavailable = 0;
+                true
+            }
+            Reading::Unavailable(_) | Reading::Unrecognized(_) => {
+                self.unavailable = self.unavailable.saturating_add(1);
+                if self.unavailable >= Self::MAX_UNAVAILABLE {
+                    self.unavailable = 0;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
 /// The reading of a sleep-time query.
 pub(crate) fn sleep_reading(
     result: Result<Nanoseconds, UnavailableReason>,
@@ -197,7 +265,9 @@ mod tests {
     use svalnir_core::observation::{Reading, UnavailableReason};
     use svalnir_core::quantity::Nanoseconds;
 
-    use super::{SLEEP_TOLERANCE, SleepBoundary, bracketed_sleep_reading, sleep_between};
+    use super::{
+        SLEEP_TOLERANCE, SleepBoundary, SleepContinuity, bracketed_sleep_reading, sleep_between,
+    };
 
     fn slept(nanoseconds: u64) -> Reading<Nanoseconds> {
         Reading::Available(Nanoseconds::new(nanoseconds))
@@ -304,5 +374,33 @@ mod tests {
             sleep_between(&Reading::Available(first), &Reading::Available(second)),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_failed_read_of_the_sleep_time_is_not_a_sleep_and_hides_none() {
+        let unavailable = Reading::Unavailable(UnavailableReason::InconsistentData);
+        let mut continuity = SleepContinuity::starting_at(&slept(1_000));
+        // One or two reads that fail under load restart no window.
+        assert!(!continuity.observe(&unavailable));
+        assert!(!continuity.observe(&slept(1_000)));
+        assert!(!continuity.observe(&unavailable));
+        assert!(!continuity.observe(&unavailable));
+        // A sleep while the reads failed shows at the next read with a
+        // value, compared with the latest value.
+        assert!(continuity.observe(&slept(1_000 + 2 * SLEEP_TOLERANCE.get())));
+        assert!(!continuity.observe(&slept(1_000 + 2 * SLEEP_TOLERANCE.get())));
+        // A sleep during the read is a discontinuity at once.
+        assert!(continuity.observe(&Reading::Unavailable(UnavailableReason::ClockDiscontinuity)));
+        // Reads that fail again and again are a discontinuity at the
+        // limit, and the count starts again.
+        for _ in 1..SleepContinuity::MAX_UNAVAILABLE {
+            assert!(!continuity.observe(&unavailable));
+        }
+        assert!(continuity.observe(&unavailable));
+        assert!(!continuity.observe(&unavailable));
+        // With no value at the start, the first value is the base.
+        let mut continuity = SleepContinuity::starting_at(&unavailable);
+        assert!(!continuity.observe(&slept(5_000)));
+        assert!(!continuity.observe(&slept(5_000)));
     }
 }

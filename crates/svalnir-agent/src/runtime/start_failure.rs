@@ -137,14 +137,18 @@ impl StartFailureReason {
     /// The reason of a `HOME` error that is permanent. `None`: the error
     /// is transient. A lookup of the account record that failed, for
     /// example because the directory service is not ready at login, can
-    /// pass at a later start; an account with no record cannot.
+    /// pass at a later start; an account with no record cannot. A home
+    /// directory that cannot be resolved can also pass later: a home on a
+    /// network or external volume that is not mounted yet at login, or a
+    /// read that the system refused or interrupted. As a permanent error,
+    /// it stopped the guards for the whole session, because `launchd` does
+    /// not start the agent again after a permanent start error.
     #[must_use]
     pub const fn of_home(error: &HomeError) -> Option<Self> {
         match error {
             HomeError::NotSet => Some(Self::HomeNotSet),
             HomeError::NoAccountRecord => Some(Self::HomeAccountUnknown),
-            HomeError::AccountLookup(_) => None,
-            HomeError::NotResolvable(_) => Some(Self::HomeNotResolvable),
+            HomeError::AccountLookup(_) | HomeError::NotResolvable(_) => None,
             HomeError::Mismatch => Some(Self::HomeMismatch),
         }
     }
@@ -336,14 +340,10 @@ mod tests {
     }
 
     #[test]
-    fn each_home_error_but_a_failed_account_lookup_is_permanent() {
+    fn each_home_error_but_a_failed_lookup_or_resolution_is_permanent() {
         for (error, code) in [
             (HomeError::NotSet, "home_not_set"),
             (HomeError::NoAccountRecord, "home_account_unknown"),
-            (
-                HomeError::NotResolvable(std::io::ErrorKind::NotFound.into()),
-                "home_not_resolvable",
-            ),
             (HomeError::Mismatch, "home_mismatch"),
         ] {
             assert_eq!(
@@ -357,6 +357,17 @@ mod tests {
         let lookup = HomeError::AccountLookup(std::io::ErrorKind::Other.into());
         assert_eq!(StartFailureReason::of_home(&lookup), None);
         assert_eq!(lookup.code(), "home_account_unknown");
+        // A home on a volume that is not mounted yet, or a read that the
+        // system refused, can pass at a later start too.
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            let unresolved = HomeError::NotResolvable(kind.into());
+            assert_eq!(StartFailureReason::of_home(&unresolved), None);
+            assert_eq!(unresolved.code(), "home_not_resolvable");
+        }
     }
 
     #[test]

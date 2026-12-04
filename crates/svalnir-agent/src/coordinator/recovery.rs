@@ -24,7 +24,7 @@ use super::dispatch::{Fault, skipped, unknown_outcome};
 use super::error::{action_error, action_error_with, code};
 use super::ports::{CoordinatorJournal, FileProbe};
 use crate::executor::process::GenerationState;
-use crate::journal::{RecoveryPosition, RecoveryRecord, StepRecovery};
+use crate::journal::{RecoveryPosition, RecoveryRecord, StepRecovery, UnreadableOperation};
 
 /// The largest number of operations that one reconciliation reads.
 pub const MAX_RECONCILED_OPERATIONS: usize = 4096;
@@ -80,13 +80,20 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let Ok(records) = self.journal.recovery_records(limit) else {
             return;
         };
-        let complete: bool = usize::try_from(count).is_ok_and(|count| count <= records.len());
+        let Ok(unreadable) = self.journal.unreadable_operations(limit) else {
+            return;
+        };
+        let complete: bool = usize::try_from(count)
+            .is_ok_and(|count| count <= records.len().saturating_add(unreadable.len()));
         let mut written: bool = true;
         for record in records {
             if self.is_of_this_lifetime(record.operation.operation_id()) {
                 continue;
             }
             written &= self.reconcile_record(record);
+        }
+        for operation in &unreadable {
+            self.hold_unreadable(operation);
         }
         if !(written && complete) {
             return;
@@ -98,6 +105,25 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         }
         self.start.reconciliation_pending = false;
         self.reconciliation_pending = false;
+    }
+
+    /// Holds the resources of an operation of an earlier lifetime whose
+    /// record this build cannot read (`docs/ACTION_CONTRACTS.md` section
+    /// 12). A call of the operation was possibly issued, and no result can
+    /// be written for it, so the targets of its step intents that can be
+    /// read stay held until a reconciliation finds the operation settled.
+    /// The record does not stop the reconciliation of the other
+    /// operations: before, one such record left the reconciliation pending
+    /// for good, and the agent started again and again.
+    fn hold_unreadable(&mut self, operation: &UnreadableOperation) {
+        let Some(operation_id) = &operation.operation_id else {
+            return;
+        };
+        if self.is_of_this_lifetime(operation_id) {
+            return;
+        }
+        self.ledger
+            .hold_unknown(operation_id, lease_resources_of(operation.targets.iter()));
     }
 
     /// Holds the resources of an `UnknownOutcome` operation of an earlier
@@ -163,8 +189,21 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let Ok(records) = self.journal.recovery_records(limit) else {
             return;
         };
-        let complete: bool = usize::try_from(count).is_ok_and(|count| count <= records.len());
+        let Ok(unreadable) = self.journal.unreadable_operations(limit) else {
+            return;
+        };
+        let complete: bool = usize::try_from(count)
+            .is_ok_and(|count| count <= records.len().saturating_add(unreadable.len()));
         let mut found: std::collections::BTreeSet<OperationId> = std::collections::BTreeSet::new();
+        // An operation that cannot be read is not settled: it stays held.
+        for operation_id in unreadable
+            .iter()
+            .filter_map(|operation| operation.operation_id.as_ref())
+        {
+            if held.contains(operation_id) {
+                found.insert(operation_id.clone());
+            }
+        }
         for record in records {
             if held.contains(record.operation.operation_id()) {
                 found.insert(record.operation.operation_id().clone());

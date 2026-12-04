@@ -1356,6 +1356,84 @@ fn a_full_pass_ends_with_a_pass_cooldown_and_a_restart_keeps_an_open_pass() {
 }
 
 #[test]
+fn a_cooldown_of_an_earlier_boot_starts_again_in_full_and_then_ends() {
+    use svalnir_core::id::BootId;
+    use svalnir_core::policy::{ApplicationCooldown, Cooldown, CooldownCause};
+    use svalnir_core::time::MonotonicNanos;
+    let changes = [
+        ("batch_item_limit = 256", "batch_item_limit = 2"),
+        ("pass_item_limit = 2048", "pass_item_limit = 2"),
+    ];
+    let mut bench = Bench::with(validated_registry(), &changes);
+    let all = specs();
+    bench.run(35 * SECOND, disk(5 * GIBIBYTE, &all));
+    let outstanding = bench.state.outstanding.clone().unwrap();
+    bench.advance(SAMPLE);
+    let report = ApplyReport::Finished {
+        plan_id: outstanding.plan_id,
+        result: OperationResult {
+            state: "Completed".to_owned(),
+            completed: true,
+            possibly_submitted: true,
+            unknown_outcome: false,
+            capacity_gain: Some(ByteDelta::new(3_000).unwrap()),
+            pressure_after: None,
+            cooldown_until: None,
+        },
+    };
+    bench.step(&disk(5 * GIBIBYTE, &all)(bench.now), &[report]);
+
+    // The recorded cooldowns are of an earlier boot, as after a restart
+    // of the host: the pass cooldown of the incident and the relaunch
+    // cooldown of an application.
+    let earlier: BootId = BootId::new("boot_0").unwrap();
+    let mut pass: Cooldown = bench.state.policy.disk.incidents[0]
+        .cooldown
+        .clone()
+        .unwrap();
+    pass.boot_id = earlier.clone();
+    bench.state.policy.disk.incidents[0].cooldown = Some(pass);
+    let mut relaunch: Cooldown = bench.state.policy.disk.incidents[0]
+        .cooldown
+        .clone()
+        .unwrap();
+    relaunch.cause = CooldownCause::ApplicationRelaunch;
+    relaunch.until = MonotonicNanos::new(1);
+    bench
+        .state
+        .policy
+        .memory
+        .cooldowns
+        .push(ApplicationCooldown {
+            application: "com.example.editor".to_owned(),
+            cooldown: relaunch,
+        });
+
+    let third = [CandidateSpec::synthetic("third", 13, 4_000)];
+    bench.advance(SAMPLE);
+    let output = bench.step(&disk(5 * GIBIBYTE, &third)(bench.now), &[]);
+    // Each one is on the clock of this boot again and starts in full: the
+    // time that remained in the earlier boot is not known.
+    let pass: &Cooldown = bench.state.policy.disk.incidents[0]
+        .cooldown
+        .as_ref()
+        .unwrap();
+    assert_eq!(pass.boot_id, support::boot());
+    assert_eq!(pass.cause, CooldownCause::PassPacing);
+    assert!(pass.until.get() > bench.now + 280 * SECOND);
+    let relaunch: &Cooldown = &bench.state.policy.memory.cooldowns[0].cooldown;
+    assert_eq!(relaunch.boot_id, support::boot());
+    assert!(relaunch.until.get() >= bench.now + 60 * SECOND);
+    assert_eq!(bench.state.outstanding, None);
+    assert_eq!(guard(&output, Guard::Disk).phase, GuardPhase::Cooldown);
+
+    // The cooldown ends on the clock of this boot, and the next pass
+    // starts. Before the change, it stayed unknown and blocked for good.
+    bench.run(20 * 60 * SECOND, disk(5 * GIBIBYTE, &third));
+    assert_eq!(bench.state.policy.disk.incidents[0].passes_started, 2);
+}
+
+#[test]
 fn no_discovery_starts_while_an_incident_is_open() {
     let mut bench = Bench::new();
     // The incident opens, and the candidates of the fixture are used.

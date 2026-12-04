@@ -426,6 +426,52 @@ fn a_crash_after_the_consumption_is_unknown_and_never_dispatched_again() {
 }
 
 #[test]
+fn an_unreadable_operation_holds_its_leases_and_does_not_stop_the_reconciliation() {
+    let Crashed {
+        mut bench,
+        operation_id,
+        ..
+    } = crash_at(CrashPoint::AfterConsume, &["a"], |tree| {
+        tree.file("a");
+    });
+    let target: PathBuf = bench.tree.root.join("a");
+    // The record of the operation has a form that this build does not
+    // recognize. The step intent can still be read.
+    {
+        let connection = rusqlite::Connection::open(&bench.tree.database).unwrap();
+        let changed = connection
+            .execute(
+                "UPDATE operation SET header = '{\"form\":\"future\"}' WHERE operation_id = ?1",
+                [operation_id.as_str()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    let journal = open_journal(&bench.tree.database);
+    assert_eq!(journal.recovery_records(10).unwrap().len(), 0);
+    let unreadable = journal.unreadable_operations(10).unwrap();
+    assert_eq!(unreadable.len(), 1);
+    assert_eq!(unreadable[0].operation_id.as_ref(), Some(&operation_id));
+    assert_eq!(unreadable[0].targets.len(), 1);
+    drop(journal);
+
+    // Before, the reconciliation stayed pending for good, and the agent
+    // started again and again.
+    let mut coordinator = bench.start();
+    coordinator.step();
+    assert!(!coordinator.reconciliation_pending());
+    assert_eq!(fs::read(&target).unwrap(), b"content");
+    // A call was possibly issued, so the lease of the target stays.
+    let second = conflicting(&bench, "plan_2", "c");
+    assert_eq!(
+        refusal(&mut coordinator, stored_request(&second))
+            .code
+            .as_str(),
+        code::LEASE_UNAVAILABLE
+    );
+}
+
+#[test]
 fn a_crash_during_the_call_keeps_the_partial_effect_unknown_and_retries_nothing() {
     let Crashed {
         mut bench,

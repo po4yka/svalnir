@@ -1622,6 +1622,13 @@ impl CoordinatorJournal for FailingJournal {
         self.inner.unsettled_operation_count()
     }
 
+    fn unreadable_operations(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<crate::journal::UnreadableOperation>, OperationJournalError> {
+        self.inner.unreadable_operations(limit)
+    }
+
     fn recovery_records(&self, limit: usize) -> Result<Vec<RecoveryRecord>, OperationJournalError> {
         let mut records: Vec<RecoveryRecord> = self.inner.recovery_records(limit)?;
         if self

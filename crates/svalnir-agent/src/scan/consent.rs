@@ -216,7 +216,7 @@ impl ConsentGate {
     /// case of ASCII letters ignored, as on a volume that ignores case. A
     /// path through the data volume (`/System/Volumes/Data`) is the same
     /// path, and a name of the home directory path that is not ASCII
-    /// matches in doubt ([`home_name_matches`]). A caller that walks below
+    /// matches in doubt (`home_name_matches`). A caller that walks below
     /// a root gives the path with the root resolved
     /// ([`ConsentGate::resolved_root`]), so a symbolic link in the root
     /// path does not hide an area.

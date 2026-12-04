@@ -848,7 +848,11 @@ pub struct ProcessesStopArgs {
     /// a terminal of the application started. With no option the plan
     /// binds the application process and its bundle helpers only, and the
     /// question names each attributed process that it leaves out.
-    #[arg(long, requires = "group")]
+    #[arg(
+        long,
+        requires = "group",
+        conflicts_with_all = ["target", "session", "closed_sessions", "end_session"]
+    )]
     pub include_attributed: bool,
     #[command(flatten)]
     pub apply: ApplyOptions,

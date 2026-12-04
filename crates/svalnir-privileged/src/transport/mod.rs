@@ -660,7 +660,7 @@ pub trait RequestHandler: Send + Sync {
     fn malformed_frame(&self) -> Reply;
 
     /// Makes the reply to a message that is not of the peer of its
-    /// connection ([`MessageAdmission::RefusedAndClosed`]): the refusal of
+    /// connection (`MessageAdmission::RefusedAndClosed`): the refusal of
     /// a peer that is not verified, with no request identifier. The
     /// handler decodes nothing and changes no state for it.
     fn peer_unverified(&self) -> Reply;

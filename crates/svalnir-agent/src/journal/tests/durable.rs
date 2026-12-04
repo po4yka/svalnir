@@ -805,13 +805,10 @@ fn a_stored_record_that_is_not_consistent_is_reported_as_corrupt() {
         .unwrap();
     assert_eq!(journal.operation(&id), Err(JournalError::Corrupt));
     assert_eq!(journal.unsettled_operations(10), Err(JournalError::Corrupt));
-    assert!(matches!(
-        journal.recovery_records(10),
-        Err(OperationJournalError::Decode {
-            table: "operation",
-            ..
-        })
-    ));
+    assert_eq!(journal.recovery_records(10).unwrap().len(), 0);
+    let unreadable = journal.unreadable_operations(10).unwrap();
+    assert_eq!(unreadable.len(), 1);
+    assert_eq!(unreadable[0].operation_id.as_ref(), Some(&id));
     // No write uses the record.
     assert_eq!(
         journal.commit_intent(&envelope(&plan, &operation, "s0")),

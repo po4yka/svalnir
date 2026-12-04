@@ -1,0 +1,63 @@
+# The cargo-deny policy of the fuzz workspace (fuzz/Cargo.lock): the
+# policy of deny.toml at the root with the license NCSA added. The deny
+# step of scripts/check.sh fails when the two differ in anything else.
+
+# cargo-deny configuration. Run: cargo deny check
+# Reference: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Svalnir is a macOS product; check only the dependency graph that it builds.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+all-features = true
+
+[advisories]
+# RustSec advisories for vulnerable, unmaintained, unsound, and yanked crates.
+yanked = "deny"
+unmaintained = "workspace"
+ignore = [
+    # url 2.5.8 comes only through gpui-kit -> gpui-pre, and no version that
+    # gpui-kit accepts has the fix. Svalnir parses no `blob:` URL. Remove this
+    # entry when gpui-kit takes a fixed url (owner decision of 2026-11-22).
+    { id = "RUSTSEC-2026-0592", reason = "transitive through gpui-kit; no blob: URL is parsed; no compatible fixed version" },
+]
+
+[licenses]
+# Each license must be compatible with distribution under GPL-3.0-only.
+# Keep this list the same as `accepted` in about.toml, except ISC: about.toml
+# adds it for the Lucide icons inside gpui-kit-assets, and that crate declares
+# Apache-2.0 only, so cargo-deny does not encounter ISC.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "GPL-3.0-only",
+    "MIT",
+    "MPL-2.0",
+    # libfuzzer-sys bundles libFuzzer of LLVM. fuzz/ is in no artifact.
+    "NCSA",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+# Workspace crates are unpublished; their license is checked like any other.
+ignore = false
+
+[bans]
+# GPUI's dependency tree has about 30 duplicate versions that Svalnir cannot
+# remove. Review `cargo deny check bans --show-stats` after dependency updates.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

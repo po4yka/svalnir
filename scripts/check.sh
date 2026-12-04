@@ -8,7 +8,7 @@
 #   test       workspace tests
 #   doc        rustdoc, warnings are errors
 #   deny       cargo-deny: advisories, licenses, bans, sources; and for the
-#              lockfile of fuzz/: advisories, bans, sources
+#              lockfile of fuzz/ with fuzz/deny.toml (deny.toml and NCSA)
 #   typos      spelling in code and documents
 #   links      relative links and heading anchors in Markdown (offline)
 #   workflows  actionlint and zizmor on GitHub Actions workflows
@@ -91,12 +91,16 @@ run_step() {
         require cargo-deny
         cargo deny --locked check
         # fuzz/ is its own workspace with its own Cargo.lock, so the check
-        # of the root workspace does not read it. It uses the same deny.toml.
-        # Its licenses are not checked: libfuzzer-sys declares NCSA, which
-        # the license list does not allow, and fuzz/ is in no artifact. The
-        # ignored advisory of gpui-kit does not occur in its graph.
-        cargo deny --manifest-path fuzz/Cargo.toml --locked check \
-            --allow advisory-not-detected advisories bans sources
+        # of the root workspace does not read it. Its policy fuzz/deny.toml
+        # is deny.toml with the license NCSA of libfuzzer-sys added; fuzz/
+        # is in no artifact. The ignored advisory of gpui-kit does not occur
+        # in its graph.
+        if ! diff <(sed '1,4d' fuzz/deny.toml | grep -v -e '"NCSA",' -e 'libfuzzer-sys bundles') deny.toml >/dev/null; then
+            echo "error: fuzz/deny.toml differs from deny.toml in more than the license NCSA" >&2
+            exit 1
+        fi
+        cargo deny --manifest-path fuzz/Cargo.toml --locked --config fuzz/deny.toml check \
+            --allow advisory-not-detected
         ;;
     typos)
         require typos

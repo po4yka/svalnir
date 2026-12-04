@@ -1,8 +1,3 @@
-//! Tests of the configuration schema and its validation.
-//!
-//! The two example documents come from the specification files at compile
-//! time, thus a change to an example in a document runs against this module.
-
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -20,7 +15,6 @@ const README: &str = include_str!("../../../../README.md");
 
 const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 
-/// The first TOML code block of a document that has `schema_version`.
 fn example(document: &'static str) -> &'static str {
     document
         .split("```toml\n")
@@ -30,7 +24,6 @@ fn example(document: &'static str) -> &'static str {
         .expect("the document has a configuration example")
 }
 
-/// The complete example with one text replaced.
 fn spec_with(old: &str, new: &str) -> String {
     let text: &str = example(POLICY_SPEC);
     assert!(text.contains(old), "the example has `{old}`");
@@ -44,7 +37,6 @@ fn valid(text: &str) -> ValidatedConfig {
     }
 }
 
-/// The code and the path of each finding.
 fn findings(text: &str) -> Vec<(FindingCode, String)> {
     parse_and_validate(text)
         .findings()
@@ -53,10 +45,8 @@ fn findings(text: &str) -> Vec<(FindingCode, String)> {
         .collect()
 }
 
-/// The `excluded_paths` line of the example of `docs/POLICY_SPEC.md`.
 const SPEC_EXCLUDED_PATHS: &str = "excluded_paths = [\"~/Desktop\", \"~/Documents\", \"~/Downloads\", \"~/Movies\", \"~/Music\", \"~/Pictures\", \"~/Public\", \"~/Library/Mobile Documents\", \"~/Library/CloudStorage\"]";
 
-/// Asserts that the document has exactly one finding.
 #[track_caller]
 fn assert_one(text: &str, code: FindingCode, path: &str) {
     assert_eq!(findings(text), vec![(code, path.to_owned())]);
@@ -110,7 +100,6 @@ fn the_policy_spec_example_validates() {
 #[test]
 fn the_readme_example_validates_with_template_values() {
     let config: ValidatedConfig = valid(example(README));
-    // The README example omits these keys; the template supplies them.
     assert!(!config.is_explicit("disk_guard.incident_limit"));
     assert!(!config.is_explicit("agent.plan_ttl"));
     assert_eq!(
@@ -122,7 +111,6 @@ fn the_readme_example_validates_with_template_values() {
         Duration::from_secs(5)
     );
     assert_eq!(config.agent().plan_ttl, Duration::from_secs(30));
-    // An omitted recovery threshold has the value of the soft threshold.
     let budget = &config.memory_guard().app_budgets[0];
     assert_eq!(budget.footprint_recover, budget.footprint_soft);
     assert!(config.is_explicit("disk_guard.warn_below"));
@@ -156,7 +144,6 @@ fn an_omitted_key_never_expands_authority() {
         ["schema_version"]
     );
 
-    // A guard table that only enables the guard gets the bounded template.
     let enabled: ValidatedConfig = valid("schema_version = 1\n[disk_guard]\nenabled = true\n");
     assert!(enabled.disk_guard().enabled);
     assert_eq!(enabled.disk_guard().pass_limit, Bytes::new(8 * GIBIBYTE));
@@ -179,7 +166,6 @@ fn a_valid_document_reports_the_live_checks_as_not_done() {
             CheckId::ActionGrants,
         ]
     );
-    // A rule that no registry has still passes the portable checks.
     let unknown_rule: String = spec_with("svalnir.expired-temporary", "no.such-rule");
     let validation: Validation = parse_and_validate(&unknown_rule);
     assert!(validation.config().is_some());
@@ -215,7 +201,6 @@ fn a_syntax_error_stops_the_other_checks() {
         CheckStatus::RequiresAgent
     );
 
-    // TOML rejects a key that occurs two times.
     assert_one(
         "schema_version = 1\nschema_version = 1\n",
         FindingCode::Syntax,
@@ -231,7 +216,6 @@ fn a_large_document_is_rejected_before_the_parse() {
 
 #[test]
 fn the_schema_version_must_be_supported() {
-    // An unsupported version stops the read: the tables have another schema.
     let validation: Validation = parse_and_validate("schema_version = 2\n[unknown]\nkey = 1\n");
     assert_eq!(
         findings("schema_version = 2\n[unknown]\nkey = 1\n"),
@@ -294,7 +278,6 @@ fn unknown_keys_and_tables_are_rejected() {
         FindingCode::UnknownKey,
         "memory_guard.app_budgets[0].priority",
     );
-    // A key that is not a bare key is quoted and escaped in the path.
     assert_one(
         "schema_version = 1\n\"a key\\n\" = 1\n",
         FindingCode::UnknownKey,
@@ -343,19 +326,16 @@ fn a_value_of_another_type_is_rejected() {
 
 #[test]
 fn the_disk_thresholds_must_be_in_order() {
-    // emergency_below < reclaim_below
     assert_one(
         &spec_with("emergency_below = \"2GiB\"", "emergency_below = \"10GiB\""),
         FindingCode::ThresholdOrder,
         "disk_guard.emergency_below",
     );
-    // reclaim_below < warn_below
     assert_one(
         &spec_with("reclaim_below = \"10GiB\"", "reclaim_below = \"21GiB\""),
         FindingCode::ThresholdOrder,
         "disk_guard.reclaim_below",
     );
-    // warn_below < recover_above; an equal value is not sufficient.
     assert_one(
         &spec_with("recover_above = \"25GiB\"", "recover_above = \"20GiB\""),
         FindingCode::ThresholdOrder,
@@ -448,7 +428,6 @@ fn the_batch_and_pass_limits_must_be_in_order() {
         FindingCode::LimitOrder,
         "disk_guard.pass_item_limit",
     );
-    // Equal ceilings are permitted.
     valid(&spec_with(
         "batch_limit = \"1GiB\"",
         "batch_limit = \"8GiB\"",
@@ -477,7 +456,6 @@ fn the_timing_values_must_agree() {
         FindingCode::TimingOrder,
         "disk_guard.emergency_sustain_for",
     );
-    // The fast interval must fit the gap and the freshness limit.
     assert_eq!(
         findings(&spec_with(
             "pressure_sample_interval = \"5s\"",
@@ -494,7 +472,6 @@ fn the_timing_values_must_agree() {
             ),
         ]
     );
-    // An automatic plan must allow the grace interval.
     assert_one(
         &spec_with("plan_ttl = \"30s\"", "plan_ttl = \"9s\""),
         FindingCode::TimingOrder,
@@ -504,8 +481,6 @@ fn the_timing_values_must_agree() {
 
 #[test]
 fn a_relationship_uses_the_template_value_of_an_omitted_key() {
-    // The document gives only `sustain_for`. The template value of
-    // `emergency_sustain_for` is 5 s, and the finding is at the given key.
     let validation: Validation =
         parse_and_validate("schema_version = 1\n[disk_guard]\nsustain_for = \"3s\"\n");
     let all: &[Finding] = validation.findings();
@@ -587,7 +562,6 @@ fn an_unknown_enumeration_value_is_rejected() {
             "\"all-applications\"]",
             "memory_guard.eligible_groups[1]",
         ),
-        // The match is exact; another case is another value.
         (
             "profile = \"balanced\"",
             "profile = \"Balanced\"",
@@ -625,7 +599,6 @@ fn a_size_or_duration_outside_the_grammar_is_rejected() {
         FindingCode::OutOfRange,
         "disk_guard.recover_above",
     );
-    // 300 000 days do not fit 64-bit nanoseconds.
     assert_one(
         &spec_with("retention = \"30d\"", "retention = \"300000d\""),
         FindingCode::OutOfRange,
@@ -707,7 +680,6 @@ fn an_identifier_that_occurs_again_is_rejected() {
         FindingCode::DuplicateIdentifier,
         "disk_guard.approved_rules[1]",
     );
-    // `~/Documents/` and `~/Documents` are the same path.
     assert_one(
         &spec_with(
             "\"~/Downloads\", \"~/Pictures\"",
@@ -793,13 +765,11 @@ fn the_home_expansion_is_explicit_and_pure() {
         documents.expand(home),
         Ok(PathBuf::from("/Users/example/Documents/Work"))
     );
-    // A bare `~` is not accepted: only an explicit leading `~/` is.
     assert_eq!(ConfigPath::parse("~"), Err(ConfigPathError::NotAnchored));
     assert_eq!(
         ConfigPath::parse("~/").unwrap().expand(home),
         Ok(PathBuf::from("/Users/example"))
     );
-    // A path from the root does not use the home directory.
     let absolute: ConfigPath = ConfigPath::parse("/Applications/Example.app").unwrap();
     assert_eq!(absolute.base(), PathBase::Root);
     assert_eq!(
@@ -810,7 +780,6 @@ fn the_home_expansion_is_explicit_and_pure() {
         documents.expand(Path::new("relative")),
         Err(ExpandPathError::HomeNotAbsolute)
     );
-    // The validation keeps the path as written; it does not expand it.
     let config: ValidatedConfig = valid(example(POLICY_SPEC));
     assert_eq!(
         config.disk_guard().exclusions.paths[0].to_string(),
@@ -1032,7 +1001,6 @@ fn the_codes_and_statuses_have_stable_text() {
 fn a_cut_list_does_not_blame_or_clear_a_check() {
     use std::fmt::Write as _;
 
-    // 129 budgets, each with a wrong threshold order and no schema problem.
     let mut text: String = String::from("schema_version = 1\n");
     for index in 0..=MAX_FINDINGS {
         write!(
@@ -1115,7 +1083,6 @@ fn an_enabled_memory_guard_must_be_able_to_select_an_application() {
     valid(
         "schema_version = 1\n[memory_guard]\nenabled = true\neligible_groups = [\"managed-jobs\"]\n",
     );
-    // A budget is sufficient without a group.
     valid(
         "schema_version = 1\n[memory_guard]\nenabled = true\n[[memory_guard.app_budgets]]\n\
          id = \"a\"\nbundle_id = \"com.example.a\"\nfootprint_soft = \"1GiB\"\n\
@@ -1139,8 +1106,6 @@ fn a_rejected_budget_array_is_not_an_empty_selection() {
     );
 }
 
-/// An absent `excluded_paths` has the personal folders of the template. A
-/// list in the document replaces them, and an empty list protects no path.
 #[test]
 fn the_personal_folders_are_the_default_of_the_protections_table() {
     let defaults: Vec<String> = valid("schema_version = 1\n")
@@ -1164,8 +1129,6 @@ fn the_personal_folders_are_the_default_of_the_protections_table() {
     assert_eq!(empty.protections().excluded_paths, Vec::<ConfigPath>::new());
 }
 
-/// A list that replaces the default names each personal folder that it
-/// does not protect. A path protects the folder and each folder below it.
 #[test]
 fn a_replaced_protections_list_names_each_personal_folder_that_it_does_not_protect() {
     let home: &Path = Path::new("/Users/a");
@@ -1184,9 +1147,7 @@ fn a_replaced_protections_list_names_each_personal_folder_that_it_does_not_prote
         of("[\"~/Desktop\", \"~/documents\", \"~/Library\", \"/Users/a/Music\"]"),
         ["~/Downloads", "~/Movies", "~/Pictures", "~/Public"]
     );
-    // A path inside a folder does not protect the whole folder.
     assert!(of("[\"~/Documents/taxes\"]").contains(&"~/Documents"));
-    // A path that starts from `/` needs the home directory.
     let config = valid("schema_version = 1\n[protections]\nexcluded_paths = [\"/Users/a\"]\n");
     assert_eq!(
         config.unprotected_personal_folders(Some(home)),
@@ -1201,7 +1162,6 @@ fn a_replaced_protections_list_names_each_personal_folder_that_it_does_not_prote
 #[test]
 fn the_project_cleanup_settings_have_template_values_and_a_bounded_quiet_period() {
     let readme: ValidatedConfig = valid(example(README));
-    // The README example omits the table; the template supplies it.
     assert_eq!(
         readme.cleanup().projects.quiet_period,
         Duration::from_hours(24)
@@ -1294,7 +1254,6 @@ fn the_fallback_names_of_the_default_branch_are_branch_names() {
         vec!["trunk".to_owned(), "release/2026".to_owned()]
     );
     assert!(set.is_explicit("cleanup.projects.worktree_default_branches"));
-    // An empty list turns the fallback off.
     let off: ValidatedConfig = valid(&with("[]"));
     assert_eq!(
         off.cleanup().projects.worktree_default_branches,
@@ -1340,14 +1299,12 @@ fn the_fallback_names_of_the_default_branch_are_branch_names() {
     );
 }
 
-/// `text` as a TOML basic string.
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 #[test]
 fn the_coding_agent_switch_is_on_by_default_and_is_a_boolean() {
-    // The README example omits the table; the template value is `true`.
     let readme: ValidatedConfig = valid(example(README));
     assert!(readme.coding_agents().allow_changes);
     assert!(!readme.is_explicit("coding_agents.allow_changes"));
@@ -1388,7 +1345,6 @@ fn the_paseo_executable_is_an_anchored_path_with_no_relative_component() {
         let config: ValidatedConfig = valid(&with(&format!("paseo_executable = \"{accepted}\"")));
         assert!(config.cleanup().projects.paseo_executable.is_some());
     }
-    // The key has no effect while the source is off, and is no finding.
     valid(&with("paseo_executable = \"/usr/local/bin/paseo\""));
     for refused in [
         "paseo",
@@ -1507,7 +1463,6 @@ fn the_claude_config_dirs_are_absolute_paths_with_no_duplicate() {
     );
 }
 
-/// A document with one `[[cleanup.projects.layouts]]` table with `body`.
 fn layout_document(body: &str) -> String {
     format!("schema_version = 1\n\n[[cleanup.projects.layouts]]\n{body}\n")
 }
@@ -1532,7 +1487,6 @@ fn a_user_layout_is_read_with_each_field() {
     assert_eq!(layouts[1].protected, Vec::<String>::new());
     assert_eq!(layouts[1].quiet_period, None);
     assert!(config.is_explicit("cleanup.projects.layouts"));
-    // The template has no layout.
     assert_eq!(
         valid(example(POLICY_SPEC)).cleanup().projects.layouts,
         Vec::new()
@@ -1737,7 +1691,6 @@ fn each_invalid_key_of_a_user_layout_has_a_finding() {
 
 #[test]
 fn the_user_layouts_are_bounded_and_have_distinct_directories() {
-    // A second layout with the same directory, in another case.
     assert_one(
         &format!(
             "{}\n[[cleanup.projects.layouts]]\ndirectory = \"BUILDDIR\"\nmarkers = [\"m\"]\n",
@@ -1746,7 +1699,6 @@ fn the_user_layouts_are_bounded_and_have_distinct_directories() {
         FindingCode::DuplicateIdentifier,
         "cleanup.projects.layouts[1].directory",
     );
-    // At most 16 layouts.
     let mut many: String = String::from("schema_version = 1\n");
     for index in 0..=super::MAX_USER_LAYOUTS {
         write!(
@@ -1760,7 +1712,6 @@ fn the_user_layouts_are_bounded_and_have_distinct_directories() {
         FindingCode::TooManyEntries,
         "cleanup.projects.layouts",
     );
-    // A value that is not an array of tables.
     assert_one(
         "schema_version = 1\n[cleanup.projects]\nlayouts = \"out\"\n",
         FindingCode::WrongType,
@@ -1785,7 +1736,6 @@ fn the_user_layout_example_of_the_policy_spec_validates() {
 #[test]
 fn a_user_layout_can_use_a_built_in_name_but_not_a_kept_out_name() {
     let directory = "cleanup.projects.layouts[0].directory";
-    // The names that the rule keeps out (owner decision of 2026-11-23).
     for name in [
         "Vendor/x",
         "vendor",
@@ -1803,7 +1753,6 @@ fn a_user_layout_can_use_a_built_in_name_but_not_a_kept_out_name() {
         ".terragrunt-cache",
         "Saved/Logs",
         "UserSettings",
-        // A kept-out name at a later position of the directory.
         "infra/.terraform",
         "app/vendor",
         "a/b/_build",
@@ -1817,9 +1766,6 @@ fn a_user_layout_can_use_a_built_in_name_but_not_a_kept_out_name() {
             directory,
         );
     }
-    // A first name of a layout of the table: the layouts of the table come
-    // first, and `overlaps_unit` refuses a unit in or around a unit of the
-    // table.
     for name in [
         "build",
         "target",
@@ -1849,9 +1795,6 @@ fn a_user_layout_has_three_names_at_most_and_a_pattern_in_its_first_name_only() 
             "directory = \"{pattern}\"\nmarkers = [\"CMakeLists.txt\"]"
         )));
     }
-    // A pattern that matches each name, that has no specific literal part,
-    // or that can match a name of the skip list, a kept-out name, or a
-    // protected name. The comparison ignores the case of ASCII letters.
     for pattern in [
         "*", "**", "*.*", "?", "a*", "*e", ".c*", "*CACHE", "de*", "*mp", "zig-*", "_bu*", "VEND*",
         "Doc*", "*rary", "*.git",
@@ -1876,7 +1819,6 @@ fn a_user_marker_in_the_directory_of_its_layout_is_refused() {
         ("cmake-build-*", "cmake-build-debug/CMakeCache.txt"),
         ("gen/cache", "gen/"),
         ("output", "outp*/"),
-        // Two patterns that can match one name, `gen-x-out`.
         ("gen-*", "*-out/"),
         ("cmake-build-*", "*.cmake"),
     ] {
@@ -1888,7 +1830,6 @@ fn a_user_marker_in_the_directory_of_its_layout_is_refused() {
             markers,
         );
     }
-    // A marker beside the directory is accepted.
     valid(&layout_document(
         "directory = \"cmake-build-*\"\nmarkers = [\"CMakeLists.txt\"]",
     ));
@@ -1929,7 +1870,6 @@ fn a_pattern_marker_needs_a_specific_literal_part() {
     }
 }
 
-/// A document with the `[[cleanup.caches.locations]]` tables `tables`.
 fn location_document(tables: &[(&str, &str)]) -> String {
     let mut text: String = "schema_version = 1\n".to_owned();
     for (rule, path) in tables {
@@ -1962,8 +1902,6 @@ fn a_cache_location_names_a_rule_and_an_anchored_path() {
 #[test]
 fn a_cache_location_with_a_problem_has_a_finding() {
     let at = |index: usize, key: &str| format!("cleanup.caches.locations[{index}].{key}");
-    // A rule that does not support a location: an unknown rule, a rule
-    // whose command names no root, and a rule with no location.
     for rule in [
         "no.such-rule",
         "mise.installs",
@@ -1976,8 +1914,6 @@ fn a_cache_location_with_a_problem_has_a_finding() {
             &at(0, "rule"),
         );
     }
-    // The path: not anchored, `.` or `..`, evaluation syntax, `/`, and the
-    // home directory itself.
     for (bad, code) in [
         ("cache", FindingCode::InvalidPath),
         ("~user/x", FindingCode::InvalidPath),
@@ -1994,19 +1930,16 @@ fn a_cache_location_with_a_problem_has_a_finding() {
             &at(0, "path"),
         );
     }
-    // The same location twice, with the case of ASCII letters ignored.
     assert_one(
         &location_document(&[("bun.cache", "~/Bun"), ("bun.cache", "~/bun")]),
         FindingCode::DuplicateIdentifier,
         &at(1, "path"),
     );
-    // A rule with an owner operation acts on one scope root.
     assert_one(
         &location_document(&[("uv.cache", "~/a"), ("uv.cache", "~/b")]),
         FindingCode::TooManyEntries,
         &at(1, "rule"),
     );
-    // A clear rule has at most 16 locations.
     let names: Vec<String> = (0..17).map(|index| format!("~/c{index}")).collect();
     let tables: Vec<(&str, &str)> = names
         .iter()
@@ -2017,7 +1950,6 @@ fn a_cache_location_with_a_problem_has_a_finding() {
         FindingCode::TooManyEntries,
         &at(16, "rule"),
     );
-    // Required keys, and an unknown key.
     assert_one(
         "schema_version = 1\n[[cleanup.caches.locations]]\nrule = \"uv.cache\"\n",
         FindingCode::MissingKey,

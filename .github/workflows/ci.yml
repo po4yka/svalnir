@@ -99,6 +99,8 @@ jobs:
       ACTIONLINT_VERSION: 1.7.12
       LYCHEE_VERSION: 0.24.2
       LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+      AST_GREP_VERSION: 0.51.3
+      AST_GREP_SHA256: 22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,6 +117,13 @@ jobs:
           echo "${LYCHEE_SHA256}  $RUNNER_TEMP/lychee.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/lychee.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+      - name: Install ast-grep
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/ast-grep.zip" \
+            "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VERSION}/app-x86_64-unknown-linux-gnu.zip"
+          echo "${AST_GREP_SHA256}  $RUNNER_TEMP/ast-grep.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/ast-grep.zip" ast-grep -d "$RUNNER_TEMP/ast-grep"
+          echo "$RUNNER_TEMP/ast-grep" >> "$GITHUB_PATH"
       - name: Add Go binaries to PATH
         run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - run: scripts/check.sh typos links workflows shell design pins evidence
+      - run: scripts/check.sh typos links workflows shell design comments pins evidence

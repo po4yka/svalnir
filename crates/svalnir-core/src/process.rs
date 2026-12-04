@@ -1,10 +1,3 @@
-//! Process observation identity.
-//!
-//! `docs/RESOURCE_MODEL.md` sections 2 and 11 own the identity. A process
-//! generation binds the PID to its start evidence, owner, boot, and
-//! executable. A PID, a name, or a bundle identifier alone is not identity:
-//! a restarted application is a different generation.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -12,25 +5,15 @@ use crate::encoding::{unsigned_quantity, wire_enum};
 use crate::file::{FileObjectEvidence, LosslessPath};
 use crate::id::{ApplicationInstanceId, BootId, ProcessGenerationId};
 
-/// The process ID is zero or negative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the process ID is not a positive integer")]
 pub struct PidError;
 
-/// A process ID (`pid_t`). The value is positive.
-///
-/// JSON encodes it as an integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "i32", into = "i32")]
 pub struct Pid(i32);
 
 impl Pid {
-    /// Makes a process ID.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PidError`] when the value is zero or negative. Those values
-    /// address the kernel or a process group, not one process.
     pub const fn new(value: i32) -> Result<Self, PidError> {
         if value <= 0 {
             return Err(PidError);
@@ -38,7 +21,6 @@ impl Pid {
         Ok(Self(value))
     }
 
-    /// The native value.
     pub const fn get(self) -> i32 {
         self.0
     }
@@ -58,36 +40,25 @@ impl From<Pid> for i32 {
     }
 }
 
-/// A user ID (`uid_t`). JSON encodes it as an integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Uid(u32);
 
 impl Uid {
-    /// Makes the value from the native number.
     pub const fn new(value: u32) -> Self {
         Self(value)
     }
 
-    /// The native value.
     pub const fn get(self) -> u32 {
         self.0
     }
 }
 
 unsigned_quantity! {
-    /// The start time of a process as the kernel reports it, in microseconds
-    /// since the Unix epoch.
-    ///
-    /// The value is identity evidence. It is not a wall-clock time for
-    /// display and not a monotonic timestamp.
     ProcessStartTime
 }
 
 impl ProcessStartTime {
-    /// Makes the value from the seconds and microseconds of a native
-    /// `timeval`. Returns `None` when the microseconds are one second or
-    /// more, or on overflow.
     #[must_use]
     pub const fn from_timeval(seconds: u64, microseconds: u32) -> Option<Self> {
         if microseconds >= 1_000_000 {
@@ -103,109 +74,58 @@ impl ProcessStartTime {
     }
 }
 
-/// Evidence of the executable that a process runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExecutableIdentity {
-    /// The path of the executable as the kernel reports it.
     pub path: LosslessPath,
-    /// The file object at that path, when the collector can read it.
     pub file: Option<FileObjectEvidence>,
-    /// The code signature of the executable, when the collector validated
-    /// it. `None` means that no signature evidence is recorded; it does not
-    /// mean that the executable is unsigned.
     pub code_signature: Option<CodeSignatureEvidence>,
 }
 
-/// Evidence from a validated code signature.
-///
-/// A shared signing identity alone does not make a process a member of an
-/// application.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CodeSignatureEvidence {
-    /// The signing identifier of the code.
     pub signing_identifier: String,
-    /// The team identifier, when the signature has one.
     pub team_identifier: Option<String>,
 }
 
 wire_enum! {
-    /// How the collector established that a process belongs to an
-    /// application or a managed job.
     AttributionMethod {
-        /// The process is the registered process of a running application.
         LaunchServices => "launch_services",
-        /// The system names the application process as responsible for this
-        /// process.
         ResponsibleProcess => "responsible_process",
-        /// The process belongs to a launchd job with this label.
         LaunchdJob => "launchd_job",
     }
 }
 
-/// The application or managed job that a process belongs to.
-///
-/// Membership needs positive application or job evidence. Parentage, a
-/// display name, or the basename of the executable does not make a process a
-/// member.
-///
-/// JSON encodes the association as an object with a `kind` field. A `kind`
-/// that this build does not know decodes to `Unrecognized`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProcessAssociation {
-    /// The process belongs to a running application.
     Application {
-        /// The running application instance.
         instance_id: ApplicationInstanceId,
-        /// The bundle identifier of the application.
         bundle_identifier: String,
-        /// How the membership was established.
         attribution: AttributionMethod,
     },
-    /// The process belongs to a managed job, for example a launchd job.
     ManagedJob {
-        /// The running job instance.
         instance_id: ApplicationInstanceId,
-        /// The label of the job.
         label: String,
-        /// How the membership was established.
         attribution: AttributionMethod,
     },
-    /// No application or job evidence was found.
     Unattributed,
-    /// An association kind that this build does not recognize. It is not
-    /// `Unattributed`.
     #[serde(other)]
     Unrecognized,
 }
 
-/// A membership that has positive evidence of a kind this build knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifiedMembership<'a> {
-    /// The process belongs to a running application.
     Application {
-        /// The running application instance.
         instance_id: &'a ApplicationInstanceId,
-        /// The bundle identifier of the application.
         bundle_identifier: &'a str,
     },
-    /// The process belongs to a managed job.
     ManagedJob {
-        /// The running job instance.
         instance_id: &'a ApplicationInstanceId,
-        /// The label of the job.
         label: &'a str,
     },
 }
 
 impl ProcessAssociation {
-    /// The membership, when its attribution method is one that this build
-    /// knows and that can establish this kind of membership.
-    ///
-    /// Use this method, not a match on the variant, before a sum, a group,
-    /// or an action that depends on membership. A method that this build
-    /// does not recognize gives `None`: it can be parentage or a name match,
-    /// which do not make a process a member.
     pub fn verified_membership(&self) -> Option<VerifiedMembership<'_>> {
         match self {
             Self::Application {
@@ -227,37 +147,18 @@ impl ProcessAssociation {
     }
 }
 
-/// The identity of one observed process generation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProcessIdentity {
-    /// The opaque identity of this generation.
     pub generation_id: ProcessGenerationId,
-    /// The process ID.
     pub pid: Pid,
-    /// The start time that the kernel reports.
     pub start_time: ProcessStartTime,
-    /// The user that owns the process.
     pub uid: Uid,
-    /// The boot in which the process runs.
     pub boot_id: BootId,
-    /// The executable, when the collector can read it. `None` limits the
-    /// operations that this record can support.
     pub executable: Option<ExecutableIdentity>,
-    /// The application or job association.
     pub association: ProcessAssociation,
 }
 
 impl ProcessIdentity {
-    /// Whether `other` has the same native evidence: PID, start time, owner,
-    /// boot, and executable.
-    ///
-    /// The opaque identity and the association are not compared. A `false`
-    /// result means that the evidence does not show the same process: the
-    /// process was replaced, changed its owner, or changed its executable, or
-    /// one record has executable evidence that the other does not have. Do
-    /// not signal the process, and do not record an exit or a replacement
-    /// from this result alone. A `true` result does not make a later signal
-    /// atomic with this check.
     pub fn has_same_evidence(&self, other: &Self) -> bool {
         self.pid == other.pid
             && self.start_time == other.start_time
@@ -452,7 +353,6 @@ mod tests {
                 .is_some()
         );
         assert!(job("launchd_job").verified_membership().is_some());
-        // Parentage, or a method for the other kind, is not membership.
         assert_eq!(application("parent_process").verified_membership(), None);
         assert_eq!(application("launchd_job").verified_membership(), None);
         assert_eq!(job("launch_services").verified_membership(), None);

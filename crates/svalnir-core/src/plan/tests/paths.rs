@@ -1,7 +1,3 @@
-//! Tests of the path comparison. The first test compares it with the path
-//! comparison of the policy module, through the public cleanup evaluation
-//! of that module.
-
 use super::{USER, clock_at};
 use crate::config::{ConfigPath, ValidatedConfig, parse_and_validate};
 use crate::file::LosslessPath;
@@ -14,7 +10,6 @@ use crate::policy::{
 };
 use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 
-/// The `[protections].excluded_paths` list of the comparison.
 const EXCLUDED: [&str; 5] = [
     "~/Documents",
     "~/Library/Mobile Documents/Notes",
@@ -57,7 +52,6 @@ fn candidate_paths() -> Vec<Vec<u8>> {
         "//Users//a//Documents//",
     ];
     let mut paths: Vec<Vec<u8>> = texts.iter().map(|text| text.as_bytes().to_vec()).collect();
-    // Paths that are not UTF-8.
     paths.push(b"/Users/a/Docu\xffments".to_vec());
     paths.push(b"/Volumes/Work/KEEP\xff".to_vec());
     paths.push(b"/Volumes/Work/\xff/x".to_vec());
@@ -66,8 +60,6 @@ fn candidate_paths() -> Vec<Vec<u8>> {
 
 fn config() -> ValidatedConfig {
     let list: Vec<String> = EXCLUDED.iter().map(|path| format!("\"{path}\"")).collect();
-    // The disk guard has no exclusion of its own, so each excluded path of
-    // the policy evaluation comes from the `[protections]` table.
     let text: String = format!(
         "schema_version = 1\n\n[protections]\nexcluded_paths = [{}]\n\n\
          [disk_guard.exclusions]\npaths = []\n",
@@ -200,7 +192,6 @@ fn a_list_covers_its_entries_and_what_is_inside_them() {
         assert!(set.covers(&path(covered)), "{covered}");
     }
     for open in [
-        // A parent of an entry is not inside the entry.
         "/Applications",
         "/Applications/Keep.app2/x",
         "/Users/b/bin/tool",
@@ -208,7 +199,6 @@ fn a_list_covers_its_entries_and_what_is_inside_them() {
     ] {
         assert!(!set.covers(&path(open)), "{open}");
     }
-    // `overlaps` also finds a parent of an entry.
     assert!(set.overlaps(&path("/Applications")));
     assert!(!set.overlaps(&path("/Applications/Other.app")));
 }
@@ -230,8 +220,6 @@ fn an_entry_below_a_linked_system_directory_names_both_spellings() {
     let set: PathSet = PathSet::resolve(list.iter(), None);
     assert!(!set.covers(&path("/private/tmp/other")));
     assert!(!set.covers(&path("/private/keep")));
-    // A home directory below `/var` is no system alias: only a path from the
-    // root gets one.
     let list: [ConfigPath; 1] = [ConfigPath::parse("~/keep").unwrap()];
     let home: LosslessPath = path("/var/home");
     let set: PathSet = PathSet::resolve(list.iter(), Some(&home));
@@ -268,17 +256,14 @@ fn a_path_is_its_root_and_then_its_relative_entry_byte_for_byte() {
             true,
         ),
         ("/x", "/", "x", true),
-        // The same last component below a different root.
         (
             "/Users/a/Library/Caches/x",
             "/Users/a/Documents",
             "x",
             false,
         ),
-        // A component between the root and the entry.
         ("/a/b/c", "/a", "c", false),
         ("/a/c", "/a/b", "c", false),
-        // No case is folded.
         (
             "/Users/a/Library/Caches/x",
             "/Users/a/Library/Caches",

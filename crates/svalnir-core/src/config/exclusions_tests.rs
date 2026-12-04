@@ -32,7 +32,6 @@ fn an_add_keeps_the_default_protections_and_gives_a_valid_document() {
         .filter(|exclusion| exclusion.default_protection)
         .count();
     assert_eq!(defaults, PERSONAL_FOLDERS.len());
-    // The same path a second time is refused.
     assert_eq!(
         add_exclusion(
             &added,
@@ -161,9 +160,6 @@ fn a_personal_folder_in_another_spelling_is_not_removed() {
     assert!(remove_exclusion(document, ExclusionScope::ManualAndAutomatic, "~/Work", None).is_ok());
 }
 
-/// `[scan].guarded_folders` (`docs/POLICY_SPEC.md` section 3, "Guarded
-/// folders of a scan"): absent is no choice and leaves out each folder; the
-/// editor writes a valid choice and keeps the rest of the document.
 #[test]
 fn the_choice_of_the_guarded_folders_is_validated_and_written() {
     use crate::config::{FindingCode, GuardedFolder, parse_and_validate, set_guarded_folders};
@@ -186,7 +182,6 @@ fn the_choice_of_the_guarded_folders_is_validated_and_written() {
         config.scan().guarded_folders,
         [GuardedFolder::Desktop, GuardedFolder::Downloads]
     );
-    // An empty choice is a choice: each folder is left out.
     let none: String = set_guarded_folders(&written, &[]).expect("written");
     let config = parse_and_validate(&none).result.expect("valid");
     assert!(config.guarded_folders_chosen());
@@ -214,8 +209,6 @@ fn the_choice_of_the_guarded_folders_is_validated_and_written() {
     }
 }
 
-/// `GUI-01`: an add and a remove of a protected executable change that one
-/// entry, keep the rest of the document, and give a valid revision.
 #[test]
 fn a_protected_executable_is_added_and_removed_as_one_entry() {
     let document: &str = "schema_version = 1\n\n# My protections.\n[protections]\nprotected_bundle_ids = [\"com.example.keep\"]\n";
@@ -231,7 +224,6 @@ fn a_protected_executable_is_added_and_removed_as_one_entry() {
         .collect();
     assert_eq!(paths, ["/Users/u/.local/bin/devserver"]);
     assert_eq!(config_added.protections().protected_bundle_ids.len(), 1);
-    // The same entry again, in another spelling, is refused.
     assert_eq!(
         add_protected_executable(&added, "/Users/u//.local/bin/devserver/"),
         Err(ExclusionEditError::AlreadyPresent)

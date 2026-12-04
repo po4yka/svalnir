@@ -1,15 +1,3 @@
-//! Budgets and resource leases.
-//!
-//! `docs/ACTION_CONTRACTS.md` section 5 and `docs/CLEANUP_RULES.md`
-//! section 7 own the contract. A budget is reserved at admission, consumed
-//! together with the dispatch, and released only when no external call was
-//! submitted. The arithmetic is checked: an overflow or a charge that does
-//! not fit is an error, and nothing saturates or wraps.
-//!
-//! The policy module computes what a plan can charge from usage that the
-//! caller gives it. The types here are the usage records that the
-//! coordinator and the journal keep.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -21,48 +9,32 @@ use crate::policy::CapacityDomainKey;
 use crate::quantity::{Bytes, EntryCount};
 use crate::time::MonotonicNanos;
 
-/// The reason a budget change was rejected. The allowance is not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BudgetError {
-    /// The charge is larger than the remaining allowance.
     #[error("the charge is larger than the remaining allowance")]
     Exhausted,
-    /// The amount is larger than the reserved amount.
     #[error("the amount is larger than the reserved amount")]
     NotReserved,
-    /// The sum is larger than the largest value of the quantity.
     #[error("the budget arithmetic overflowed")]
     Overflow,
-    /// The consumed and reserved amounts are larger than the ceiling.
     #[error("the usage is larger than the ceiling")]
     OverCeiling,
 }
 
-/// The charge of one filesystem unit: the conservative `work_bytes` of the
-/// rule and the entry count. The two limits apply independently.
-///
-/// A charge is always known. An unknown charge has no value of this type,
-/// so it cannot be reserved as zero. The type has no default value: the
-/// caller states each part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkCharge {
-    /// The `work_bytes` charge. It is not reclaimable bytes.
     pub work_bytes: Bytes,
-    /// The number of entries.
     pub items: EntryCount,
 }
 
 impl WorkCharge {
-    /// The charge of no work.
     pub const ZERO: Self = Self::new(Bytes::ZERO, EntryCount::ZERO);
 
-    /// Makes the charge.
     pub const fn new(work_bytes: Bytes, items: EntryCount) -> Self {
         Self { work_bytes, items }
     }
 
-    /// The sum of the two charges. `None` on overflow.
     #[must_use]
     pub const fn checked_add(self, other: Self) -> Option<Self> {
         match (
@@ -74,7 +46,6 @@ impl WorkCharge {
         }
     }
 
-    /// This charge less `other`. `None` when a part of `other` is larger.
     #[must_use]
     pub const fn checked_sub(self, other: Self) -> Option<Self> {
         match (
@@ -86,12 +57,10 @@ impl WorkCharge {
         }
     }
 
-    /// Whether this charge fits in `limit`: each part is not larger.
     pub fn fits_in(&self, limit: &Self) -> bool {
         self.work_bytes <= limit.work_bytes && self.items <= limit.items
     }
 
-    /// The smaller of each part.
     #[must_use]
     pub fn min(self, other: Self) -> Self {
         Self {
@@ -101,8 +70,6 @@ impl WorkCharge {
     }
 }
 
-/// One filesystem allowance: a ceiling with its consumed and reserved
-/// charges. `consumed + reserved` is never larger than the ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "WorkAllowanceWire")]
 pub struct WorkAllowance {
@@ -128,7 +95,6 @@ impl TryFrom<WorkAllowanceWire> for WorkAllowance {
 }
 
 impl WorkAllowance {
-    /// An allowance with no usage.
     pub const fn new(ceiling: WorkCharge) -> Self {
         Self {
             ceiling,
@@ -137,13 +103,6 @@ impl WorkAllowance {
         }
     }
 
-    /// An allowance with recorded usage.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::Overflow`] when the sum of the usage
-    /// overflows, and [`BudgetError::OverCeiling`] when the usage is larger
-    /// than the ceiling.
     pub fn with_usage(
         ceiling: WorkCharge,
         consumed: WorkCharge,
@@ -162,25 +121,19 @@ impl WorkAllowance {
         })
     }
 
-    /// The ceiling.
     pub const fn ceiling(&self) -> WorkCharge {
         self.ceiling
     }
 
-    /// The consumed charge.
     pub const fn consumed(&self) -> WorkCharge {
         self.consumed
     }
 
-    /// The reserved charge.
     pub const fn reserved(&self) -> WorkCharge {
         self.reserved
     }
 
-    /// `ceiling - consumed - reserved`.
     pub fn remaining(&self) -> WorkCharge {
-        // The invariant `consumed + reserved <= ceiling` makes each
-        // subtraction exact.
         WorkCharge {
             work_bytes: Bytes::new(
                 self.ceiling.work_bytes.get()
@@ -193,13 +146,6 @@ impl WorkAllowance {
         }
     }
 
-    /// Reserves the full charge of one indivisible unit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::Exhausted`] when the charge does not fit in
-    /// the remaining allowance. The unit is skipped; the limit is not
-    /// raised and the unit is not divided.
     pub fn reserve(&mut self, charge: WorkCharge) -> Result<(), BudgetError> {
         if !charge.fits_in(&self.remaining()) {
             return Err(BudgetError::Exhausted);
@@ -211,13 +157,6 @@ impl WorkAllowance {
         Ok(())
     }
 
-    /// Moves a reserved charge to the consumed charge. Do this together
-    /// with the dispatch consumption, before the external call.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::NotReserved`] when the charge is larger than
-    /// the reserved charge.
     pub fn consume(&mut self, charge: WorkCharge) -> Result<(), BudgetError> {
         let reserved: WorkCharge = self
             .reserved
@@ -231,14 +170,6 @@ impl WorkAllowance {
         Ok(())
     }
 
-    /// Releases a reserved charge. Do this only when the executor
-    /// established that no external call was submitted. A consumed charge
-    /// has no release.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::NotReserved`] when the charge is larger than
-    /// the reserved charge.
     pub fn release(&mut self, charge: WorkCharge) -> Result<(), BudgetError> {
         self.reserved = self
             .reserved
@@ -248,49 +179,34 @@ impl WorkAllowance {
     }
 }
 
-/// The level of one filesystem allowance.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "scope", content = "id", rename_all = "snake_case")]
 pub enum BudgetScope {
-    /// One batch.
     Batch,
-    /// One pass of an incident.
     Pass,
-    /// One cleanup rule.
     Rule(RuleId),
-    /// One incident.
     Incident(IncidentId),
-    /// The ceiling of the action grant.
     Grant,
-    /// The ceiling of the executor.
     Executor,
 }
 
-/// The allowances that bound one filesystem operation. The effective limit
-/// is the minimum of the remaining allowances.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Vec<ScopedAllowance>", into = "Vec<ScopedAllowance>")]
 pub struct WorkBudget {
     allowances: Vec<ScopedAllowance>,
 }
 
-/// One allowance with its level.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedAllowance {
-    /// The level.
     pub scope: BudgetScope,
-    /// The allowance.
     pub allowance: WorkAllowance,
 }
 
-/// The reason a budget was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum WorkBudgetError {
-    /// The budget has no allowance. Unbounded work is not admissible.
     #[error("the budget has no allowance")]
     Unbounded,
-    /// Two allowances have the same level.
     #[error("two allowances have the same level")]
     DuplicateScope,
 }
@@ -310,12 +226,6 @@ impl From<WorkBudget> for Vec<ScopedAllowance> {
 }
 
 impl WorkBudget {
-    /// Makes the budget.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`WorkBudgetError`] when the list is empty or when two
-    /// allowances have the same level.
     pub fn new(allowances: Vec<ScopedAllowance>) -> Result<Self, WorkBudgetError> {
         if allowances.is_empty() {
             return Err(WorkBudgetError::Unbounded);
@@ -331,12 +241,10 @@ impl WorkBudget {
         Ok(Self { allowances })
     }
 
-    /// The allowances.
     pub fn allowances(&self) -> &[ScopedAllowance] {
         &self.allowances
     }
 
-    /// The effective limit: the minimum of the remaining allowances.
     pub fn remaining(&self) -> WorkCharge {
         self.allowances
             .iter()
@@ -345,32 +253,14 @@ impl WorkBudget {
             .unwrap_or(WorkCharge::ZERO)
     }
 
-    /// Reserves the charge at each level, or at no level.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`BudgetError`] of the first level that the charge does
-    /// not fit in. No level is changed.
     pub fn reserve(&mut self, charge: WorkCharge) -> Result<(), BudgetError> {
         self.apply(charge, WorkAllowance::reserve)
     }
 
-    /// Consumes a reserved charge at each level, or at no level.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`BudgetError`] of the first level that rejects the
-    /// charge. No level is changed.
     pub fn consume(&mut self, charge: WorkCharge) -> Result<(), BudgetError> {
         self.apply(charge, WorkAllowance::consume)
     }
 
-    /// Releases a reserved charge at each level, or at no level.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`BudgetError`] of the first level that rejects the
-    /// charge. No level is changed.
     pub fn release(&mut self, charge: WorkCharge) -> Result<(), BudgetError> {
         self.apply(charge, WorkAllowance::release)
     }
@@ -389,12 +279,6 @@ impl WorkBudget {
     }
 }
 
-/// The application slots of one memory incident, or the one-shot limit of
-/// a manual operation. `consumed + reserved` is never larger than the
-/// ceiling.
-///
-/// A graceful step and its force step use one slot. A submitted attempt
-/// that fails, times out, or becomes uncertain keeps its slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "SlotAllowanceWire")]
 pub struct SlotAllowance {
@@ -420,7 +304,6 @@ impl TryFrom<SlotAllowanceWire> for SlotAllowance {
 }
 
 impl SlotAllowance {
-    /// An allowance with no usage.
     pub const fn new(ceiling: u32) -> Self {
         Self {
             ceiling,
@@ -429,13 +312,6 @@ impl SlotAllowance {
         }
     }
 
-    /// An allowance with recorded usage.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::Overflow`] when the sum of the usage
-    /// overflows, and [`BudgetError::OverCeiling`] when the usage is larger
-    /// than the ceiling.
     pub fn with_usage(ceiling: u32, consumed: u32, reserved: u32) -> Result<Self, BudgetError> {
         let used: u32 = consumed
             .checked_add(reserved)
@@ -450,9 +326,6 @@ impl SlotAllowance {
         })
     }
 
-    /// An allowance that is exhausted. Use this value when a restart
-    /// cannot establish the usage of the earlier incident: an unknown
-    /// budget is not replenished.
     pub const fn exhausted(ceiling: u32) -> Self {
         Self {
             ceiling,
@@ -461,31 +334,22 @@ impl SlotAllowance {
         }
     }
 
-    /// The ceiling.
     pub const fn ceiling(&self) -> u32 {
         self.ceiling
     }
 
-    /// The consumed slots.
     pub const fn consumed(&self) -> u32 {
         self.consumed
     }
 
-    /// The reserved slots.
     pub const fn reserved(&self) -> u32 {
         self.reserved
     }
 
-    /// `ceiling - consumed - reserved`.
     pub const fn remaining(&self) -> u32 {
         self.ceiling - self.consumed - self.reserved
     }
 
-    /// Reserves one slot at admission.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::Exhausted`] when no slot remains.
     pub fn reserve(&mut self) -> Result<(), BudgetError> {
         if self.remaining() == 0 {
             return Err(BudgetError::Exhausted);
@@ -494,12 +358,6 @@ impl SlotAllowance {
         Ok(())
     }
 
-    /// Moves one reserved slot to the consumed slots. Do this together
-    /// with the dispatch consumption of the first termination step.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::NotReserved`] when no slot is reserved.
     pub fn consume(&mut self) -> Result<(), BudgetError> {
         if self.reserved == 0 {
             return Err(BudgetError::NotReserved);
@@ -509,12 +367,6 @@ impl SlotAllowance {
         Ok(())
     }
 
-    /// Releases one reserved slot. Do this only when the executor
-    /// established that no external call was submitted.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BudgetError::NotReserved`] when no slot is reserved.
     pub fn release(&mut self) -> Result<(), BudgetError> {
         if self.reserved == 0 {
             return Err(BudgetError::NotReserved);
@@ -524,17 +376,12 @@ impl SlotAllowance {
     }
 }
 
-/// The conflict domain of a lease.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "resource", content = "id", rename_all = "snake_case")]
 pub enum LeaseResource {
-    /// One process generation of an application intervention.
     ProcessGeneration(ProcessGenerationId),
-    /// One approved cleanup root.
     CleanupRoot(RootId),
-    /// One verified shared-capacity domain.
     CapacityDomain(CapacityDomainId),
-    /// One volume with exclusive free space.
     Volume(VolumeId),
 }
 
@@ -547,32 +394,17 @@ impl From<CapacityDomainKey> for LeaseResource {
     }
 }
 
-/// Ownership of one conflict domain for bounded work, as the coordinator
-/// issued it.
-///
-/// A lease coordinates Svalnir sessions. It does not stop another writer
-/// or an application relaunch, and its expiry does not prove that a
-/// submitted effect stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceLease {
-    /// The identity of the lease.
     pub lease_id: LeaseId,
-    /// The conflict domain.
     pub resource: LeaseResource,
-    /// The operation that owns the lease.
     pub owner: OperationId,
-    /// The executor lifetime that issued the lease. A lease of an earlier
-    /// lifetime is not held.
     pub executor_epoch: ExecutorEpochId,
-    /// The monotonic time at which the lease expires, in the clock domain
-    /// of the executor lifetime.
     pub expires_at: MonotonicNanos,
 }
 
 impl ResourceLease {
-    /// Whether `operation` holds this lease at `now` in the executor
-    /// lifetime `epoch`. The loss of a lease blocks the next step.
     pub fn is_held_by(
         &self,
         operation: &OperationId,
@@ -582,10 +414,6 @@ impl ResourceLease {
         &self.owner == operation && &self.executor_epoch == epoch && now < self.expires_at
     }
 
-    /// Whether a lease on `resource` for `operation` conflicts with this
-    /// lease: the same domain and a different owner. The expiry is not
-    /// read: a successor reconciles the work of the earlier owner before a
-    /// conflicting dispatch.
     pub fn conflicts_with(&self, resource: &LeaseResource, operation: &OperationId) -> bool {
         &self.resource == resource && &self.owner != operation
     }
@@ -637,23 +465,19 @@ mod tests {
         let mut allowance = WorkAllowance::new(charge(100, 3));
         allowance.reserve(charge(60, 1)).unwrap();
         assert_eq!(allowance.remaining(), charge(40, 2));
-        // The bytes fit and the entries do not.
         assert_eq!(
             allowance.reserve(charge(10, 3)),
             Err(BudgetError::Exhausted)
         );
-        // The entries fit and the bytes do not.
         assert_eq!(
             allowance.reserve(charge(41, 1)),
             Err(BudgetError::Exhausted)
         );
         assert_eq!(allowance.remaining(), charge(40, 2));
-        // The exact remainder fits.
         allowance.reserve(charge(40, 2)).unwrap();
         assert_eq!(allowance.remaining(), WorkCharge::ZERO);
         assert_eq!(allowance.reserve(charge(0, 1)), Err(BudgetError::Exhausted));
         assert_eq!(allowance.reserve(charge(1, 0)), Err(BudgetError::Exhausted));
-        // A zero charge is a known charge and fits.
         allowance.reserve(WorkCharge::ZERO).unwrap();
     }
 
@@ -673,7 +497,6 @@ mod tests {
             Err(BudgetError::NotReserved)
         );
         assert_eq!(allowance.remaining(), charge(70, 8));
-        // A reservation with no submitted call is released.
         allowance.reserve(charge(70, 8)).unwrap();
         allowance.release(charge(70, 8)).unwrap();
         assert_eq!(allowance.remaining(), charge(70, 8));
@@ -721,7 +544,6 @@ mod tests {
             "reserved": { "work_bytes": "0", "items": "0" },
         });
         assert!(serde_json::from_value::<WorkAllowance>(over).is_err());
-        // An exact integer is a string, not a JSON number.
         assert!(
             serde_json::from_value::<WorkCharge>(json!({ "work_bytes": 1, "items": "1" })).is_err()
         );
@@ -752,7 +574,6 @@ mod tests {
         assert_eq!(budget.remaining(), charge(50, 5));
         budget.reserve(charge(50, 4)).unwrap();
         assert_eq!(budget.remaining(), charge(0, 1));
-        // The pass and the rule have bytes; the batch has none.
         assert_eq!(budget.reserve(charge(1, 1)), Err(BudgetError::Exhausted));
         budget.reserve(charge(0, 1)).unwrap();
         assert_eq!(budget.remaining(), WorkCharge::ZERO);
@@ -762,8 +583,6 @@ mod tests {
     fn a_budget_change_applies_to_each_level_or_to_none() {
         let mut budget = budget();
         let before = budget.clone();
-        // The charge fits in the batch and in the rule, and not in the
-        // pass. The batch is not charged.
         assert_eq!(budget.reserve(charge(10, 6)), Err(BudgetError::Exhausted));
         assert_eq!(budget, before);
         budget.reserve(charge(10, 1)).unwrap();
@@ -779,8 +598,6 @@ mod tests {
 
     #[test]
     fn a_refused_consume_or_release_changes_no_level() {
-        // The first level has a reservation and accepts the change; the
-        // second level has none and refuses it.
         let mut reserved = WorkAllowance::new(charge(50, 100));
         reserved.reserve(charge(10, 1)).unwrap();
         let mut budget = WorkBudget::new(vec![
@@ -839,7 +656,6 @@ mod tests {
         assert_eq!(slots.remaining(), 1);
         assert_eq!(slots.release(), Err(BudgetError::NotReserved));
         assert_eq!(slots.consume(), Err(BudgetError::NotReserved));
-        // A consumed slot stays consumed.
         assert_eq!(slots.consumed(), 1);
 
         let mut none = SlotAllowance::new(0);
@@ -910,7 +726,6 @@ mod tests {
         assert!(!lease.conflicts_with(&root, &owner));
         let other_root = LeaseResource::CleanupRoot(RootId::new("root_2").unwrap());
         assert!(!lease.conflicts_with(&other_root, &other));
-        // The same text in a different domain is a different resource.
         let generation =
             LeaseResource::ProcessGeneration(ProcessGenerationId::new("root_1").unwrap());
         assert!(!lease.conflicts_with(&generation, &other));

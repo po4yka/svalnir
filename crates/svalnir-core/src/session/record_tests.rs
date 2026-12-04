@@ -1,5 +1,3 @@
-//! Tests of the session record parser with fixture records.
-
 use super::record::parse_process_start_for_test;
 use super::{
     MAX_RECORD_BYTES, ProcessKey, RecordForm, RecordUnavailable, SessionStatus, parse_record,
@@ -8,8 +6,6 @@ use super::{
 use crate::file::LosslessPath;
 use crate::process::{Pid, ProcessStartTime};
 
-/// 2026-12-01T16:33:19Z, the start of the agent of the fixtures, with a
-/// fraction of a second that the record does not have.
 const START_SECONDS: u64 = 1_796_142_799;
 
 fn agent(pid: i32, seconds: u64) -> ProcessKey {
@@ -35,8 +31,6 @@ fn the_start_time_form_gives_utc_seconds_and_refuses_other_forms() {
         parse_process_start_for_test("Thu Jan  1 00:00:00 1970"),
         Some(0)
     );
-    // A weekday that is not that of the date, a day that does not exist,
-    // and other forms.
     for text in [
         "Wed Dec  1 16:33:19 2026",
         "Mon Feb 31 00:00:00 2026",
@@ -72,7 +66,6 @@ fn a_valid_record_of_the_generation_gives_its_four_fields() {
         project_name(&parsed.working_directory).as_deref(),
         Some("alpha")
     );
-    // The serialized record has no title and no other field of the file.
     let json: String = serde_json::to_string(&parsed).unwrap_or_else(|error| panic!("{error}"));
     assert!(!json.contains("title"), "{json}");
     assert!(!json.contains("9.9.9"), "{json}");
@@ -105,7 +98,6 @@ fn the_status_is_busy_idle_another_text_or_absent() {
 #[test]
 fn a_record_of_another_generation_is_stale() {
     let text: String = record(16_723, "Tue Dec  1 16:33:19 2026", "");
-    // The same process ID used again by a later process.
     assert_eq!(
         parse_record(
             RecordForm::ClaudeCodeV1,
@@ -114,7 +106,6 @@ fn a_record_of_another_generation_is_stale() {
         ),
         Err(RecordUnavailable::Stale)
     );
-    // Another process ID.
     assert_eq!(
         parse_record(
             RecordForm::ClaudeCodeV1,

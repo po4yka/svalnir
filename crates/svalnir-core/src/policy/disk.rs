@@ -1,15 +1,3 @@
-//! The disk guard.
-//!
-//! `docs/POLICY_SPEC.md` sections 9 and 11 own the contract.
-//! [`evaluate_disk_guard`] classifies the available capacity of each
-//! selected volume and advances its qualification windows.
-//! [`plan_cleanup`] decides the eligibility of pre-computed cleanup
-//! candidates and builds the first batch under the budgets.
-//!
-//! This module has no rule registry and does no file access. The caller
-//! gives each candidate with its rule, its charge, and its eligibility
-//! facts.
-
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
@@ -32,159 +20,92 @@ use crate::observation::{Observation, Scope, metric};
 use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 use crate::volume::{CapacityKey, VolumeIdentity};
 
-/// The capacity evidence of one volume that a selector resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolumeEvidence {
-    /// The selector of the configuration that the caller resolved.
     pub selector: VolumeSelector,
-    /// The identity of the volume.
     pub identity: VolumeIdentity,
-    /// The `disk.available_bytes` observation of the volume.
     pub available: Observation<Bytes>,
 }
 
-/// Whether the rule of a candidate can act automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleReadiness {
-    /// The registry admits the rule and its version for automatic action.
     Ready,
-    /// The rule cannot do the automatic action.
     NotReady,
-    /// The version of the rule is not approved.
     VersionUnapproved,
 }
 
-/// Who owns the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerFact {
-    /// The user that the evaluation is for.
     RequestingUser,
-    /// A different user.
     OtherUser,
-    /// The owner is not known.
     Unknown,
 }
 
-/// Whether the target is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "activity", rename_all = "snake_case")]
 pub enum ActivityFact {
-    /// The checks of the rule show no use.
-    Inactive {
-        /// The time for which the target is known to be inactive.
-        inactive_for: Nanoseconds,
-    },
-    /// The target is in use.
+    Inactive { inactive_for: Nanoseconds },
     Active,
-    /// The activity is not known. A large estimate does not override this.
     Unknown,
 }
 
-/// The cost to make the data of a target again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RebuildCost {
-    /// A low cost.
     Low,
-    /// A medium cost.
     Medium,
-    /// A high cost.
     High,
-    /// The cost is not known. It ranks after each known cost.
     Unknown,
 }
 
-/// A class of data that generic automatic eviction cannot include.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtectedDataClass {
-    /// An archive.
     Archive,
-    /// A backup.
     Backup,
-    /// A database.
     Database,
-    /// Model weights.
     ModelWeights,
 }
 
-/// The eligibility facts of a cleanup candidate. The caller establishes
-/// them; this module does not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupFacts {
-    /// Whether the rule can act automatically.
     pub rule_readiness: RuleReadiness,
-    /// The product protection of the target.
     pub hard_protection: ProtectionFact,
-    /// The protected data classes that the target has.
     pub protected_classes: Vec<ProtectedDataClass>,
-    /// The owner of the target.
     pub owner: OwnerFact,
-    /// The activity of the target.
     pub activity: ActivityFact,
-    /// The cost to make the data again.
     pub rebuild_cost: RebuildCost,
 }
 
-/// One pre-computed cleanup candidate: a fixed, bounded target set of one
-/// rule. A candidate is indivisible. The caller splits a target into
-/// candidates where the rule defines independently safe units.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupCandidate {
-    /// The identity of the target.
     pub target_id: TargetId,
-    /// The rule that found the target.
     pub rule_id: RuleId,
-    /// The volume of the target.
     pub volume_id: VolumeId,
-    /// The root path of the target, for the exclusion lists.
     pub path: LosslessPath,
-    /// The `work_bytes` charge of the rule. `None` blocks the candidate.
     pub work_bytes: Option<Bytes>,
-    /// The number of entries. `None` blocks the candidate.
     pub item_count: Option<EntryCount>,
-    /// The estimate of reclaimable bytes. It is not a budget charge.
     pub estimated_reclaimable_bytes: Option<Bytes>,
-    /// The eligibility facts.
     pub facts: CleanupFacts,
 }
 
-/// The inputs of a disk-guard evaluation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiskSnapshot {
-    /// The volumes that the selectors resolved to.
     pub volumes: Vec<VolumeEvidence>,
-    /// The cleanup candidates.
     pub candidates: Vec<CleanupCandidate>,
-    /// The per-rule allowances. A rule with no entry has no bound that the
-    /// caller states: the per-rule ceiling of `docs/CLEANUP_RULES.md` is not
-    /// evaluated for it, and a batch that has a target of the rule is not
-    /// admissible.
     pub rule_allowances: Vec<RuleAllowance>,
 }
 
-/// What a rule can still charge in the plan: the minimum of its ceiling and
-/// its remaining budget, as the caller knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleAllowance {
-    /// The rule.
     pub rule_id: RuleId,
-    /// The `work_bytes` that the rule can still charge.
     pub remaining_bytes: Bytes,
-    /// The entries that the rule can still charge.
     pub remaining_items: EntryCount,
 }
 
 impl DiskSnapshot {
-    /// Checks the lengths of the lists and the keys of the entries.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`PolicyInputError`] when a list is longer than its limit,
-    /// when two candidates have the same target identity on one volume, or
-    /// when two allowances have the same rule.
     pub fn check(&self) -> Result<(), PolicyInputError> {
         check_count("volumes", self.volumes.len(), MAX_VOLUMES)?;
         check_count(
@@ -217,13 +138,10 @@ impl DiskSnapshot {
     }
 }
 
-/// The pool of free space that an incident belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum CapacityDomainKey {
-    /// A verified shared-capacity domain.
     Domain(CapacityDomainId),
-    /// One volume with exclusive free space.
     Volume(VolumeId),
 }
 
@@ -236,26 +154,19 @@ impl From<CapacityKey<'_>> for CapacityDomainKey {
     }
 }
 
-/// The charges against one filesystem ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct WorkUsage {
-    /// The consumed `work_bytes`.
     pub consumed_bytes: Bytes,
-    /// The reserved `work_bytes`.
     pub reserved_bytes: Bytes,
-    /// The consumed entries.
     pub consumed_items: EntryCount,
-    /// The reserved entries.
     pub reserved_items: EntryCount,
 }
 
-/// `max(0, ceiling - consumed - reserved)`.
 const fn remaining(ceiling: u64, consumed: u64, reserved: u64) -> u64 {
     ceiling.saturating_sub(consumed).saturating_sub(reserved)
 }
 
 impl WorkUsage {
-    /// The usage with a planned charge added to the reserved charges.
     fn with_planned(mut self, (bytes, items): (Bytes, EntryCount)) -> Self {
         self.reserved_bytes = Bytes::new(self.reserved_bytes.get().saturating_add(bytes.get()));
         self.reserved_items =
@@ -280,27 +191,14 @@ impl WorkUsage {
     }
 }
 
-/// One disk incident. The evaluation opens and closes it. The caller owns
-/// the usage, the pass, the cooldown, and the outstanding-operation flag,
-/// and changes them when an executor acts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DiskIncident {
-    /// The capacity domain of the incident.
     pub domain: CapacityDomainKey,
-    /// The volumes with a trigger episode that did not recover. Only a
-    /// stable recovery of the volume removes its entry. The incident stays
-    /// open while the list has an entry, also when the volume changes its
-    /// capacity domain or its selector, or is not in the snapshot.
     pub unrecovered: Vec<VolumeId>,
-    /// The charges against the incident ceilings.
     pub usage: WorkUsage,
-    /// The charges of the pass in progress.
     pub current_pass: Option<WorkUsage>,
-    /// The number of passes that the incident started.
     pub passes_started: u32,
-    /// The cooldown that inhibits the next pass.
     pub cooldown: Option<Cooldown>,
-    /// True when an operation of the incident is not settled.
     pub outstanding_operation: bool,
 }
 
@@ -317,12 +215,10 @@ impl DiskIncident {
         }
     }
 
-    /// True when a new pass cannot start.
     fn passes_exhausted(&self, guard: &DiskGuard) -> bool {
         self.current_pass.is_none() && self.passes_started >= guard.max_passes_per_incident.get()
     }
 
-    /// True when a ceiling of the incident admits no further work.
     fn exhausted(&self, guard: &DiskGuard) -> bool {
         self.usage.bytes_left(guard.incident_limit) == Bytes::ZERO
             || self.usage.items_left(guard.incident_item_limit) == EntryCount::ZERO
@@ -330,23 +226,13 @@ impl DiskIncident {
     }
 }
 
-/// The window state of one selected volume.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DiskVolumeState {
-    /// The selector of the configuration.
     pub selector: String,
-    /// The volume that the selector resolved to in the latest evaluation
-    /// that had one.
     pub volume_id: Option<VolumeId>,
-    /// The window of the entry predicate, or of the continuation predicate
-    /// while an incident is open.
     pub entry_window: QualificationWindow,
-    /// True when `entry_window` has samples of the continuation predicate.
-    /// Such a window does not qualify the narrower entry predicate.
     pub entry_is_continuation: bool,
-    /// The window of the emergency predicate.
     pub emergency_window: QualificationWindow,
-    /// The window of stable recovery.
     pub recovery_window: QualificationWindow,
 }
 
@@ -363,109 +249,63 @@ impl DiskVolumeState {
     }
 }
 
-/// The state of the disk guard that the caller keeps between evaluations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct DiskGuardState {
-    /// One entry for each selected volume.
     pub volumes: Vec<DiskVolumeState>,
-    /// The open incidents, one for each capacity domain.
     pub incidents: Vec<DiskIncident>,
 }
 
-/// The available capacity against the thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapacityLevel {
-    /// At or above `recover_above`.
     AtRecoveryTarget,
-    /// At or above `warn_below` and below `recover_above`.
     AboveWarning,
-    /// Below `warn_below` and at or above `reclaim_below`.
     Warning,
-    /// Below `reclaim_below` and at or above `emergency_below`.
     Reclaim,
-    /// Below `emergency_below`.
     Emergency,
-    /// No usable capacity observation. This level is not a safe level.
     Unknown,
 }
 
-/// The evaluation of one selected volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VolumeTrigger {
-    /// The selector of the configuration.
     pub selector: String,
-    /// The volume that the selector resolved to.
     pub volume_id: Option<VolumeId>,
-    /// The mount generation of the volume.
     pub mount_id: Option<MountId>,
-    /// The capacity domain of the volume. `None` when the membership is not
-    /// verified.
     pub domain: Option<CapacityDomainKey>,
-    /// True when the capacity-domain membership is verified.
     pub domain_verified: bool,
-    /// The capacity against the thresholds.
     pub level: CapacityLevel,
-    /// The incident state of the trigger.
     pub state: TriggerState,
-    /// The available capacity, when the observation is usable.
     pub available: Option<Bytes>,
-    /// The evidence that the evaluation used.
     pub evidence: EvidenceReport,
-    /// The window of the entry or continuation predicate.
     pub entry_window: WindowReport,
-    /// The window of the emergency predicate.
     pub emergency_window: WindowReport,
-    /// The window of stable recovery.
     pub recovery_window: WindowReport,
-    /// True when the capacity domain has an open incident.
     pub incident_open: bool,
-    /// The reasons that no action is admissible for this trigger now.
     pub reasons: Vec<Explanation>,
 }
 
-/// The available capacity of one capacity domain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DomainCapacity {
-    /// The domain.
     pub domain: CapacityDomainKey,
-    /// The smallest usable available capacity of its selected volumes.
     pub available: Bytes,
-    /// The selectors of its selected volumes.
     pub selectors: Vec<String>,
 }
 
-/// The available capacity of the selected volumes, with each pool of free
-/// space counted one time.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct CapacityOverview {
-    /// The capacity of each verified domain.
     pub domains: Vec<DomainCapacity>,
-    /// The selectors of volumes that have a usable capacity and no verified
-    /// capacity-domain membership. Their capacity is not in the sum.
     pub not_summed: Vec<String>,
-    /// The selectors of volumes that have no usable capacity observation.
-    /// Their capacity is not in the sum, and `total_available` is `None`.
     pub unusable: Vec<String>,
-    /// The sum of the domain capacities. `None` when there is no verified
-    /// domain, a selected volume has no usable observation, or the sum
-    /// overflows.
     pub total_available: Option<Bytes>,
 }
 
-/// The result of [`evaluate_disk_guard`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskEvaluation {
-    /// One trigger for each selected volume, in the sequence of the
-    /// configuration.
     pub volumes: Vec<VolumeTrigger>,
-    /// The capacity of the selected volumes by domain.
     pub capacity: CapacityOverview,
-    /// The state that the caller keeps for the next evaluation.
     pub next_state: DiskGuardState,
 }
 
-/// The values of the configuration that a volume evaluation uses.
 struct Thresholds<'a> {
     guard: &'a DiskGuard,
     sustain: Nanoseconds,
@@ -491,7 +331,6 @@ impl Thresholds<'_> {
     }
 }
 
-/// The reason that a trigger state gives when it admits no action.
 pub(super) const fn state_reason(state: TriggerState) -> Option<Explanation> {
     let (reason, detail): (DecisionReason, ReasonDetail) = match state {
         TriggerState::Normal | TriggerState::Advisory => (
@@ -519,21 +358,6 @@ pub(super) const fn state_reason(state: TriggerState) -> Option<Explanation> {
     Some(Explanation::new(reason, detail))
 }
 
-/// Evaluates the disk guard for one snapshot.
-///
-/// The function classifies the available capacity of each selected volume
-/// against `warn_below`, `reclaim_below`, `emergency_below`, and
-/// `recover_above`, and advances the qualification windows of `state`. It
-/// opens an incident when an entry predicate qualifies and closes it when
-/// each latched volume of the domain has a stable recovery and no operation
-/// is outstanding. It does not change the usage of an incident.
-///
-/// The function is pure: equal arguments give an equal result.
-///
-/// # Errors
-///
-/// Returns a [`PolicyInputError`] when a list of the snapshot is longer than
-/// its limit.
 pub fn evaluate_disk_guard(
     context: &EvaluationContext<'_>,
     state: &DiskGuardState,
@@ -572,8 +396,6 @@ pub fn evaluate_disk_guard(
         next_volumes.push(next);
     }
 
-    // An incident closes when each of its volumes has a stable recovery
-    // and no operation is outstanding.
     incidents.retain(|incident| incident.outstanding_operation || !incident.unrecovered.is_empty());
     for (trigger, next) in volumes.iter_mut().zip(&next_volumes) {
         let incident: Option<&DiskIncident> =
@@ -593,8 +415,6 @@ pub fn evaluate_disk_guard(
     })
 }
 
-/// Applies the incident conditions to a qualified trigger and sets its
-/// reasons.
 fn apply_incident(
     context: &EvaluationContext<'_>,
     guard: &DiskGuard,
@@ -640,8 +460,6 @@ fn apply_incident(
     }
 }
 
-/// The incident of a volume: the one that has the volume as unrecovered,
-/// or the one of the capacity domain of the volume.
 fn incident_index(
     incidents: &[DiskIncident],
     volume: Option<&VolumeId>,
@@ -662,9 +480,6 @@ fn incident_index(
         })
 }
 
-/// The trigger and the next state of a volume whose evidence is not usable.
-/// Each window resets. No incident changes: missing evidence cannot clear
-/// an episode.
 fn blocked_volume(
     thresholds: &Thresholds<'_>,
     prior: &DiskVolumeState,
@@ -762,9 +577,6 @@ fn evaluate_volume(
     measured_volume(context, thresholds, prior, evidence, &usable, incidents)
 }
 
-/// Latches a volume with a qualified trigger and a verified capacity domain
-/// in its incident. Opens the incident of the domain when the volume has
-/// none. Returns the index of the incident.
 fn latch_volume(
     incidents: &mut Vec<DiskIncident>,
     incident: Option<usize>,
@@ -783,7 +595,6 @@ fn latch_volume(
     index
 }
 
-/// Advances the windows of a volume that has a usable capacity.
 fn measured_volume(
     context: &EvaluationContext<'_>,
     thresholds: &Thresholds<'_>,
@@ -812,10 +623,6 @@ fn measured_volume(
     };
 
     let mut incident: Option<usize> = incident_index(incidents, Some(volume_id), known.as_ref());
-    // With an open incident, the continuation predicate applies: capacity
-    // below the recovery target. Otherwise the entry predicate applies. A
-    // window of the continuation predicate cannot qualify the narrower
-    // entry predicate, so it starts again when the incident is closed.
     let continuation: bool = incident.is_some();
     let entry_threshold: Bytes = if continuation {
         guard.recover_above
@@ -899,8 +706,6 @@ fn measured_volume(
     (trigger, next)
 }
 
-/// Groups the usable capacities by capacity domain. A volume with no
-/// verified membership is not in a sum.
 fn capacity_overview(volumes: &[VolumeTrigger]) -> CapacityOverview {
     let mut overview: CapacityOverview = CapacityOverview::default();
     for volume in volumes {
@@ -940,59 +745,33 @@ fn capacity_overview(volumes: &[VolumeTrigger]) -> CapacityOverview {
     overview
 }
 
-/// The decision for one cleanup candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CleanupDecision {
-    /// The identity of the target.
     pub target_id: TargetId,
-    /// The rule that found the target.
     pub rule_id: RuleId,
-    /// The volume of the target.
     pub volume_id: VolumeId,
-    /// The decision.
     pub decision: CandidateDecision,
-    /// Each reason, with the primary reason first. Empty for an eligible
-    /// candidate.
     pub reasons: Vec<Explanation>,
-    /// The position among the candidates of the volume that passed the
-    /// eligibility checks, from 1. A candidate that only a budget excludes
-    /// keeps its rank.
     pub rank: Option<u32>,
-    /// True when the first batch has the candidate.
     pub in_first_batch: bool,
-    /// The `work_bytes` charge.
     pub work_bytes: Option<Bytes>,
-    /// The number of entries.
     pub item_count: Option<EntryCount>,
-    /// The estimate of reclaimable bytes. It is not a promise.
     pub estimated_reclaimable_bytes: Option<Bytes>,
 }
 
-/// The allowance that the first batch of a volume has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DiskAllowance {
-    /// The `work_bytes` ceiling of one batch.
     pub batch_limit: Bytes,
-    /// The `work_bytes` that the pass can still charge.
     pub pass_remaining: Bytes,
-    /// The `work_bytes` that the incident can still charge.
     pub incident_remaining: Bytes,
-    /// The entry ceiling of one batch.
     pub batch_item_limit: EntryCount,
-    /// The entries that the pass can still charge.
     pub pass_items_remaining: EntryCount,
-    /// The entries that the incident can still charge.
     pub incident_items_remaining: EntryCount,
-    /// The passes that the incident can still start, the pass in progress
-    /// included.
     pub passes_remaining: u32,
-    /// The time ceiling of one pass.
     pub pass_time_limit: Nanoseconds,
 }
 
 impl DiskAllowance {
-    /// `planned` is the charge of the first batches of other volumes of
-    /// the same incident in this plan. It counts as reserved.
     fn of(
         guard: &DiskGuard,
         incident: Option<&DiskIncident>,
@@ -1007,8 +786,6 @@ impl DiskAllowance {
         let in_progress: Option<WorkUsage> = incident.and_then(|incident| incident.current_pass);
         let new_passes: u32 = guard.max_passes_per_incident.get().saturating_sub(started);
         let passes_remaining: u32 = new_passes.saturating_add(u32::from(in_progress.is_some()));
-        // With no pass in progress, the first batch starts a new pass. With
-        // no pass left, the pass allowance is zero.
         let pass: Option<WorkUsage> = in_progress
             .or((new_passes > 0).then(WorkUsage::default))
             .map(|pass| pass.with_planned(planned));
@@ -1026,11 +803,7 @@ impl DiskAllowance {
         }
     }
 
-    /// The reason that the charge cannot be in a batch of this allowance,
-    /// with the tightest ceiling first.
     fn exceeded(&self, work: Bytes, items: EntryCount) -> Option<ReasonDetail> {
-        // A ceiling with nothing left admits no candidate, also one with a
-        // charge of zero.
         let pass_full: bool =
             self.pass_remaining == Bytes::ZERO || self.pass_items_remaining == EntryCount::ZERO;
         let incident_full: bool = self.incident_remaining == Bytes::ZERO
@@ -1054,46 +827,26 @@ impl DiskAllowance {
     }
 }
 
-/// The first batch that an incident of one volume would dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FirstBatch {
-    /// The selector of the volume.
     pub selector: String,
-    /// The volume.
     pub volume_id: Option<VolumeId>,
-    /// True when no reason inhibits the batch at this snapshot.
     pub admissible_now: bool,
-    /// The reasons that inhibit the batch at this snapshot.
     pub blocked_by: Vec<Explanation>,
-    /// The targets of the batch, in rank sequence.
     pub targets: Vec<TargetId>,
-    /// The sum of the `work_bytes` charges of the targets.
     pub work_bytes: Bytes,
-    /// The sum of the entry counts of the targets.
     pub item_count: EntryCount,
-    /// The sum of the estimates of reclaimable bytes. `None` when a target
-    /// has no estimate. It is not a promise.
     pub estimated_reclaimable_bytes: Option<Bytes>,
-    /// The allowance that the batch was built under.
     pub allowance: DiskAllowance,
-    /// The rules of the targets that have no per-rule allowance in the
-    /// snapshot. The per-rule ceiling was not evaluated for them, and the
-    /// batch is not admissible while the list has an entry.
     pub rules_without_ceiling: Vec<RuleId>,
 }
 
-/// The result of [`plan_cleanup`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct CleanupPlan {
-    /// The decision for each candidate: the ranked candidates of each
-    /// selected volume first, then the others by target identity.
     pub decisions: Vec<CleanupDecision>,
-    /// The first batch of each selected volume, in the sequence of the
-    /// configuration.
     pub first_batches: Vec<FirstBatch>,
 }
 
-/// The path lists and the settings that the candidate checks use.
 struct CleanupChecks<'a> {
     guard: &'a DiskGuard,
     global_paths: PathSet,
@@ -1111,9 +864,6 @@ impl CleanupChecks<'_> {
         }
     }
 
-    /// The reasons that exclude a candidate, in the sequence of
-    /// `docs/POLICY_SPEC.md` section 7: hard protections, authority, user
-    /// exclusions, target eligibility, and observation quality.
     fn reasons(&self, candidate: &CleanupCandidate, volume_selected: bool) -> Vec<Explanation> {
         use DecisionReason as Reason;
         use ReasonDetail as Detail;
@@ -1182,9 +932,6 @@ impl CleanupChecks<'_> {
     }
 }
 
-/// The rank key of an eligible candidate: the position of its rule in
-/// `approved_rules`, the lower rebuild cost, the longer known inactivity,
-/// and the target identity.
 fn rank_key<'a>(
     guard: &DiskGuard,
     candidate: &'a CleanupCandidate,
@@ -1221,26 +968,8 @@ fn decision_for(candidate: &CleanupCandidate, reasons: Vec<Explanation>) -> Clea
     }
 }
 
-/// The allowance pool of a volume in a plan: its incident, or its capacity
-/// domain when no incident is open.
 type Pool = (Option<usize>, Option<CapacityDomainKey>);
 
-/// Decides the eligibility of each cleanup candidate and builds the first
-/// batch of each selected volume.
-///
-/// A candidate must have a rule in `approved_rules`, a ready rule, no
-/// protection, no exclusion, the requesting user as its owner, known
-/// inactivity, and a known charge. The eligible candidates of a volume are
-/// ranked, and the first batch takes them in rank sequence under the batch,
-/// pass, per-rule, and incident ceilings. A candidate is indivisible: one
-/// whose charge is larger than a remaining ceiling is skipped. The per-rule
-/// allowances of the snapshot are charged by the first batches of all volumes
-/// in sequence. A rule with no allowance is not bound: the batch lists it in
-/// `rules_without_ceiling` and is not admissible.
-///
-/// The first batch is what an incident would dispatch first. `blocked_by`
-/// tells why it is not admissible at this snapshot. The function reserves no
-/// budget.
 pub fn plan_cleanup(
     context: &EvaluationContext<'_>,
     evaluation: &DiskEvaluation,
@@ -1259,12 +988,8 @@ pub fn plan_cleanup(
         context.authority_reasons(guard.enabled, context.grants.evict_regenerable_data);
 
     let mut plan: CleanupPlan = CleanupPlan::default();
-    // The per-rule allowances are shared by the first batches of the plan.
     let mut rule_left: Vec<RuleAllowance> = snapshot.rule_allowances.clone();
     let mut placed: Vec<bool> = vec![false; snapshot.candidates.len()];
-    // The charge of the first batches by incident, or by capacity domain
-    // when no incident is open: the volumes of one domain share one
-    // allowance.
     let incidents: &[DiskIncident] = &evaluation.next_state.incidents;
     let mut planned: Vec<(Pool, (Bytes, EntryCount))> = Vec::new();
     for trigger in &evaluation.volumes {
@@ -1321,8 +1046,6 @@ pub fn plan_cleanup(
             plan.decisions.push(decision_for(candidate, reasons));
         }
     }
-    // The ranked candidates keep the sequence of the volumes and the ranks.
-    // The others follow by target identity.
     let ranked: usize = plan
         .decisions
         .iter()
@@ -1334,7 +1057,6 @@ pub fn plan_cleanup(
     plan
 }
 
-/// True when the rule has an allowance and the charge is larger than it.
 fn exceeds_rule(rules: &[RuleAllowance], rule_id: &RuleId, work: Bytes, items: EntryCount) -> bool {
     rules
         .iter()
@@ -1342,8 +1064,6 @@ fn exceeds_rule(rules: &[RuleAllowance], rule_id: &RuleId, work: Bytes, items: E
         .is_some_and(|rule| work > rule.remaining_bytes || items > rule.remaining_items)
 }
 
-/// Charges the allowance of the rule of a placed candidate, or records that
-/// the rule has none.
 fn charge_rule(
     rules: &mut [RuleAllowance],
     candidate: &CleanupCandidate,
@@ -1355,7 +1075,6 @@ fn charge_rule(
         .find(|rule| rule.rule_id == candidate.rule_id)
     {
         Some(rule) => {
-            // `exceeds_rule` made sure that the charge fits.
             rule.remaining_bytes = rule
                 .remaining_bytes
                 .checked_sub(work)
@@ -1373,7 +1092,6 @@ fn charge_rule(
     }
 }
 
-/// Sets the reasons that inhibit the batch and its admissibility.
 fn finish_batch(
     batch: &mut FirstBatch,
     trigger: &VolumeTrigger,
@@ -1412,8 +1130,6 @@ fn finish_batch(
     batch.admissible_now = batch.blocked_by.is_empty();
 }
 
-/// Takes the ranked candidates into the first batch and records a decision
-/// for each one.
 fn fill_batch(
     trigger: &VolumeTrigger,
     authority: &[Explanation],
@@ -1448,7 +1164,6 @@ fn fill_batch(
         rank = rank.saturating_add(1);
         let mut decision: CleanupDecision = decision_for(candidate, Vec::new());
         decision.rank = Some(rank);
-        // The eligibility checks made sure that the two values are known.
         let (Some(work), Some(items)) = (candidate.work_bytes, candidate.item_count) else {
             decisions.push(decision);
             continue;
@@ -1459,8 +1174,6 @@ fn fill_batch(
             decision.reasons = vec![reason];
             decision.decision = CandidateDecision::Skipped;
         } else if bytes_left == Bytes::ZERO || items_left == EntryCount::ZERO {
-            // A ceiling of the batch has nothing left. Not even a charge of
-            // zero bytes is placed.
             decision.reasons = vec![Explanation::new(
                 DecisionReason::BudgetExhausted,
                 ReasonDetail::BatchFull,
@@ -1492,8 +1205,6 @@ fn fill_batch(
                 .and_then(|(sum, estimate)| sum.checked_add(estimate));
             decision.in_first_batch = true;
         } else {
-            // The candidate fits an empty batch and does not fit the rest of
-            // this one. A later batch can take it.
             decision.reasons = vec![Explanation::new(
                 DecisionReason::BudgetExhausted,
                 ReasonDetail::BatchFull,

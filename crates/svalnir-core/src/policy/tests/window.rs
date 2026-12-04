@@ -1,5 +1,3 @@
-//! Qualification windows: start, continue, qualify, and reset.
-
 use super::SECOND;
 use crate::id::{BootId, ClockDomainId, CollectorEpochId, SampleId};
 use crate::policy::{
@@ -38,7 +36,6 @@ fn next(window: &QualificationWindow, evidence: WindowEvidence) -> WindowStep {
     advance(window, evidence, REQUIRED, MAX_GAP)
 }
 
-/// Applies qualifying samples at the given times and returns the last step.
 fn run(times: &[u64]) -> WindowStep {
     let mut window: QualificationWindow = QualificationWindow::Idle;
     let mut last: Option<WindowStep> = None;
@@ -52,7 +49,6 @@ fn run(times: &[u64]) -> WindowStep {
 
 #[test]
 fn a_window_starts_continues_and_qualifies_at_the_exact_duration() {
-    // (sample times in nanoseconds, transition, qualified, observed)
     let cases: [(&[u64], WindowTransition, bool, u64); 5] = [
         (&[0], WindowTransition::Started, false, 0),
         (
@@ -100,7 +96,6 @@ fn a_repeated_read_of_one_sample_does_not_advance_the_window() {
         assert!(!step.report.qualified);
         assert_eq!(step.report.instants, 1);
     }
-    // A different sample identity at the same instant is the same instant.
     let same_instant: WindowEvidence = WindowEvidence::Holds(QualifyingSample {
         binding: binding(),
         at: MonotonicNanos::new(0),
@@ -113,7 +108,6 @@ fn a_repeated_read_of_one_sample_does_not_advance_the_window() {
 
 #[test]
 fn a_gap_restarts_the_window_and_does_not_count_as_time() {
-    // A gap that is equal to the limit continues the window.
     let at_limit: WindowStep = run(&[0, 10 * SECOND]);
     assert_eq!(at_limit.report.transition, WindowTransition::Continued);
 
@@ -125,8 +119,6 @@ fn a_gap_restarts_the_window_and_does_not_count_as_time() {
     assert_eq!(after_gap.report.observed_for, Nanoseconds::ZERO);
     assert_eq!(after_gap.report.instants, 1);
 
-    // The time before the gap is lost: the window qualifies 30 seconds
-    // after the restart, not 30 seconds after the first sample.
     let mut window: QualificationWindow = after_gap.window;
     for seconds in [30, 40] {
         let step: WindowStep = next(&window, holds(seconds * SECOND + 1));
@@ -163,13 +155,11 @@ fn a_contradiction_or_an_unusable_sample_resets_the_window() {
         assert_eq!(step.window, QualificationWindow::Idle);
         assert!(!step.report.qualified);
 
-        // An idle window stays idle.
         let idle: WindowStep = next(&QualificationWindow::Idle, evidence);
         assert_eq!(idle.report.transition, WindowTransition::Idle);
         assert_eq!(idle.window, QualificationWindow::Idle);
     }
 
-    // The window needs the full duration again after the reset.
     let restarted: WindowStep = next(&QualificationWindow::Idle, holds(25 * SECOND));
     assert_eq!(restarted.report.transition, WindowTransition::Started);
     assert!(!next(&restarted.window, holds(30 * SECOND)).report.qualified);
@@ -197,7 +187,6 @@ fn a_changed_identity_or_clock_restarts_the_window() {
         (remounted, ResetCause::IdentityChanged),
     ];
     for (changed, cause) in cases {
-        // The sample would qualify the window if the binding were the same.
         let step: WindowStep = next(&open.window, holds_with(changed, 30 * SECOND));
         assert_eq!(step.report.transition, WindowTransition::Restarted(cause));
         assert!(!step.report.qualified);

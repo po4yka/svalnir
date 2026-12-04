@@ -1,25 +1,3 @@
-//! The action contract: classes, plans, operations, steps, outcomes,
-//! errors, budgets, leases, and the journal interface.
-//!
-//! `docs/ACTION_CONTRACTS.md` owns the contract. This module has types and
-//! pure functions only. It deletes no file and signals no process.
-//!
-//! | Module | Contents | Section of `docs/ACTION_CONTRACTS.md` |
-//! | --- | --- | --- |
-//! | [`class`] | Action classes and trigger classes | 1, 3 |
-//! | [`plan`] | The immutable plan, its bindings, and its approval | 2, 3 |
-//! | [`envelope`] | The immutable request envelope of one step | 3 |
-//! | [`budget`] | Budgets and resource leases | 5 |
-//! | [`state`] | Plan, operation, and step states and their transitions | 6 |
-//! | [`operation`] | The operation record and its steps | 2, 6, 9 |
-//! | [`outcome`] | Target results, aggregation, and resource effects | 9 |
-//! | [`error`] | The error and retry taxonomy | 10 |
-//! | [`journal`] | The journal interface and the recording rule | 11, 12 |
-//! | [`reconciliation`] | The result of the reconciliation of one step | 12 |
-//! | [`worktree`] | The worktree binding of a plan that moves a linked Git worktree to the Trash | 7 |
-//! | [`duplicate`] | The duplicate binding of a plan that moves copies of duplicate groups to the Trash | 7 |
-//! | [`checked`] | Records that passed a consistency check | |
-
 pub mod budget;
 pub mod checked;
 pub mod class;

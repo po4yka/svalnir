@@ -1,10 +1,3 @@
-//! Volume identity and capacity-domain membership.
-//!
-//! `docs/RESOURCE_MODEL.md` sections 2 and 7 own the identity. APFS volumes
-//! of one container share free space. The identity records that
-//! relationship, so a consumer does not add the available capacity of
-//! sibling volumes.
-
 use serde::{Deserialize, Serialize};
 
 use crate::encoding::wire_enum;
@@ -12,77 +5,42 @@ use crate::file::{DeviceNumber, LosslessPath};
 use crate::id::{CapacityDomainId, MountId, VolumeId};
 
 wire_enum! {
-    /// The kind of a shared-capacity domain.
     CapacityDomainKind {
-        /// An APFS container.
         ApfsContainer => "apfs_container",
     }
 }
 
-/// Whether a volume shares its free space with other volumes.
-///
-/// JSON encodes the value as an object with a `membership` field. A
-/// `membership` that this build does not know decodes to `Unrecognized`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "membership", rename_all = "snake_case")]
 pub enum CapacityDomainMembership {
-    /// The volume is a verified member of a shared-capacity domain.
     Shared {
-        /// The domain. Sibling volumes have the same identity.
         domain_id: CapacityDomainId,
-        /// The kind of the domain.
         domain_kind: CapacityDomainKind,
     },
-    /// The volume is verified to share its free space with no other volume.
     Exclusive,
-    /// The relationship is not verified. Do not use the volume in a
-    /// cross-volume sum or in shared-domain automation.
     Unknown,
-    /// A membership value that this build does not recognize. Use it as
-    /// `Unknown`.
     #[serde(other)]
     Unrecognized,
 }
 
-/// The pool of free space that a capacity measurement of a volume draws on.
-///
-/// Two volumes with equal keys report the same free space. Count that space
-/// one time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CapacityKey<'a> {
-    /// A shared-capacity domain.
     Domain(&'a CapacityDomainId),
-    /// One volume with exclusive free space.
     Volume(&'a VolumeId),
 }
 
-/// The identity of one mounted volume.
-///
-/// A mount path, a volume UUID, or a device number alone is not a durable
-/// identity. The record keeps each piece of evidence that the collector has.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VolumeIdentity {
-    /// The opaque identity of the volume record.
     pub volume_id: VolumeId,
-    /// The mount generation. A remount makes a new generation.
     pub mount_id: MountId,
-    /// The path at which the volume is mounted.
     pub mount_point: LosslessPath,
-    /// The device number of the mounted filesystem.
     pub device: DeviceNumber,
-    /// The filesystem type name that `statfs` reports, for example `apfs`.
     pub filesystem_type: String,
-    /// The volume UUID, when the collector can read it.
     pub volume_uuid: Option<String>,
-    /// The shared-capacity relationship of the volume.
     pub capacity_domain: CapacityDomainMembership,
 }
 
 impl VolumeIdentity {
-    /// The pool of free space that this volume draws on. Returns `None`
-    /// when the relationship is not verified or the domain has a kind that
-    /// this build does not recognize; the capacity of such a volume
-    /// cannot be added to that of another volume.
     pub fn capacity_key(&self) -> Option<CapacityKey<'_>> {
         match &self.capacity_domain {
             CapacityDomainMembership::Shared {
@@ -96,7 +54,6 @@ impl VolumeIdentity {
         }
     }
 
-    /// Whether the two volumes are verified to report the same free space.
     pub fn shares_capacity_with(&self, other: &Self) -> bool {
         match (self.capacity_key(), other.capacity_key()) {
             (Some(own), Some(theirs)) => own == theirs,
@@ -182,7 +139,6 @@ mod tests {
         assert!(volumes[0].shares_capacity_with(&volumes[1]));
         assert!(!volumes[0].shares_capacity_with(&volumes[2]));
         assert!(!volumes[3].shares_capacity_with(&volumes[0]));
-        // An unknown relationship is not a verified one, also with itself.
         assert!(!volumes[4].shares_capacity_with(&volumes[4]));
 
         let keys: HashSet<CapacityKey<'_>> = volumes

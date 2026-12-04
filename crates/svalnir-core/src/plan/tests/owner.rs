@@ -1,5 +1,3 @@
-//! The manual plan of one owner operation ([`super::super::build_owner_plan`]).
-
 use super::{
     Fixture, LAYOUT, LIFETIME, SECOND, USER, charge, path, rule, rule_reference, rule_with,
 };
@@ -111,8 +109,6 @@ fn an_owner_plan_has_one_step_and_the_limits_of_its_command() {
             plan.limits.execution_deadline,
             Nanoseconds::new(125 * SECOND)
         );
-        // The preview has the scope root and no estimate of reclaimed
-        // bytes: the producer selects its own data.
         let preview = &outcome.preview.targets[0];
         assert_eq!(preview.path.as_ref(), Some(&binding.root_path));
         assert_eq!(preview.estimate.estimated_reclaimable_bytes, None);
@@ -142,8 +138,6 @@ fn a_protected_excluded_or_proposed_scope_is_left_out() {
         ),
         [OmissionReason::HardProtected]
     );
-    // An exclusion inside the root leaves the whole root out: the command
-    // acts on the whole scope.
     let excluded = Fixture::with_protections("excluded_paths = [\"~/Library/Caches/tool/keep\"]");
     assert_eq!(
         reasons(

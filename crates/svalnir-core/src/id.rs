@@ -1,31 +1,13 @@
-//! Opaque identities.
-//!
-//! `docs/RESOURCE_MODEL.md` section 2 and `docs/INTERFACES.md` section 3 own
-//! the identities. Each identity is a distinct type and an opaque string in
-//! JSON. An identity names a record that the agent holds. It is not
-//! permission to inspect or change the entity, and a consumer must not read
-//! meaning from its text.
-//!
-//! The text has 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`,
-//! and `-`.
-
 use thiserror::Error;
 
-/// The largest length of an identity, in bytes.
 pub const MAX_ID_LENGTH: usize = 128;
 
-/// The reason an identity text was rejected.
-///
-/// The error does not repeat the rejected text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum IdError {
-    /// The text is empty.
     #[error("the identity is empty")]
     Empty,
-    /// The text is longer than [`MAX_ID_LENGTH`].
     #[error("the identity is longer than 128 bytes")]
     TooLong,
-    /// The text has a character outside the permitted set.
     #[error("the identity has a character other than a letter, a digit, `.`, `_`, `:`, or `-`")]
     InvalidCharacter,
 }
@@ -53,19 +35,12 @@ macro_rules! opaque_id {
             pub struct $name(String);
 
             impl $name {
-                /// Makes the identity from its text.
-                ///
-                /// # Errors
-                ///
-                /// Returns an [`IdError`] when the text is empty, too long,
-                /// or has a character outside the permitted set.
                 pub fn new(text: impl Into<String>) -> Result<Self, IdError> {
                     let text: String = text.into();
                     validate(&text)?;
                     Ok(Self(text))
                 }
 
-                /// The text of the identity.
                 pub fn as_str(&self) -> &str {
                     &self.0
                 }
@@ -108,82 +83,42 @@ macro_rules! opaque_id {
 }
 
 opaque_id! {
-    /// Identity of one scan and its recorded inventory.
     ScanId;
-    /// Identity of one duplicate detection and its result
-    /// (`docs/RESOURCE_MODEL.md` section 8, "Duplicate files").
     DuplicateResultId;
-    /// Identity of one plan.
     PlanId;
-    /// Identity of one admitted operation.
     OperationId;
-    /// Identity of one step of an operation.
     StepId;
-    /// Identity of one action target. The agent holds the identity evidence.
     TargetId;
-    /// Correlation identity of one client request. It is not a plan,
-    /// operation, or step identity.
     RequestId;
-    /// Identity of one activated policy revision.
     PolicyRevisionId;
-    /// Identity of one cleanup rule. A rule reference also needs the
-    /// implementation revision of the rule.
     RuleId;
-    /// Identity of one immutable implementation revision of a cleanup rule.
     RuleRevisionId;
-    /// Identity of one policy incident. Its budgets and stop conditions
-    /// govern automatic work.
     IncidentId;
-    /// Identity of one policy decision.
     DecisionId;
-    /// Identity of one executor lifetime. A restart makes a new epoch.
     ExecutorEpochId;
-    /// Identity of one standing action grant.
     ActionGrantId;
-    /// Identity of one privilege grant that the helper owns.
     PrivilegeGrantId;
-    /// Identity of one resource lease.
     LeaseId;
-    /// Identity of one approved cleanup root. The agent holds the identity
-    /// evidence of the root.
     RootId;
-    /// Identity of one authenticated client session.
     SessionId;
 
-    /// Identity of the record that an observation scope refers to.
     IdentityId;
-    /// Identity of one acquisition of a measurement.
     SampleId;
-    /// Identity of one monotonic clock domain.
     ClockDomainId;
-    /// Identity of one boot of the host.
     BootId;
-    /// Identity of one collector lifetime. A restart makes a new epoch.
     CollectorEpochId;
-    /// Identity of the process that collected a measurement.
     WorkerId;
-    /// Identity of one collection adapter.
     AdapterId;
 
-    /// Identity of one mounted volume record.
     VolumeId;
-    /// Identity of one mount generation. A mount path can be used again.
     MountId;
-    /// Identity of one verified shared-capacity relationship, such as an
-    /// APFS container.
     CapacityDomainId;
-    /// Identity of one process generation.
     ProcessGenerationId;
-    /// Identity of one running application or managed-job instance.
     ApplicationInstanceId;
-    /// Identity of one verified member list of an application. A membership
-    /// change makes a new identity.
     MembershipSnapshotId;
 }
 
 impl RequestId {
-    /// Makes a request identity from the wall-clock time and the process ID
-    /// of the client. The result has the form `request_HEX_HEX`.
     pub fn from_client_parts(unix_nanoseconds: u128, process_id: u32) -> Self {
         Self(format!("request_{unix_nanoseconds:x}_{process_id:x}"))
     }
@@ -213,8 +148,6 @@ impl From<ProcessGenerationId> for IdentityId {
     }
 }
 
-// An application scope refers to a membership snapshot. An application
-// instance does not convert, because its members can change.
 impl From<MembershipSnapshotId> for IdentityId {
     fn from(id: MembershipSnapshotId) -> Self {
         Self(id.0)

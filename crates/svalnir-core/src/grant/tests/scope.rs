@@ -1,5 +1,3 @@
-//! Tests of the scope of a configuration and of the scope difference.
-
 use super::super::{
     AffectedGuards, PolicyScope, ProtectionTable, ScopeChange, ScopeDifference,
     ScopeDifferenceKind, ScopeEffect, ScopeError, ScopeSubject, difference, effect_on,
@@ -17,13 +15,10 @@ fn scope(config: &ValidatedConfig) -> PolicyScope {
     PolicyScope::of(config, &registry()).unwrap()
 }
 
-/// The differences from the base configuration to the base configuration
-/// with `changes`.
 fn changed(changes: &[(&str, &str)]) -> Vec<ScopeDifference> {
     difference(&scope(&base_config()), &scope(&config(changes)))
 }
 
-/// The one difference of `differences`.
 fn only(differences: &[ScopeDifference]) -> &ScopeDifference {
     assert_eq!(differences.len(), 1, "{differences:#?}");
     &differences[0]
@@ -41,16 +36,13 @@ fn a_scope_is_a_deterministic_function_of_the_configuration() {
     let second = scope(&base_config());
     assert_eq!(first, second);
     assert_eq!(difference(&first, &second), []);
-    // The sequence of a list in the document has no effect.
     let reordered = scope(&config(&[(
         r#"["svalnir.expired-temporary", "xcode.inactive-derived-data"]"#,
         r#"["xcode.inactive-derived-data", "svalnir.expired-temporary"]"#,
     )]));
     assert_eq!(first, reordered);
-    // The record round-trips.
     let json = serde_json::to_string(&first).unwrap();
     assert_eq!(serde_json::from_str::<PolicyScope>(&json).unwrap(), first);
-    // Two computations of one difference are equal, entry by entry.
     let changes = [("allow_force_quit = true", "allow_force_quit = false")];
     assert_eq!(changed(&changes), changed(&changes));
 }
@@ -86,7 +78,6 @@ fn the_scope_has_the_classes_that_the_configuration_can_use() {
         [ActionClass::RequestApplicationExit]
     );
     assert_eq!(graceful.escalations(PolicyId::MemoryGuard), []);
-    // A guard that the configuration does not request can use no class.
     let off = scope(&config(&[(
         "[disk_guard]\nenabled = true",
         "[disk_guard]\nenabled = false",
@@ -129,8 +120,6 @@ fn a_rule_that_the_registry_cannot_resolve_gives_no_scope() {
             rule: rule_ref(TEMPORARY, "r1")
         })
     );
-    // A rule that is only proposed can be in a scope. The authorization
-    // refuses its automatic use.
     let proposed = super::registry_with(&LifecycleState::Proposed);
     assert_eq!(PolicyScope::of(&config, &proposed).unwrap(), scope(&config));
 }
@@ -175,8 +164,6 @@ fn an_eligible_root_is_widening_when_added_and_narrowing_when_removed() {
         ScopeEffect::Narrowing
     );
 
-    // A new application budget is a new target of the budget trigger. Its
-    // thresholds are not listed again.
     let budget = changed(&[(
         "restart = \"never\"\n",
         "restart = \"never\"\n\n[[memory_guard.app_budgets]]\nid = \"render\"\n\
@@ -199,7 +186,6 @@ fn an_approved_rule_is_widening_when_added_or_when_its_revision_changes() {
         r#"["svalnir.expired-temporary", "xcode.inactive-derived-data"]"#,
         r#"["svalnir.expired-temporary"]"#,
     )]);
-    // The rule and its root are removed.
     assert_eq!(removed.len(), 2);
     assert!(
         removed
@@ -223,8 +209,6 @@ fn an_approved_rule_is_widening_when_added_or_when_its_revision_changes() {
             .any(|one| one.kind == ScopeDifferenceKind::EligibleRoot)
     );
 
-    // The same rule identity with a later implementation revision: the
-    // approval of the identity does not approve the revision.
     let later = Registry(vec![
         rule(TEMPORARY, "r2", automatic()),
         rule(DERIVED_DATA, "r1", automatic()),
@@ -247,7 +231,6 @@ fn an_approved_rule_is_widening_when_added_or_when_its_revision_changes() {
         effect_on(&differences, PolicyId::DiskGuard),
         ScopeEffect::Widening
     );
-    // The opposite direction is widening also.
     assert_eq!(
         effect_on(&difference(&updated, &base), PolicyId::DiskGuard),
         ScopeEffect::Widening
@@ -279,7 +262,6 @@ fn an_action_class_is_widening_when_added_and_narrowing_when_removed() {
         }
     );
 
-    // The opposite direction adds the class and the force strategy.
     let base = scope(&base_config());
     let graceful = scope(&config(&[(
         "allow_force_quit = true",
@@ -293,8 +275,6 @@ fn an_action_class_is_widening_when_added_and_narrowing_when_removed() {
     );
     assert_eq!(with_force.len(), 2);
 
-    // A guard that the configuration requests for the first time gets its
-    // classes.
     let off = scope(&config(&[(
         "[disk_guard]\nenabled = true",
         "[disk_guard]\nenabled = false",
@@ -362,7 +342,6 @@ fn a_removed_protection_is_a_widening_exception() {
     assert_eq!(one.change, ScopeChange::Added);
     assert_eq!(one.effect, ScopeEffect::Narrowing);
 
-    // A protected application of the memory guard.
     let bundle = changed(&[(
         r#"protected_bundle_ids = ["com.example.Protected"]"#,
         "protected_bundle_ids = []",
@@ -376,15 +355,12 @@ fn a_removed_protection_is_a_widening_exception() {
     )]);
     assert_eq!(only(&executable).effect, ScopeEffect::Narrowing);
 
-    // The foreground application becomes eligible.
     let foreground = changed(&[("protect_foreground = true", "protect_foreground = false")]);
     let one = only(&foreground);
     assert_eq!(one.subject, ScopeSubject::ForegroundProtection);
     assert_eq!(one.kind, ScopeDifferenceKind::ProtectedTargetException);
     assert_eq!(one.effect, ScopeEffect::Widening);
 
-    // An entry that is written differently is a removal and an addition,
-    // so the result is widening.
     let rewritten = changed(&[(r#"paths = ["~/Documents"]"#, r#"paths = ["~/documents"]"#)]);
     assert_eq!(rewritten.len(), 2);
     assert_eq!(
@@ -396,7 +372,6 @@ fn a_removed_protection_is_a_widening_exception() {
 #[test]
 fn a_threshold_has_the_effect_of_its_direction() {
     let cases: [(&str, &str, &str, ScopeEffect, AffectedGuards); 11] = [
-        // An incident can start with more available capacity.
         (
             r#"reclaim_below = "10GiB""#,
             r#"reclaim_below = "12GiB""#,
@@ -411,7 +386,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Narrowing,
             AffectedGuards::DiskGuard,
         ),
-        // A larger ceiling.
         (
             r#"incident_limit = "16GiB""#,
             r#"incident_limit = "32GiB""#,
@@ -426,7 +400,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Narrowing,
             AffectedGuards::DiskGuard,
         ),
-        // A shorter qualification window.
         (
             "[disk_guard]\nenabled = true\nvolumes = [\"startup-data\"]\nwarn_below = \"20GiB\"\n\
              reclaim_below = \"10GiB\"\nemergency_below = \"2GiB\"\nrecover_above = \"25GiB\"\n\
@@ -438,7 +411,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Widening,
             AffectedGuards::DiskGuard,
         ),
-        // The warning threshold starts no action.
         (
             r#"warn_below = "20GiB""#,
             r#"warn_below = "22GiB""#,
@@ -446,7 +418,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Neutral,
             AffectedGuards::DiskGuard,
         ),
-        // A shorter grace period forces sooner.
         (
             r#"grace_period = "10s""#,
             r#"grace_period = "5s""#,
@@ -461,7 +432,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Narrowing,
             AffectedGuards::MemoryGuard,
         ),
-        // A lower stop threshold of an application budget.
         (
             r#"footprint_stop = "6GiB""#,
             r#"footprint_stop = "5GiB""#,
@@ -469,8 +439,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Widening,
             AffectedGuards::MemoryGuard,
         ),
-        // The effect of the recovery threshold is not ordered, so each
-        // change is widening.
         (
             r#"footprint_recover = "3GiB""#,
             r#"footprint_recover = "2GiB""#,
@@ -478,7 +446,6 @@ fn a_threshold_has_the_effect_of_its_direction() {
             ScopeEffect::Widening,
             AffectedGuards::MemoryGuard,
         ),
-        // A time of the agent applies to the two guards.
         (
             r#"plan_ttl = "30s""#,
             r#"plan_ttl = "20s""#,
@@ -524,7 +491,6 @@ fn a_threshold_that_only_one_scope_has_is_widening() {
         assert_eq!(one.change, change);
         assert_eq!(one.effect, ScopeEffect::Widening);
     }
-    // A key that this build does not know is widening for each change.
     let mut unknown = base.clone();
     unknown.disk.thresholds[0].key = "disk_guard.later_key".to_owned();
     let mut changed_value = unknown.clone();
@@ -553,7 +519,6 @@ fn a_setting_with_one_value_in_this_schema_is_widening_for_each_difference() {
             "memory_guard.global_trigger",
         ]
     );
-    // A record of a later schema with another value.
     for index in 0..base.fixed_settings.len() {
         let mut later = base.clone();
         later.fixed_settings[index].value = "later".to_owned();
@@ -564,7 +529,6 @@ fn a_setting_with_one_value_in_this_schema_is_widening_for_each_difference() {
             assert_eq!(one.effect, ScopeEffect::Widening);
         }
     }
-    // A setting that only one record has.
     let mut shorter = base.clone();
     shorter.fixed_settings.remove(0);
     assert_eq!(
@@ -606,7 +570,6 @@ fn a_profile_change_has_an_effect_only_to_or_from_observe() {
     );
     assert!(base.profile_permits_intervention());
     assert!(!observing.profile_permits_intervention());
-    // A profile text that this build does not know permits nothing.
     let mut unknown = base;
     unknown.profile = "later".to_owned();
     assert!(!unknown.profile_permits_intervention());
@@ -615,11 +578,8 @@ fn a_profile_change_has_an_effect_only_to_or_from_observe() {
 #[test]
 fn the_effect_on_a_guard_is_the_widest_effect_that_applies_to_it() {
     let differences = changed(&[
-        // Narrowing for the disk guard.
         (r#"reclaim_below = "10GiB""#, r#"reclaim_below = "8GiB""#),
-        // Widening for the disk guard.
         (r#"paths = ["~/Documents"]"#, "paths = []"),
-        // Narrowing for the memory guard.
         ("allow_force_quit = true", "allow_force_quit = false"),
     ]);
     assert_eq!(
@@ -631,7 +591,6 @@ fn the_effect_on_a_guard_is_the_widest_effect_that_applies_to_it() {
         ScopeEffect::Narrowing
     );
     assert_eq!(effect_on(&[], PolicyId::DiskGuard), ScopeEffect::Neutral);
-    // Each difference has the JSON form of its tags.
     let exception = differences
         .iter()
         .find(|one| one.kind == ScopeDifferenceKind::ProtectedTargetException)
@@ -648,8 +607,6 @@ fn the_effect_on_a_guard_is_the_widest_effect_that_applies_to_it() {
     );
 }
 
-/// The differences from the base configuration with `changes` to the base
-/// configuration: the opposite direction of [`changed`].
 fn reversed(changes: &[(&str, &str)]) -> Vec<ScopeDifference> {
     difference(&scope(&config(changes)), &scope(&base_config()))
 }
@@ -789,9 +746,7 @@ fn a_key_that_this_build_does_not_make_has_no_unit() {
         "disk_guard",
         "disk_guard.unknown_field",
         "protections.cooldown",
-        // A budget identifier with a `.` does not change the field.
         "memory_guard.app_budgets[a.cooldown].unknown",
-        // A field of a different table.
         "disk_guard.cooldown",
         "agent.batch_limit",
         "memory_guard.footprint_stop",
@@ -858,7 +813,6 @@ fn a_threshold_value_has_the_text_of_the_configuration_grammar() {
         ThresholdValue::Nanoseconds(Nanoseconds::new(7))
     );
 
-    // The text of each value of the base scope reads back to the value.
     let scope: PolicyScope = scope(&base_config());
     for threshold in scope
         .agent_thresholds

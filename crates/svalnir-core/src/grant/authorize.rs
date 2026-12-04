@@ -1,15 +1,3 @@
-//! The authorization question of admission.
-//!
-//! [`authorize`] answers whether the authority records permit one step of
-//! a sealed plan, at admission and again at each dispatch boundary
-//! (`docs/ACTION_CONTRACTS.md` sections 4 and 11). The answer is a
-//! permission with its basis, or a [`Refusal`] with one specific reason
-//! and the error family of `docs/ACTION_CONTRACTS.md` section 10.
-//!
-//! The function checks authority only. Hard protections, target identity,
-//! budgets, leases, the trigger predicate, and the helper grant are checks
-//! of other modules.
-
 use std::fmt;
 
 use serde::Serialize;
@@ -34,16 +22,11 @@ use crate::rule::{
 };
 use crate::time::MonotonicNanos;
 
-/// The records that the authorization reads.
 #[derive(Clone, Copy)]
 pub struct AuthorizationContext<'a> {
-    /// The durable authority record.
     pub state: &'a AuthorityState,
-    /// The volatile state of the running instance.
     pub inhibition: &'a InstanceInhibition,
-    /// The rule registry, for the lifecycle state of a rule revision.
     pub registry: &'a dyn RuleRegistry,
-    /// The time of the check.
     pub clock: ControlClock<'a>,
 }
 
@@ -58,142 +41,66 @@ impl fmt::Debug for AuthorizationContext<'_> {
     }
 }
 
-/// The acquisition time of the newest measurement that supports the
-/// trigger of an automatic action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceStamp {
-    /// The monotonic time at which the measurement was acquired.
     pub acquired_at: MonotonicNanos,
-    /// The clock domain of `acquired_at`.
     pub clock_domain: ClockDomainId,
-    /// The boot of `acquired_at`.
     pub boot_id: BootId,
 }
 
-/// One step of a plan that admission or dispatch asks about.
-///
-/// The action class, the target, the layout of a rule target, the trigger,
-/// the force strategy, and the bound revisions come from the sealed plan,
-/// so the caller cannot state them differently.
 #[derive(Debug, Clone)]
 pub struct ActionRequest<'a> {
-    /// The authenticated user of the request. The transport gives it.
     pub principal: Uid,
-    /// The sealed plan.
     pub plan: &'a Plan,
-    /// The step.
     pub step_id: &'a StepId,
-    /// The stage of the check, for the error record.
     pub stage: ActionStage,
-    /// The approval of a manual plan: the plan identity and the digest
-    /// that the client reviewed.
     pub approval: Option<&'a PlanApproval>,
-    /// The recording that the step will have.
     pub recording: &'a RecordingMode,
-    /// The budget record of the incident of an automatic plan.
     pub incident: Option<&'a IncidentBudget>,
-    /// The newest measurement that supports the trigger of an automatic
-    /// plan.
     pub evidence: Option<&'a EvidenceStamp>,
 }
 
-/// The specific reason of a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefusalReason {
-    /// The plan has no step with the identity.
     StepNotInPlan,
-    /// A value of the plan or of the request is one that this build does
-    /// not recognize, or the plan does not agree with itself. A sealed plan
-    /// has neither condition; only the recording of the request can.
     UnsupportedValue,
-    /// The plan does not bind the layout of a target that a rule
-    /// selected. A sealed plan binds it; the reason stays for a binding
-    /// that does not.
     LayoutMissing,
-    /// The budget record is of a different incident or guard than the plan.
     IncidentMismatch,
-    /// An automatic plan has no budget record of its incident.
     IncidentRecordMissing,
-    /// The user of the request, of the plan, and of the record are not the
-    /// same user.
     WrongPrincipal,
-    /// No policy revision is in effect.
     NoActivePolicyRevision,
-    /// The plan is bound to a different policy revision than the revision
-    /// in effect.
     PolicyRevisionMismatch,
-    /// A manual plan has no approval.
     ManualApprovalMissing,
-    /// The approval is not bound to the plan: the identity or the digest
-    /// is different.
     ManualApprovalMismatch,
-    /// A manual plan names an action grant. The standing authority of a
-    /// guard is for its automatic incidents only.
     GuardGrantInManualPlan,
-    /// Automatic intervention is paused.
     AutomationPaused,
-    /// The running instance inhibits the guard.
     GuardInhibited,
-    /// The configuration in effect does not request the guard.
     GuardNotRequested,
-    /// The profile in effect permits no automatic intervention.
     ObserveProfile,
-    /// The guard is not enabled.
     GuardDisabled,
-    /// The guard has no action grant.
     ActionGrantMissing,
-    /// The action grant was revoked.
     ActionGrantRevoked,
-    /// The action grant is at its expiry or after it.
     ActionGrantExpired,
-    /// The action grant does not cover the scope of the revision in
-    /// effect. A new acceptance is necessary.
     AcceptanceRequired,
-    /// The plan does not name the current generation of the action grant
-    /// of the guard.
     ActionGrantMismatch,
-    /// The action grant does not cover the action class.
     ActionClassNotGranted,
-    /// The action grant or the revision in effect does not cover the rule
-    /// revision, or the target of a rule action has no rule revision.
     RuleNotGranted,
-    /// The action grant does not permit the force strategy of the plan.
     EscalationNotGranted,
-    /// An automatic plan has no trigger evidence.
     TriggerEvidenceMissing,
-    /// The trigger evidence is of a different boot or clock domain, or is
-    /// later than the time of the check.
     TriggerEvidenceStale,
-    /// The trigger evidence is older than the latest resume or pause
-    /// expiry. A new measurement is necessary.
     MeasurementBeforeResume,
-    /// The rule revision is not in the registry.
     RuleNotRegistered,
-    /// The rule revision does not support the layout.
     LayoutNotSupported,
-    /// The lifecycle state of the rule revision does not permit the mode
-    /// for the layout. A rule that is only proposed is in this condition.
     RuleModeNotValidated,
-    /// The hard-link policy of a file target is not the policy of its
-    /// layout in the declaration of the rule revision.
     HardLinkPolicyMismatch,
-    /// The plan is expired.
     PlanExpired,
-    /// The critical-memory exception of the journal does not apply to the
-    /// step: it applies only to an automatic application intervention with
-    /// the global critical-memory trigger.
     VolatileExceptionNotApplicable,
-    /// The configuration in effect does not permit the exception.
     VolatileExceptionNotConfigured,
-    /// The action grant does not permit the exception.
     VolatileExceptionNotGranted,
-    /// The exception was not configured and granted when the incident
-    /// opened.
     VolatileExceptionNotRecorded,
 }
 
 impl RefusalReason {
-    /// Each reason.
     pub const ALL: [Self; 36] = [
         Self::StepNotInPlan,
         Self::UnsupportedValue,
@@ -233,7 +140,6 @@ impl RefusalReason {
         Self::VolatileExceptionNotRecorded,
     ];
 
-    /// The stable error code of the reason.
     pub const fn code(self) -> &'static str {
         match self {
             Self::StepNotInPlan => "step_not_in_plan",
@@ -275,8 +181,6 @@ impl RefusalReason {
         }
     }
 
-    /// The error family of the reason (`docs/ACTION_CONTRACTS.md` section
-    /// 10).
     pub const fn family(self) -> ErrorFamily {
         match self {
             Self::StepNotInPlan
@@ -325,33 +229,20 @@ impl fmt::Display for RefusalReason {
     }
 }
 
-/// A refused authorization. No external call was submitted.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("the step is not authorized: {reason}")]
 pub struct Refusal {
-    /// The specific reason.
     pub reason: RefusalReason,
-    /// The stage of the check.
     pub stage: ActionStage,
-    /// The plan.
     pub plan_id: PlanId,
-    /// The step.
     pub step_id: StepId,
 }
 
 impl Refusal {
-    /// The error family of the refusal.
     pub const fn family(&self) -> ErrorFamily {
         self.reason.family()
     }
 
-    /// The error record of the action contract, with the dispatch state
-    /// `not_submitted`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`ErrorCodeError`] when the code of the reason is not an
-    /// accepted error code. Each code of this module is accepted.
     pub fn action_error(&self) -> Result<ActionError, ErrorCodeError> {
         Ok(ActionError {
             code: ErrorCode::new(self.reason.code())?,
@@ -365,41 +256,28 @@ impl Refusal {
     }
 }
 
-/// The authority that permits a step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum AuthorizationBasis {
-    /// The approval that is bound to the manual plan.
     PlanApproval {
-        /// The plan.
         plan_id: PlanId,
-        /// The digest that the client reviewed.
         digest: ContentDigest,
     },
-    /// The standing action grant of a guard.
     StandingGrant {
-        /// The guard.
         #[serde(serialize_with = "policy_id::serialize")]
         policy: PolicyId,
-        /// The grant and its generation.
         grant: ActionGrantRef,
     },
 }
 
-/// A permitted step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Authorization {
-    /// The authority that permits the step.
     pub basis: AuthorizationBasis,
-    /// The policy revision in effect, which the plan is bound to.
     pub policy_revision: PolicyRevisionId,
-    /// The action class of the step.
     pub action_class: ActionClass,
-    /// The recording that the authorization covers.
     pub recording: RecordingMode,
 }
 
-/// The facts of one request that each check uses.
 struct StepCheck<'a> {
     context: &'a AuthorizationContext<'a>,
     request: &'a ActionRequest<'a>,
@@ -408,9 +286,6 @@ struct StepCheck<'a> {
     active: &'a ActiveRevision,
 }
 
-/// The refusal reason of a guard that has no automatic authority. `None`
-/// for [`GuardStanding::Active`]. The authorization and the rearm use this
-/// one mapping.
 pub(super) const fn standing_refusal(standing: GuardStanding) -> Option<RefusalReason> {
     match standing {
         GuardStanding::Active => None,
@@ -435,12 +310,6 @@ fn rule_refusal(refusal: RuleRefusal) -> RefusalReason {
 }
 
 impl StepCheck<'_> {
-    /// Checks that the lifecycle state of `rule` permits `mode` for the
-    /// layout that the sealed plan binds for the target.
-    ///
-    /// An owner operation is the removal method of a rule whose deletion
-    /// method is `producer_operation`; a rule with a different method has
-    /// no owner operation, so no lifecycle state permits one.
     fn check_rule_mode(&self, rule: &RuleRef, mode: &RuleMode) -> Result<(), RefusalReason> {
         let (layout, hard_links): (&str, Option<&HardLinkPolicy>) = match self.binding {
             TargetBinding::File(FileBinding {
@@ -457,15 +326,9 @@ impl StepCheck<'_> {
             .resolve(rule, layout, mode)
             .map_err(rule_refusal)?;
         match hard_links {
-            // An owner operation is the removal method of a rule whose
-            // deletion method is `producer_operation`.
             None if resolved.deletion_method != DeletionMethod::ProducerOperation => {
                 return Err(RefusalReason::RuleModeNotValidated);
             }
-            // The sealed plan binds the hard-link policy that the plan
-            // builder read; the executor acts on it for an eviction. It
-            // must be the policy of the declaration of this revision for
-            // the layout.
             Some(bound)
                 if matches!(mode, RuleMode::ManualEviction | RuleMode::AutomaticEviction)
                     && *bound != resolved.hard_link_policy(layout) =>
@@ -477,8 +340,6 @@ impl StepCheck<'_> {
         Ok(())
     }
 
-    /// A manual step: the approval that is bound to the plan is the
-    /// authority. A guard grant, a guard flag, and a pause have no effect.
     fn manual(&self) -> Result<AuthorizationBasis, RefusalReason> {
         let plan: &Plan = self.request.plan;
         if !plan.authority.action_grants.is_empty() {
@@ -491,8 +352,6 @@ impl StepCheck<'_> {
         if !plan.is_bound_by(approval) {
             return Err(RefusalReason::ManualApprovalMismatch);
         }
-        // The lifecycle state of a rule applies whenever the rule
-        // executes, also for a manual plan.
         if let TargetBinding::File(FileBinding { rule, .. }) = self.binding {
             let mode: Option<RuleMode> = match self.step.action_class {
                 ActionClass::EvictRegenerableData => Some(RuleMode::ManualEviction),
@@ -501,20 +360,13 @@ impl StepCheck<'_> {
             };
             match (rule, mode) {
                 (Some(rule), Some(mode)) => self.check_rule_mode(rule, &mode)?,
-                // A sealed eviction plan has a rule revision for each
-                // target. A plan with none is refused here also.
                 (None, Some(RuleMode::ManualEviction)) => {
                     return Err(RefusalReason::RuleNotGranted);
                 }
-                // A rule has no mode for another action class, so there
-                // is no lifecycle state that permits it. A sealed plan of
-                // the plan builder binds a rule only for an eviction.
                 (Some(_), None) => return Err(RefusalReason::RuleNotGranted),
                 (None, _) => {}
             }
         }
-        // An owner operation uses the manual eviction mode of its rule,
-        // for the layout that the sealed plan binds.
         if let TargetBinding::OwnerOperation(owner) = self.binding {
             if self.step.action_class != ActionClass::RunOwnerOperation {
                 return Err(RefusalReason::RuleNotGranted);
@@ -527,8 +379,6 @@ impl StepCheck<'_> {
         })
     }
 
-    /// The grant of `policy`, when the guard is active and the plan names
-    /// the current generation of the grant.
     fn standing_grant(&self, policy: PolicyId) -> Result<&ActionGrant, RefusalReason> {
         let state: &AuthorityState = self.context.state;
         let standing: GuardStanding = guard_standing(
@@ -551,8 +401,6 @@ impl StepCheck<'_> {
         Ok(grant)
     }
 
-    /// Checks that the grant covers the action class and the scope of the
-    /// step.
     fn check_scope(&self, grant: &ActionGrant) -> Result<(), RefusalReason> {
         let now = self.context.clock.wall;
         if !grant.covers_class(&self.step.action_class, now) {
@@ -567,9 +415,6 @@ impl StepCheck<'_> {
                 }
                 self.check_rule_mode(rule, &RuleMode::AutomaticEviction)
             }
-            // An automatic owner operation is a bounded `prune`; the seal
-            // of the plan refuses each other one, and this check fails
-            // closed for it again.
             TargetBinding::OwnerOperation(owner) => {
                 let rule: &RuleRef = &owner.rule;
                 let approved: bool = self.active.scope.rules(PolicyId::DiskGuard).contains(rule);
@@ -584,18 +429,9 @@ impl StepCheck<'_> {
                 }
                 self.check_rule_mode(rule, &RuleMode::AutomaticEviction)
             }
-            // A guard selects an application or a job instance and never
-            // one process. A sealed plan with a process target is manual,
-            // so no sealed plan reaches this arm.
             TargetBinding::Process(_) => Err(RefusalReason::UnsupportedValue),
             TargetBinding::Application(_) => {
                 let escalation: &Escalation = &self.request.plan.limits.escalation;
-                // A force step belongs to a force strategy. A plan with
-                // no force strategy cannot use the force class of the
-                // grant for one of its steps. This is a second check:
-                // `Plan::seal` refuses such a plan, so no sealed plan
-                // reaches this branch. The branch stays, and it fails
-                // closed.
                 let force_without_strategy: bool = self.step.action_class
                     == ActionClass::ForceApplicationExit
                     && matches!(escalation, Escalation::None);
@@ -608,8 +444,6 @@ impl StepCheck<'_> {
         }
     }
 
-    /// Checks that the trigger evidence is of the current timeline and is
-    /// not older than the latest resume or pause expiry.
     fn check_evidence(&self) -> Result<(), RefusalReason> {
         let clock = self.context.clock.clock;
         let evidence: &EvidenceStamp = self
@@ -633,8 +467,6 @@ impl StepCheck<'_> {
         Ok(())
     }
 
-    /// Checks the critical-memory exception of the journal: the
-    /// configuration, the grant, and the record of the incident.
     fn check_volatile(&self, grant: &ActionGrant) -> Result<(), RefusalReason> {
         if !self.active.scope.memory.allow_volatile_journal_on_critical {
             return Err(RefusalReason::VolatileExceptionNotConfigured);
@@ -653,20 +485,13 @@ impl StepCheck<'_> {
         }
     }
 
-    /// An automatic step: the standing grant of the guard of the trigger
-    /// is the authority.
     fn automatic(&self, policy: PolicyId) -> Result<AuthorizationBasis, RefusalReason> {
         let context: &AuthorizationContext<'_> = self.context;
         let trigger = &self.request.plan.trigger;
-        // An automatic step belongs to one incident, and the incident has
-        // a budget record.
         let incident: &IncidentBudget = self
             .request
             .incident
             .ok_or(RefusalReason::IncidentRecordMissing)?;
-        // The plan uses the current budget generation of the incident: a
-        // plan of an earlier generation is not charged to a generation
-        // that a rearm authorized after it.
         if incident.policy != policy
             || Some(&incident.incident_id) != trigger.incident_id.as_ref()
             || Some(incident.generation) != trigger.budget_generation
@@ -684,8 +509,6 @@ impl StepCheck<'_> {
         }
         let grant: &ActionGrant = self.standing_grant(policy)?;
         self.check_scope(grant)?;
-        // The trigger evidence is a condition of the start of a step and not
-        // of a command that runs (the stage `execution`).
         if !matches!(self.request.stage, ActionStage::Execution) {
             self.check_evidence()?;
         }
@@ -738,9 +561,6 @@ fn decide(
     if plan.authority.policy_revision != active.revision.revision_id {
         return Err(RefusalReason::PolicyRevisionMismatch);
     }
-    // The stage `execution` is the check while a command of an owner
-    // operation runs: the expiry of the plan does not stop a call that was
-    // issued (`docs/ACTION_CONTRACTS.md` section 7).
     let running: bool = matches!(request.stage, ActionStage::Execution);
     if !running && plan.is_expired(context.clock.clock) {
         return Err(RefusalReason::PlanExpired);
@@ -776,44 +596,6 @@ fn decide(
     })
 }
 
-/// Answers whether the authority records permit one step of a plan.
-///
-/// Conditions of each step:
-///
-/// - The user of the request, of the plan, and of the record is the same.
-/// - The plan is bound to the policy revision in effect and is not
-///   expired.
-/// - The critical-memory exception of the journal is requested only for an
-///   application intervention with the global critical-memory trigger.
-///
-/// A manual step needs the approval that is bound to the plan: the plan
-/// identity and the digest. Its plan names no action grant, so it cannot
-/// borrow the automatic authority of a guard, and the grant of a guard
-/// cannot authorize a manual deletion. A pause, a disabled guard, and the
-/// `observe` profile do not refuse a manual step.
-///
-/// An automatic step needs each of these:
-///
-/// - The request has the budget record of the incident of the plan.
-/// - No pause is in effect.
-/// - The guard of the trigger has the standing
-///   [`GuardStanding::Active`].
-/// - The plan names the current generation of the grant of the guard.
-/// - The grant covers the action class, and the rule revision or the force
-///   strategy of the step.
-/// - For a rule, the registry has the exact revision, and the lifecycle
-///   state of the layout permits automatic eviction. A rule that is only
-///   proposed is refused.
-/// - The trigger evidence is of the current boot and clock domain and is
-///   not older than the latest resume or pause expiry.
-/// - For the critical-memory exception, the configuration in effect and
-///   the grant permit it, and the budget record of the incident shows that
-///   they did when the incident opened.
-///
-/// # Errors
-///
-/// Returns a [`Refusal`] with the first condition that is not true. No
-/// external call was submitted.
 pub fn authorize(
     context: &AuthorizationContext<'_>,
     request: &ActionRequest<'_>,

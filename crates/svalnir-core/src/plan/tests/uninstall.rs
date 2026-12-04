@@ -1,8 +1,3 @@
-//! Tests of the uninstall plan of one application
-//! (`docs/ACTION_CONTRACTS.md` section 7, "Uninstall plan of one
-//! application"): the sequence of the targets, the sealed binding, and
-//! each refusal of the seal.
-
 use super::{Fixture, USER, charge, path};
 use crate::action::{
     ActionClass, FileBinding, FileObjectType, PLAN_SCHEMA_VERSION, Plan, PlanContent, PlanError,
@@ -114,7 +109,6 @@ fn the_bundle_is_the_first_target_and_the_binding_is_sealed() {
     assert_eq!(plan.steps[0].target_id.as_str(), "target_bundle");
     let json: String = serde_json::to_string(&plan).unwrap();
     assert_eq!(serde_json::from_str::<Plan>(&json).unwrap(), plan);
-    // The digest covers the binding.
     let changed: String = json.replace("com.example.App\"", "com.example.Other\"");
     assert!(serde_json::from_str::<Plan>(&changed).is_err());
 }
@@ -127,14 +121,12 @@ fn a_plan_whose_first_target_is_not_the_bundle_is_refused() {
         build(&binding(), reversed).err(),
         Some(PlanBuildError::Plan(PlanError::Binding))
     );
-    // A bundle that was replaced: the sealed object differs.
     let mut replaced: UninstallBinding = binding();
     replaced.bundle_object = object(99);
     assert_eq!(
         build(&replaced, targets()).err(),
         Some(PlanBuildError::Plan(PlanError::Binding))
     );
-    // An identifier that is not one name.
     let mut invalid: UninstallBinding = binding();
     invalid.identifier = "../x".to_owned();
     assert_eq!(
@@ -175,15 +167,12 @@ fn a_stored_plan_of_the_earlier_schema_version_is_refused() {
     assert!(serde_json::from_value::<Plan>(value).is_err());
 }
 
-/// A review finding: the plan is never for a coding agent, also when a
-/// stored plan names one.
 #[test]
 fn a_plan_of_a_coding_agent_is_refused() {
     let plan: Plan = build(&binding(), targets()).unwrap();
     let mut content: PlanContent = (*plan).clone();
     content.principal.role = crate::action::ClientRole::CodingAgent;
     assert_eq!(Plan::seal(content).err(), Some(PlanError::Binding));
-    // The first target must be the target of the first step.
     let mut content: PlanContent = (*plan).clone();
     content.targets.reverse();
     assert_eq!(Plan::seal(content).err(), Some(PlanError::Binding));

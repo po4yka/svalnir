@@ -1,5 +1,3 @@
-//! Tests of the explanation of a plan.
-
 use super::{
     BUILT_AT, Fixture, LIFETIME, SECOND, charge, clock_at, entry, modes, path, request, rule,
     rule_reference, trash,
@@ -14,8 +12,6 @@ use crate::quantity::{Bytes, Nanoseconds};
 use crate::rule::Rule;
 use crate::time::MonotonicNanos;
 
-/// The explanation of a plan of each mode for two entries of 100 and 300
-/// bytes and one protected entry.
 fn explanations() -> Vec<PlanExplanation> {
     let fixture: Fixture = Fixture::new();
     let rule: Rule = rule();
@@ -45,8 +41,6 @@ fn each_mode_states_its_consequence() {
     );
     assert!(!trash.counts_as_reclaimed_capacity);
     assert!(!trash.consequence.is_irreversible());
-    // A move to Trash has no estimate of reclaimed bytes, also when each
-    // entry has one.
     assert_eq!(trash.totals.estimated_reclaimable_bytes, None);
     assert_eq!(trash.totals.estimated_logical_bytes, Some(Bytes::new(400)));
 
@@ -95,14 +89,12 @@ fn the_explanation_shows_what_an_approval_covers() {
     assert_eq!(summary.grace, None);
     assert_eq!(summary.execution_deadline, Nanoseconds::new(300 * SECOND));
 
-    // The expiry, one minute after the plan was built.
     let expiry = &summary.expiry;
     assert_eq!(expiry.created_at, MonotonicNanos::new(BUILT_AT * SECOND));
     assert_eq!(expiry.lifetime, Some(LIFETIME));
     assert!(!expiry.expired);
     assert_eq!(expiry.remaining, Some(Nanoseconds::new(540 * SECOND)));
 
-    // The targets of the plan, with the charge apart from the estimates.
     assert_eq!(explanation.totals.targets, 2);
     assert_eq!(explanation.totals.admission_charge, Some(charge(400, 20)));
     let [first, second] = explanation.targets.as_slice() else {
@@ -132,7 +124,6 @@ fn the_explanation_shows_what_an_approval_covers() {
     assert!(matches!(second, TargetExplanation::File { target_id, .. }
         if target_id.as_str() == "target_b"));
 
-    // The entry that was left out, with its reason.
     let [omission] = explanation.omitted.as_slice() else {
         panic!("one entry was left out");
     };
@@ -154,14 +145,12 @@ fn an_estimate_that_is_absent_gives_no_sum() {
     )
     .unwrap();
     let explanation: PlanExplanation = explain(&outcome, &clock_at(BUILT_AT));
-    // An absent estimate is not zero.
     assert_eq!(explanation.totals.estimated_reclaimable_bytes, None);
     assert_eq!(
         explanation.totals.estimated_logical_bytes,
         Some(Bytes::new(400))
     );
 
-    // A sum that overflows is not a sum.
     let mut huge: [CleanupEntry; 2] = [entry("a", 100), entry("b", 100)];
     for entry in &mut huge {
         entry.estimate.logical_bytes = Some(Bytes::MAX);
@@ -240,16 +229,12 @@ fn the_mode_of_an_explanation_comes_from_the_sealed_plan() {
         &request(crate::plan::ModeSelection::Permanent, &entries),
     )
     .unwrap();
-    // A stored record with a different mode does not change what the
-    // reviewer of the digest reads.
     outcome.mode = PlanMode::Cleanup(CleanupMode::Trash);
     let explanation: PlanExplanation = explain(&outcome, &clock_at(BUILT_AT));
     assert_eq!(explanation.mode, PlanMode::Cleanup(CleanupMode::Permanent));
     assert_eq!(explanation.consequence, Consequence::PermanentNoUndo);
     assert!(explanation.counts_as_reclaimed_capacity);
 
-    // Content whose steps do not agree with its force strategy has no
-    // mode.
     let mut content: PlanContent = PlanContent::clone(outcome.plan.as_ref().unwrap());
     assert_eq!(
         mode_of(&content),

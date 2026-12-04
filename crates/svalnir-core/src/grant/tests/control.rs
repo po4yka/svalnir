@@ -1,5 +1,3 @@
-//! Tests of activation, enablement, disablement, and revocation.
-
 use super::super::{
     Acceptance, AcknowledgementLevel, ActivationRefusal, AuthorityState, ControlRefusal,
     DisableRequest, EnableRefusal, GuardStanding, InhibitedGuard, InhibitionCause,
@@ -28,8 +26,6 @@ fn none() -> InstanceInhibition {
     InstanceInhibition::default()
 }
 
-// Activation.
-
 #[test]
 fn the_first_activation_makes_a_revision_and_no_grant() {
     let state = AuthorityState::new(USER);
@@ -48,7 +44,6 @@ fn the_first_activation_makes_a_revision_and_no_grant() {
     assert!(!report.unchanged);
     assert!(report.invalidates_unconsumed_plans);
     assert_eq!(report.rules_not_validated, []);
-    // The thresholds of a first activation are not listed.
     assert_ne!(report.differences, []);
     assert!(
         report
@@ -56,7 +51,6 @@ fn the_first_activation_makes_a_revision_and_no_grant() {
             .iter()
             .all(|one| one.kind != ScopeDifferenceKind::Threshold)
     );
-    // An activation enables nothing and grants nothing.
     let state = &acknowledged.state;
     assert_eq!(state.guards, []);
     for guard in &report.guards {
@@ -93,7 +87,6 @@ fn a_stale_expected_revision_is_a_conflict_and_overwrites_nothing() {
     let state = active_state(&config);
     let narrower = config_without_force();
 
-    // The client expects no revision, and one is in effect.
     let mut request = activation(&state, &narrower, "policy_2");
     request.expected_revision = None;
     assert_eq!(
@@ -104,7 +97,6 @@ fn a_stale_expected_revision_is_a_conflict_and_overwrites_nothing() {
             content_is_active: false,
         })
     );
-    // The client expects an earlier revision.
     request.expected_revision = Some(revision_id("policy_0"));
     assert_eq!(
         activate(&state, &request, &registry()),
@@ -114,8 +106,6 @@ fn a_stale_expected_revision_is_a_conflict_and_overwrites_nothing() {
             content_is_active: false,
         })
     );
-    // A client that lost the reply of its apply sees that its content is
-    // in effect.
     let mut retry = activation(&state, &config, "policy_2");
     retry.expected_revision = None;
     assert_eq!(
@@ -126,7 +116,6 @@ fn a_stale_expected_revision_is_a_conflict_and_overwrites_nothing() {
             content_is_active: true,
         })
     );
-    // A client expects a revision, and none is in effect.
     let empty = AuthorityState::new(USER);
     let mut request = activation(&empty, &config, "policy_1");
     request.expected_revision = Some(revision_id("policy_1"));
@@ -155,7 +144,6 @@ fn an_activation_with_the_content_in_effect_makes_no_revision() {
     assert!(!change.report.invalidates_unconsumed_plans);
     assert_eq!(change.report.revision.revision_id, revision_id("policy_1"));
     assert_eq!(change.next, state);
-    // With nothing to write, a failed store has no effect.
     let acknowledged = change.acknowledge(&none(), Persistence::Failed);
     assert_eq!(acknowledged.level, AcknowledgementLevel::DurablyApplied);
     assert_eq!(acknowledged.state, state);
@@ -207,11 +195,9 @@ fn a_narrowing_activation_carries_the_grant_to_the_new_revision() {
     assert_eq!(after.grant_id, before.grant_id);
     assert_eq!(after.generation, Generation::new(2));
     assert_eq!(after.policy_revision, revision_id("policy_2"));
-    // The grant loses what the new scope does not use.
     assert_eq!(after.action_classes, [ActionClass::RequestApplicationExit]);
     assert_eq!(after.escalations, []);
 
-    // A neutral change for the disk guard carries its grant also.
     let disk = &report.guards[0];
     assert_eq!(disk.effect, ScopeEffect::Neutral);
     assert_eq!(disk.standing, GuardStanding::Active);
@@ -235,13 +221,10 @@ fn a_widening_activation_needs_a_new_acceptance() {
     assert_eq!(disk.standing, GuardStanding::AcceptanceRequired);
     assert_eq!(disk.uncovered.len(), 1);
     assert_eq!(disk.uncovered[0].kind, ScopeDifferenceKind::EligibleRoot);
-    // The grant did not change: it stays bound to the earlier revision.
     assert_eq!(grant(&next, DISK), &before);
     assert_eq!(standing(&next, DISK), GuardStanding::AcceptanceRequired);
-    // The other guard is not affected.
     assert_eq!(report.guards[1].standing, GuardStanding::Active);
 
-    // The acceptance of the new revision makes the guard active again.
     let accepted = enabled(&next, DISK, &[Acceptance::PermanentEviction]);
     assert_eq!(standing(&accepted, DISK), GuardStanding::Active);
     let after = grant(&accepted, DISK);
@@ -253,26 +236,22 @@ fn a_widening_activation_needs_a_new_acceptance() {
 #[test]
 fn each_kind_of_widening_leaves_the_grant_of_its_guard_uncovered() {
     let cases: [(&str, &str, PolicyId); 5] = [
-        // A new action class.
         (
             "allow_volatile_journal_on_critical = false",
             "allow_volatile_journal_on_critical = true",
             MEMORY,
         ),
-        // A new exception of a protection.
         (r#"paths = ["~/Documents"]"#, "paths = []", DISK),
         (
             "protect_foreground = true",
             "protect_foreground = false",
             MEMORY,
         ),
-        // A larger ceiling.
         (
             r#"incident_limit = "16GiB""#,
             r#"incident_limit = "32GiB""#,
             DISK,
         ),
-        // A removed global exclusion.
         (
             r#"excluded_paths = ["~/Keep"]"#,
             "excluded_paths = []",
@@ -302,8 +281,6 @@ fn each_kind_of_widening_leaves_the_grant_of_its_guard_uncovered() {
 fn a_grant_covers_the_scope_that_was_accepted_and_no_wider_scope() {
     let state = enabled_state();
     let wider = config(&[(r#"paths = ["~/Documents"]"#, "paths = []")]);
-    // Wider, then the accepted scope again: the grant covers it, with no
-    // new acceptance.
     let (widened, _) = activated(&state, &wider, "policy_2");
     assert_eq!(standing(&widened, DISK), GuardStanding::AcceptanceRequired);
     let (back, report) = activated(&widened, &base_config(), "policy_3");
@@ -311,8 +288,6 @@ fn a_grant_covers_the_scope_that_was_accepted_and_no_wider_scope() {
     assert_eq!(report.guards[0].effect, ScopeEffect::Narrowing);
     assert_eq!(grant(&back, DISK).policy_revision, revision_id("policy_3"));
 
-    // Narrower, then the first scope again: the grant followed the
-    // narrower scope, so the wider one needs an acceptance.
     let narrower = config(&[(
         r#"excluded_paths = ["~/Keep"]"#,
         r#"excluded_paths = ["~/Keep", "~/Projects"]"#,
@@ -326,7 +301,6 @@ fn a_grant_covers_the_scope_that_was_accepted_and_no_wider_scope() {
 #[test]
 fn an_activation_that_is_not_persisted_changes_no_revision() {
     let state = enabled_state();
-    // A wider scope is an expansion: nothing changes.
     let wider = config(&[(r#"paths = ["~/Documents"]"#, "paths = []")]);
     let change = activate(&state, &activation(&state, &wider, "policy_2"), &registry()).unwrap();
     assert!(!change.is_restriction());
@@ -335,8 +309,6 @@ fn an_activation_that_is_not_persisted_changes_no_revision() {
     assert_eq!(acknowledged.state, state);
     assert_eq!(acknowledged.inhibition, none());
 
-    // A narrower scope is a restriction: the earlier revision stays, and
-    // the running instance inhibits the guard that the request restricts.
     let narrower = config_without_force();
     let request = activation(&state, &narrower, "policy_2");
     let change = activate(&state, &request, &registry()).unwrap();
@@ -361,7 +333,6 @@ fn an_activation_that_is_not_persisted_changes_no_revision() {
         GuardStanding::Active
     );
 
-    // The same request with a durable write removes the inhibition.
     let change = activate(&state, &request, &registry()).unwrap();
     let durable = change.acknowledge(&acknowledged.inhibition, Persistence::Durable);
     assert_eq!(durable.level, AcknowledgementLevel::DurablyApplied);
@@ -375,7 +346,6 @@ fn an_activation_that_is_not_persisted_changes_no_revision() {
 #[test]
 fn a_mixed_activation_that_is_not_persisted_inhibits_the_guard_that_it_restricts() {
     let state = enabled_state();
-    // Wider for the disk guard, narrower for the memory guard.
     let mixed = config(&[
         (r#"paths = ["~/Documents"]"#, "paths = []"),
         ("allow_force_quit = true", "allow_force_quit = false"),
@@ -389,7 +359,6 @@ fn a_mixed_activation_that_is_not_persisted_inhibits_the_guard_that_it_restricts
         acknowledged.level,
         AcknowledgementLevel::CurrentInstanceInhibition
     );
-    // The earlier revision stays: the wider scope does not apply.
     assert_eq!(acknowledged.state, state);
     assert_eq!(
         acknowledged.inhibition.guards,
@@ -398,8 +367,6 @@ fn a_mixed_activation_that_is_not_persisted_inhibits_the_guard_that_it_restricts
             cause: InhibitionCause::Restriction,
         }]
     );
-    // An enable does not remove the inhibition of an activation: only a
-    // durable activation changes the scope.
     let enabled = super::super::enable(
         &state,
         &acknowledged.inhibition,
@@ -423,8 +390,6 @@ fn a_revision_identity_that_is_used_again_gives_no_authority() {
     )]);
     let (widened, _) = activated(&state, &wider, "policy_2");
     assert_eq!(standing(&widened, DISK), GuardStanding::AcceptanceRequired);
-    // A later revision with the wider scope and the identity that the
-    // grant is bound to.
     let commented = config(&[
         (
             r#"volumes = ["startup-data"]"#,
@@ -440,8 +405,6 @@ fn a_revision_identity_that_is_used_again_gives_no_authority() {
     assert_eq!(standing(&reused, DISK), GuardStanding::AcceptanceRequired);
 }
 
-// Enablement.
-
 #[test]
 fn a_guard_is_enabled_only_with_exactly_its_action_classes() {
     use ActionClass::{EvictRegenerableData, ForceApplicationExit, RequestApplicationExit};
@@ -454,13 +417,11 @@ fn a_guard_is_enabled_only_with_exactly_its_action_classes() {
             missing: missing.to_vec(),
             excess: excess.to_vec(),
         };
-    // Missing.
     assert_eq!(refusal(DISK, &[]), mismatch(&[EvictRegenerableData], &[]));
     assert_eq!(
         refusal(MEMORY, &[Acceptance::ApplicationExit]),
         mismatch(&[ForceApplicationExit], &[])
     );
-    // Excess.
     assert_eq!(
         refusal(
             DISK,
@@ -468,7 +429,6 @@ fn a_guard_is_enabled_only_with_exactly_its_action_classes() {
         ),
         mismatch(&[], &[RequestApplicationExit, ForceApplicationExit])
     );
-    // Missing and excess.
     assert_eq!(
         refusal(MEMORY, &[Acceptance::PermanentEviction]),
         mismatch(
@@ -476,7 +436,6 @@ fn a_guard_is_enabled_only_with_exactly_its_action_classes() {
             &[EvictRegenerableData]
         )
     );
-    // A class that this build does not know is an excess.
     let mut request = enable_request(&state, DISK, &[Acceptance::PermanentEviction]);
     request.accepted.push(ActionClass::from_wire("EmptyTrash"));
     assert_eq!(
@@ -485,7 +444,6 @@ fn a_guard_is_enabled_only_with_exactly_its_action_classes() {
     );
     assert_eq!(state.guards, []);
 
-    // Exact.
     let change = enable(
         &state,
         &enable_request(&state, DISK, &[Acceptance::PermanentEviction]),
@@ -510,8 +468,6 @@ fn a_guard_is_enabled_only_with_exactly_its_action_classes() {
     assert_eq!(disk.granted_at, wall(20));
     assert_eq!(disk.expires_at, None);
 
-    // The two acceptances of the memory guard name the same classes as
-    // the force-quit acceptance alone.
     let both = enabled(
         &next,
         MEMORY,
@@ -557,10 +513,8 @@ fn the_grant_records_the_critical_memory_exception_of_the_reviewed_revision() {
     let state = active_state(&volatile);
     let next = enabled(&state, MEMORY, &[Acceptance::ForceQuit]);
     assert!(grant(&next, MEMORY).allow_volatile_journal_on_critical);
-    // The disk grant never has the exception.
     let next = enabled(&next, DISK, &[Acceptance::PermanentEviction]);
     assert!(!grant(&next, DISK).allow_volatile_journal_on_critical);
-    // A narrowing activation removes it from the grant.
     let (narrowed, _) = activated(&next, &base_config(), "policy_2");
     assert_eq!(standing(&narrowed, MEMORY), GuardStanding::Active);
     assert!(!grant(&narrowed, MEMORY).allow_volatile_journal_on_critical);
@@ -569,20 +523,16 @@ fn the_grant_records_the_critical_memory_exception_of_the_reviewed_revision() {
 #[test]
 fn an_enable_must_name_the_reviewed_revision() {
     let state = active_state(&base_config());
-    // A request that names no revision binds nothing: the revision in
-    // effect is not used in its place, also not for a client with a terminal.
     let mut request = enable_request(&state, DISK, &[Acceptance::PermanentEviction]);
     request.reviewed_revision = None;
     assert_eq!(
         enable(&state, &request).unwrap_err(),
         EnableRefusal::ReviewedRevisionRequired
     );
-    // The revision that the client showed is the revision of the grant.
     request.reviewed_revision = Some(revision_id("policy_1"));
     let next = durable(enable(&state, &request).unwrap()).state;
     assert_eq!(grant(&next, DISK).policy_revision, revision_id("policy_1"));
 
-    // A reviewed revision that is not in effect is a conflict.
     let mut request = enable_request(&state, DISK, &[Acceptance::PermanentEviction]);
     request.reviewed_revision = Some(revision_id("policy_0"));
     assert_eq!(
@@ -644,8 +594,6 @@ fn a_new_grant_does_not_take_the_identity_of_a_grant_of_the_record() {
         enable(&state, &request).unwrap_err(),
         EnableRefusal::GrantIdInUse
     );
-    // A grant whose generation cannot become larger starts again with a
-    // new identity, and not with its own.
     let mut exhausted = state;
     exhausted.guards[0].grant.as_mut().unwrap().generation = Generation::MAX;
     exhausted.guards[0].enabled = false;
@@ -689,8 +637,6 @@ fn an_enable_that_is_not_persisted_grants_nothing() {
     assert_eq!(standing(&acknowledged.state, DISK), GuardStanding::Disabled);
 }
 
-// Disable and revoke.
-
 fn disable_request(policy: PolicyId) -> DisableRequest {
     DisableRequest {
         principal: USER,
@@ -704,7 +650,6 @@ fn a_durable_disable_stops_the_guard_and_changes_the_generation() {
     let change = disable(&state, &disable_request(DISK)).unwrap();
     assert!(change.is_restriction());
     assert!(change.needs_persistence());
-    // The restriction applies before the write.
     let now = change.inhibit_now(&none());
     assert_eq!(
         guard_standing(&state, &now, DISK, wall(30)),
@@ -717,7 +662,6 @@ fn a_durable_disable_stops_the_guard_and_changes_the_generation() {
     let next = acknowledged.state;
     assert_eq!(standing(&next, DISK), GuardStanding::Disabled);
     assert_eq!(standing(&next, MEMORY), GuardStanding::Active);
-    // The grant stays, with a larger generation.
     assert_eq!(grant(&next, DISK).generation, Generation::new(2));
     assert!(!grant(&next, DISK).revoked);
     assert_eq!(
@@ -725,13 +669,10 @@ fn a_durable_disable_stops_the_guard_and_changes_the_generation() {
         Generation::new(2)
     );
 
-    // A new enable gives another generation, so a plan of the first
-    // generation does not become valid again.
     let again = enabled(&next, DISK, &[Acceptance::PermanentEviction]);
     assert_eq!(standing(&again, DISK), GuardStanding::Active);
     assert_eq!(grant(&again, DISK).generation, Generation::new(3));
 
-    // A second disable changes nothing.
     let repeated = disable(&next, &disable_request(DISK)).unwrap();
     assert!(repeated.report.unchanged);
     assert!(!repeated.needs_persistence());
@@ -746,11 +687,8 @@ fn a_disable_that_is_not_persisted_inhibits_the_running_instance_only() {
         acknowledged.level,
         AcknowledgementLevel::CurrentInstanceInhibition
     );
-    // The durable record did not change: after a restart the guard is
-    // active again.
     assert_eq!(acknowledged.state, state);
     assert_eq!(standing(&acknowledged.state, MEMORY), GuardStanding::Active);
-    // The running instance inhibits the guard.
     let inhibited = InhibitedGuard {
         policy: MEMORY,
         cause: InhibitionCause::Disable,
@@ -760,13 +698,11 @@ fn a_disable_that_is_not_persisted_inhibits_the_running_instance_only() {
         guard_standing(&state, &acknowledged.inhibition, MEMORY, wall(30)),
         GuardStanding::Inhibited
     );
-    // A second failed disable adds no second entry.
     let again = disable(&state, &disable_request(MEMORY))
         .unwrap()
         .acknowledge(&acknowledged.inhibition, Persistence::Failed);
     assert_eq!(again.inhibition.guards, [inhibited]);
 
-    // An activation does not remove the inhibition of a disable.
     let narrower = config_without_force();
     let change = activate(
         &state,
@@ -777,9 +713,6 @@ fn a_disable_that_is_not_persisted_inhibits_the_running_instance_only() {
     let activated = change.acknowledge(&acknowledged.inhibition, Persistence::Durable);
     assert_eq!(activated.inhibition.guards, [inhibited]);
 
-    // A new enable of the user removes it. The enable is a new acceptance:
-    // the grant gets a larger generation, so a plan from before the disable
-    // stays invalid.
     let change = super::super::enable(
         &state,
         &acknowledged.inhibition,
@@ -791,7 +724,6 @@ fn a_disable_that_is_not_persisted_inhibits_the_running_instance_only() {
     let enabled = change.acknowledge(&acknowledged.inhibition, Persistence::Durable);
     assert_eq!(enabled.inhibition, none());
     assert_eq!(grant(&enabled.state, MEMORY).generation, Generation::new(2));
-    // When that enable is not persisted, the inhibition stays.
     let failed = super::super::enable(
         &state,
         &acknowledged.inhibition,
@@ -839,14 +771,11 @@ fn a_durable_revocation_ends_the_grant() {
     for class in &ActionClass::ALL {
         assert!(!grant(&next, DISK).covers_class(class, wall(30)));
     }
-    // A second revocation changes nothing.
     let repeated = revoke(&next, &revoke_request("grant_disk")).unwrap();
     assert!(repeated.report.unchanged);
     assert!(!repeated.needs_persistence());
-    // A narrowing activation does not bring a revoked grant back.
     let (activated, _) = activated(&next, &config_without_force(), "policy_2");
     assert_eq!(standing(&activated, DISK), GuardStanding::GrantRevoked);
-    // A new acceptance does, with a larger generation.
     let accepted = enabled(&next, DISK, &[Acceptance::PermanentEviction]);
     assert_eq!(standing(&accepted, DISK), GuardStanding::Active);
     assert_eq!(grant(&accepted, DISK).generation, Generation::new(3));
@@ -907,15 +836,12 @@ fn a_record_that_does_not_agree_with_itself_gives_no_authority() {
     state.guards.push(duplicate);
     assert!(state.guard(DISK).is_none());
     assert_eq!(standing(&state, DISK), GuardStanding::Disabled);
-    // A grant of another user covers nothing.
     let mut state = enabled_state();
     state.guards[0].grant.as_mut().unwrap().principal = Uid::new(502);
     assert_eq!(standing(&state, DISK), GuardStanding::AcceptanceRequired);
-    // An expired grant.
     let mut state = enabled_state();
     state.guards[0].grant.as_mut().unwrap().expires_at = Some(wall(30));
     assert_eq!(standing(&state, DISK), GuardStanding::GrantExpired);
-    // An enabled guard with no grant.
     let mut state = enabled_state();
     state.guards[0].grant = None;
     assert_eq!(standing(&state, DISK), GuardStanding::NoGrant);
@@ -933,7 +859,6 @@ fn the_authority_record_round_trips_and_each_transition_is_deterministic() {
     let value = serde_json::to_value(&state).unwrap();
     assert_eq!(value["guards"][0]["policy"], "disk-guard");
     assert_eq!(value["guards"][1]["policy"], "memory-guard");
-    // A policy name that this build does not know is rejected.
     let mut unknown = value;
     unknown["guards"][0]["policy"] = "cpu-guard".into();
     assert!(serde_json::from_value::<AuthorityState>(unknown).is_err());
@@ -953,8 +878,6 @@ fn the_authority_record_round_trips_and_each_transition_is_deterministic() {
 #[test]
 fn a_restriction_of_a_guard_that_the_same_request_also_widens_inhibits_when_not_persisted() {
     let state = enabled_state();
-    // The two differences are for the memory guard: the force quit is
-    // removed (narrower) and a protected application is removed (wider).
     let mixed = config(&[
         ("allow_force_quit = true", "allow_force_quit = false"),
         (
@@ -971,7 +894,6 @@ fn a_restriction_of_a_guard_that_the_same_request_also_widens_inhibits_when_not_
             .any(|difference| difference.effect == ScopeEffect::Narrowing
                 && difference.guards.includes(MEMORY))
     );
-    // The combined effect is widening, and the restriction is not lost.
     assert_eq!(change.report.guards[1].effect, ScopeEffect::Widening);
     assert!(change.is_restriction());
     let acknowledged = change.acknowledge(&none(), Persistence::Failed);
@@ -993,8 +915,6 @@ fn the_durable_record_refuses_an_unknown_key_and_an_absent_optional_key() {
     let decoded: AuthorityState = serde_json::from_value(encoded.clone()).unwrap();
     assert_eq!(decoded, state);
 
-    // A key of a later build can restrict authority. This build does not
-    // drop it silently.
     let mut unknown = encoded.clone();
     unknown["only_while_on_power"] = serde_json::json!(true);
     assert!(serde_json::from_value::<AuthorityState>(unknown).is_err());
@@ -1005,7 +925,6 @@ fn the_durable_record_refuses_an_unknown_key_and_an_absent_optional_key() {
     unknown_scope["active"]["scope"]["memory"]["extra"] = serde_json::json!(1);
     assert!(serde_json::from_value::<AuthorityState>(unknown_scope).is_err());
 
-    // An absent key is not "no pause" and not "no expiry".
     let mut no_pause = encoded.clone();
     assert!(no_pause.as_object_mut().unwrap().remove("pause").is_some());
     assert!(serde_json::from_value::<AuthorityState>(no_pause).is_err());
@@ -1020,8 +939,6 @@ fn the_durable_record_refuses_an_unknown_key_and_an_absent_optional_key() {
     assert!(serde_json::from_value::<AuthorityState>(no_expiry).is_err());
 }
 
-// Limits of the generation, shared identities, and the order of the checks.
-
 #[test]
 fn a_disable_at_the_largest_generation_revokes_the_grant_and_keeps_the_generation() {
     let mut state = enabled_state();
@@ -1034,7 +951,6 @@ fn a_disable_at_the_largest_generation_revokes_the_grant_and_keeps_the_generatio
         acknowledged.report.grant.unwrap().generation,
         Generation::MAX
     );
-    // The identity cannot continue: a new enable needs a new identity.
     assert_eq!(
         enable(
             &next,
@@ -1044,7 +960,6 @@ fn a_disable_at_the_largest_generation_revokes_the_grant_and_keeps_the_generatio
         EnableRefusal::GrantIdInUse
     );
 
-    // One step below the largest generation, the grant is not revoked.
     let mut state = enabled_state();
     let below = Generation::new(u64::MAX - 1);
     state.guards[0].grant.as_mut().unwrap().generation = below;
@@ -1068,7 +983,6 @@ fn a_revocation_restricts_each_guard_that_has_the_grant_identity() {
         assert_eq!(standing(&next, policy), GuardStanding::GrantRevoked);
     }
 
-    // When the write fails, the instance inhibits both guards.
     let failed = revoke(&state, &revoke_request("grant_disk"))
         .unwrap()
         .acknowledge(&none(), Persistence::Failed);
@@ -1099,7 +1013,6 @@ fn an_activation_at_the_largest_generation_leaves_the_grant_bound_to_the_earlier
     assert_eq!(grant(&next, DISK).generation, Generation::MAX);
     assert_eq!(grant(&next, DISK).policy_revision, revision_id("policy_1"));
     assert_eq!(standing(&next, DISK), GuardStanding::AcceptanceRequired);
-    // The other guard continues.
     assert_eq!(grant(&next, MEMORY).generation, Generation::new(2));
     assert_eq!(standing(&next, MEMORY), GuardStanding::Active);
 }
@@ -1119,7 +1032,6 @@ fn a_duplicated_guard_entry_is_unchanged_by_a_disable_and_replaced_by_an_enable(
     let change = disable(&state, &disable_request(DISK)).unwrap();
     assert!(change.report.unchanged);
     assert_eq!(change.report.grant, None);
-    // The identity of the duplicated grants is in use.
     let mut request = enable_request(&state, DISK, &[Acceptance::PermanentEviction]);
     assert_eq!(
         enable(&state, &request).unwrap_err(),

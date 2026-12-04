@@ -1,6 +1,3 @@
-//! Regression tests of the review of Milestone 2. Each test fails without
-//! the check that it names.
-
 use serde_json::json;
 
 use super::{
@@ -27,7 +24,6 @@ fn envelope_error(content: EnvelopeContent) -> EnvelopeError {
     Checked::new(content).unwrap_err()
 }
 
-/// A volatile operation of the critical-memory exception.
 fn volatile_operation() -> Operation {
     let plan = seal(automatic_application_content(
         TriggerClass::GlobalCriticalMemory,
@@ -45,8 +41,6 @@ fn volatile_operation() -> Operation {
 
 #[test]
 fn an_admission_durability_that_is_not_recognized_supports_no_volatile_record_and_no_change() {
-    // A permanent removal with a volatile step record is rejected, also
-    // when this build cannot read the durability of the admission.
     let plan = seal(file_content(&ActionClass::DeleteSelectedFiles));
     let value = serde_json::to_value(admit(&plan)).unwrap();
     let mut changed = value.clone();
@@ -54,7 +48,6 @@ fn an_admission_durability_that_is_not_recognized_supports_no_volatile_record_an
     changed["steps"][0]["progress"]["durability"] = json!("volatile");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
 
-    // The record with durable steps is kept, and no step of it changes.
     let mut newer = value;
     newer["admission_durability"] = json!("replicated");
     let mut decoded: Operation = serde_json::from_value(newer.clone()).unwrap();
@@ -78,8 +71,6 @@ fn an_admission_durability_that_is_not_recognized_supports_no_volatile_record_an
     );
     assert_eq!(serde_json::to_value(&decoded).unwrap(), newer);
 
-    // The same for an operation of the exception: its volatile steps are
-    // kept, and the volatile dispatch consumption is not permitted.
     let mut newer = serde_json::to_value(volatile_operation()).unwrap();
     newer["admission_durability"] = json!("replicated");
     let mut decoded: Operation = serde_json::from_value(newer).unwrap();
@@ -105,7 +96,6 @@ fn the_durability_of_a_result_is_one_that_the_admission_permits() {
         result
     };
 
-    // A durable filesystem operation has no volatile result.
     let plan = seal(file_content(&ActionClass::DeleteSelectedFiles));
     let mut operation = admit(&plan);
     submit(&mut operation, "s1");
@@ -123,7 +113,6 @@ fn the_durability_of_a_result_is_one_that_the_admission_permits() {
         Err(OperationError::Recording)
     );
     assert_eq!(operation, before);
-    // A result whose write failed is permitted.
     operation
         .settle_step(
             &step_id("s1"),
@@ -135,13 +124,11 @@ fn the_durability_of_a_result_is_one_that_the_admission_permits() {
             Durability::PersistenceFailed,
         )
         .unwrap();
-    // The decoded record follows the same rule.
     let mut changed = serde_json::to_value(&operation).unwrap();
     assert!(serde_json::from_value::<Operation>(changed.clone()).is_ok());
     changed["steps"][0]["results"][0]["durability"] = json!("volatile");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
 
-    // A volatile operation has no result that is labeled durable.
     let mut volatile = volatile_operation();
     let id = step_id("graceful");
     volatile
@@ -207,8 +194,6 @@ fn the_dispatch_state_of_a_decoded_step_is_the_one_of_its_results() {
         json!("submitted")
     );
     assert!(serde_json::from_value::<Operation>(value.clone()).is_ok());
-    // `Completed` accepts an uncertain submission, and the result says
-    // that the call was submitted.
     let mut changed = value;
     changed["steps"][0]["progress"]["dispatch"] = json!("submission_uncertain");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
@@ -216,8 +201,6 @@ fn the_dispatch_state_of_a_decoded_step_is_the_one_of_its_results() {
 
 #[test]
 fn an_error_of_a_submitted_call_does_not_say_that_no_call_was_submitted() {
-    // The next step of the error would be the one of its family, and not
-    // `reconcile`.
     let refused = TargetResultRecord {
         failure: Some(failure(ErrorFamily::Native, DispatchState::NotSubmitted)),
         ..record("a", TargetEffect::Refused)
@@ -229,7 +212,6 @@ fn an_error_of_a_submitted_call_does_not_say_that_no_call_was_submitted() {
         ..record("a", TargetEffect::UnknownOutcome)
     };
     assert_eq!(Checked::new(uncertain).unwrap_err(), OutcomeError::Failure);
-    // The error can say more than the record of one target.
     for dispatch in [DispatchState::Submitted, DispatchState::SubmissionUncertain] {
         let record = TargetResultRecord {
             stop_reason: StopReason::Failed,
@@ -242,7 +224,6 @@ fn an_error_of_a_submitted_call_does_not_say_that_no_call_was_submitted() {
 
 #[test]
 fn two_targets_do_not_bind_one_object() {
-    // The same entry of one root with two target identities.
     let mut content = file_content(&ActionClass::DeleteSelectedFiles);
     let TargetBinding::File(first) = content.targets[0].binding.clone() else {
         panic!("a file target");
@@ -252,7 +233,6 @@ fn two_targets_do_not_bind_one_object() {
     };
     second.relative_entry = first.relative_entry;
     assert_eq!(sealed_error(content), PlanError::Duplicate);
-    // The same entry name in a different root is a different object.
     let mut content = file_content(&ActionClass::DeleteSelectedFiles);
     let entry = first_entry(&content.targets[0]);
     let TargetBinding::File(second) = &mut content.targets[1].binding else {
@@ -263,8 +243,6 @@ fn two_targets_do_not_bind_one_object() {
     second.root_path = crate::file::LosslessPath::from_bytes("/Users/a/Library/Logs").unwrap();
     second.root_object.inode = crate::file::InodeNumber::new(3);
     assert!(Plan::seal(content).is_ok());
-    // A second root identity for the same root object is not a different
-    // root: the entry is the same object.
     let mut content = file_content(&ActionClass::DeleteSelectedFiles);
     let TargetBinding::File(second) = &mut content.targets[1].binding else {
         panic!("a file target");
@@ -273,7 +251,6 @@ fn two_targets_do_not_bind_one_object() {
     second.root_id = RootId::new("root_2").unwrap();
     assert_eq!(sealed_error(content), PlanError::Duplicate);
 
-    // One application instance with two target identities.
     let two_targets = |binding| {
         let mut content = application_content(Escalation::None);
         content.targets.push(PlanTarget {
@@ -291,7 +268,6 @@ fn two_targets_do_not_bind_one_object() {
         sealed_error(two_targets(application_binding())),
         PlanError::Duplicate
     );
-    // One process generation in two instances.
     let other_instance = ApplicationInstanceId::new("app_2").unwrap();
     let in_other = |generation: &str, pid: i32| {
         let mut process = member(generation, pid);
@@ -304,7 +280,6 @@ fn two_targets_do_not_bind_one_object() {
     binding.instance_id = other_instance.clone();
     binding.members = vec![in_other("proc_1", 4242)];
     assert_eq!(sealed_error(two_targets(binding)), PlanError::Duplicate);
-    // Two instances with different processes are two targets.
     let mut binding = application_binding();
     binding.instance_id = other_instance.clone();
     binding.members = vec![in_other("proc_9", 4250)];
@@ -349,7 +324,6 @@ fn a_lease_of_an_envelope_is_for_the_conflict_domain_of_its_target() {
         envelope.leases = vec![lease(resource)];
         assert_eq!(envelope_error(envelope), EnvelopeError::Lease);
     }
-    // More leases than the one of the root are permitted.
     let mut envelope = file_envelope();
     envelope.leases.push(lease(root("root_2")));
     assert!(Checked::new(envelope).is_ok());
@@ -365,9 +339,6 @@ fn a_lease_of_an_envelope_is_for_the_conflict_domain_of_its_target() {
         envelope.leases = vec![lease(resource)];
         assert_eq!(envelope_error(envelope), EnvelopeError::Lease);
     }
-    // A lease for one member only does not hold the application: a
-    // second operation with a lease for the other member would not
-    // conflict with this one.
     for member in ["proc_1", "proc_2"] {
         let mut envelope = critical();
         envelope.leases = vec![lease(generation(member))];
@@ -415,13 +386,9 @@ fn a_lease_and_a_scoped_allowance_reject_a_field_that_this_build_does_not_know()
     assert!(serde_json::from_value::<ScopedAllowance>(value).is_err());
 }
 
-// Tests that the review found weak or absent.
-
 #[test]
 fn a_target_that_the_fresh_check_skipped_is_not_a_known_failure() {
     use crate::action::{OperationState, aggregate};
-    // A skipped target with the stop reason `TARGET_SKIPPED` has an error
-    // record, and that record does not make the operation `Failed`.
     let skipped = |target: &str| -> TargetResult {
         Checked::new(TargetResultRecord {
             stop_reason: StopReason::TargetSkipped,
@@ -452,9 +419,6 @@ fn a_target_that_the_fresh_check_skipped_is_not_a_known_failure() {
 #[test]
 fn only_the_two_application_classes_have_the_critical_memory_exception() {
     use crate::action::{RecordingRefusal, check_dispatch_recording, critical_exception_applies};
-    // The classes are written here, and not read from the predicates of
-    // the type: a predicate that puts a filesystem class in the wrong
-    // family fails this test.
     let filesystem = [
         ActionClass::MoveToTrash,
         ActionClass::DeleteSelectedFiles,
@@ -516,8 +480,6 @@ fn an_uncertain_submission_does_not_settle_as_a_definite_failure_or_as_no_action
             Err(TransitionError::Dispatch { .. })
         ));
     }
-    // Reconciliation that proves that no call was submitted gives
-    // `NoAction`.
     assert!(
         progress
             .advance(
@@ -538,20 +500,16 @@ fn a_covered_member_is_a_submitted_member_result_and_is_not_a_native_call() {
         edit(&mut record);
         Checked::new(record).map(|_: TargetResult| ())
     };
-    // A helper of an application that got the graceful request: no call
-    // was issued for the helper, and the record says so.
     assert_eq!(covered(&|_| {}), Ok(()));
     assert_eq!(
         covered(&|record| {
             record.effect = TargetEffect::ExitVerified;
             record.attribution = crate::action::Attribution::Possible;
             record.stop_reason = StopReason::Completed;
-            // The exit of the covered member was observed.
             record.evidence.source = Some(crate::id::AdapterId::new("example.adapter").unwrap());
         }),
         Ok(())
     );
-    // The value is for one member only, and only for a submitted request.
     assert_eq!(
         covered(&|record| record.member = None),
         Err(OutcomeError::Evidence)
@@ -572,7 +530,6 @@ fn a_covered_member_is_a_submitted_member_result_and_is_not_a_native_call() {
         }),
         Err(OutcomeError::Evidence)
     );
-    // A file effect has no application request.
     assert_eq!(
         covered(&|record| {
             record.effect = TargetEffect::Removed;
@@ -590,8 +547,6 @@ fn a_covered_member_is_a_submitted_member_result_and_is_not_a_native_call() {
         Err(OutcomeError::Evidence)
     );
 
-    // The wire name is stable, and a name that this build does not know is
-    // not read as this value or as a call.
     assert_eq!(
         serde_json::to_value(NativeResult::CoveredByApplicationRequest).unwrap(),
         json!({ "kind": "covered_by_application_request" })
@@ -603,8 +558,6 @@ fn a_covered_member_is_a_submitted_member_result_and_is_not_a_native_call() {
     );
 }
 
-/// Changes the file binding of the first target of an eviction plan and
-/// seals the plan.
 fn sealed_with(change: impl FnOnce(&mut crate::action::FileBinding)) -> Result<Plan, PlanError> {
     let mut content = file_content(&ActionClass::EvictRegenerableData);
     let TargetBinding::File(file) = &mut content.targets[0].binding else {
@@ -616,9 +569,6 @@ fn sealed_with(change: impl FnOnce(&mut crate::action::FileBinding)) -> Result<P
 
 #[test]
 fn a_rule_target_binds_its_layout_and_a_target_with_no_rule_binds_none() {
-    // The layout is in the sealed plan, so the caller of the authorization
-    // cannot name the validated layout of a rule for a target of a
-    // proposed layout.
     assert_eq!(
         sealed_with(|file| file.layout = None).unwrap_err(),
         PlanError::Binding
@@ -634,7 +584,6 @@ fn a_rule_target_binds_its_layout_and_a_target_with_no_rule_binds_none() {
     });
     assert_eq!(sealed_error(content), PlanError::Binding);
 
-    // The envelope of a step has the same rule.
     let mut envelope = file_envelope();
     let TargetBinding::File(file) = &mut envelope.target.binding else {
         panic!("the target is a file target");
@@ -642,7 +591,6 @@ fn a_rule_target_binds_its_layout_and_a_target_with_no_rule_binds_none() {
     file.layout = None;
     assert_eq!(envelope_error(envelope), EnvelopeError::Target);
 
-    // The digest covers the layout.
     let first = sealed_with(|_| {}).unwrap();
     let other = sealed_with(|file| file.layout = Some("layout-v2".to_owned())).unwrap();
     assert_ne!(first.digest(), other.digest());
@@ -654,8 +602,6 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
     let path = |text: &str| LosslessPath::from_bytes(text).unwrap();
     let first = seal(file_content(&ActionClass::EvictRegenerableData));
 
-    // The digest covers the root path and the root object: an approval of
-    // the plan is for that place.
     let moved = {
         let mut content = file_content(&ActionClass::EvictRegenerableData);
         for target in &mut content.targets {
@@ -680,8 +626,6 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
     };
     assert_ne!(first.digest(), replaced.digest());
 
-    // One root identity has one root. The second target keeps the root of
-    // the fixture.
     assert_eq!(
         sealed_with(|file| file.root_path = path("/Users/a/Documents")).unwrap_err(),
         PlanError::Binding
@@ -690,16 +634,12 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
         sealed_with(|file| file.root_object.inode = InodeNumber::new(3)).unwrap_err(),
         PlanError::Binding
     );
-    // With its own root identity, a target can have its own root.
     sealed_with(|file| {
         file.root_id = RootId::new("root_2").unwrap();
         file.root_path = path("/Users/a/Documents");
     })
     .unwrap();
 
-    // A root path is absolute, has a component, and has no empty, `.`, and
-    // `..` component. The root `/`, a last `/`, and `//` are refused: the
-    // filesystem executor refuses them too.
     for text in [
         "Users/a/Library/Caches",
         "/Users/a/../b",
@@ -727,17 +667,12 @@ fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
         value["content"]["targets"][0]["binding"]["layout"],
         json!("layout-v1")
     );
-    // A stored plan of version 11 (before the submodule kinds) and of
-    // version 12 (before the shared hard-link policy) is refused by its
-    // number with no other change.
     for version in [11, 12] {
         let mut earlier = value.clone();
         earlier["content"]["schema_version"] = json!(version);
         assert!(serde_json::from_value::<Plan>(earlier).is_err());
     }
 
-    // The exact form of version 1: no root path, no root object, and no
-    // layout. The plan is not decoded.
     let mut first_version = value.clone();
     first_version["content"]["schema_version"] = json!(1);
     for index in 0..2 {
@@ -749,12 +684,9 @@ fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
         }
     }
     assert!(serde_json::from_value::<Plan>(first_version.clone()).is_err());
-    // The same form with the number of this version is not decoded: a
-    // field that is absent does not get a default.
     first_version["content"]["schema_version"] = json!(2);
     assert!(serde_json::from_value::<Plan>(first_version).is_err());
 
-    // Each new key alone, and each key that has no value, must be present.
     for key in [
         "root_path",
         "root_object",
@@ -771,8 +703,6 @@ fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
         assert!(serde_json::from_value::<Plan>(changed).is_err(), "{key}");
     }
 
-    // The form of this version with the number of version 1 is refused by
-    // its number.
     let mut content = file_content(&ActionClass::EvictRegenerableData);
     content.schema_version = 1;
     assert_eq!(sealed_error(content), PlanError::SchemaVersion);
@@ -781,8 +711,6 @@ fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
     assert!(Checked::new(envelope).is_err());
 }
 
-/// A process of the user with no verified membership, with executable
-/// evidence.
 fn single_process(generation: &str, pid: i32) -> crate::process::ProcessIdentity {
     crate::process::ProcessIdentity {
         executable: Some(crate::process::ExecutableIdentity {
@@ -795,7 +723,6 @@ fn single_process(generation: &str, pid: i32) -> crate::process::ProcessIdentity
     }
 }
 
-/// A manual stop plan of one process with the force strategy `escalation`.
 fn process_content(escalation: Escalation) -> PlanContent {
     let mut content = application_content(escalation);
     content.targets[0].binding = TargetBinding::Process(crate::action::ProcessBinding {
@@ -805,7 +732,6 @@ fn process_content(escalation: Escalation) -> PlanContent {
     content
 }
 
-/// Changes the process of a process plan and seals the plan.
 fn sealed_process(
     change: impl FnOnce(&mut crate::process::ProcessIdentity),
 ) -> Result<Plan, PlanError> {
@@ -828,17 +754,14 @@ fn a_process_target_is_one_process_of_the_user_in_a_manual_plan() {
         seal(process_content(escalation));
     }
 
-    // A guard selects an application or a job instance, never one process.
     let mut automatic = process_content(Escalation::None);
     automatic.trigger = super::automatic(TriggerClass::GlobalCriticalMemory);
     automatic.principal.role = ClientRole::Agent;
     automatic.authority.action_grants = vec![super::grant_ref()];
     assert_eq!(sealed_error(automatic), PlanError::Trigger);
 
-    // The protections of a member apply to the one process.
     let binding =
         |change: &dyn Fn(&mut crate::process::ProcessIdentity)| sealed_process(change).unwrap_err();
-    // A process of another user, a process of root, and `launchd`.
     assert_eq!(
         binding(&|process| process.uid = Uid::new(502)),
         PlanError::Binding
@@ -853,19 +776,14 @@ fn a_process_target_is_one_process_of_the_user_in_a_manual_plan() {
         binding.process.uid = Uid::new(0);
     }
     assert_eq!(sealed_error(root), PlanError::Binding);
-    // No executable evidence: an executor cannot revalidate the identity.
     assert_eq!(
         binding(&|process| process.executable = None),
         PlanError::Binding
     );
-    // A member of an application is a target through its instance only.
     assert_eq!(
         binding(&|process| process.association = member("proc_9", 4_299).association),
         PlanError::Binding
     );
-    // An association kind or an attribution method that this build does
-    // not recognize is not "no evidence": a different build can know the
-    // process as a member of an instance.
     assert_eq!(
         binding(&|process| process.association = ProcessAssociation::Unrecognized),
         PlanError::Binding
@@ -880,17 +798,14 @@ fn a_process_target_is_one_process_of_the_user_in_a_manual_plan() {
         }),
         PlanError::Binding
     );
-    // The process-control surface has the user executor only.
     let mut helper = process_content(Escalation::None);
     helper.executor = crate::action::ExecutorRole::Helper;
     helper.authority.privilege_grant = Some(super::privilege_ref());
     assert_eq!(sealed_error(helper), PlanError::Binding);
 
-    // The steps agree with the force strategy, as for an application.
     let mut content = process_content(Escalation::None);
     content.steps = vec![step("force", ActionClass::ForceApplicationExit, "app")];
     assert_eq!(sealed_error(content), PlanError::Steps);
-    // A process target has no filesystem step.
     let mut content = process_content(Escalation::None);
     content.steps = vec![step("s1", ActionClass::MoveToTrash, "app")];
     assert!(Plan::seal(content).is_err());
@@ -918,12 +833,10 @@ fn one_process_generation_is_one_target() {
         })
     };
     two_targets(process("proc_8", 4_298)).unwrap();
-    // The same generation two times.
     assert_eq!(
         two_targets(process("proc_9", 4_299)).unwrap_err(),
         PlanError::Duplicate
     );
-    // The same generation as a member of an application target.
     let mut application = application_binding();
     application.members[0].generation_id = ProcessGenerationId::new("proc_9").unwrap();
     assert_eq!(
@@ -941,14 +854,11 @@ fn a_process_binding_has_its_own_kind_and_is_not_read_as_an_application() {
         json!("process")
     );
     assert_eq!(serde_json::from_value::<Plan>(value.clone()).unwrap(), plan);
-    // The content of a process binding under each other kind is not a
-    // plan: a build that does not know the kind refuses it.
     for kind in ["application", "file", "job"] {
         let mut changed = value.clone();
         changed["content"]["targets"][0]["binding"]["kind"] = json!(kind);
         assert!(serde_json::from_value::<Plan>(changed).is_err(), "{kind}");
     }
-    // A member list is not a part of the binding.
     let mut changed = value;
     changed["content"]["targets"][0]["binding"]["members"] = json!([]);
     assert!(serde_json::from_value::<Plan>(changed).is_err());
@@ -975,8 +885,6 @@ fn the_hard_protections_of_the_catalog_apply_to_a_process_target() {
         .hard_protection(&context, &TriggerClass::Manual)
     };
     assert_eq!(protection(&|_| {}), ProtectionFact::NotProtected);
-    // A process of the operating system, a process of the control plane,
-    // and a process that claims a protected bundle identifier.
     assert_eq!(
         protection(&|process| {
             process.executable.as_mut().unwrap().path =
@@ -1002,7 +910,6 @@ fn the_hard_protections_of_the_catalog_apply_to_a_process_target() {
         protection(&|process| process.uid = crate::process::Uid::new(502)),
         ProtectionFact::Protected
     );
-    // With no known control plane, the protection is not known.
     let unknown = ProtectionContext {
         principal: crate::process::Uid::new(501),
         control_plane: None,
@@ -1037,19 +944,16 @@ fn the_envelope_of_a_process_step_repeats_the_checks_of_its_plan() {
     };
     Checked::new(envelope()).unwrap();
 
-    // The lease is for the generation of the process.
     let mut other_lease = envelope();
     other_lease.leases = vec![lease(LeaseResource::ProcessGeneration(
         ProcessGenerationId::new("proc_1").unwrap(),
     ))];
     assert_eq!(envelope_error(other_lease), EnvelopeError::Lease);
-    // The binding rules of the plan apply to the copy of the target.
     let mut other_user = envelope();
     if let TargetBinding::Process(binding) = &mut other_user.target.binding {
         binding.process.uid = crate::process::Uid::new(502);
     }
     assert_eq!(envelope_error(other_user), EnvelopeError::Target);
-    // An automatic step has no process target.
     let mut automatic = envelope();
     automatic.trigger = super::automatic(TriggerClass::GlobalCriticalMemory);
     automatic.principal.role = ClientRole::Agent;
@@ -1058,7 +962,6 @@ fn the_envelope_of_a_process_step_repeats_the_checks_of_its_plan() {
         incident_id: automatic.trigger.incident_id.clone(),
     };
     assert_eq!(envelope_error(automatic), EnvelopeError::Trigger);
-    // A work reservation is for a file target.
     let mut work = envelope();
     work.limits.reservation = crate::action::Reservation::Work {
         charge: charge(1, 1),
@@ -1073,12 +976,9 @@ fn a_verified_effect_needs_an_observation_source() {
         TargetEffect::Removed,
         TargetEffect::ExitVerified,
     ] {
-        // The usual record of the effect has a source.
         let usual = record("t1", effect.clone());
         assert!(usual.evidence.source.is_some());
         assert!(Checked::new(usual.clone()).is_ok());
-        // A native call that succeeded, with no observation, is not a
-        // verified effect.
         let mut unobserved = usual;
         unobserved.evidence.source = None;
         unobserved.evidence.observed_at = None;
@@ -1088,7 +988,6 @@ fn a_verified_effect_needs_an_observation_source() {
             "{effect:?}"
         );
     }
-    // An effect that is not verified needs no source.
     for effect in [
         TargetEffect::Skipped,
         TargetEffect::Refused,

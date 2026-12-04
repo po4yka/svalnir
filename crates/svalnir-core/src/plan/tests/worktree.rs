@@ -1,7 +1,3 @@
-//! Tests of the plan of one linked Git worktree (`docs/CLEANUP_RULES.md`
-//! section 12, "Removal mode"): the fixed sequence of the targets,
-//! the sealed binding, and each refusal of the seal.
-
 use super::{Fixture, USER, charge, path};
 use crate::action::{
     ActionClass, FileBinding, FileObjectType, PLAN_SCHEMA_VERSION, Plan, PlanContent, PlanError,
@@ -51,8 +47,6 @@ fn facts() -> WorktreeFacts {
     }
 }
 
-/// The binding of the worktree `/Users/a/Code/feature` of the repository
-/// `/Users/a/Code/repo`, with no work seen.
 fn binding() -> WorktreeBinding {
     WorktreeBinding {
         record: path("/Users/a/Code/repo/.git/worktrees/feature"),
@@ -145,7 +139,6 @@ fn a_worktree_plan_moves_the_directory_then_the_record_with_the_binding_sealed()
             ("target_record", &ActionClass::MoveToTrash),
         ]
     );
-    // The digest covers the binding, and decoding checks it again.
     let json: String = serde_json::to_string(&plan).unwrap();
     assert_eq!(serde_json::from_str::<Plan>(&json).unwrap(), plan);
     let changed: String = json.replace(
@@ -161,8 +154,6 @@ fn a_stored_plan_of_the_earlier_schema_version_is_refused() {
     let mut content: PlanContent = (*plan).clone();
     content.schema_version = 8;
     assert_eq!(Plan::seal(content).err(), Some(PlanError::SchemaVersion));
-    // A JSON plan of version 8 has no worktree key, and its digest is not
-    // checked before the version: it is not decoded.
     let mut value: serde_json::Value = serde_json::to_value(&plan).unwrap();
     value["content"]["schema_version"] = serde_json::json!(8);
     value["content"].as_object_mut().unwrap().remove("worktree");
@@ -173,7 +164,6 @@ fn a_stored_plan_of_the_earlier_schema_version_is_refused() {
 fn a_worktree_with_no_directory_has_the_record_as_its_one_target() {
     let mut worktree: WorktreeBinding = binding();
     worktree.directory = None;
-    // A worktree with no directory has no facts of a work tree.
     worktree.verdict = WorktreeVerdict::NotKnown;
     worktree.work.ignored.clear();
     let plan: Plan = build(&worktree).unwrap();
@@ -189,13 +179,10 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
         build(&worktree).err()
     };
     let binding_error = Some(PlanBuildError::Plan(PlanError::Binding));
-    // The verdict is not known.
     assert_eq!(
         refused(&|worktree| worktree.verdict = WorktreeVerdict::NotKnown),
         binding_error
     );
-    // A commit that no branch has, or a fact of the commits that is not
-    // known.
     assert_eq!(
         refused(&|worktree| worktree.facts.unique_commits = WorktreeFact::Known(1)),
         binding_error
@@ -206,7 +193,6 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
         }),
         binding_error
     );
-    // A locked worktree, and a record with a `modules` directory.
     assert_eq!(
         refused(&|worktree| worktree.facts.locked = true),
         binding_error
@@ -215,7 +201,6 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
         refused(&|worktree| worktree.facts.modules = true),
         binding_error
     );
-    // A worktree with work and no explicit option.
     let with_work = |worktree: &mut WorktreeBinding| {
         worktree.verdict = WorktreeVerdict::HasWork;
         worktree.facts.untracked_files = WorktreeFact::Known(WorktreeCount {
@@ -225,7 +210,6 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
         worktree.work.untracked = vec![path("notes.txt")];
     };
     assert_eq!(refused(&with_work), binding_error);
-    // With the option, the plan is made.
     assert!(
         refused(&|worktree| {
             with_work(worktree);
@@ -233,7 +217,6 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
         })
         .is_none()
     );
-    // A list that passed its bound cannot be confirmed item by item.
     assert_eq!(
         refused(&|worktree| {
             with_work(worktree);
@@ -253,7 +236,6 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
         }),
         binding_error
     );
-    // A commit that is not an object name.
     assert_eq!(
         refused(&|worktree| worktree.head_commit = "HEAD".to_owned()),
         binding_error
@@ -264,7 +246,6 @@ fn the_seal_refuses_each_worktree_that_a_plan_cannot_have() {
 fn the_targets_must_be_the_directory_and_then_the_record_of_the_binding() {
     let fixture: Fixture = Fixture::new();
     let worktree: WorktreeBinding = binding();
-    // The record first, then the directory.
     let mut swapped: WorktreePlanRequest<'_> = request(&worktree);
     swapped.directory = Some(record_target());
     swapped.record = directory_target();
@@ -272,7 +253,6 @@ fn the_targets_must_be_the_directory_and_then_the_record_of_the_binding() {
         build_worktree_plan(&fixture.context(), &swapped).err(),
         Some(PlanBuildError::Plan(PlanError::Binding))
     );
-    // A directory target with another object.
     let mut replaced: WorktreePlanRequest<'_> = request(&worktree);
     if let Some(directory) = replaced.directory.as_mut() {
         directory.binding.object = Some(object(99));
@@ -281,12 +261,10 @@ fn the_targets_must_be_the_directory_and_then_the_record_of_the_binding() {
         build_worktree_plan(&fixture.context(), &replaced).err(),
         Some(PlanBuildError::Plan(PlanError::Binding))
     );
-    // A target of the rule with no worktree binding.
     let plan: Plan = build(&worktree).unwrap();
     let mut content: PlanContent = (*plan).clone();
     content.worktree = None;
     assert_eq!(Plan::seal(content).err(), Some(PlanError::Binding));
-    // A file target with no rule beside a worktree binding.
     let mut content: PlanContent = (*plan).clone();
     if let TargetBinding::File(file) = &mut content.targets[0].binding {
         file.rule = None;

@@ -1,37 +1,22 @@
-//! Shared rules of the JSON encoding.
-//!
-//! `docs/INTERFACES.md` section 3 owns the encoding. Exact integers are
-//! canonical base-10 strings. An enumeration value that this build does not
-//! know stays visible as an unrecognized value.
-
 use std::fmt;
 
 use thiserror::Error;
 
-/// The reason an exact integer text was rejected.
-///
-/// The error does not repeat the rejected text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum QuantityError {
-    /// The text is empty.
     #[error("the quantity is empty")]
     Empty,
-    /// The text is not a canonical base-10 integer.
     #[error("the quantity is not a canonical base-10 integer")]
     NonCanonical,
-    /// The integer is outside the range of the field.
     #[error("the quantity is out of range")]
     OutOfRange,
 }
 
-/// Parses text that matches `0|[1-9][0-9]*` into the unsigned 64-bit range.
 pub(crate) fn parse_canonical_u64(text: &str) -> Result<u64, QuantityError> {
     check_canonical_digits(text)?;
     text.parse().map_err(|_| QuantityError::OutOfRange)
 }
 
-/// Parses a canonical signed integer: `0`, or an optional `-` and a nonzero
-/// canonical integer.
 pub(crate) fn parse_canonical_i128(text: &str) -> Result<i128, QuantityError> {
     let digits: &str = match text.strip_prefix('-') {
         Some("0" | "") => return Err(QuantityError::NonCanonical),
@@ -53,11 +38,6 @@ fn check_canonical_digits(digits: &str) -> Result<(), QuantityError> {
     Ok(())
 }
 
-/// The text of an enumeration value that this build does not recognize.
-///
-/// Only decoding makes this value, so it is never equal to a known spelling.
-/// A consumer shows it as unsupported or unknown. A consumer must not map it
-/// to a known value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnrecognizedText(String);
 
@@ -66,7 +46,6 @@ impl UnrecognizedText {
         Self(text.to_owned())
     }
 
-    /// The text as it was received.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -78,8 +57,6 @@ impl fmt::Display for UnrecognizedText {
     }
 }
 
-/// Defines an unsigned 64-bit quantity that JSON encodes as a canonical
-/// base-10 string.
 macro_rules! unsigned_quantity {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
@@ -87,17 +64,13 @@ macro_rules! unsigned_quantity {
         pub struct $name(u64);
 
         impl $name {
-            /// The value zero.
             pub const ZERO: Self = Self(0);
-            /// The largest value.
             pub const MAX: Self = Self(u64::MAX);
 
-            /// Makes the value from its integer.
             pub const fn new(value: u64) -> Self {
                 Self(value)
             }
 
-            /// The integer value.
             pub const fn get(self) -> u64 {
                 self.0
             }
@@ -145,11 +118,9 @@ macro_rules! unsigned_quantity {
 }
 pub(crate) use unsigned_quantity;
 
-/// Adds checked addition and subtraction to an unsigned quantity.
 macro_rules! checked_arithmetic {
     ($name:ident) => {
         impl $name {
-            /// Adds the two values. Returns `None` on overflow.
             #[must_use]
             pub const fn checked_add(self, other: Self) -> Option<Self> {
                 match self.0.checked_add(other.0) {
@@ -158,7 +129,6 @@ macro_rules! checked_arithmetic {
                 }
             }
 
-            /// Subtracts `other`. Returns `None` when `other` is larger.
             #[must_use]
             pub const fn checked_sub(self, other: Self) -> Option<Self> {
                 match self.0.checked_sub(other.0) {
@@ -171,8 +141,6 @@ macro_rules! checked_arithmetic {
 }
 pub(crate) use checked_arithmetic;
 
-/// Defines an enumeration that JSON encodes as a string and that keeps a
-/// value it does not know in an `Unrecognized` variant.
 macro_rules! wire_enum {
     (
         $(#[$meta:meta])*
@@ -184,13 +152,10 @@ macro_rules! wire_enum {
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub enum $name {
             $($(#[$variant_meta])* $variant,)+
-            /// A value that this build does not recognize. It has no known
-            /// meaning and is not a default.
             Unrecognized($crate::encoding::UnrecognizedText),
         }
 
         impl $name {
-            /// The serialized spelling.
             pub fn as_str(&self) -> &str {
                 match self {
                     $(Self::$variant => $text,)+
@@ -198,8 +163,6 @@ macro_rules! wire_enum {
                 }
             }
 
-            /// Decodes a serialized spelling. An unknown spelling becomes
-            /// `Unrecognized`.
             pub fn from_wire(text: &str) -> Self {
                 match text {
                     $($text => Self::$variant,)+
@@ -207,7 +170,6 @@ macro_rules! wire_enum {
                 }
             }
 
-            /// Whether this build knows the value.
             pub fn is_recognized(&self) -> bool {
                 !matches!(self, Self::Unrecognized(_))
             }

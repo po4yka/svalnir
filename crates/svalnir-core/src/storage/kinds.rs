@@ -1,32 +1,16 @@
-//! The kind of a large file, from its name extension
-//! (`docs/RESOURCE_MODEL.md` section 8, "Large-file review").
-//!
-//! The kind is a label for a review by a person. It reads the name only,
-//! not the content, and it is not a policy input: it permits nothing.
-
 use serde::{Deserialize, Serialize};
 
-/// The kind of a file for the large-file review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileKind {
-    /// A video file, for example `mp4` or `mov`.
     Video,
-    /// An audio file, for example `mp3` or `wav`.
     Audio,
-    /// An image file, for example `jpg`, `png`, or `heic`.
     Image,
-    /// A PDF document.
     Pdf,
-    /// An archive or an installer image, for example `zip`, `tar`, or `dmg`.
     Archive,
-    /// A document of an office application or text, for example `docx`.
     Document,
-    /// A file of a machine learning model, for example `gguf`.
     Model,
-    /// A disk image of a virtual machine, for example `vmdk` or `qcow2`.
     VirtualMachine,
-    /// No kind above.
     Other,
 }
 
@@ -66,7 +50,6 @@ const VIRTUAL_MACHINE: &[&str] = &[
 ];
 
 impl FileKind {
-    /// Each kind, in a fixed sequence.
     pub const ALL: [Self; 9] = [
         Self::Video,
         Self::Audio,
@@ -79,7 +62,6 @@ impl FileKind {
         Self::Other,
     ];
 
-    /// The stable identifier, which is the serialized spelling.
     pub const fn id(self) -> &'static str {
         match self {
             Self::Video => "video",
@@ -94,15 +76,10 @@ impl FileKind {
         }
     }
 
-    /// The kind with the identifier `id`.
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
-    /// The kind of the file name `name`, from its extension: the bytes
-    /// after the last `.`, when the name has a `.` after its first byte.
-    /// The case of ASCII letters is ignored. A name with no extension, or
-    /// with an extension that is not UTF-8, is `other`.
     pub fn from_name(name: &[u8]) -> Self {
         let Some(position) = name.iter().rposition(|byte| *byte == b'.') else {
             return Self::Other;

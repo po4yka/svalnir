@@ -1,11 +1,3 @@
-//! Serializable descriptions of the standing policies, for `policy list`
-//! and `policy show`.
-//!
-//! A description repeats the values of a validated configuration. A
-//! validated configuration is a proposal: the description does not show
-//! that a rule is in the registry, that a selector resolves, or that an
-//! action class has a grant.
-
 use serde::Serialize;
 
 use super::control::PolicyId;
@@ -13,12 +5,10 @@ use super::evidence::nanoseconds;
 use crate::config::{AppBudget, DiskGuard, MemoryGuard, Profile, ValidatedConfig};
 use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 
-/// The note that each description has.
 pub const DESCRIPTION_NOTE: &str = "These values are a validated configuration. They are not an \
      effective revision: the rule registry, the volume selectors, the application identities, \
      and the action grants are not checked here.";
 
-/// The action classes that a policy can request.
 const fn action_classes(policy: PolicyId) -> &'static [&'static str] {
     match policy {
         PolicyId::DiskGuard => &["EvictRegenerableData"],
@@ -33,22 +23,13 @@ const fn enabled(config: &ValidatedConfig, policy: PolicyId) -> bool {
     }
 }
 
-/// One line of `policy list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PolicyListEntry {
-    /// The policy.
     pub policy: PolicyId,
-    /// True when the configuration enables the guard.
     pub enabled: bool,
-    /// The profile of the configuration.
     pub profile: &'static str,
-    /// True when the guard is enabled and the profile is not `observe`.
-    /// The applicable action grant is a separate condition.
     pub intervention_requested: bool,
-    /// The action classes that the policy can request.
     pub action_classes: &'static [&'static str],
-    /// The number of triggers: the selected volumes, or the global trigger
-    /// and the application budgets.
     pub trigger_count: usize,
 }
 
@@ -67,7 +48,6 @@ fn list_entry(config: &ValidatedConfig, policy: PolicyId) -> PolicyListEntry {
     }
 }
 
-/// The standing policies of a configuration, for `policy list`.
 pub fn list_policies(config: &ValidatedConfig) -> Vec<PolicyListEntry> {
     PolicyId::ALL
         .iter()
@@ -75,90 +55,53 @@ pub fn list_policies(config: &ValidatedConfig) -> Vec<PolicyListEntry> {
         .collect()
 }
 
-/// The timing values of the `[agent]` table that each policy uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AgentTimingView {
-    /// The ordinary sampling interval.
     pub sample_interval: Nanoseconds,
-    /// The sampling interval while a guard qualifies or has an incident.
     pub pressure_sample_interval: Nanoseconds,
-    /// The largest age of a sample that a decision can use.
     pub decision_sample_max_age: Nanoseconds,
-    /// The largest gap between two samples of one qualification window.
     pub max_qualifying_sample_gap: Nanoseconds,
-    /// The lifetime of a plan that the agent prepares automatically.
     pub plan_ttl: Nanoseconds,
 }
 
-/// The `[protections]` table, which applies to each policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProtectionsView {
-    /// Paths that no action can include.
     pub excluded_paths: Vec<String>,
-    /// Bundle identifiers of protected applications.
     pub protected_bundle_ids: Vec<String>,
-    /// Executable paths of protected applications.
     pub protected_executable_paths: Vec<String>,
 }
 
-/// The `[disk_guard]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each field is one key of the configuration schema"
 )]
 pub struct DiskGuardView {
-    /// The volume selectors.
     pub volumes: Vec<String>,
-    /// Available capacity below which the warning starts.
     pub warn_below: Bytes,
-    /// Available capacity below which an incident can start.
     pub reclaim_below: Bytes,
-    /// Available capacity below which the shorter qualification applies.
     pub emergency_below: Bytes,
-    /// Available capacity at which new dispatch stops.
     pub recover_above: Bytes,
-    /// The qualification window of `reclaim_below`.
     pub sustain_for: Nanoseconds,
-    /// The qualification window of `emergency_below`.
     pub emergency_sustain_for: Nanoseconds,
-    /// The stable-recovery window.
     pub recovery_stable_for: Nanoseconds,
-    /// The `work_bytes` ceiling of one batch.
     pub batch_limit: Bytes,
-    /// The `work_bytes` ceiling of one pass.
     pub pass_limit: Bytes,
-    /// The `work_bytes` ceiling of one incident.
     pub incident_limit: Bytes,
-    /// The entry ceiling of one batch.
     pub batch_item_limit: EntryCount,
-    /// The entry ceiling of one pass.
     pub pass_item_limit: EntryCount,
-    /// The entry ceiling of one incident.
     pub incident_item_limit: EntryCount,
-    /// The time ceiling of one pass.
     pub pass_time_limit: Nanoseconds,
-    /// The pass ceiling of one incident.
     pub max_passes_per_incident: u32,
-    /// The wait before another pass.
     pub pass_cooldown: Nanoseconds,
-    /// The wait before the measurement after an action.
     pub observe_after_action: Nanoseconds,
-    /// The backoff after a pass with no effect.
     pub no_effect_backoff: Nanoseconds,
-    /// The removal mode of automatic work.
     pub automatic_mode: &'static str,
-    /// The approved rule identifiers. The sequence is the rule priority.
     pub approved_rules: Vec<String>,
-    /// Paths that automatic disk-guard work cannot include.
     pub excluded_paths: Vec<String>,
-    /// The protection of archives.
     pub protect_archives: bool,
-    /// The protection of backups.
     pub protect_backups: bool,
-    /// The protection of databases.
     pub protect_databases: bool,
-    /// The protection of model weights.
     pub protect_model_weights: bool,
 }
 
@@ -204,24 +147,15 @@ impl DiskGuardView {
     }
 }
 
-/// One `[[memory_guard.app_budgets]]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppBudgetView {
-    /// The identifier of the budget.
     pub id: String,
-    /// The bundle identifier of the target.
     pub bundle_id: String,
-    /// The advisory footprint threshold.
     pub footprint_soft: Bytes,
-    /// The footprint threshold of stop eligibility.
     pub footprint_stop: Bytes,
-    /// The footprint threshold of recovery.
     pub footprint_recover: Bytes,
-    /// The qualification window of `footprint_stop`.
     pub over_limit_for: Nanoseconds,
-    /// The cooldown of the application.
     pub cooldown: Nanoseconds,
-    /// The restart strategy.
     pub restart: &'static str,
 }
 
@@ -240,35 +174,20 @@ impl AppBudgetView {
     }
 }
 
-/// The `[memory_guard]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemoryGuardView {
-    /// The pressure state of the global trigger.
     pub global_trigger: &'static str,
-    /// The qualification window of the global trigger.
     pub sustain_for: Nanoseconds,
-    /// The wait between the graceful request and force escalation.
     pub grace_period: Nanoseconds,
-    /// The wait before the measurement after an action.
     pub observe_after_action: Nanoseconds,
-    /// The stable-recovery window.
     pub recovery_stable_for: Nanoseconds,
-    /// The application ceiling of one incident.
     pub max_applications_per_incident: u32,
-    /// True when the foreground application is not eligible.
     pub protect_foreground: bool,
-    /// True when the configuration permits automatic force quit.
     pub allow_force_quit: bool,
-    /// True when the configuration permits memory intervention with a
-    /// volatile journal during critical pressure.
     pub allow_volatile_journal_on_critical: bool,
-    /// The groups that automatic memory intervention can select from.
     pub eligible_groups: Vec<&'static str>,
-    /// Bundle identifiers that automatic memory intervention cannot select.
     pub protected_bundle_ids: Vec<String>,
-    /// Executable paths that automatic memory intervention cannot select.
     pub protected_executable_paths: Vec<String>,
-    /// The application budgets.
     pub app_budgets: Vec<AppBudgetView>,
 }
 
@@ -304,47 +223,29 @@ impl MemoryGuardView {
     }
 }
 
-/// The settings of one policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum PolicySettings {
-    /// The settings of the disk guard.
     DiskGuard(Box<DiskGuardView>),
-    /// The settings of the memory guard.
     MemoryGuard(Box<MemoryGuardView>),
 }
 
-/// The description of one policy, for `policy show`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PolicyDescription {
-    /// The policy.
     pub policy: PolicyId,
-    /// True when the configuration enables the guard.
     pub enabled: bool,
-    /// The profile of the configuration.
     pub profile: &'static str,
-    /// True when the guard is enabled and the profile is not `observe`.
     pub intervention_requested: bool,
-    /// The action classes that the policy can request.
     pub action_classes: &'static [&'static str],
-    /// The schema version of the configuration.
     pub schema_version: u32,
-    /// The revision of the template that supplied the omitted values.
     pub template_revision: u32,
-    /// The timing values that the policy uses.
     pub agent: AgentTimingView,
-    /// The protections that apply to each policy.
     pub protections: ProtectionsView,
-    /// The settings of the policy.
     pub settings: PolicySettings,
-    /// The key paths of the policy, of `[agent]`, and of `[protections]`
-    /// that the document gives. Each other value comes from the template.
     pub explicit_keys: Vec<String>,
-    /// The note that the values are not an effective revision.
     pub note: &'static str,
 }
 
-/// The description of one policy of a configuration, for `policy show`.
 pub fn show_policy(config: &ValidatedConfig, policy: PolicyId) -> PolicyDescription {
     let entry: PolicyListEntry = list_entry(config, policy);
     let agent = config.agent();

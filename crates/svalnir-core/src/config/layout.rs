@@ -1,15 +1,3 @@
-//! Reads the `[[cleanup.projects.layouts]]` tables: the layouts of
-//! `project.dependency-directory` that the user supplies
-//! (`docs/POLICY_SPEC.md` section 3, `docs/CLEANUP_RULES.md` section 12).
-//!
-//! A layout is a parameter of the reviewed rule. The validation accepts only
-//! a plain relative directory of one to three names, whose first name can
-//! be a pattern, one or more project markers, and bounded lists, so that a
-//! layout cannot name a path outside a project, a version-control or cache
-//! directory, a name that the rule keeps out, or a protected location of
-//! the home directory. The checks of the rule apply to each unit of a
-//! layout unchanged.
-
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -22,29 +10,16 @@ use super::schema::{
     PROTECTED_HOME_NAMES, SKIPPED_DIRECTORY_NAMES, UserLayout,
 };
 
-/// The largest length of one name, in bytes: the name limit of APFS.
 const MAX_NAME_BYTES: usize = 255;
 
-/// The largest number of components of a search root.
 const MAX_SEARCH_ROOT_COMPONENTS: usize = 16;
 
-/// The largest number of components of a protected path.
 const MAX_PROTECTED_COMPONENTS: usize = 4;
 
-/// Whether a name of the document is one of `names`, with the case of ASCII
-/// letters ignored: a volume that ignores case finds `.GIT` as `.git`.
 fn is_one_of(name: &str, names: &[&str]) -> bool {
     names.iter().any(|known| known.eq_ignore_ascii_case(name))
 }
 
-/// Whether `name` matches `pattern`: `*` matches each sequence of bytes,
-/// also an empty one, `?` matches one byte, and each other byte matches
-/// itself. With `fold`, the case of ASCII letters is ignored.
-///
-/// The project rule compares a marker and the first name of a layout with
-/// the case kept. The validation compares a pattern with the names that it
-/// refuses with the case ignored, so that it fails closed on a volume that
-/// ignores case.
 #[must_use]
 pub fn glob_matches(pattern: &[u8], name: &[u8], fold: bool) -> bool {
     let same = |left: u8, right: u8| {
@@ -55,8 +30,6 @@ pub fn glob_matches(pattern: &[u8], name: &[u8], fold: bool) -> bool {
         }
     };
     let (mut at_pattern, mut at_name): (usize, usize) = (0, 0);
-    // The position after the last `*`, and the name position that it
-    // matched up to.
     let mut star: Option<(usize, usize)> = None;
     while at_name < name.len() {
         match (pattern.get(at_pattern), name.get(at_name)) {
@@ -83,13 +56,10 @@ pub fn glob_matches(pattern: &[u8], name: &[u8], fold: bool) -> bool {
         .is_some_and(|rest| rest.iter().all(|byte| *byte == b'*'))
 }
 
-/// Whether `text` is a pattern: it has `*` or `?`.
 fn is_pattern(text: &str) -> bool {
     text.contains(['*', '?'])
 }
 
-/// Why `name` is not a plain name of a directory entry, or `None`. With
-/// `pattern`, `*` and `?` are permitted.
 fn name_problem(name: &str, pattern: bool) -> Option<&'static str> {
     if name.is_empty() || name == "." || name == ".." {
         return Some("a component is empty, `.`, or `..`");
@@ -114,7 +84,6 @@ fn name_problem(name: &str, pattern: bool) -> Option<&'static str> {
     None
 }
 
-/// Reads `directory`. `None` when it is absent or has a finding.
 fn read_directory(
     context: &mut Context,
     table: &mut TableReader<'_>,
@@ -139,7 +108,6 @@ fn read_directory(
     }
     let first: &str = components.first().copied().unwrap_or(text);
     for (index, component) in components.iter().enumerate() {
-        // Only the first name can be a pattern.
         if let Some(problem) = name_problem(component, index == 0) {
             report(context, problem);
             return None;
@@ -155,8 +123,6 @@ fn read_directory(
             report(context, "names a protected location of the home directory");
             return None;
         }
-        // A name that the rule keeps out is refused at each position, so
-        // that `infra/.terraform` cannot take all of `.terraform`.
         if is_one_of(component, &KEPT_OUT_LAYOUT_NAMES) {
             report(
                 context,
@@ -169,10 +135,6 @@ fn read_directory(
         report(context, problem);
         return None;
     }
-    // A first name of a layout of the table is permitted: the layouts of
-    // the table come first, and a unit that is, holds, or is in an earlier
-    // unit is refused (`overlaps_unit`). The names that the rule keeps out
-    // stay refused above.
     if !seen.insert(text.to_ascii_lowercase()) {
         context.report(
             FindingCode::DuplicateIdentifier,
@@ -184,7 +146,6 @@ fn read_directory(
     Some(text.to_owned())
 }
 
-/// Reads a list of names or paths. `None` when the list has a finding.
 fn read_entries(
     context: &mut Context,
     read: Read<Vec<(String, &str)>>,
@@ -217,14 +178,6 @@ fn read_entries(
     complete.then_some(accepted)
 }
 
-/// Why the pattern `first`, the first name of a `directory`, is not
-/// accepted, or `None` for a name that is not a pattern.
-///
-/// A pattern with no specific literal part, such as `*` or `*.*`, matches
-/// almost each name. A pattern that can match a name of the skip list, a
-/// name that the rule keeps out, or a protected name of the home directory
-/// would make such a directory a unit. The comparisons ignore the case of
-/// ASCII letters.
 fn pattern_name_problem(first: &str) -> Option<&'static str> {
     if !is_pattern(first) {
         return None;
@@ -250,12 +203,6 @@ fn pattern_name_problem(first: &str) -> Option<&'static str> {
     None
 }
 
-/// Why `marker` is not a project marker, or `None`.
-///
-/// A marker is a path relative to the directory that holds the first name
-/// of `directory`, of at most [`MAX_MARKER_COMPONENTS`] names. A marker
-/// that ends with `/` is a directory. A marker of one name can be a
-/// pattern; a marker of more names has no pattern.
 fn marker_problem(marker: &str) -> Option<&'static str> {
     let path: &str = marker.strip_suffix('/').unwrap_or(marker);
     if path.starts_with('/') {
@@ -276,8 +223,6 @@ fn marker_problem(marker: &str) -> Option<&'static str> {
             problem
         });
     }
-    // A pattern with no specific literal part, such as `*`, `*.*`, `a*`, or
-    // `*e`, matches almost each file, so the layout would be a name alone.
     if is_pattern(path) && !has_specific_literal(path) {
         return Some(
             "a pattern marker must have a literal part of two or more characters that is not only `.`",
@@ -292,15 +237,9 @@ fn marker_problem(marker: &str) -> Option<&'static str> {
     None
 }
 
-/// Whether the first name of `marker` can be the first name of
-/// `directory`, so that the marker is the unit or is in it. Either name can
-/// be a pattern; the comparison ignores the case of ASCII letters. When
-/// both are patterns, the answer is always yes.
 fn marker_is_in_unit(directory: &str, marker: &str) -> bool {
     let first = |text: &str| text.split('/').next().unwrap_or(text).to_owned();
     let (unit, marker): (String, String) = (first(directory), first(marker));
-    // Two patterns can match one name although neither matches the other
-    // as text, for example `gen-*` and `*-out` for `gen-x-out`.
     if is_pattern(&unit) && is_pattern(&marker) {
         return true;
     }
@@ -308,15 +247,12 @@ fn marker_is_in_unit(directory: &str, marker: &str) -> bool {
         || glob_matches(marker.as_bytes(), unit.as_bytes(), true)
 }
 
-/// Whether `pattern` has a run of two or more bytes with no `*` and no
-/// `?` that is not only `.`, for example `.csproj` of `*.csproj`.
 fn has_specific_literal(pattern: &str) -> bool {
     pattern
         .split(['*', '?'])
         .any(|literal| literal.len() >= 2 && literal.bytes().any(|byte| byte != b'.'))
 }
 
-/// Why `path` is not a protected path, or `None`.
 fn protected_problem(path: &str) -> Option<&'static str> {
     if path.starts_with('/') {
         return Some("a protected path must be relative to the unit");
@@ -330,8 +266,6 @@ fn protected_problem(path: &str) -> Option<&'static str> {
         .find_map(|component| name_problem(component, true))
 }
 
-/// Reads one layout. `None` when a required key is absent or a key has a
-/// finding.
 fn read_layout(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -363,8 +297,6 @@ fn read_layout(
         }
         other => other,
     };
-    // A marker in the unit itself would make the name of the directory
-    // sufficient, for example `build/` for the directory `build`.
     let markers: Option<Vec<String>> = match (&directory, markers) {
         (Some(directory), Some(markers))
             if markers
@@ -429,9 +361,6 @@ fn read_layout(
     })
 }
 
-/// Reads `search_roots` of `[cleanup.projects]`: plain relative paths below
-/// the home directory, at most [`MAX_SEARCH_ROOTS`]. `None` when the key is
-/// absent or has a finding.
 pub(super) fn read_search_roots(
     context: &mut Context,
     table: &mut TableReader<'_>,
@@ -478,10 +407,6 @@ pub(super) fn read_search_roots(
     complete.then_some(roots)
 }
 
-/// Reads `claude_config_dirs` of `[cleanup.projects]`: absolute paths below
-/// the root, at
-/// most [`MAX_CLAUDE_CONFIG_DIRS`]. `None` when the key is absent or has a
-/// finding.
 pub(super) fn read_claude_config_dirs(
     context: &mut Context,
     table: &mut TableReader<'_>,
@@ -541,10 +466,6 @@ pub(super) fn read_claude_config_dirs(
     complete.then_some(dirs)
 }
 
-/// Reads `[cleanup.projects].worktree_default_branches`: branch names
-/// ([`super::schema::is_branch_name`]), each once, at most
-/// [`super::schema::MAX_DEFAULT_BRANCHES`]. `None` when the key is absent or
-/// has a finding.
 pub(super) fn read_default_branches(
     context: &mut Context,
     table: &mut TableReader<'_>,
@@ -588,8 +509,6 @@ pub(super) fn read_default_branches(
     complete.then_some(names)
 }
 
-/// Reads the `layouts` array of tables of `[cleanup.projects]`, at most
-/// [`MAX_USER_LAYOUTS`] tables.
 pub(super) fn read_layouts(context: &mut Context, table: &mut TableReader<'_>) -> Vec<UserLayout> {
     let tables: Vec<TableReader<'_>> = table.table_array(context, "layouts", MAX_USER_LAYOUTS);
     let mut seen: BTreeSet<String> = BTreeSet::new();

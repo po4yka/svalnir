@@ -1,11 +1,3 @@
-//! Activation of a validated configuration as the policy revision in
-//! effect (`config apply`).
-//!
-//! `docs/POLICY_SPEC.md` section 5 owns the activation. An edit of the
-//! configuration file activates nothing: only [`activate`] makes a
-//! [`PolicyRevision`], and only when the expected revision of the request
-//! is the revision in effect.
-
 use serde::Serialize;
 use thiserror::Error;
 
@@ -27,100 +19,52 @@ use crate::process::Uid;
 use crate::rule::{RuleMode, RuleRef, RuleRegistry};
 use crate::time::WallTime;
 
-/// A request to activate a validated configuration.
 #[derive(Debug, Clone)]
 pub struct ActivationRequest<'a> {
-    /// The authenticated user of the request.
     pub principal: Uid,
-    /// The validated configuration.
     pub config: &'a ValidatedConfig,
-    /// The digest of the configuration document that `config` was parsed
-    /// from. The caller computes it from the bytes that it validated.
     pub content: ContentDigest,
-    /// The revision that the client expects to be in effect
-    /// (`--expected-revision`). `None` expects that no revision is in
-    /// effect.
     pub expected_revision: Option<PolicyRevisionId>,
-    /// The identity of the new revision.
     pub revision_id: PolicyRevisionId,
-    /// The wall-clock time of the request.
     pub now: WallTime,
 }
 
-/// The reason an activation was refused. The revision in effect does not
-/// change.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ActivationRefusal {
-    /// The request is from a different user than the record.
     #[error("the request is from a different user than the authority record")]
     WrongPrincipal,
-    /// The expected revision is not the revision in effect. The client
-    /// must evaluate the proposal against the revision in effect again;
-    /// nothing is overwritten.
     #[error("the expected policy revision is not the revision in effect")]
     RevisionConflict {
-        /// The revision that the request expects.
         expected: Option<PolicyRevisionId>,
-        /// The revision in effect.
         active: Option<PolicyRevisionId>,
-        /// True when the revision in effect has the content of the
-        /// request. A client that lost the reply of an earlier apply can
-        /// then see that its configuration is in effect.
         content_is_active: bool,
     },
-    /// The identity of the new revision is the identity of the revision in
-    /// effect.
     #[error("the identity of the new policy revision is in use")]
     RevisionIdInUse,
-    /// The configuration has no scope.
     #[error(transparent)]
     Scope(#[from] ScopeError),
 }
 
-/// The result of an activation for one guard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GuardActivation {
-    /// The guard.
     #[serde(serialize_with = "policy_id::serialize")]
     pub policy: PolicyId,
-    /// The effect of the differences from the earlier revision on the
-    /// guard.
     pub effect: ScopeEffect,
-    /// The standing of the guard with the new revision.
     pub standing: GuardStanding,
-    /// The widening differences from the scope that the grant of the guard
-    /// covers to the new scope. A new acceptance is necessary when the
-    /// list is not empty.
     pub uncovered: Vec<ScopeDifference>,
 }
 
-/// The report of an activation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ActivationReport {
-    /// The revision in effect after the request.
     pub revision: PolicyRevision,
-    /// The revision that was in effect before the request.
     pub previous: Option<PolicyRevisionId>,
-    /// True when the revision in effect already had the content and the
-    /// scope of the request. No new revision was made.
     pub unchanged: bool,
-    /// The differences from the earlier scope to the new scope. For the
-    /// first activation, the earlier scope is the empty scope, and the
-    /// thresholds are not listed.
     pub differences: Vec<ScopeDifference>,
-    /// The result for each guard.
     pub guards: Vec<GuardActivation>,
-    /// True when the revision changed: each plan that is not consumed and
-    /// that names the earlier revision is then invalid
-    /// (`docs/POLICY_SPEC.md` section 5).
     pub invalidates_unconsumed_plans: bool,
-    /// The approved rule revisions with no layout that is validated for
-    /// automatic eviction. The authorization refuses their automatic use.
     pub rules_not_validated: Vec<RuleRef>,
 }
 
-/// The approved rule revisions with no layout that is validated for
-/// automatic eviction.
 fn rules_not_validated(scope: &PolicyScope, registry: &dyn RuleRegistry) -> Vec<RuleRef> {
     scope
         .rules(PolicyId::DiskGuard)
@@ -135,10 +79,6 @@ fn rules_not_validated(scope: &PolicyScope, registry: &dyn RuleRegistry) -> Vec<
         .collect()
 }
 
-/// Binds the grant of `guard` to the new revision, and removes from it
-/// what the new scope does not use. Returns `false` when the generation of
-/// the grant cannot become larger; the grant then stays as it is and does
-/// not cover the new revision.
 fn carry_forward(
     guard: &mut GuardAuthority,
     revision_id: &PolicyRevisionId,
@@ -167,7 +107,6 @@ fn carry_forward(
     true
 }
 
-/// The differences of a first activation or of a later one.
 fn reported_differences(
     previous: Option<&ActiveRevision>,
     scope: &PolicyScope,
@@ -197,7 +136,6 @@ fn check_expected(
     Ok(())
 }
 
-/// The report of a request whose content and scope are in effect already.
 fn unchanged_report(
     state: &AuthorityState,
     active: &ActiveRevision,
@@ -227,20 +165,11 @@ fn unchanged_report(
     }
 }
 
-/// What the running instance inhibits when the activation cannot be
-/// persisted, and what a durable activation makes unnecessary.
 fn persistence_effects(differences: &[ScopeDifference]) -> (Fallback, Settled) {
     let restriction = |policy: PolicyId| InhibitedGuard {
         policy,
         cause: InhibitionCause::Restriction,
     };
-    // When the request cannot be persisted, the earlier revision stays in
-    // effect. A guard that the request restricts is inhibited, also when
-    // the request widens the scope of the other guard, and also when the
-    // same request has a widening difference for the same guard
-    // (`docs/POLICY_SPEC.md` section 5). The combined effect of a guard is
-    // not the question: it is `Widening` as soon as one difference widens,
-    // and the restriction that the user asked for would then be lost.
     let on_failure: Fallback = Fallback {
         guards: PolicyId::ALL
             .iter()
@@ -255,8 +184,6 @@ fn persistence_effects(differences: &[ScopeDifference]) -> (Fallback, Settled) {
             .collect(),
         pause: None,
     };
-    // A durable activation makes each earlier restriction of an activation
-    // durable or obsolete.
     let on_durable: Settled = Settled {
         clear_guards: PolicyId::ALL.iter().copied().map(restriction).collect(),
         ..Settled::default()
@@ -264,41 +191,6 @@ fn persistence_effects(differences: &[ScopeDifference]) -> (Fallback, Settled) {
     (on_failure, on_durable)
 }
 
-/// Activates a validated configuration.
-///
-/// The request names the revision that the client expects to be in
-/// effect. A different revision in effect is a conflict, and the record
-/// does not change. When the revision in effect already has the content
-/// and the scope of the request, the report says so and no new revision is
-/// made.
-///
-/// For each guard, the function compares the new scope with the scope that
-/// the grant of the guard covers:
-///
-/// - No widening difference: the grant gets a larger generation, is bound
-///   to the new revision, and loses what the new scope does not use. No
-///   acceptance is necessary.
-/// - A widening difference: the grant does not change. It stays bound to
-///   the earlier revision, the guard has the standing
-///   [`GuardStanding::AcceptanceRequired`], and
-///   [`GuardActivation::uncovered`] lists what needs the acceptance.
-///
-/// The activation makes no grant, and the profile makes none.
-///
-/// When the record cannot be persisted, the earlier revision stays in
-/// effect. The running instance inhibits each guard that has a narrowing
-/// difference, also when another difference of the same request makes the
-/// scope of the guard wider, and the acknowledgement is
-/// [`super::AcknowledgementLevel::CurrentInstanceInhibition`]. When the
-/// request has no narrowing difference, the acknowledgement is
-/// [`super::AcknowledgementLevel::NotApplied`]. A wider scope never
-/// applies without a durable record.
-///
-/// # Errors
-///
-/// Returns an [`ActivationRefusal`] when the user is not the user of the
-/// record, when the expected revision is not the revision in effect, when
-/// the new identity is in use, or when the configuration has no scope.
 pub fn activate(
     state: &AuthorityState,
     request: &ActivationRequest<'_>,

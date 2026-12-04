@@ -1,6 +1,3 @@
-//! Regression tests of the review of Milestone 2. Each test fails without
-//! the check that it names.
-
 use super::{
     BUILT_AT, Fixture, charge, clock_at, declaration, entry, manual_validated, path, planned,
     request, rule, trash,
@@ -33,8 +30,6 @@ fn the_evict_mode_charges_no_more_than_one_pass_of_the_rule() {
     declaration.budget.per_candidate = charge(200, 100);
     declaration.budget.per_pass = charge(250, 1_000);
     let rule: Rule = Checked::new(declaration).unwrap();
-    // The ceiling of the request is larger than the pass ceiling of the
-    // rule.
     let entries: [CleanupEntry; 3] = [entry("a", 100), entry("b", 200), entry("c", 50)];
 
     let selection = ModeSelection::Evict { rule: Ok(&rule) };
@@ -47,13 +42,10 @@ fn the_evict_mode_charges_no_more_than_one_pass_of_the_rule() {
         Some(charge(150, 20))
     );
 
-    // A mode with no rule has the ceiling of the request only.
     let outcome: PlanOutcome = trash(&entries);
     assert_eq!(planned(&outcome), ["target_a", "target_b", "target_c"]);
 }
 
-/// The entry `id` with the name `name` in the root of the tests. A target
-/// identity is ASCII, and a name is not.
 fn named(id: &str, name: &str) -> CleanupEntry {
     let mut entry: CleanupEntry = entry(id, 100);
     entry.path = path(&format!("/Users/a/Library/Caches/{name}"));
@@ -63,7 +55,6 @@ fn named(id: &str, name: &str) -> CleanupEntry {
 
 #[test]
 fn two_entries_with_names_that_are_not_ascii_are_two_entries() {
-    // Two files of one directory, and two entries of different directories.
     let entries: [CleanupEntry; 4] = [
         named("a", "фото1.jpg"),
         named("b", "фото2.jpg"),
@@ -77,8 +68,6 @@ fn two_entries_with_names_that_are_not_ascii_are_two_entries() {
         ["target_a", "target_b", "target_c", "target_d"]
     );
 
-    // An entry inside a selected entry is left out, with a name that is
-    // not ASCII and with a different case.
     let entries: [CleanupEntry; 3] = [
         named("a", "Фото"),
         named("b", "фото/2026"),
@@ -94,7 +83,6 @@ fn two_entries_with_names_that_are_not_ascii_are_two_entries() {
 
 #[test]
 fn one_object_with_two_names_has_one_step_and_one_charge() {
-    // The same volume and the same native identifiers: one object.
     let first: CleanupEntry = entry("a", 100);
     let mut alias: CleanupEntry = entry("b", 100);
     alias.object = first.object;
@@ -110,13 +98,11 @@ fn one_object_with_two_names_has_one_step_and_one_charge() {
         Some(charge(100, 10))
     );
 
-    // The same identifiers on a different volume are a different object.
     let mut other_volume: CleanupEntry = alias.clone();
     other_volume.volume_id = VolumeId::new("volume_other").unwrap();
     let outcome: PlanOutcome = trash(&[first.clone(), other_volume]);
     assert_eq!(planned(&outcome), ["target_a", "target_b"]);
 
-    // Absent identifiers are not equal identifiers.
     let mut unknown_first: CleanupEntry = first;
     unknown_first.object = None;
     let mut unknown_second: CleanupEntry = alias;
@@ -127,9 +113,6 @@ fn one_object_with_two_names_has_one_step_and_one_charge() {
 
 #[test]
 fn an_entry_inside_a_repeated_object_is_left_out() {
-    // Two roots are one directory. `b` is the object of `a` through the
-    // second root, which has a longer path, and `c` is inside `b`. The path
-    // of `c` is not inside the path of `a`.
     let in_alias = |id: &str, name: &str| {
         let mut entry: CleanupEntry = entry(id, 100);
         entry.root_id = RootId::new("root_alias").unwrap();
@@ -164,7 +147,6 @@ fn a_target_of_a_trash_plan_has_no_estimate_of_reclaimable_bytes() {
         let outcome: PlanOutcome =
             build_cleanup_plan(&fixture.context(), &request(selection, &entries)).unwrap();
         let explanation: PlanExplanation = explain(&outcome, &clock_at(BUILT_AT + 60));
-        // An entry that was left out has the estimate of its mode also.
         let [omission] = explanation.omitted.as_slice() else {
             panic!("one entry was left out");
         };
@@ -187,7 +169,6 @@ fn a_target_of_a_trash_plan_has_no_estimate_of_reclaimable_bytes() {
     );
 }
 
-/// The file binding of the first target of the plan of an outcome.
 fn first_binding(outcome: &PlanOutcome) -> FileBinding {
     match &outcome.plan.as_ref().unwrap().targets[0].binding {
         TargetBinding::File(file) => file.clone(),
@@ -202,8 +183,6 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
     let entries: [CleanupEntry; 1] = [entry("a", 100)];
     let evidence = entries[0].rule.clone().unwrap();
 
-    // The `evict` mode binds the rule revision and the layout that the rule
-    // found for the entry.
     let selection = ModeSelection::Evict { rule: Ok(&rule) };
     let outcome: PlanOutcome =
         build_cleanup_plan(&fixture.context(), &request(selection, &entries)).unwrap();
@@ -212,7 +191,6 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
     assert_eq!(file.root_object, entries[0].root_object);
     assert_eq!(file.rule, Some(evidence.rule));
     assert_eq!(file.layout, Some(evidence.layout));
-    // The hard-link policy of the layout in the declaration of the rule.
     assert_eq!(file.hard_links, HardLinkPolicy::Refuse);
     let mut confined = declaration(manual_validated());
     for support in &mut confined.layouts {
@@ -226,7 +204,6 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
         build_cleanup_plan(&fixture.context(), &request(selection, &entries)).unwrap();
     assert_eq!(first_binding(&outcome).hard_links, HardLinkPolicy::Confined);
 
-    // A mode with no rule binds the root, no rule, and no layout.
     let file: FileBinding = first_binding(&trash(&entries));
     assert_eq!(file.root_path, entries[0].root_path);
     assert_eq!(file.root_object, entries[0].root_object);
@@ -234,7 +211,6 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
     assert_eq!(file.layout, None);
     assert_eq!(file.hard_links, HardLinkPolicy::Refuse);
 
-    // One root identity has one root object.
     let mut other: CleanupEntry = entry("b", 100);
     other.root_object.inode = InodeNumber::new(9);
     let entries: [CleanupEntry; 2] = [entry("a", 100), other];
@@ -258,7 +234,6 @@ fn the_evict_mode_leaves_out_a_hard_linked_object_of_a_rule_that_skips_them() {
         entry.link_count = link_count.map(EntryCount::new);
         entry
     };
-    // The rule of the tests skips hard-linked objects.
     let rule: Rule = rule();
     assert!(rule.exclusions.skip_hard_linked);
     let mut directory: CleanupEntry = entry("d", 100);
@@ -274,22 +249,15 @@ fn the_evict_mode_leaves_out_a_hard_linked_object_of_a_rule_that_skips_them() {
         file("f", Some(0)),
     ];
     let outcome: PlanOutcome = evict(&rule, &entries);
-    // One name, and a directory with each link count: in the plan. The
-    // link count of a directory is the number of its subdirectories.
     assert_eq!(planned(&outcome), ["target_a", "target_d", "target_e"]);
-    // Two names: a mandatory exclusion of the rule.
     assert_eq!(reasons(&outcome, "b"), [OmissionReason::RuleExclusion]);
-    // A number that is not known is not one name.
     assert_eq!(reasons(&outcome, "c"), [OmissionReason::LinkCountUnknown]);
-    // No name: the object was unlinked. Only a count of one is in the plan.
     assert_eq!(reasons(&outcome, "f"), [OmissionReason::RuleExclusion]);
 
-    // A rule with a tested link-accounting contract does not skip them.
     let mut declaration = declaration(manual_validated());
     declaration.exclusions.skip_hard_linked = false;
     let accounting: Rule = Checked::new(declaration).unwrap();
     assert_eq!(planned(&evict(&accounting, &entries)).len(), entries.len());
 
-    // A mode with no rule has no rule exclusion.
     assert_eq!(planned(&trash(&entries)).len(), entries.len());
 }

@@ -15,6 +15,7 @@
 #   shell      shellcheck on shell scripts, and the self-test of the layout
 #              check that scripts/package.sh runs before it signs
 #   design     design-token lint of the GPUI client (scripts/design-lint.sh)
+#   comments   comment-line ratchet (scripts/comment-lint.sh, ast-grep)
 #   pins       agent skills: gpui-kit skill revision and the .agents/skills links
 #   evidence   tracked evidence of host runs: size limit and home paths
 #              (scripts/evidence.sh, with its self-test first)
@@ -28,7 +29,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design pins evidence promotion)
+readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design comments pins evidence promotion)
 
 require() {
     local tool="$1"
@@ -125,6 +126,11 @@ run_step() {
         require perl
         scripts/design-lint.sh --self-test
         scripts/design-lint.sh
+        ;;
+    comments)
+        require ast-grep
+        require jq
+        scripts/comment-lint.sh check
         ;;
     pins)
         check_pins

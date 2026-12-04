@@ -1,10 +1,3 @@
-//! The canonical observation envelope.
-//!
-//! `docs/RESOURCE_MODEL.md` section 4 owns the contract. An observation is a
-//! measurement of one identified scope with its unit, source, coverage, and
-//! time context. An unavailable measurement has no value and has a reason; it
-//! cannot be read as an available zero.
-
 use std::borrow::Cow;
 use std::fmt;
 
@@ -22,45 +15,30 @@ use crate::quantity::{ByteDelta, Bytes, CounterValue, EntryCount, Nanoseconds, P
 use crate::state::{CapabilityState, PressureState};
 use crate::time::{MonotonicNanos, WallTime};
 
-/// The largest length of a metric name, in bytes.
 pub const MAX_METRIC_ID_LENGTH: usize = 128;
 
-/// The reason a metric name was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum MetricIdError {
-    /// The name is empty or longer than [`MAX_METRIC_ID_LENGTH`].
     #[error("the metric name is empty or longer than 128 bytes")]
     Length,
-    /// The name is not dot-separated segments of `a-z`, `0-9`, and `_`.
     #[error("the metric name is not dot-separated segments of lowercase letters, digits, and `_`")]
     Malformed,
 }
 
-/// The stable name of a metric, for example `disk.available_bytes`.
-///
-/// A name has one documented meaning. The [`metric`] module has the names
-/// that `docs/RESOURCE_MODEL.md` registers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MetricId(Cow<'static, str>);
 
 impl MetricId {
-    /// Makes a metric name from text.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`MetricIdError`] when the text is not a metric name.
     pub fn new(name: impl Into<String>) -> Result<Self, MetricIdError> {
         let name: String = name.into();
         validate_metric_id(&name)?;
         Ok(Self(Cow::Owned(name)))
     }
 
-    /// A name from the registry in this file. A test validates each name.
     const fn registered(name: &'static str) -> Self {
         Self(Cow::Borrowed(name))
     }
 
-    /// The text of the name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -101,7 +79,6 @@ impl<'de> Deserialize<'de> for MetricId {
     }
 }
 
-/// The metric names that `docs/RESOURCE_MODEL.md` registers.
 pub mod metric {
     use super::MetricId;
 
@@ -109,150 +86,89 @@ pub mod metric {
         ($($(#[$meta:meta])* $name:ident => $text:literal,)+) => {
             $($(#[$meta])* pub const $name: MetricId = MetricId::registered($text);)+
 
-            /// Each registered metric name.
             pub const ALL: &[MetricId] = &[$($name,)+];
         };
     }
 
     metrics! {
-        /// Valid `f_blocks * f_bsize` of the volume.
         DISK_TOTAL_BYTES => "disk.total_bytes",
-        /// Valid `f_bfree * f_bsize` of the volume.
         DISK_FREE_BYTES => "disk.free_bytes",
-        /// Valid `f_bavail * f_bsize` of the volume. The baseline policy input.
         DISK_AVAILABLE_BYTES => "disk.available_bytes",
-        /// Foundation capacity for important usage.
         DISK_IMPORTANT_AVAILABLE_BYTES => "disk.important_available_bytes",
-        /// Foundation capacity for opportunistic usage.
         DISK_OPPORTUNISTIC_AVAILABLE_BYTES => "disk.opportunistic_available_bytes",
-        /// The allocated size that one saved scan of the volume measured
-        /// below its root. An entry of the capacity report only.
         DISK_SCAN_EXPLAINED_BYTES => "disk.scan_explained_bytes",
-        /// The used capacity of the volume (`disk.total_bytes` minus
-        /// `disk.free_bytes`) that the saved scan does not explain. An entry
-        /// of the capacity report only. Not reclaimable capacity.
         DISK_SCAN_UNEXPLAINED_BYTES => "disk.scan_unexplained_bytes",
-        /// The number of local snapshots of the volume. An entry of the
-        /// capacity report only.
         DISK_LOCAL_SNAPSHOT_COUNT => "disk.local_snapshot_count",
-        /// Signed `disk.important_available_bytes` minus
-        /// `disk.available_bytes`. An entry of the capacity report only.
         DISK_IMPORTANT_MINUS_AVAILABLE_BYTES => "disk.important_minus_available_bytes",
 
-        /// Cumulative sleep time of the host in the current boot. The
-        /// evidence of a sleep boundary between two stored samples.
         HOST_SLEEP_TIME_NS => "host.sleep_time_ns",
 
-        /// Physical memory of the host.
         MEMORY_PHYSICAL_BYTES => "memory.physical_bytes",
-        /// Native memory-pressure state of the host.
         MEMORY_PRESSURE => "memory.pressure",
-        /// Free pages. Speculative pages are a subset of this count.
         MEMORY_VM_FREE_PAGES => "memory.vm.free_pages",
-        /// Active pages.
         MEMORY_VM_ACTIVE_PAGES => "memory.vm.active_pages",
-        /// Inactive pages.
         MEMORY_VM_INACTIVE_PAGES => "memory.vm.inactive_pages",
-        /// Wired pages.
         MEMORY_VM_WIRED_PAGES => "memory.vm.wired_pages",
-        /// Speculative pages. Do not add them to the free pages.
         MEMORY_VM_SPECULATIVE_PAGES => "memory.vm.speculative_pages",
-        /// Anonymous pages. Not a disjoint slice.
         MEMORY_VM_INTERNAL_PAGES => "memory.vm.internal_pages",
-        /// File-backed pages. Not a disjoint slice.
         MEMORY_VM_EXTERNAL_PAGES => "memory.vm.external_pages",
-        /// Cumulative page-ins.
         MEMORY_VM_PAGEINS_TOTAL => "memory.vm.pageins_total",
-        /// Cumulative page-outs.
         MEMORY_VM_PAGEOUTS_TOTAL => "memory.vm.pageouts_total",
-        /// Pages that compressed data physically occupies.
         MEMORY_COMPRESSOR_PHYSICAL_PAGES => "memory.compressor.physical_pages",
-        /// Logical page content that the compressor represents.
         MEMORY_COMPRESSOR_UNCOMPRESSED_PAGES => "memory.compressor.uncompressed_pages",
-        /// Cumulative page compressions.
         MEMORY_COMPRESSOR_COMPRESSIONS_TOTAL => "memory.compressor.compressions_total",
-        /// Cumulative page decompressions.
         MEMORY_COMPRESSOR_DECOMPRESSIONS_TOTAL => "memory.compressor.decompressions_total",
-        /// Cumulative swap-ins.
         MEMORY_SWAP_SWAPINS_TOTAL => "memory.swap.swapins_total",
-        /// Cumulative swap-outs.
         MEMORY_SWAP_SWAPOUTS_TOTAL => "memory.swap.swapouts_total",
-        /// Allocated swap space.
         MEMORY_SWAP_ALLOCATED_BYTES => "memory.swap.allocated_bytes",
-        /// Used swap space.
         MEMORY_SWAP_USED_BYTES => "memory.swap.used_bytes",
-        /// Available swap space.
         MEMORY_SWAP_AVAILABLE_BYTES => "memory.swap.available_bytes",
 
-        /// Resident size of a process. Not exclusive physical ownership.
         PROCESS_RESIDENT_BYTES => "process.resident_bytes",
-        /// Native charged footprint of a process.
         PROCESS_FOOTPRINT_BYTES => "process.footprint_bytes",
-        /// Virtual address-space size of a process. Not committed memory.
         PROCESS_VIRTUAL_BYTES => "process.virtual_bytes",
-        /// Peak footprint of a process over the lifetime that the source states.
         PROCESS_PEAK_FOOTPRINT_BYTES => "process.peak_footprint_bytes",
-        /// Cumulative CPU time of a process, in nanoseconds.
         PROCESS_CPU_TIME_NS => "process.cpu_time_ns",
-        /// CPU use of a process as a percentage of one core.
         PROCESS_CPU_CORE_EQUIVALENT_PERCENT => "process.cpu_core_equivalent_percent",
 
-        /// Checked sum of the process footprints of a membership snapshot.
         APPLICATION_ATTRIBUTED_FOOTPRINT_BYTES => "application.attributed_footprint_bytes",
     }
 }
 
 wire_enum! {
-    /// The kind of subject that an observation measures.
     ScopeKind {
-        /// The host in its recorded boot.
         Host => "host",
-        /// One mounted volume.
         Volume => "volume",
-        /// One verified shared-capacity domain, such as an APFS container.
         CapacityDomain => "capacity_domain",
-        /// One process generation.
         Process => "process",
-        /// One application membership snapshot.
         Application => "application",
-        /// One scan and its recorded inventory.
         Scan => "scan",
     }
 }
 
-/// The measured subject of an observation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Scope {
-    /// The kind of subject.
     pub kind: ScopeKind,
-    /// The identity record of the subject.
     pub identity_id: IdentityId,
 }
 
 impl Scope {
-    /// The scope of one mounted volume.
     pub fn volume(id: VolumeId) -> Self {
         Self::new(ScopeKind::Volume, id)
     }
 
-    /// The scope of one verified shared-capacity domain.
     pub fn capacity_domain(id: CapacityDomainId) -> Self {
         Self::new(ScopeKind::CapacityDomain, id)
     }
 
-    /// The scope of one process generation.
     pub fn process(id: ProcessGenerationId) -> Self {
         Self::new(ScopeKind::Process, id)
     }
 
-    /// The scope of one application membership snapshot. A sum over this
-    /// scope cannot get new members, because a membership change makes a new
-    /// snapshot identity.
     pub fn application(id: MembershipSnapshotId) -> Self {
         Self::new(ScopeKind::Application, id)
     }
 
-    /// The scope of one scan and its recorded inventory.
     pub fn scan(id: ScanId) -> Self {
         Self::new(ScopeKind::Scan, id)
     }
@@ -266,138 +182,80 @@ impl Scope {
 }
 
 wire_enum! {
-    /// The registered unit of an observation value.
-    ///
-    /// A consumer must understand the unit before arithmetic.
     Unit {
-        /// Integer bytes.
         Byte => "byte",
-        /// Virtual-memory pages of the runtime page size.
         Page => "page",
-        /// Filesystem entries or objects.
         Entry => "entry",
-        /// Integer nanoseconds.
         Nanosecond => "nanosecond",
-        /// A percentage. The metric defines the denominator.
         Percent => "percent",
-        /// A value of a defined enumeration.
         State => "state",
-        /// One filesystem path, in the tagged path encoding of
-        /// `docs/INTERFACES.md` section 3. No arithmetic applies.
         Path => "path",
-        /// A set of socket endpoints (address family, address, and port).
-        /// No arithmetic applies.
         Endpoint => "endpoint",
     }
 }
 
 wire_enum! {
-    /// How the value of a metric behaves over time.
     MetricKind {
-        /// A value at one time.
         Gauge => "gauge",
-        /// A cumulative count with a reset identity.
         Counter => "counter",
-        /// A finite approximation over an interval.
         Rate => "rate",
-        /// A value of a defined enumeration.
         State => "state",
-        /// A value with explicit limitations.
         Estimate => "estimate",
     }
 }
 
 wire_enum! {
-    /// How much of the declared scope a measurement covers.
-    ///
-    /// Coverage is independent of availability.
     Coverage {
-        /// Complete for the recorded scope and collection method.
         Complete => "complete",
-        /// A part of the scope was not measured.
         Partial => "partial",
-        /// The coverage is not known.
         Unknown => "unknown",
     }
 }
 
 wire_enum! {
-    /// The stable reason a measurement is unavailable.
     UnavailableReason {
-        /// The worker has no permission for the query.
         PermissionDenied => "permission_denied",
-        /// The source does not support the metric.
         Unsupported => "unsupported",
-        /// The measured subject no longer exists.
         ResourceGone => "resource_gone",
-        /// The collector has not made its first measurement.
         NotInitialized => "not_initialized",
-        /// The query failed and can succeed later.
         TransientFailure => "transient_failure",
-        /// The subject changed its identity during the measurement.
         IdentityChanged => "identity_changed",
-        /// The source returned data that is not consistent.
         InconsistentData => "inconsistent_data",
-        /// The clock is not continuous across the measurement.
         ClockDiscontinuity => "clock_discontinuity",
-        /// A checked conversion overflowed.
         Overflow => "overflow",
-        /// The metric was not collected.
         NotCollected => "not_collected",
     }
 }
 
 wire_enum! {
-    /// Whether an observation has a value.
     Availability {
-        /// The observation has a value.
         Available => "available",
-        /// The observation has no value and has a reason.
         Unavailable => "unavailable",
     }
 }
 
-/// The provenance of a measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Source {
-    /// The collection adapter.
     pub adapter_id: AdapterId,
-    /// The revision of the adapter.
     pub adapter_revision: String,
-    /// The native API that the adapter called.
     pub native_api: String,
-    /// The native field or expression that gives the value.
     pub native_field: String,
-    /// The process that collected the measurement.
     pub worker_id: WorkerId,
 }
 
-/// The acquisition identity and time context of a measurement.
-///
-/// A replayed or redisplayed observation keeps its sample. Decoding rejects a
-/// sample that finishes before it starts, and encoding fails for one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "SampleWire")]
 pub struct Sample {
-    /// The unique identity of the acquisition.
     pub sample_id: SampleId,
-    /// The clock domain of the monotonic timestamps.
     pub clock_domain: ClockDomainId,
-    /// The boot in which the measurement was made.
     pub boot_id: BootId,
-    /// The collector lifetime in which the measurement was made.
     pub collector_epoch: CollectorEpochId,
-    /// When the acquisition started.
     pub started_monotonic_ns: MonotonicNanos,
-    /// When the acquisition finished.
     pub finished_monotonic_ns: MonotonicNanos,
-    /// The wall-clock time of the acquisition, for display and history.
     pub captured_at: WallTime,
 }
 
 impl Sample {
-    /// The time that the acquisition took. Returns `None` when the sample
-    /// finishes before it starts.
     #[must_use]
     pub fn acquisition_duration(&self) -> Option<Nanoseconds> {
         self.finished_monotonic_ns
@@ -455,21 +313,14 @@ impl TryFrom<SampleWire> for Sample {
     }
 }
 
-/// The result of one measurement: a value, or the reason there is no value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Reading<T> {
-    /// The measurement succeeded. A zero is a measured zero.
     Available(T),
-    /// The measurement has no value.
     Unavailable(UnavailableReason),
-    /// The `availability` text is one that this build does not recognize.
-    /// The reading has no usable value and no usable reason. It is not
-    /// available and it is not a known unavailable condition.
     Unrecognized(UnrecognizedText),
 }
 
 impl<T> Reading<T> {
-    /// The value of an available reading.
     pub fn value(&self) -> Option<&T> {
         match self {
             Self::Available(value) => Some(value),
@@ -477,7 +328,6 @@ impl<T> Reading<T> {
         }
     }
 
-    /// The reason of an unavailable reading.
     pub fn reason(&self) -> Option<&UnavailableReason> {
         match self {
             Self::Available(_) | Self::Unrecognized(_) => None,
@@ -485,12 +335,10 @@ impl<T> Reading<T> {
         }
     }
 
-    /// Whether the reading has a value.
     pub fn is_available(&self) -> bool {
         matches!(self, Self::Available(_))
     }
 
-    /// Converts the value of an available reading.
     pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> Reading<U> {
         match self {
             Self::Available(value) => Reading::Available(convert(value)),
@@ -500,14 +348,7 @@ impl<T> Reading<T> {
     }
 }
 
-/// A value type that an observation can carry.
-///
-/// The type states the units that give its value a meaning. An observation
-/// does not give out a value under a unit that the type does not accept, so a
-/// page count is never read as bytes. A value type must not encode to JSON
-/// `null`.
 pub trait ObservationValue {
-    /// Whether a value of this type has a meaning in `unit`.
     fn accepts_unit(unit: &Unit) -> bool;
 }
 
@@ -535,71 +376,35 @@ observation_value! {
     LosslessPath => Path;
 }
 
-/// The reason a serialized observation was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ObservationError {
-    /// `availability` is `available` and `value` is `null`.
     #[error("the observation is available and has no value")]
     AvailableWithoutValue,
-    /// `availability` is `available` and `reason` is not `null`.
     #[error("the observation is available and has a reason")]
     AvailableWithReason,
-    /// `availability` is `unavailable` and `value` is not `null`.
     #[error("the observation is unavailable and has a value")]
     UnavailableWithValue,
-    /// `availability` is `unavailable` and `reason` is `null`.
     #[error("the observation is unavailable and has no reason")]
     UnavailableWithoutReason,
-    /// The sample finishes before it starts.
     #[error("the sample finishes before it starts")]
     SampleFinishesBeforeStart,
-    /// The value is available and its registered unit is not a unit of the
-    /// value type.
     #[error("the unit of the observation is not compatible with its value")]
     UnitIncompatible,
 }
 
-/// One measurement of one scope.
-///
-/// `T` is the value type that the metric definition registers, for example
-/// [`Bytes`] or
-/// [`PressureState`]. `T` must not encode to
-/// JSON `null`.
-///
-/// JSON has the fields `metric_id`, `scope`, `value`, `unit`, `kind`,
-/// `availability`, `reason`, `coverage`, `source`, and `sample`. The
-/// [`Reading`] gives `value`, `availability`, and `reason`. Decoding needs
-/// each field and rejects a combination that is not consistent. An
-/// `availability` that this build does not recognize decodes to
-/// [`Reading::Unrecognized`]; its `value` and `reason` are not kept. Decoding
-/// rejects an available value whose registered unit is not a unit of `T`. A
-/// unit that this build does not recognize is kept, and [`Observation::value`]
-/// then gives no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation<T> {
-    /// The metric that the value belongs to.
     pub metric_id: MetricId,
-    /// The measured subject.
     pub scope: Scope,
-    /// The value, or the reason there is no value.
     pub reading: Reading<T>,
-    /// The unit of the value.
     pub unit: Unit,
-    /// How the value behaves over time.
     pub kind: MetricKind,
-    /// How much of the scope the measurement covers.
     pub coverage: Coverage,
-    /// The provenance of the measurement.
     pub source: Source,
-    /// The acquisition identity and time context.
     pub sample: Sample,
 }
 
 impl<T: ObservationValue> Observation<T> {
-    /// The value of an available observation whose unit is a unit of `T`.
-    ///
-    /// Returns `None` for a unit that this build does not recognize or that
-    /// `T` does not accept: the number has no known meaning.
     pub fn value(&self) -> Option<&T> {
         if T::accepts_unit(&self.unit) {
             self.reading.value()
@@ -608,14 +413,12 @@ impl<T: ObservationValue> Observation<T> {
         }
     }
 
-    /// Whether the observation has a value that [`Observation::value`] gives.
     pub fn is_available(&self) -> bool {
         self.value().is_some()
     }
 }
 
 impl<T> Observation<T> {
-    /// The reason of an unavailable observation.
     pub fn reason(&self) -> Option<&UnavailableReason> {
         self.reading.reason()
     }
@@ -643,7 +446,6 @@ impl<T: Serialize> Serialize for Observation<T> {
     }
 }
 
-/// Decodes a field that can be `null` and that must be present.
 fn required_nullable<'de, D, V>(deserializer: D) -> Result<Option<V>, D::Error>
 where
     D: Deserializer<'de>,
@@ -728,7 +530,6 @@ mod tests {
     use crate::state::PressureState;
     use crate::time::MonotonicNanos;
 
-    /// The serialized example of `docs/RESOURCE_MODEL.md` section 4.
     fn specification_example() -> Value {
         json!({
             "metric_id": "disk.available_bytes",
@@ -895,7 +696,6 @@ mod tests {
         assert_eq!(observation.value(), None);
         assert_eq!(observation.reason(), None);
 
-        // The value and the reason of an unknown availability are not kept.
         let encoded: Value = serde_json::to_value(&observation).unwrap();
         assert_eq!(encoded["availability"], json!("stale"));
         assert_eq!(encoded["value"], Value::Null);
@@ -969,7 +769,6 @@ mod tests {
         let error = decode(value).unwrap_err();
         assert!(error.to_string().contains("not compatible"), "{error}");
 
-        // No value is given out when the mismatch is made in memory.
         let mut observation = example_observation(Reading::Available(Bytes::ZERO));
         observation.unit = Unit::Page;
         assert_eq!(observation.value(), None);
@@ -993,10 +792,8 @@ mod tests {
         assert_ne!(observation.coverage, Coverage::Unknown);
         assert_ne!(observation.coverage, Coverage::Complete);
         assert!(!observation.scope.kind.is_recognized());
-        // A number under an unknown unit has no known meaning.
         assert_eq!(observation.value(), None);
         assert!(!observation.is_available());
-        // The value is written again as it was received.
         assert_eq!(serde_json::to_value(&observation).unwrap(), value);
     }
 

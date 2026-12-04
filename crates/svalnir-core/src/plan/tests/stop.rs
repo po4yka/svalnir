@@ -1,6 +1,3 @@
-//! Tests of the application stop plan builder: strategies, protections,
-//! durations, and the digest.
-
 use std::collections::BTreeSet;
 
 use super::{Fixture, LIFETIME, SECOND, USER, path};
@@ -30,8 +27,6 @@ use crate::process::{
 use crate::quantity::{Bytes, Nanoseconds};
 use crate::time::{MonotonicNanos, WallTime};
 
-/// The evaluating process of the tests: a process that is not a member of
-/// a candidate.
 const CONTROL_PLANE: [ControlPlaneProcess; 1] = [ControlPlaneProcess {
     pid: match Pid::new(900) {
         Ok(pid) => pid,
@@ -53,7 +48,6 @@ fn association(name: &str) -> ProcessAssociation {
     }
 }
 
-/// The association of a process with the managed job `name`.
 fn job_association(name: &str) -> ProcessAssociation {
     ProcessAssociation::ManagedJob {
         instance_id: ApplicationInstanceId::new(format!("job_{name}")).unwrap(),
@@ -62,7 +56,6 @@ fn job_association(name: &str) -> ProcessAssociation {
     }
 }
 
-/// One process of the application `name` of the user.
 fn process(name: &str, generation: &str, pid: i32) -> ProcessIdentity {
     ProcessIdentity {
         generation_id: ProcessGenerationId::new(generation).unwrap(),
@@ -106,7 +99,6 @@ fn footprint(snapshot: &MembershipSnapshotId) -> Observation<Bytes> {
     }
 }
 
-/// The application `Editor` with a main process and one helper process.
 fn candidate() -> ApplicationCandidate {
     let membership_snapshot: MembershipSnapshotId = MembershipSnapshotId::new("members_1").unwrap();
     ApplicationCandidate {
@@ -159,7 +151,6 @@ fn digest_of(outcome: &PlanOutcome) -> ContentDigest {
     outcome.plan.as_ref().unwrap().digest().clone()
 }
 
-/// The reasons of the only target, when it was left out.
 fn reasons(outcome: &PlanOutcome) -> Vec<OmissionReason> {
     assert!(outcome.preview.omitted.len() <= 1);
     outcome
@@ -169,8 +160,6 @@ fn reasons(outcome: &PlanOutcome) -> Vec<OmissionReason> {
         .map_or_default(|omission| omission.reasons.clone())
 }
 
-/// The kind, the force strategy, the steps, and the grace period that a
-/// strategy gives.
 type ExpectedPlan = (
     StopKind,
     Escalation,
@@ -234,11 +223,8 @@ fn each_strategy_gives_its_steps_and_its_force_strategy() {
             plan.validity.expires_at,
             fixture.clock.now.checked_add(LIFETIME).unwrap()
         );
-        // An application plan has no batches.
         assert_eq!(split_batches(plan, &super::charge(1, 1)).unwrap(), []);
 
-        // One target: the membership snapshot of the candidate, with its
-        // members in the sequence of their generation identities.
         let [target] = plan.targets.as_slice() else {
             panic!("a stop plan has one target");
         };
@@ -270,8 +256,6 @@ fn one_process_with_no_membership_is_a_target_of_one_process() {
         assert_eq!(mode_of(plan), Some(PlanMode::Stop(strategy.kind())));
         assert_eq!(plan.trigger.class, TriggerClass::Manual);
         assert_eq!(plan.executor, ExecutorRole::User);
-        // The binding has the identity evidence of the one process and no
-        // member list, and the steps are those of the strategy.
         let [target] = plan.targets.as_slice() else {
             panic!("a stop plan has one target");
         };
@@ -318,8 +302,6 @@ fn a_managed_job_is_a_target_with_its_members() {
 
 #[test]
 fn an_application_member_and_a_job_member_of_one_instance_give_a_plan() {
-    // The builder compares the instance identity only: it records the
-    // present behavior of the membership check.
     let fixture: Fixture = Fixture::new();
     let mut candidate: ApplicationCandidate = candidate();
     candidate.processes[1].association = ProcessAssociation::ManagedJob {
@@ -344,8 +326,6 @@ fn an_application_member_and_a_job_member_of_one_instance_give_a_plan() {
     assert_eq!(binding.members.len(), 2);
 }
 
-/// One change of the candidate, the `[protections]` lines, the home
-/// directory, and the reasons that the change gives.
 struct ProtectionCase {
     name: &'static str,
     protections: &'static str,
@@ -384,14 +364,9 @@ fn protection_cases() -> Vec<ProtectionCase> {
     cases
 }
 
-/// The cases of a candidate of one process, and of processes with no
-/// membership.
 fn single_process_cases() -> Vec<ProtectionCase> {
     use OmissionReason as Reason;
     vec![
-        // One process is a target only with no application or job
-        // evidence. A kind or a method that this build does not recognize
-        // can be a membership for a different build.
         ProtectionCase::of(
             "one process with an association that this build does not recognize",
             |candidate| {
@@ -451,7 +426,6 @@ fn single_process_cases() -> Vec<ProtectionCase> {
     ]
 }
 
-/// The cases of the hard protections and of the membership evidence.
 fn hard_protection_cases() -> Vec<ProtectionCase> {
     use OmissionReason as Reason;
     vec![
@@ -465,7 +439,6 @@ fn hard_protection_cases() -> Vec<ProtectionCase> {
             |candidate| candidate.hard_protection = ProtectionFact::Unknown,
             vec![Reason::ProtectionUnknown],
         ),
-        // The caller recorded no protection, and the catalog finds one.
         ProtectionCase::of(
             "system executable",
             |candidate| {
@@ -551,8 +524,6 @@ fn hard_protection_cases() -> Vec<ProtectionCase> {
     ]
 }
 
-/// The cases of the user protections of the `[protections]` table and of
-/// the control plane.
 fn user_protection_cases() -> Vec<ProtectionCase> {
     use OmissionReason as Reason;
     fn keep(_: &mut ApplicationCandidate) {}
@@ -563,7 +534,6 @@ fn user_protection_cases() -> Vec<ProtectionCase> {
             vec![Reason::ProtectedBundleId],
         )
         .with_protections("protected_bundle_ids = [\"COM.example.editor\"]"),
-        // A protection applies to a claimed identifier, verified or not.
         ProtectionCase::of(
             "claimed bundle identifier",
             |candidate| {
@@ -584,7 +554,6 @@ fn user_protection_cases() -> Vec<ProtectionCase> {
         .with_protections("protected_executable_paths = [\"/applications/editor.APP\"]"),
         ProtectionCase::of("protected path from the home directory", keep, vec![])
             .with_protections("protected_executable_paths = [\"~/Applications\"]"),
-        // The home directory resolves the `~/` path of the list.
         ProtectionCase::of(
             "executable below a protected path of the home directory",
             |candidate| {
@@ -596,8 +565,6 @@ fn user_protection_cases() -> Vec<ProtectionCase> {
             vec![Reason::ProtectedExecutablePath],
         )
         .with_protections("protected_executable_paths = [\"~/Applications\"]"),
-        // An identity of a different boot is not evidence of a process of
-        // the boot of the plan.
         ProtectionCase::of(
             "member with an identity of a different boot",
             |candidate| candidate.processes[1].boot_id = BootId::new("boot_2").unwrap(),
@@ -639,7 +606,6 @@ fn no_strategy_includes_a_target_with_a_protection_or_an_unknown_fact() {
             principal: USER,
             control_plane: case.control_plane_known.then_some(&CONTROL_PLANE),
         };
-        // `--force` selects a strategy. It removes no protection.
         for strategy in strategies() {
             let mut request: StopRequest<'_> = stop_request(&changed, strategy);
             request.protection = &protection;
@@ -662,9 +628,6 @@ fn no_strategy_includes_a_target_with_a_protection_or_an_unknown_fact() {
 
 #[test]
 fn the_automatic_settings_of_the_memory_guard_do_not_apply() {
-    // The candidate of the tests is the foreground application, and the
-    // automatic guard protects the foreground and has no force consent. A
-    // manual request has its own authorization.
     let text: &str = "\n[memory_guard]\nprotect_foreground = true\nallow_force_quit = false\n\
                       protected_bundle_ids = [\"com.example.Editor\"]\n\
                       protected_executable_paths = [\"/Applications/Editor.app\"]\n";
@@ -694,7 +657,6 @@ fn each_duration_is_positive_and_fits_its_bound() {
     assert_eq!(PlanBuildError::Limits.family(), ErrorFamily::Limits);
 
     for strategy in strategies() {
-        // The bounds themselves are permitted.
         assert_eq!(
             build(strategy, |limits| {
                 limits.verification_window = limits.max_verification_window;
@@ -712,7 +674,6 @@ fn each_duration_is_positive_and_fits_its_bound() {
         }
     }
 
-    // The grace period: positive, not larger than its bound.
     assert_eq!(build(force_after(30), |_| {}), Ok(true));
     assert_eq!(build(force_after(0), |_| {}), refused);
     assert_eq!(
@@ -725,8 +686,6 @@ fn each_duration_is_positive_and_fits_its_bound() {
         refused
     );
 
-    // The steps fit in the execution deadline: one window for one step,
-    // and the grace period and two windows for two steps.
     for single in [StopStrategy::Graceful, StopStrategy::ImmediateForce] {
         assert_eq!(
             build(single, |limits| limits.execution_deadline =
@@ -749,9 +708,6 @@ fn each_duration_is_positive_and_fits_its_bound() {
             Nanoseconds::new(20 * SECOND - 1)),
         refused
     );
-    // A sum that overflows does not fit. The grace period is in its bound
-    // and is shorter than the lifetime, so only the sum of the grace period
-    // and the two windows refuses the request.
     assert_eq!(
         build(force_after(10), |limits| {
             limits.verification_window = Nanoseconds::new(u64::MAX / 2 + 1);
@@ -795,8 +751,6 @@ fn a_stop_request_that_a_plan_cannot_express_is_an_error() {
         Err(PlanBuildError::DuplicateIdentity)
     );
 
-    // The catalog must evaluate the owner rule for the principal of the
-    // plan.
     let other_principal: ProtectionContext<'_> = ProtectionContext {
         principal: Uid::new(502),
         control_plane: Some(&CONTROL_PLANE),
@@ -814,8 +768,6 @@ fn a_stop_request_that_a_plan_cannot_express_is_an_error() {
         Err(PlanBuildError::Lifetime)
     );
 
-    // The check of the foundation applies: two members with one
-    // generation identity are rejected.
     let mut repeated: ApplicationCandidate = candidate.clone();
     repeated.processes[1].generation_id = repeated.processes[0].generation_id.clone();
     assert_eq!(
@@ -847,7 +799,6 @@ fn the_digest_does_not_depend_on_the_sequence_of_the_members() {
     }
 }
 
-/// A named change of a candidate.
 type CandidateChange = (&'static str, fn(&mut ApplicationCandidate));
 
 #[test]
@@ -945,7 +896,6 @@ fn a_change_of_each_covered_field_of_a_stop_plan_changes_the_digest() {
     }
     assert_eq!(distinct.len(), digests.len(), "two changes give one digest");
 
-    // The foreground status and the footprint are not in the plan.
     let mut background: ApplicationCandidate = base_candidate.clone();
     background.foreground = ForegroundStatus::Background;
     assert_eq!(digest(&background, force_after, &|_| {}), base);
@@ -963,7 +913,6 @@ fn the_explanation_of_a_stop_plan_shows_the_members_and_the_strategy() {
 
     assert_eq!(explanation.consequence, Consequence::ForceAfterGrace);
     assert!(explanation.consequence_statement.contains("forced to exit"));
-    // A stop is not reclaimed capacity, and it has no size.
     assert!(!explanation.counts_as_reclaimed_capacity);
     assert_eq!(explanation.totals.admission_charge, None);
     assert_eq!(explanation.totals.estimated_logical_bytes, None);
@@ -997,8 +946,6 @@ fn the_explanation_of_a_stop_plan_shows_the_members_and_the_strategy() {
     assert_eq!(pids, [4243, 4242]);
     assert!(members.iter().all(|member| member.executable.is_some()));
 
-    // A target that a protection leaves out has an explanation and no
-    // plan to approve.
     let mut protected: ApplicationCandidate = candidate.clone();
     protected.hard_protection = ProtectionFact::Protected;
     let request: StopRequest<'_> = stop_request(&protected, StopStrategy::ImmediateForce);

@@ -1,10 +1,3 @@
-//! The order of regret of cleanup candidates.
-//!
-//! `docs/CLEANUP_RULES.md` section 13, "Order of regret", owns the
-//! contract. The class tells how much work the user loses when a unit is
-//! removed. It orders a list and a manual selection; it permits nothing and
-//! is not an eligibility fact. The caller establishes each fact.
-
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
@@ -13,56 +6,36 @@ use crate::file::LosslessPath;
 use crate::id::RuleId;
 use crate::quantity::Bytes;
 
-/// What a tool must do to make the data of a rule again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Regeneration {
-    /// No tool needs the data again.
     NothingToRedo,
-    /// A tool builds the data again, at a time cost.
     Rebuild,
-    /// A tool downloads the data again.
     Download,
-    /// Not known. It has the class of a download.
     Unknown,
 }
 
-/// The project of a unit, as the regret class reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectFact {
-    /// The unit belongs to no project.
     NoProject,
-    /// The project of the unit is gone.
     Orphan,
-    /// The project is quiet, or, for a manual plan, its checkout is below
-    /// the newest checkouts that the selection keeps.
     Quiet,
-    /// The project is active.
     Active,
-    /// The state of the project is not known.
     Unknown,
 }
 
-/// The class of regret of a unit, from the least regret to the most. The
-/// derived order is that sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegretClass {
-    /// No tool needs the data again.
     NothingToRedo,
-    /// The project of the unit is gone.
     Orphan,
-    /// The project of the unit is quiet.
     Quiet,
-    /// A tool builds the data again.
     Rebuild,
-    /// A tool downloads the data again, or the regeneration is not known.
     Download,
 }
 
 impl RegretClass {
-    /// Each class, from the least regret to the most.
     pub const ALL: [Self; 5] = [
         Self::NothingToRedo,
         Self::Orphan,
@@ -71,7 +44,6 @@ impl RegretClass {
         Self::Download,
     ];
 
-    /// The stable name.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -83,25 +55,18 @@ impl RegretClass {
         }
     }
 
-    /// The class with the stable name `name`.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|class| class.name() == name)
     }
 }
 
-/// The facts of one unit that its class reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RegretFacts {
-    /// The regeneration of the rule.
     pub regeneration: Regeneration,
-    /// The project of the unit.
     pub project: ProjectFact,
 }
 
-/// The class of a unit with `facts`, as the table of
-/// `docs/CLEANUP_RULES.md` section 13 gives it: the first condition that
-/// applies, in the sequence of the classes.
 #[must_use]
 pub const fn regret_class(facts: &RegretFacts) -> RegretClass {
     match (facts.regeneration, facts.project) {
@@ -113,26 +78,17 @@ pub const fn regret_class(facts: &RegretFacts) -> RegretClass {
     }
 }
 
-/// The key of one unit in the order of regret.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RegretKey<'a> {
-    /// The class.
     pub class: RegretClass,
-    /// The reclaim estimate, when the unit has one.
     pub reclaim: Option<Bytes>,
-    /// The rule of the unit.
     pub rule: &'a RuleId,
-    /// The path of the unit.
     pub path: &'a LosslessPath,
 }
 
 impl Ord for RegretKey<'_> {
-    /// The class first, then the larger reclaim estimate (a unit with no
-    /// figure after each unit with one), then the rule identity, then the
-    /// path as bytes. The order is total.
     fn cmp(&self, other: &Self) -> Ordering {
         let reclaim = |key: &Self| match key.reclaim {
-            // Larger first: compare the reverse of the figure.
             Some(bytes) => (0_u8, std::cmp::Reverse(bytes)),
             None => (1_u8, std::cmp::Reverse(Bytes::new(0))),
         };
@@ -150,8 +106,6 @@ impl PartialOrd for RegretKey<'_> {
     }
 }
 
-/// Sorts `items` in the order of regret of their keys. The sort is stable,
-/// so two items with one key keep their sequence.
 pub fn sort_by_regret<T>(items: &mut [T], key: impl for<'k> Fn(&'k T) -> RegretKey<'k>) {
     items.sort_by(|left, right| key(left).cmp(&key(right)));
 }
@@ -231,7 +185,6 @@ mod tests {
         let b = rule("b.rule");
         let one = path("/p/one");
         let two = path("/p/two");
-        // In the expected sequence.
         let keys: Vec<RegretKey<'_>> = vec![
             RegretKey {
                 class: RegretClass::NothingToRedo,
@@ -282,14 +235,11 @@ mod tests {
                 path: &one,
             },
         ];
-        // Each pair compares in the sequence, in both directions: the order
-        // is total and antisymmetric.
         for (index, left) in keys.iter().enumerate() {
             for (other, right) in keys.iter().enumerate() {
                 assert_eq!(left.cmp(right), index.cmp(&other), "{index} {other}");
             }
         }
-        // Each permutation of the input sorts to the same sequence.
         let mut reversed: Vec<RegretKey<'_>> = keys.iter().rev().cloned().collect();
         reversed.sort();
         assert_eq!(reversed, keys);

@@ -1,10 +1,3 @@
-//! Checked integer quantities.
-//!
-//! `docs/RESOURCE_MODEL.md` section 3 owns the units. Each unit is a distinct
-//! type, so a byte count cannot be used as a page count. Arithmetic is
-//! checked. JSON encodes each quantity as a canonical base-10 string
-//! (`docs/INTERFACES.md` section 3).
-
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
@@ -14,13 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::encoding::{QuantityError, checked_arithmetic, parse_canonical_i128, unsigned_quantity};
 
 unsigned_quantity! {
-    /// A number of bytes.
     Bytes
 }
 checked_arithmetic!(Bytes);
 
 impl Bytes {
-    /// Multiplies the value by `factor`. Returns `None` on overflow.
     #[must_use]
     pub const fn checked_mul(self, factor: u64) -> Option<Self> {
         match self.get().checked_mul(factor) {
@@ -29,14 +20,11 @@ impl Bytes {
         }
     }
 
-    /// The signed change from `earlier` to this value.
     #[must_use]
     pub fn delta_from(self, earlier: Self) -> ByteDelta {
         ByteDelta(i128::from(self.get()) - i128::from(earlier.get()))
     }
 
-    /// Applies a signed change. Returns `None` when the result is negative or
-    /// too large.
     #[must_use]
     pub fn checked_add_delta(self, delta: ByteDelta) -> Option<Self> {
         let sum: i128 = i128::from(self.get()).checked_add(delta.0)?;
@@ -45,17 +33,11 @@ impl Bytes {
 }
 
 unsigned_quantity! {
-    /// A number of virtual-memory pages.
-    ///
-    /// The page size is not part of the value. Keep the runtime page size
-    /// with the measurement and convert with [`PageCount::to_bytes`].
     PageCount
 }
 checked_arithmetic!(PageCount);
 
 impl PageCount {
-    /// The byte representation of this count for the given runtime page size.
-    /// Returns `None` on overflow.
     #[must_use]
     pub const fn to_bytes(self, page_size: Bytes) -> Option<Bytes> {
         page_size.checked_mul(self.get())
@@ -63,32 +45,19 @@ impl PageCount {
 }
 
 unsigned_quantity! {
-    /// A number of filesystem entries or objects.
     EntryCount
 }
 checked_arithmetic!(EntryCount);
 
 unsigned_quantity! {
-    /// The value of a cumulative counter.
-    ///
-    /// The value is comparable only with a value from the same reset domain.
     CounterValue
 }
 
-/// A later counter value is smaller than an earlier one.
-///
-/// The counter was reset or the two values are not comparable. This is not
-/// negative activity and not a wraparound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the counter decreased; it was reset or the samples are not comparable")]
 pub struct CounterReset;
 
 impl CounterValue {
-    /// The increase from `earlier` to this value.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CounterReset`] when this value is smaller than `earlier`.
     pub const fn increase_since(self, earlier: Self) -> Result<u64, CounterReset> {
         match self.get().checked_sub(earlier.get()) {
             Some(increase) => Ok(increase),
@@ -98,7 +67,6 @@ impl CounterValue {
 }
 
 unsigned_quantity! {
-    /// An exact duration in nanoseconds.
     Nanoseconds
 }
 checked_arithmetic!(Nanoseconds);
@@ -119,28 +87,14 @@ impl TryFrom<Duration> for Nanoseconds {
     }
 }
 
-/// A signed difference between two byte quantities, for example an observed
-/// capacity change.
-///
-/// The range is the full difference of two [`Bytes`] values:
-/// `-18446744073709551615..=18446744073709551615`. A negative value is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct ByteDelta(i128);
 
 impl ByteDelta {
-    /// No change.
     pub const ZERO: Self = Self(0);
-    /// The largest increase.
     pub const MAX: Self = Self(u64::MAX as i128);
-    /// The largest decrease.
     pub const MIN: Self = Self(-(u64::MAX as i128));
 
-    /// Makes a delta.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`QuantityError::OutOfRange`] when the value is not the
-    /// difference of two byte quantities.
     pub const fn new(value: i128) -> Result<Self, QuantityError> {
         if value < Self::MIN.0 || value > Self::MAX.0 {
             return Err(QuantityError::OutOfRange);
@@ -148,21 +102,17 @@ impl ByteDelta {
         Ok(Self(value))
     }
 
-    /// The integer value.
     pub const fn get(self) -> i128 {
         self.0
     }
 
-    /// Adds the two deltas. Returns `None` when the sum is out of range.
     #[must_use]
     pub fn checked_add(self, other: Self) -> Option<Self> {
         Self::new(self.0.checked_add(other.0)?).ok()
     }
 
-    /// The size of the change without its direction.
     #[must_use]
     pub fn magnitude(self) -> Bytes {
-        // The range of the type keeps the magnitude in 64 bits.
         Bytes::new(u64::try_from(self.0.unsigned_abs()).unwrap_or(u64::MAX))
     }
 }
@@ -234,7 +184,6 @@ mod tests {
             "\"1_000\"",
             "\"18446744073709551616\"",
             "\"99999999999999999999999999\"",
-            // An exact quantity is a string. A JSON number is not accepted.
             "7",
             "7.0",
             "null",

@@ -1,56 +1,28 @@
-//! The declared client name of a principal (`docs/ACTION_CONTRACTS.md`
-//! section 3).
-//!
-//! A coding agent gives its name in the MCP `initialize` request. The name
-//! is a label that the client gives about itself: it is not an identity, it
-//! is not authenticated, and no policy decision, admission check,
-//! authorization, or protection reads it. It is in the record of a request
-//! only so that a user can see which client sent the request.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// The largest number of characters (Unicode scalar values) of a name.
 pub const MAX_CLIENT_NAME_CHARS: usize = 64;
 
-/// Why a text is not a client name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ClientNameError {
-    /// The text is empty or has only white space.
     #[error("the client name is empty")]
     Empty,
-    /// The text has more than [`MAX_CLIENT_NAME_CHARS`] characters.
     #[error("the client name has more than {MAX_CLIENT_NAME_CHARS} characters")]
     TooLong,
-    /// The text has a character that is not printable.
     #[error("the client name has a character that is not printable")]
     NotPrintable,
 }
 
-/// True for a character that a name cannot have: a control character, or a
-/// character that changes how the text around it is shown and has no glyph
-/// of its own (the list of [`crate::file::is_invisible_format`]: zero-width
-/// and filler characters, bidirectional controls, line and paragraph
-/// separators, and tag characters). Such a character can make a name look
-/// blank or like a different name.
 #[must_use]
 pub fn is_unprintable(character: char) -> bool {
     character.is_control() || crate::file::is_invisible_format(character)
 }
 
-/// A declared client name: 1 to [`MAX_CLIENT_NAME_CHARS`] printable
-/// characters, not only white space. A decoded value is checked.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ClientName(String);
 
 impl ClientName {
-    /// Checks `text` as a client name.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first rule that `text` breaks: a character that is not
-    /// printable, then the length, then an empty text.
     pub fn new(text: &str) -> Result<Self, ClientNameError> {
         if text.chars().any(is_unprintable) {
             return Err(ClientNameError::NotPrintable);
@@ -64,17 +36,6 @@ impl ClientName {
         Ok(Self(text.to_owned()))
     }
 
-    /// The name that a client declares in `text`, as the MCP server
-    /// records it (`docs/INTERFACES.md` section 17): a text with more than
-    /// [`MAX_CLIENT_NAME_CHARS`] characters is cut to its first
-    /// [`MAX_CLIENT_NAME_CHARS`] characters; a text with a character that
-    /// is not printable, anywhere in it, gives no name; and a text that is
-    /// empty or only white space, also after the cut, gives no name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ClientNameError::NotPrintable`] or
-    /// [`ClientNameError::Empty`]; never [`ClientNameError::TooLong`].
     pub fn declared(text: &str) -> Result<Self, ClientNameError> {
         if text.chars().any(is_unprintable) {
             return Err(ClientNameError::NotPrintable);
@@ -83,7 +44,6 @@ impl ClientName {
         Self::new(&cut)
     }
 
-    /// The text of the name.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -159,21 +119,17 @@ mod tests {
         let long: String = "x".repeat(200);
         let cut = ClientName::declared(&long).unwrap();
         assert_eq!(cut.as_str().chars().count(), MAX_CLIENT_NAME_CHARS);
-        // The cut is at a character, not at a byte.
         let wide: String = "名".repeat(70);
         assert_eq!(
             ClientName::declared(&wide).unwrap().as_str(),
             "名".repeat(MAX_CLIENT_NAME_CHARS)
         );
-        // A character that is not printable after the cut also refuses
-        // the name.
         let hidden: String = format!("{}\u{202e}", "x".repeat(100));
         assert_eq!(
             ClientName::declared(&hidden),
             Err(ClientNameError::NotPrintable)
         );
         assert_eq!(ClientName::declared("   "), Err(ClientNameError::Empty));
-        // A cut that leaves only white space gives no name.
         let spaces: String = format!("{}x", " ".repeat(64));
         assert_eq!(ClientName::declared(&spaces), Err(ClientNameError::Empty));
     }

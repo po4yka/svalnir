@@ -128,6 +128,7 @@ scripts/check.sh fmt clippy
 | `workflows` | actionlint and zizmor | `.github/workflows/` |
 | `shell` | ShellCheck | Shell scripts |
 | `design` | `scripts/design-lint.sh` (Perl): a literal color, font size, pixel size outside the spacing scale, corner radius, or motion duration in `crates/svalnir-gui/src` outside the theme module. A self-test with the fixtures runs first | `scripts/fixtures/design-lint/`, `DESIGN.md` section 2 |
+| `comments` | `scripts/comment-lint.sh` (ast-grep and jq): a ratchet on comment lines in tracked Rust and shell files. A file fails when it has more comment lines than its line in the baseline permits, and also when it has fewer, so that the baseline goes down with each deletion. `// SAFETY: `, `// design-lint: allow(`, shebangs, and `# shellcheck ` directives are not counted. After you delete comments, run `scripts/comment-lint.sh update`. To remove comments, use the `/delete-comment` skill | `scripts/comment-lint.yml`, `scripts/comment-baseline.txt`, [docs/adr/](docs/adr/README.md) |
 | `pins` | Shell: the `gpui-kit` skills are at the tag of the `gpui-kit` dependency, and `.agents/skills/` has one link for each skill | `Cargo.toml`, `.claude/skills/` |
 | `evidence` | `scripts/evidence.sh` (Bash and Perl): each run directory of `docs/evidence/` is at most 20 MiB, and no text file has a path of a home directory. A self-test with fixtures runs first | `docs/evidence/`, [VALIDATION.md](docs/VALIDATION.md#tracked-evidence-files) section 12 |
 | `promotion` | `scripts/xcode-promotion-run.sh --self-test` with a debug `svalnir` that the step builds: the exclusion step and the release step of the promotion procedure against a fixture `DerivedData` root in a temporary directory. macOS only | [VALIDATION.md](docs/VALIDATION.md#host-procedure-for-xcodeinactive-derived-data) section 13 |
@@ -150,6 +151,7 @@ The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolch
 cargo install --locked cargo-deny@0.21.0 typos-cli@1.52.2 lychee@0.24.2 zizmor@1.32.0
 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 brew install shellcheck  # CI uses ShellCheck 0.11.0
+brew install ast-grep jq  # CI uses ast-grep 0.51.3
 ```
 
 Each crate sets `[lints] workspace = true`. The workspace lints include Clippy `pedantic` and restriction lints for `unwrap`, `expect`, `panic`, undocumented `unsafe`, and suppressions without a reason. To suppress a lint, use `#[expect(lint, reason = "...")]` on the smallest item. Do not use `#[allow]`. Test functions and `#[cfg(test)]` modules can use `unwrap`, `expect`, `panic`, and `dbg!`. Helper functions outside them cannot.

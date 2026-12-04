@@ -1,6 +1,3 @@
-//! Tests of the cleanup plan builder: modes, rules, protections, overlap,
-//! limits, batches, and the digest.
-
 use std::collections::BTreeSet;
 
 use super::{
@@ -30,8 +27,6 @@ use crate::process::Uid;
 use crate::quantity::{Bytes, Nanoseconds};
 use crate::rule::{EligibilityPredicate, Fact, LifecycleState, Rule, RuleRefusal};
 
-/// The reasons of the entry `name` in the list of the entries that were
-/// left out. Empty when the entry is in the plan.
 fn reasons(outcome: &PlanOutcome, name: &str) -> Vec<OmissionReason> {
     let target_id: String = format!("target_{name}");
     outcome
@@ -64,8 +59,6 @@ fn each_mode_gives_a_plan_of_its_action_class() {
         assert_eq!(mode_of(plan), Some(PlanMode::Cleanup(mode)));
         assert_eq!(mode.action_class(), class);
         assert_eq!(outcome.preview.omitted, []);
-        // The targets and the steps have the sequence of the target
-        // identities, one step for each target.
         assert_eq!(planned(&outcome), ["target_a", "target_b"]);
         let steps: Vec<(&str, &str)> = plan
             .steps
@@ -85,7 +78,6 @@ fn each_mode_gives_a_plan_of_its_action_class() {
             plan.validity.expires_at,
             fixture.clock.now.checked_add(LIFETIME).unwrap()
         );
-        // Only the `evict` mode binds a rule revision.
         for target in &plan.targets {
             let TargetBinding::File(file) = &target.binding else {
                 panic!("a cleanup plan has file targets only");
@@ -128,7 +120,6 @@ fn the_evict_mode_with_no_exact_rule_gives_no_plan() {
         assert_eq!(error.family(), ErrorFamily::Eligibility);
     }
 
-    // A rule of the helper executor has no manual plan.
     let mut helper = declaration(manual_validated());
     helper.executor = ExecutorRole::Helper;
     let helper: Rule = Checked::new(helper).unwrap();
@@ -142,7 +133,6 @@ fn the_evict_mode_with_no_exact_rule_gives_no_plan() {
 #[test]
 fn the_evict_mode_takes_only_candidates_of_the_exact_validated_revision() {
     let fixture: Fixture = Fixture::new();
-    // `keep` is a protected descendant of this rule.
     let mut with_exclusion = declaration(manual_validated());
     with_exclusion.exclusions.descendants = vec![path("keep")];
     let rule: Rule = Checked::new(with_exclusion).unwrap();
@@ -199,9 +189,6 @@ fn the_evict_mode_takes_only_candidates_of_the_exact_validated_revision() {
     assert_eq!(reasons(&outcome, "keep"), [Reason::RuleExclusion]);
     assert_eq!(reasons(&outcome, "inside"), [Reason::RuleExclusion]);
 
-    // The rule of an entry and the exclusions of that rule apply only when
-    // the rule executes: a `trash` plan has the same entries. Only the
-    // entry inside a different selected entry is left out.
     let trash_outcome: PlanOutcome =
         build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, &entries)).unwrap();
     assert_eq!(trash_outcome.preview.omitted.len(), 1);
@@ -238,8 +225,6 @@ fn a_rule_that_is_not_validated_for_manual_eviction_gives_an_empty_plan() {
         assert_eq!(outcome.plan, None);
         assert_eq!(reasons(&outcome, "a"), [OmissionReason::ModeNotValidated]);
     }
-    // A rule that is validated for automatic eviction permits the manual
-    // mode also.
     let automatic: Rule = rule_with(LifecycleState::AutomaticEvictionValidated {
         evidence: crate::rule::PromotionEvidence {
             record: "VAL-07/record".to_owned(),
@@ -258,7 +243,6 @@ fn a_rule_that_is_not_validated_for_manual_eviction_gives_an_empty_plan() {
 fn the_candidate_ceiling_applies_to_the_items_also() {
     let fixture: Fixture = Fixture::new();
     let rule: Rule = rule();
-    // The ceiling of the rule is 100 items for each candidate.
     let mut over: CleanupEntry = entry("over", 100);
     over.charge = Some(charge(100, 101));
     let mut at: CleanupEntry = entry("at", 100);
@@ -323,7 +307,6 @@ fn each_eligibility_predicate_must_be_satisfied_for_the_evict_mode() {
         }
     }
 
-    // An entry that no check examined has ten unknown predicates.
     let mut unexamined: CleanupEntry = entry("a", 100);
     unexamined.rule.as_mut().unwrap().eligibility = crate::rule::CandidateEligibility::unknown();
     let entries: [CleanupEntry; 1] = [unexamined];
@@ -332,7 +315,6 @@ fn each_eligibility_predicate_must_be_satisfied_for_the_evict_mode() {
     assert_eq!(reasons(&outcome, "a").len(), 10);
 }
 
-/// One change of an entry and the reasons that it gives.
 type EntryCase = (&'static str, fn(&mut CleanupEntry), Vec<OmissionReason>);
 
 fn entry_cases() -> Vec<EntryCase> {
@@ -341,8 +323,6 @@ fn entry_cases() -> Vec<EntryCase> {
     cases
 }
 
-/// The cases of a path, a root path, and a relative entry that do not name
-/// one canonical object.
 fn path_cases() -> Vec<EntryCase> {
     vec![
         (
@@ -399,7 +379,6 @@ fn path_cases() -> Vec<EntryCase> {
     ]
 }
 
-/// The cases of a protection, an owner, a charge, and an object type.
 fn fact_cases() -> Vec<EntryCase> {
     vec![
         (
@@ -487,9 +466,6 @@ fn an_absent_object_identifier_stays_absent_in_the_binding() {
     assert_eq!(file.object, None);
 }
 
-/// Builds a plan of each mode for one entry at `entry_path` with the
-/// `[protections]` lines `protections`, and returns the reasons of the
-/// entry. Each mode must give the same reasons.
 fn excluded_reasons(
     protections: &str,
     home: Option<&str>,
@@ -506,7 +482,6 @@ fn excluded_reasons(
     reasons_of(&fixture, &rule, &one)
 }
 
-/// The reasons of the entry `a` of one entry, the same in each mode.
 fn reasons_of(fixture: &Fixture, rule: &Rule, one: &CleanupEntry) -> Vec<OmissionReason> {
     let entries: [CleanupEntry; 1] = [one.clone()];
     let mut results: Vec<Vec<OmissionReason>> = modes(rule)
@@ -533,16 +508,12 @@ fn a_path_of_the_protections_table_excludes_the_entry_in_each_mode() {
     let home: Option<&str> = Some("/Users/a");
     let list: &str = "excluded_paths = [\"~/Documents\", \"/Volumes/Work/keep\"]";
     let excluded: [&str; 8] = [
-        // The entry is the path, is inside it, or contains it.
         "/Users/a/Documents",
         "/Users/a/Documents/taxes/2026",
         "/Users/a",
         "/Volumes/Work/keep/cache",
         "/Volumes/Work",
-        // The default volume ignores case.
         "/users/A/DOCUMENTS/x",
-        // A name with a non-ASCII character can be the same name in a
-        // different normalization form.
         "/Users/a/Dокументы",
         "/Volumes/Work/kéep",
     ];
@@ -555,9 +526,7 @@ fn a_path_of_the_protections_table_excludes_the_entry_in_each_mode() {
     }
     let included: [&str; 5] = [
         "/Users/a/Library/Caches/x",
-        // A text prefix of an exclusion is not inside it.
         "/Volumes/Wor",
-        // A prefix of the text is not a parent directory.
         "/Users/a/Documents2",
         "/Volumes/Work/keeper",
         "/Users/b/Documents",
@@ -565,8 +534,6 @@ fn a_path_of_the_protections_table_excludes_the_entry_in_each_mode() {
     for entry_path in included {
         assert_eq!(excluded_reasons(list, home, entry_path), [], "{entry_path}");
     }
-    // With no list, the personal folders of the template are excluded,
-    // with each entry below them and each directory that contains them.
     for entry_path in [
         "/Users/a/Documents",
         "/Users/a/Desktop/notes",
@@ -586,16 +553,12 @@ fn a_path_of_the_protections_table_excludes_the_entry_in_each_mode() {
         );
     }
     assert_eq!(excluded_reasons("", home, "/Users/a/Library/Caches/x"), []);
-    // An empty list in the document replaces the template: nothing is
-    // excluded.
     assert_eq!(
         excluded_reasons("excluded_paths = []", home, "/Users/a/Documents"),
         []
     );
 }
 
-/// The list applies to each resolved form of an entry that the caller
-/// gives, not only to the path of the entry.
 #[test]
 fn a_resolved_form_of_the_entry_in_an_excluded_path_excludes_the_entry() {
     let rule: Rule = rule();
@@ -634,7 +597,6 @@ fn a_home_directory_that_is_not_usable_leaves_each_entry_out() {
             "{home:?}"
         );
     }
-    // A path from the root needs no home directory.
     assert_eq!(
         excluded_reasons("excluded_paths = [\"/Volumes/Work\"]", None, entry_path),
         []
@@ -665,7 +627,6 @@ fn a_preset_only_filters() {
         no_rule,
     ];
 
-    // A preset that includes each entry changes no decision.
     let everything: SelectionPreset = SelectionPreset {
         name: "everything".to_owned(),
         rules: None,
@@ -684,8 +645,6 @@ fn a_preset_only_filters() {
         ["target_a", "target_no_rule", "target_other_root"]
     );
 
-    // A narrower preset leaves more out, and it never includes an entry
-    // that a protection leaves out.
     let developer: SelectionPreset = SelectionPreset {
         name: "developer".to_owned(),
         rules: Some(vec![RuleId::new("svalnir.expired-temporary").unwrap()]),
@@ -702,7 +661,6 @@ fn a_preset_only_filters() {
         [Reason::ExcludedPath, Reason::NotInPreset]
     );
     assert_eq!(reasons(&narrow, "unknown"), [Reason::WorkChargeUnknown]);
-    // The preset is not in the plan: the digest covers the targets.
     let only_a: PlanOutcome = build_cleanup_plan(
         &fixture.context(),
         &request(ModeSelection::Trash, &entries[..1]),
@@ -721,7 +679,6 @@ fn a_parent_and_its_descendant_are_not_two_removals() {
     let mut grandchild: CleanupEntry = entry("a_grandchild", 100);
     grandchild.path = path("/Users/a/Library/Caches/p/child/deep");
     grandchild.relative_entry = path("p/child/deep");
-    // The same path with a different target identity.
     let mut twin: CleanupEntry = entry("z_twin", 100);
     twin.path = parent.path.clone();
     twin.relative_entry = parent.relative_entry.clone();
@@ -734,8 +691,6 @@ fn a_parent_and_its_descendant_are_not_two_removals() {
         assert_eq!(reasons(&outcome, name), [OverlapsSelectedEntry], "{name}");
     }
 
-    // A parent that contains an excluded path is left out, and its other
-    // children can then be selected one by one.
     let fixture: Fixture = Fixture::with_protections("excluded_paths = [\"~/Projects/keep\"]");
     let mut projects: CleanupEntry = entry("projects", 100);
     projects.root_id = RootId::new("root_home").unwrap();
@@ -773,7 +728,6 @@ fn with_limits(entries: &[CleanupEntry], limits: CleanupLimits) -> PlanOutcome {
 #[test]
 fn the_plan_ceiling_is_exact_at_the_boundary() {
     use OmissionReason::ExceedsPlanLimit;
-    // Three entries of ten items: 100, 200, and 50 bytes.
     let entries: [CleanupEntry; 3] = [entry("a", 100), entry("b", 200), entry("c", 50)];
 
     let mut exact: CleanupLimits = limits();
@@ -785,14 +739,12 @@ fn the_plan_ceiling_is_exact_at_the_boundary() {
         Some(charge(350, 30))
     );
 
-    // One byte less: `c` does not fit after `a` and `b`.
     let mut one_short: CleanupLimits = limits();
     one_short.plan = charge(349, 30);
     let outcome: PlanOutcome = with_limits(&entries, one_short);
     assert_eq!(planned(&outcome), ["target_a", "target_b"]);
     assert_eq!(reasons(&outcome, "c"), [ExceedsPlanLimit]);
 
-    // `b` does not fit after `a`, and the smaller `c` does.
     let mut bytes_short: CleanupLimits = limits();
     bytes_short.plan = charge(299, 30);
     let outcome: PlanOutcome = with_limits(&entries, bytes_short);
@@ -803,14 +755,12 @@ fn the_plan_ceiling_is_exact_at_the_boundary() {
         Some(charge(150, 20))
     );
 
-    // One item less: the item ceiling applies independently.
     let mut items_short: CleanupLimits = limits();
     items_short.plan = charge(1_000, 29);
     let outcome: PlanOutcome = with_limits(&entries, items_short);
     assert_eq!(planned(&outcome), ["target_a", "target_b"]);
     assert_eq!(reasons(&outcome, "c"), [ExceedsPlanLimit]);
 
-    // A ceiling of zero admits nothing: the result is an empty plan.
     let mut nothing: CleanupLimits = limits();
     nothing.plan = WorkCharge::ZERO;
     let outcome: PlanOutcome = with_limits(&entries, nothing);
@@ -828,7 +778,6 @@ fn an_indivisible_entry_that_is_larger_than_a_batch_is_left_out() {
     let outcome: PlanOutcome = with_limits(&entries, one_batch);
     assert_eq!(planned(&outcome), ["target_a", "target_c"]);
     assert_eq!(reasons(&outcome, "b"), [ExceedsBatchLimit]);
-    // Each entry fills one batch exactly.
     let batches: Vec<(Vec<&str>, WorkCharge)> = outcome
         .preview
         .batches
@@ -848,7 +797,6 @@ fn an_indivisible_entry_that_is_larger_than_a_batch_is_left_out() {
         ]
     );
 
-    // The item ceiling of a batch applies independently.
     let mut few_items: CleanupLimits = limits();
     few_items.batch = charge(1_000, 9);
     let outcome: PlanOutcome = with_limits(&entries, few_items);
@@ -875,7 +823,6 @@ fn the_steps_are_split_into_consecutive_batches_under_the_ceiling() {
             .map(|name| StepId::new(format!("step_{name}")).unwrap())
             .collect()
     };
-    // `a` and `b` are 100 bytes exactly. `c` and `d` are 100 bytes exactly.
     let expected: Vec<(Vec<StepId>, WorkCharge)> = vec![
         (steps(&["a", "b"]), charge(100, 20)),
         (steps(&["c", "d"]), charge(100, 20)),
@@ -888,19 +835,16 @@ fn the_steps_are_split_into_consecutive_batches_under_the_ceiling() {
         .map(|batch| (batch.steps.clone(), batch.charge))
         .collect();
     assert_eq!(actual, expected);
-    // The stored plan and the same ceiling give the same batches.
     assert_eq!(
         split_batches(plan, &small_batches.batch).unwrap(),
         outcome.preview.batches
     );
-    // The item ceiling starts a new batch also.
     let by_items: Vec<usize> = split_batches(plan, &charge(1_000, 10))
         .unwrap()
         .iter()
         .map(|batch| batch.steps.len())
         .collect();
     assert_eq!(by_items, [1, 1, 1, 1, 1]);
-    // A smaller ceiling than one target is an error, not a partial list.
     let error: BatchError = split_batches(plan, &charge(99, 20)).unwrap_err();
     assert_eq!(error, BatchError::ExceedsBatch);
     assert_eq!(error.family(), ErrorFamily::Limits);
@@ -948,7 +892,6 @@ fn an_item_sum_that_overflows_leaves_the_entry_out() {
 
 #[test]
 fn a_plan_with_no_target_is_a_valid_result() {
-    // No entry was selected.
     let outcome: PlanOutcome = trash(&[]);
     assert_eq!(outcome.plan, None);
     assert_eq!(outcome.preview.omitted, []);
@@ -956,7 +899,6 @@ fn a_plan_with_no_target_is_a_valid_result() {
     assert_eq!(outcome.preview.batches, []);
     assert_eq!(outcome.mode, PlanMode::Cleanup(CleanupMode::Trash));
 
-    // Each entry was left out, and each one is explained.
     let mut protected: CleanupEntry = entry("a", 100);
     protected.hard_protection = ProtectionFact::Protected;
     let mut unknown: CleanupEntry = entry("b", 100);
@@ -976,7 +918,6 @@ fn a_plan_with_no_target_is_a_valid_result() {
             ("target_b", [OmissionReason::OwnerUnknown].as_slice()),
         ]
     );
-    // The omission keeps the display path, the charge, and the estimate.
     let first = &outcome.preview.omitted[0];
     assert_eq!(first.path, Some(path("/Users/a/Library/Caches/a")));
     assert_eq!(first.charge, Some(charge(100, 10)));
@@ -1013,15 +954,12 @@ fn equal_inputs_in_any_sequence_give_the_same_plan_and_digest() {
         let mut request: CleanupRequest<'_> = request(selection, &entries);
         request.limits = tight;
         let first: PlanOutcome = build_cleanup_plan(&context, &request).unwrap();
-        // Equal inputs give an equal result.
         assert_eq!(build_cleanup_plan(&context, &request).unwrap(), first);
 
-        // The reverse sequence of the entries and of the grants.
         let mut reversed: Vec<CleanupEntry> = entries.clone();
         reversed.reverse();
         let mut reversed_context: PlanContext<'_> = fixture.context();
         reversed_context.authority.action_grants = vec![grant("grant_a", 7), grant("grant_b", 2)];
-        // A repeated reference is the same reference.
         reversed_context
             .authority
             .action_grants
@@ -1031,8 +969,6 @@ fn equal_inputs_in_any_sequence_give_the_same_plan_and_digest() {
         let second: PlanOutcome = build_cleanup_plan(&reversed_context, &reversed_request).unwrap();
         assert_eq!(second, first);
         assert_eq!(digest_of(&second), digest_of(&first));
-        // `a` and `b` fit the ceilings, `c` does not, and `b` starts the
-        // second batch.
         assert_eq!(planned(&first), ["target_a", "target_b"]);
         assert_eq!(first.preview.batches.len(), 2);
     }
@@ -1046,8 +982,6 @@ fn equal_inputs_in_any_sequence_give_the_same_plan_and_digest() {
     );
 }
 
-/// The digest of an `evict` plan of `a` and `b` after one change of the
-/// context, the request, or the entries.
 fn changed_digest(
     change_context: impl FnOnce(&mut PlanContext<'_>),
     change_limits: impl FnOnce(&mut CleanupLimits),
@@ -1063,7 +997,6 @@ fn changed_digest(
     )
 }
 
-/// The same as [`changed_digest`], with the plan built at `clock`.
 fn changed_digest_at(
     clock: crate::policy::EvaluationClock,
     change_context: impl FnOnce(&mut PlanContext<'_>),
@@ -1093,14 +1026,10 @@ fn keep_context(_: &mut PlanContext<'_>) {}
 fn keep_limits(_: &mut CleanupLimits) {}
 fn keep_entries(_: &mut Vec<CleanupEntry>) {}
 
-/// A named change of one input of a plan.
 type Change<T> = (&'static str, fn(&mut T));
 
-/// A named change of the context. The change applies to a context of each
-/// lifetime.
 type ContextChange = (&'static str, fn(&mut PlanContext<'_>));
 
-/// One change of each field of the context that a plan has.
 fn context_changes() -> Vec<ContextChange> {
     vec![
         ("plan identity", |context| {
@@ -1133,7 +1062,6 @@ fn context_changes() -> Vec<ContextChange> {
     ]
 }
 
-/// One change of each duration of the limits.
 fn limit_changes() -> Vec<Change<CleanupLimits>> {
     vec![
         ("execution deadline", |limits| {
@@ -1145,7 +1073,6 @@ fn limit_changes() -> Vec<Change<CleanupLimits>> {
     ]
 }
 
-/// One change of the target set and of each field of a target binding.
 fn entry_changes() -> Vec<Change<Vec<CleanupEntry>>> {
     vec![
         ("target set", |entries| {
@@ -1198,8 +1125,6 @@ fn entry_changes() -> Vec<Change<Vec<CleanupEntry>>> {
     ]
 }
 
-/// The digest after a change of the mode, of the rule revision, or of the
-/// time and the boot of the plan.
 fn mode_and_clock_digests() -> Vec<(&'static str, ContentDigest)> {
     let later: crate::policy::EvaluationClock = clock_at(super::BUILT_AT + 1);
     let other_boot: crate::policy::EvaluationClock = crate::policy::EvaluationClock {
@@ -1282,8 +1207,6 @@ fn a_change_of_each_covered_field_changes_the_digest() {
     }
     assert_eq!(distinct.len(), digests.len(), "two changes give one digest");
 
-    // A plan ceiling that leaves `b` out gives the plan of a selection with
-    // no `b`: the digest covers the targets, not how they were selected.
     let by_ceiling: ContentDigest = changed_digest(
         keep_context,
         |limits| limits.plan = charge(100, 10),
@@ -1305,7 +1228,6 @@ fn a_change_of_each_covered_field_changes_the_digest() {
 #[test]
 fn a_change_that_an_approval_does_not_cover_keeps_the_digest() {
     let base: ContentDigest = changed_digest(keep_context, keep_limits, keep_entries, None);
-    // The size estimates are display data. The charge is in the digest.
     let estimates: ContentDigest = changed_digest(
         keep_context,
         keep_limits,
@@ -1316,7 +1238,6 @@ fn a_change_that_an_approval_does_not_cover_keeps_the_digest() {
         None,
     );
     assert_eq!(estimates, base);
-    // A ceiling that leaves no entry out does not change the plan.
     let ceiling: ContentDigest = changed_digest(
         keep_context,
         |limits| {
@@ -1338,7 +1259,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
     };
     let base: CleanupRequest<'_> = request(ModeSelection::Trash, &entries);
 
-    // Two entries with one target identity, or with one step identity.
     let mut same_target: [CleanupEntry; 2] = entries.clone();
     same_target[1].target_id = same_target[0].target_id.clone();
     let mut same_step: [CleanupEntry; 2] = entries.clone();
@@ -1352,8 +1272,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
         assert_eq!(error.family(), ErrorFamily::Request);
     }
 
-    // One root identity with two root paths: the exclusion check of an
-    // entry would not be for the object that the plan binds.
     let mut two_roots: [CleanupEntry; 2] = entries.clone();
     two_roots[1].root_path = path("/Users/a/Documents");
     two_roots[1].path = path("/Users/a/Documents/b");
@@ -1364,7 +1282,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
     assert_eq!(error, PlanBuildError::RootPath);
     assert_eq!(error.family(), ErrorFamily::Request);
 
-    // A duration of zero.
     for change in [
         (|limits| limits.execution_deadline = Nanoseconds::ZERO) as fn(&mut CleanupLimits),
         |limits| limits.verification_window = Nanoseconds::ZERO,
@@ -1375,7 +1292,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
         assert_eq!(error, PlanBuildError::Limits);
         assert_eq!(error.family(), ErrorFamily::Limits);
     }
-    // The same error with no entry: an empty plan does not hide it.
     let mut zero_empty: CleanupRequest<'_> = request(ModeSelection::Trash, &[]);
     zero_empty.limits.execution_deadline = Nanoseconds::ZERO;
     assert_eq!(
@@ -1383,7 +1299,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
         PlanBuildError::Limits
     );
 
-    // A lifetime of zero, and an expiry that is not a monotonic time.
     let mut no_lifetime: PlanContext<'_> = fixture.context();
     no_lifetime.lifetime = Nanoseconds::ZERO;
     assert_eq!(build(&no_lifetime, &base), PlanBuildError::Lifetime);
@@ -1393,7 +1308,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
     assert_eq!(error, PlanBuildError::Lifetime);
     assert_eq!(error.family(), ErrorFamily::Limits);
 
-    // A privilege grant, and one action grant with two generations.
     let mut privileged: PlanContext<'_> = fixture.context();
     privileged.authority.privilege_grant = Some(PrivilegeGrantRef {
         grant_id: PrivilegeGrantId::new("privilege_1").unwrap(),
@@ -1411,8 +1325,6 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
         .to_vec();
     assert_eq!(build(&two_generations, &base), PlanBuildError::Authority);
 
-    // The check of the foundation applies: a role that this build does not
-    // recognize is rejected.
     let mut unknown_role: PlanContext<'_> = fixture.context();
     unknown_role.principal.role = ClientRole::from_wire("watch");
     let error: PlanBuildError = build(&unknown_role, &base);
@@ -1438,8 +1350,6 @@ fn a_selection_that_is_larger_than_a_plan_is_rejected() {
     );
     assert_eq!(error.family(), ErrorFamily::Limits);
 
-    // The largest selection gives a plan with the largest number of
-    // targets.
     let mut largest: CleanupRequest<'_> =
         request(ModeSelection::Trash, &entries[..MAX_SELECTED_ENTRIES]);
     largest.limits.plan = charge(u64::MAX, u64::MAX);

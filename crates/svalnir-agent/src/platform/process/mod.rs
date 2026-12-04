@@ -130,9 +130,9 @@ pub use source::{
     environment_names_in,
 };
 pub use uses::{
-    InventoryGap, MAX_NAME_BYTES, MAX_UNKNOWN_PROCESSES, NO_CURRENT_NAME, PathInventory,
-    PathUseKind, ProcessPathUse, ProcessUses, UnknownProcess, UseLimits, collect_path_uses,
-    refused_process_passes_platform_gate,
+    InventoryGap, LinkedObjectUse, MAX_LINKED_OBJECTS, MAX_NAME_BYTES, MAX_UNKNOWN_PROCESSES,
+    NO_CURRENT_NAME, PathInventory, PathUseKind, ProcessPathUse, ProcessUses, UnknownProcess,
+    UseLimits, collect_path_uses, refused_process_passes_platform_gate,
 };
 
 #[cfg(target_os = "macos")]

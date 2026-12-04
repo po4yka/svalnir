@@ -249,6 +249,7 @@ impl DiscoveryEnvironment for FixtureEnvironment {
                         path: scope.path().to_path_buf(),
                     })
                     .collect(),
+                linked: Vec::new(),
             }),
             _ => inventory.unknown.push(UnknownProcess {
                 pid,

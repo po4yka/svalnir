@@ -57,6 +57,21 @@ pub struct ProcessPathUse {
     pub path: PathBuf,
 }
 
+/// One object that one process uses through a name outside the scope of
+/// the check, and that has more than one name: an open file or a mapped
+/// file whose vnode has a link count above 1. Another name of the object
+/// can be in a unit, so the use check compares this identity with the
+/// entries of each unit (`docs/CLEANUP_RULES.md` section 6). The record has
+/// the identity only, no path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LinkedObjectUse {
+    /// How the process uses the object: [`PathUseKind::OpenFile`] or
+    /// [`PathUseKind::MappedFile`].
+    pub kind: PathUseKind,
+    /// The device and the inode of the vnode.
+    pub object: FileObjectEvidence,
+}
+
 /// The uses of one process in the scope of the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessUses {
@@ -66,7 +81,14 @@ pub struct ProcessUses {
     pub name: String,
     /// The uses, each one time.
     pub uses: Vec<ProcessPathUse>,
+    /// The objects with more than one name that the process uses through
+    /// a name outside the scope, each one time.
+    pub linked: Vec<LinkedObjectUse>,
 }
+
+/// The largest number of [`LinkedObjectUse`] records of one inventory. An
+/// inventory with more has the gap [`InventoryGap::LinkedObjectsTruncated`].
+pub const MAX_LINKED_OBJECTS: usize = 16_384;
 
 /// The largest number of bytes of the executable name in a record.
 pub const MAX_NAME_BYTES: usize = 64;
@@ -102,6 +124,10 @@ pub enum InventoryGap {
     PathNotVerified,
     /// The PID named a different process after the queries, two times.
     ProcessReplaced,
+    /// The processes use more objects with more than one name than
+    /// [`MAX_LINKED_OBJECTS`], so the identities after the bound were not
+    /// kept.
+    LinkedObjectsTruncated,
 }
 
 impl InventoryGap {
@@ -121,6 +147,7 @@ impl InventoryGap {
             Self::DeadlineReached => "deadline_reached",
             Self::PathNotVerified => "path_not_verified",
             Self::ProcessReplaced => "process_replaced",
+            Self::LinkedObjectsTruncated => "linked_objects_truncated",
         }
     }
 }
@@ -173,7 +200,8 @@ pub const MAX_UNKNOWN_PROCESSES: usize = 32;
 /// The path uses of the processes of one user at one time.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PathInventory {
-    /// Each process of the user with at least one use in the scope.
+    /// Each process of the user with at least one use in the scope or one
+    /// [`LinkedObjectUse`].
     pub processes: Vec<ProcessUses>,
     /// The processes of the user whose uses are not known, at most
     /// [`MAX_UNKNOWN_PROCESSES`].
@@ -396,6 +424,8 @@ struct Verifier<'a, S: ProcessSource + ?Sized> {
     known: HashMap<LosslessPath, Vec<FileObjectEvidence>>,
     /// The entries of `/`, read at the first long path.
     root_entries: RootEntries,
+    /// The number of [`LinkedObjectUse`] records in the inventory.
+    linked: usize,
 }
 
 /// The entries of `/` of one inventory.
@@ -509,6 +539,7 @@ pub fn collect_path_uses<S: ProcessSource + ?Sized>(
         source,
         known: HashMap::new(),
         root_entries: RootEntries::NotRead,
+        linked: 0,
     };
     let own: u32 = std::process::id();
     let mut seen: usize = 0;
@@ -636,7 +667,7 @@ fn examine_process<S: ProcessSource + ?Sized>(
         }
         match examined {
             Examined::Exited => return false,
-            Examined::Known(uses) => inventory.processes.extend(uses),
+            Examined::Known(uses) => add_uses(inventory, verifier, uses),
             Examined::Unknown {
                 name,
                 reason,
@@ -645,7 +676,7 @@ fn examine_process<S: ProcessSource + ?Sized>(
                 only_refused,
             } => {
                 // A use that was read before the failure is still a use.
-                inventory.processes.extend(uses);
+                add_uses(inventory, verifier, uses);
                 if only_refused && passes_platform_gate(source, pid, executable.as_deref()) {
                     inventory.platform_refused = inventory.platform_refused.saturating_add(1);
                 } else {
@@ -656,6 +687,28 @@ fn examine_process<S: ProcessSource + ?Sized>(
         return true;
     }
     true
+}
+
+/// Adds the record of one process to `inventory`, with at most
+/// [`MAX_LINKED_OBJECTS`] linked objects in the inventory. A record with
+/// more notes [`InventoryGap::LinkedObjectsTruncated`].
+fn add_uses<S: ProcessSource + ?Sized>(
+    inventory: &mut PathInventory,
+    verifier: &mut Verifier<'_, S>,
+    uses: Option<ProcessUses>,
+) {
+    let Some(mut uses) = uses else {
+        return;
+    };
+    let room: usize = MAX_LINKED_OBJECTS.saturating_sub(verifier.linked);
+    if uses.linked.len() > room {
+        uses.linked.truncate(room);
+        inventory.note(InventoryGap::LinkedObjectsTruncated);
+    }
+    verifier.linked = verifier.linked.saturating_add(uses.linked.len());
+    if !uses.uses.is_empty() || !uses.linked.is_empty() {
+        inventory.processes.push(uses);
+    }
 }
 
 /// The gap of a failed query of a process of the user that did not exit.
@@ -693,6 +746,7 @@ struct Findings {
     reason: Option<InventoryGap>,
     only_refused: bool,
     uses: Vec<ProcessPathUse>,
+    linked: Vec<LinkedObjectUse>,
 }
 
 impl Findings {
@@ -721,7 +775,11 @@ impl Findings {
     }
 
     /// Adds the use of one vnode, or notes that its path cannot be
-    /// verified. A path in the scope is a use with no other check.
+    /// verified. A path in the scope is a use with no other check. A vnode
+    /// whose verified path is outside the scope and that has more than one
+    /// link is kept by its identity: the process can use it through a name
+    /// outside a unit while another name of the same object is in the unit
+    /// ([`Findings::linked_object`]).
     fn vnode<S: ProcessSource + ?Sized>(
         &mut self,
         keep: &dyn Fn(&Path) -> bool,
@@ -733,9 +791,40 @@ impl Findings {
             Some(path) if keep(&path.to_path_buf()) => self.add(keep, kind, path.to_path_buf()),
             // A vnode with no link has no name, so it is in no unit.
             _ if vnode.vnode.links == 0 => {}
-            Some(path) if verifier.matches(path, vnode.vnode.object) => {}
+            Some(path) if verifier.matches(path, vnode.vnode.object) => {
+                self.linked_object(kind, vnode);
+            }
             _ => self.gap(InventoryGap::PathNotVerified),
         }
+    }
+
+    /// Keeps the identity of an open or mapped vnode with more than one
+    /// link. A working directory is a directory, which has no second name
+    /// that can be in a unit, so it is not kept.
+    fn linked_object(&mut self, kind: PathUseKind, vnode: &RawVnode) {
+        if vnode.vnode.links < 2 || !matches!(kind, PathUseKind::OpenFile | PathUseKind::MappedFile)
+        {
+            return;
+        }
+        // The duplicates are removed at the end of the examination, so a
+        // process with many regions of one file costs no quadratic time.
+        self.linked.push(LinkedObjectUse {
+            kind,
+            object: vnode.vnode.object,
+        });
+    }
+
+    /// The record of the process, with each linked object one time, or
+    /// `None` when the process has no use and no linked object.
+    fn record(&mut self, pid: Pid, name: &str) -> Option<ProcessUses> {
+        self.linked.sort_unstable();
+        self.linked.dedup();
+        (!self.uses.is_empty() || !self.linked.is_empty()).then(|| ProcessUses {
+            pid,
+            name: name.to_owned(),
+            uses: std::mem::take(&mut self.uses),
+            linked: std::mem::take(&mut self.linked),
+        })
     }
 }
 
@@ -783,6 +872,7 @@ fn examine<S: ProcessSource + ?Sized>(
         reason: None,
         only_refused: true,
         uses: Vec::new(),
+        linked: Vec::new(),
     };
     // The name of the executable: its path, or for an executable with no
     // current name, the path that the kernel gives for its text image.
@@ -871,11 +961,7 @@ fn examine<S: ProcessSource + ?Sized>(
         Err(QueryFailure::Gone) => return Examined::Exited,
         Err(failure) => found.fail(failure),
     }
-    let record: Option<ProcessUses> = (!found.uses.is_empty()).then(|| ProcessUses {
-        pid,
-        name: name.clone(),
-        uses: found.uses,
-    });
+    let record: Option<ProcessUses> = found.record(pid, &name);
     match found.reason {
         None => Examined::Known(record),
         Some(reason) => Examined::Unknown {

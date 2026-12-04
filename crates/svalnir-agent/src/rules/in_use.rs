@@ -12,12 +12,26 @@
 //! found it, the path with its symbolic links resolved, and the form of
 //! each one below `/System/Volumes/Data`. The kernel gives the resolved
 //! path of a vnode, and it can give either form of the data volume.
+//!
+//! A path does not show a use through a hard link: a process can open or
+//! map a file through a name outside the unit while another name of the
+//! same object is in the unit, and the removal of the unit then removes a
+//! name of a file in use. The inventory thus also has the identity (the
+//! device and the inode) of each open or mapped object with more than one
+//! link whose path is outside the scope. When one of them is on the device
+//! of a unit, [`uses_of`] reads the entries of the unit, within the bounds
+//! of [`MAX_LINK_CHECK_ENTRIES`] and [`MAX_LINK_CHECK_DURATION`], and an
+//! entry with that identity is a use.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber};
 use svalnir_core::process::Uid;
 
 use crate::platform::process::{
@@ -27,6 +41,19 @@ use crate::platform::process::{
 /// The largest number of use records of one unit. The count of the other
 /// records is in [`UnitUse::InUse::omitted`].
 pub const MAX_USE_RECORDS: usize = 16;
+
+/// The largest number of entries of one unit that the comparison of the
+/// identities of linked objects reads. A unit with more is `Unknown`.
+pub const MAX_LINK_CHECK_ENTRIES: usize = 1 << 20;
+
+/// The longest time of the comparison of the identities of linked objects
+/// with the entries of one unit. A unit whose reading takes longer is
+/// `Unknown`.
+pub const MAX_LINK_CHECK_DURATION: Duration = Duration::from_secs(10);
+
+/// The reason of an `Unknown` result when the entries of a unit could not
+/// all be compared with the identities of the linked objects.
+pub const LINK_CHECK_INCOMPLETE: &str = "hard_link_check_incomplete";
 
 /// The prefix of the data volume of macOS.
 const DATA_VOLUME: &str = "/System/Volumes/Data";
@@ -145,7 +172,8 @@ pub struct UseRecord {
     /// The kind of use.
     pub kind: PathUseKind,
     /// The path relative to the unit. Empty for the unit itself. For an
-    /// argument, only the first component of that path.
+    /// argument, only the first component of that path. For a use through
+    /// a hard link outside the unit, the name of the object in the unit.
     pub relative: PathBuf,
 }
 
@@ -225,7 +253,13 @@ pub fn inventory_of<S: ProcessSource + ?Sized>(
     )
 }
 
-/// The use of the unit of `scope` in `inventory`.
+/// The use of the unit of `scope` in `inventory`: a path in the unit, or,
+/// when no path is, an entry of the unit with the identity of an open or
+/// mapped object with more than one link of the inventory (a hard link
+/// whose other name the process used). The comparison by identity reads
+/// the entries of the unit, within [`MAX_LINK_CHECK_ENTRIES`] and
+/// [`MAX_LINK_CHECK_DURATION`]; a reading that does not finish makes the
+/// unit `Unknown` with [`LINK_CHECK_INCOMPLETE`].
 #[must_use]
 pub fn uses_of(inventory: &PathInventory, scope: &UnitScope) -> UnitUse {
     if scope.forms.is_empty() {
@@ -237,32 +271,63 @@ pub fn uses_of(inventory: &PathInventory, scope: &UnitScope) -> UnitUse {
             omitted: 0,
         };
     }
-    let mut uses: Vec<UseRecord> = Vec::new();
-    let mut omitted: u64 = 0;
+    uses_with_limits(
+        inventory,
+        scope,
+        LinkCheckLimits {
+            max_entries: MAX_LINK_CHECK_ENTRIES,
+            max_duration: MAX_LINK_CHECK_DURATION,
+        },
+    )
+}
+
+/// [`uses_of`] with the bounds of the comparison of the linked objects.
+fn uses_with_limits(
+    inventory: &PathInventory,
+    scope: &UnitScope,
+    limits: LinkCheckLimits,
+) -> UnitUse {
+    let mut found: Vec<UseRecord> = Vec::new();
     for process in &inventory.processes {
-        for found in &process.uses {
-            let Some(mut relative) = scope.relative(&found.path) else {
+        for path_use in &process.uses {
+            let Some(mut relative) = scope.relative(&path_use.path) else {
                 continue;
             };
-            if found.kind == PathUseKind::Argument {
+            if path_use.kind == PathUseKind::Argument {
                 // An argument keeps only the first component below the
                 // unit; the rest of the argument text is not kept.
                 relative = relative.components().take(1).collect();
             }
-            if uses.len() < MAX_USE_RECORDS {
-                uses.push(UseRecord {
-                    pid: process.pid.get(),
-                    name: process.name.clone(),
-                    kind: found.kind,
-                    relative,
-                });
-            } else {
-                omitted = omitted.saturating_add(1);
-            }
+            found.push(UseRecord {
+                pid: process.pid.get(),
+                name: process.name.clone(),
+                kind: path_use.kind,
+                relative,
+            });
         }
     }
-    if !uses.is_empty() {
-        return UnitUse::InUse { uses, omitted };
+    // A use through a hard link, compared by identity only when no path
+    // shows a use, so that a unit in use by path is not read.
+    let mut link_check: Option<&'static str> = None;
+    if found.is_empty()
+        && inventory
+            .processes
+            .iter()
+            .any(|process| !process.linked.is_empty())
+    {
+        match linked_uses(inventory, scope.path(), limits) {
+            Ok(linked) => found = linked,
+            Err(reason) => link_check = Some(reason),
+        }
+    }
+    if !found.is_empty() {
+        let omitted: u64 =
+            u64::try_from(found.len().saturating_sub(MAX_USE_RECORDS)).unwrap_or(u64::MAX);
+        found.truncate(MAX_USE_RECORDS);
+        return UnitUse::InUse {
+            uses: found,
+            omitted,
+        };
     }
     let processes: Vec<UnknownRecord> = inventory
         .unknown
@@ -274,32 +339,326 @@ pub fn uses_of(inventory: &PathInventory, scope: &UnitScope) -> UnitUse {
         })
         .collect();
     let omitted: u64 = inventory.unknown_omitted;
-    match inventory.gap {
-        Some(gap) => UnitUse::Unknown {
+    match (inventory.gap, link_check) {
+        (Some(gap), _) => UnitUse::Unknown {
             reason: gap.as_str(),
             processes,
             omitted,
         },
+        // An entry of the unit was not compared with the linked objects.
+        (None, Some(reason)) => UnitUse::Unknown {
+            reason,
+            processes,
+            omitted,
+        },
         // An unknown process can use each unit.
-        None if !processes.is_empty() || omitted > 0 => UnitUse::Unknown {
+        (None, None) if !processes.is_empty() || omitted > 0 => UnitUse::Unknown {
             reason: "process_not_readable",
             processes,
             omitted,
         },
-        None => UnitUse::NotInUse,
+        (None, None) => UnitUse::NotInUse,
     }
+}
+
+/// The bounds of the reading of the entries of one unit.
+#[derive(Debug, Clone, Copy)]
+struct LinkCheckLimits {
+    max_entries: usize,
+    max_duration: Duration,
+}
+
+/// The device number of a measurement, or `None` when it does not fit.
+fn device_of(metadata: &std::fs::Metadata) -> Option<DeviceNumber> {
+    i32::try_from(metadata.dev()).ok().map(DeviceNumber::new)
+}
+
+/// The uses of the unit at `unit` through a hard link: each entry of the
+/// unit that is not a directory and that has the identity of a linked
+/// object of `inventory` on the device of the unit.
+///
+/// The reading starts at the unit with no symbolic link followed, stays on
+/// the device of the unit, and compares the inode number of each directory
+/// entry (`d_ino`, which APFS and HFS Plus give as the file identity) with
+/// the linked objects; an entry whose number matches is measured with
+/// `lstat` and is a use when its device and inode are those of the object.
+/// A directory on another device is a mount point and is not read: the
+/// filesystem executor removes no entry below it. An absent unit has no
+/// use.
+///
+/// # Errors
+///
+/// Returns [`LINK_CHECK_INCOMPLETE`] when a directory of the unit cannot be
+/// read, an entry cannot be measured, or a bound is reached: an entry that
+/// was not compared can be a name of an object in use.
+fn linked_uses(
+    inventory: &PathInventory,
+    unit: &Path,
+    limits: LinkCheckLimits,
+) -> Result<Vec<UseRecord>, &'static str> {
+    let incomplete = |_: std::io::Error| LINK_CHECK_INCOMPLETE;
+    let root: std::fs::Metadata = match std::fs::symlink_metadata(unit) {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(incomplete(error)),
+    };
+    let device: DeviceNumber = device_of(&root).ok_or(LINK_CHECK_INCOMPLETE)?;
+    // The processes that use each linked object on the device of the unit.
+    let mut wanted: HashMap<InodeNumber, Vec<(i32, &str, PathUseKind)>> = HashMap::new();
+    for process in &inventory.processes {
+        for linked in &process.linked {
+            if linked.object.device == device {
+                wanted.entry(linked.object.inode).or_default().push((
+                    process.pid.get(),
+                    process.name.as_str(),
+                    linked.kind,
+                ));
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<UseRecord> = Vec::new();
+    let mut matched = |relative: &Path, object: FileObjectEvidence| {
+        if object.device != device {
+            return;
+        }
+        if let Some(users) = wanted.get(&object.inode) {
+            for (pid, name, kind) in users {
+                found.push(UseRecord {
+                    pid: *pid,
+                    name: (*name).to_owned(),
+                    kind: *kind,
+                    relative: relative.to_path_buf(),
+                });
+            }
+        }
+    };
+    if !root.is_dir() {
+        // A unit of one file: its own identity.
+        matched(
+            Path::new(""),
+            FileObjectEvidence {
+                device,
+                inode: InodeNumber::new(root.ino()),
+            },
+        );
+        return Ok(found);
+    }
+    let started: Instant = Instant::now();
+    let mut entries: usize = 0;
+    let mut pending: Vec<PathBuf> = vec![PathBuf::new()];
+    let mut seen: HashSet<u64> = HashSet::from([root.ino()]);
+    while let Some(relative) = pending.pop() {
+        let directory: PathBuf = unit.join(&relative);
+        for entry in std::fs::read_dir(&directory).map_err(incomplete)? {
+            let entry: std::fs::DirEntry = entry.map_err(incomplete)?;
+            entries = entries.saturating_add(1);
+            if entries > limits.max_entries || started.elapsed() > limits.max_duration {
+                return Err(LINK_CHECK_INCOMPLETE);
+            }
+            let name: PathBuf = relative.join(entry.file_name());
+            let kind: std::fs::FileType = entry.file_type().map_err(incomplete)?;
+            if kind.is_dir() {
+                let metadata: std::fs::Metadata =
+                    std::fs::symlink_metadata(unit.join(&name)).map_err(incomplete)?;
+                // A directory on another device is a mount point; a
+                // directory seen before is not read again.
+                if metadata.is_dir()
+                    && device_of(&metadata) == Some(device)
+                    && seen.insert(metadata.ino())
+                {
+                    pending.push(name);
+                }
+                continue;
+            }
+            if !wanted.contains_key(&InodeNumber::new(entry.ino())) {
+                continue;
+            }
+            let metadata: std::fs::Metadata =
+                std::fs::symlink_metadata(unit.join(&name)).map_err(incomplete)?;
+            if metadata.is_dir() {
+                continue;
+            }
+            let Some(entry_device) = device_of(&metadata) else {
+                return Err(LINK_CHECK_INCOMPLETE);
+            };
+            matched(
+                &name,
+                FileObjectEvidence {
+                    device: entry_device,
+                    inode: InodeNumber::new(metadata.ino()),
+                },
+            );
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt as _;
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
+    use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber};
     use svalnir_core::process::Pid;
 
-    use super::{UnitScope, UnitUse, uses_of};
-    use crate::platform::process::{
-        InventoryGap, PathInventory, PathUseKind, ProcessPathUse, ProcessUses, UnknownProcess,
+    use super::{
+        LINK_CHECK_INCOMPLETE, LinkCheckLimits, UnitScope, UnitUse, uses_of, uses_with_limits,
     };
+    use crate::platform::process::{
+        InventoryGap, LinkedObjectUse, PathInventory, PathUseKind, ProcessPathUse, ProcessUses,
+        UnknownProcess,
+    };
+
+    /// The identity of the object at `path`, with no symbolic link
+    /// followed at its end.
+    fn identity(path: &Path) -> FileObjectEvidence {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        FileObjectEvidence {
+            device: DeviceNumber::new(i32::try_from(metadata.dev()).unwrap()),
+            inode: InodeNumber::new(metadata.ino()),
+        }
+    }
+
+    /// An inventory with one process that uses `object` through a name
+    /// outside the scope of the check, as the collector records an open or
+    /// mapped vnode with more than one link.
+    fn linked_inventory(kind: PathUseKind, object: FileObjectEvidence) -> PathInventory {
+        PathInventory {
+            processes: vec![ProcessUses {
+                pid: Pid::new(42).unwrap(),
+                name: "node".to_owned(),
+                uses: Vec::new(),
+                linked: vec![LinkedObjectUse { kind, object }],
+            }],
+            ..PathInventory::default()
+        }
+    }
+
+    /// A unit `app/node_modules` with the file `pkg/index.js`, which is a
+    /// hard link of `store/blob` outside the unit, as in a pnpm project.
+    /// Gives the temporary directory, the unit, and the name outside it.
+    fn linked_unit() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let store: PathBuf = directory.path().join("store");
+        fs::create_dir(&store).unwrap();
+        let unit: PathBuf = directory.path().join("app/node_modules");
+        fs::create_dir_all(unit.join("pkg/lib")).unwrap();
+        fs::write(unit.join("pkg/lib/other.js"), b"other").unwrap();
+        let outside: PathBuf = store.join("blob");
+        fs::write(&outside, b"module.exports = 1;").unwrap();
+        fs::hard_link(&outside, unit.join("pkg/index.js")).unwrap();
+        (directory, unit, outside)
+    }
+
+    #[test]
+    fn a_file_of_the_unit_in_use_through_a_hard_link_outside_it_is_a_use() {
+        let (directory, unit, outside) = linked_unit();
+        let scope: UnitScope = UnitScope::new(&unit);
+        // The process opened the file through the name in the store: no
+        // path of the inventory is in the unit, and the identity is.
+        for kind in [PathUseKind::OpenFile, PathUseKind::MappedFile] {
+            let found = uses_of(&linked_inventory(kind, identity(&outside)), &scope);
+            let UnitUse::InUse { uses, omitted } = &found else {
+                panic!("{found:?}");
+            };
+            assert_eq!((uses.len(), *omitted), (1, 0));
+            assert_eq!(uses[0].pid, 42);
+            assert_eq!(uses[0].name, "node");
+            assert_eq!(uses[0].kind, kind);
+            assert_eq!(uses[0].relative, PathBuf::from("pkg/index.js"));
+            assert_eq!(found.refusal(), Some("unit_in_use"));
+        }
+        // A unit of one file: the file itself.
+        let file: UnitScope = UnitScope::new(&unit.join("pkg/index.js"));
+        let found = uses_of(
+            &linked_inventory(PathUseKind::OpenFile, identity(&outside)),
+            &file,
+        );
+        let UnitUse::InUse { uses, .. } = &found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(uses[0].relative, PathBuf::new());
+        // An object with two names, both outside the unit, is no use.
+        let other: PathBuf = directory.path().join("store/other");
+        fs::write(&other, b"other").unwrap();
+        fs::hard_link(&other, directory.path().join("store/other-2")).unwrap();
+        assert_eq!(
+            uses_of(
+                &linked_inventory(PathUseKind::MappedFile, identity(&other)),
+                &scope
+            ),
+            UnitUse::NotInUse
+        );
+        // The same inode number on another device is another object.
+        let mut foreign: FileObjectEvidence = identity(&outside);
+        foreign.device = DeviceNumber::new(foreign.device.get().wrapping_add(1));
+        assert_eq!(
+            uses_of(&linked_inventory(PathUseKind::OpenFile, foreign), &scope),
+            UnitUse::NotInUse
+        );
+        // A unit that is absent has no name of the object.
+        let absent: UnitScope = UnitScope::new(&directory.path().join("absent"));
+        assert_eq!(
+            uses_of(
+                &linked_inventory(PathUseKind::OpenFile, identity(&outside)),
+                &absent
+            ),
+            UnitUse::NotInUse
+        );
+    }
+
+    #[test]
+    fn a_unit_whose_entries_are_not_all_compared_with_the_linked_objects_is_unknown() {
+        let (directory, unit, _outside) = linked_unit();
+        let scope: UnitScope = UnitScope::new(&unit);
+        // An object with no name in the unit: only a complete reading of
+        // the unit shows that.
+        let other: PathBuf = directory.path().join("store/other");
+        fs::write(&other, b"other").unwrap();
+        fs::hard_link(&other, directory.path().join("store/other-2")).unwrap();
+        let inventory: PathInventory = linked_inventory(PathUseKind::OpenFile, identity(&other));
+        let bounded = LinkCheckLimits {
+            max_entries: 2,
+            max_duration: Duration::from_secs(60),
+        };
+        let found = uses_with_limits(&inventory, &scope, bounded);
+        assert!(
+            matches!(
+                found,
+                UnitUse::Unknown {
+                    reason: LINK_CHECK_INCOMPLETE,
+                    ..
+                }
+            ),
+            "{found:?}"
+        );
+        assert_eq!(found.refusal(), Some("unit_use_unknown"));
+        // With room for each entry, the reading shows no use.
+        let room = LinkCheckLimits {
+            max_entries: 16,
+            max_duration: Duration::from_secs(60),
+        };
+        assert_eq!(
+            uses_with_limits(&inventory, &scope, room),
+            UnitUse::NotInUse
+        );
+        // An inventory that did not keep each linked object is not
+        // complete for any unit.
+        let mut truncated: PathInventory = inventory;
+        truncated.gap = Some(InventoryGap::LinkedObjectsTruncated);
+        assert!(matches!(
+            uses_of(&truncated, &scope),
+            UnitUse::Unknown {
+                reason: "linked_objects_truncated",
+                ..
+            }
+        ));
+    }
 
     fn inventory(kind: PathUseKind, path: &str) -> PathInventory {
         PathInventory {
@@ -310,6 +669,7 @@ mod tests {
                     kind,
                     path: PathBuf::from(path),
                 }],
+                linked: Vec::new(),
             }],
             ..PathInventory::default()
         }
@@ -360,11 +720,11 @@ mod tests {
     fn a_unit_path_with_a_symbolic_link_matches_its_resolved_form() {
         let directory = tempfile::tempdir().unwrap();
         let real: PathBuf = directory.path().join("real");
-        std::fs::create_dir(&real).unwrap();
+        fs::create_dir(&real).unwrap();
         let link: PathBuf = directory.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let scope: UnitScope = UnitScope::new(&link);
-        let resolved: PathBuf = std::fs::canonicalize(&real).unwrap().join("f");
+        let resolved: PathBuf = fs::canonicalize(&real).unwrap().join("f");
         assert_eq!(scope.relative(&resolved), Some(PathBuf::from("f")));
     }
 

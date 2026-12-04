@@ -1250,6 +1250,7 @@ fn a_unit_that_a_process_uses_is_skipped_and_the_others_stay_candidates() {
                 kind: PathUseKind::WorkingDirectory,
                 path: used,
             }],
+            linked: Vec::new(),
         }],
         ..PathInventory::default()
     };

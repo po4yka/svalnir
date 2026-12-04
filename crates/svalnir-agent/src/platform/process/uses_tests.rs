@@ -18,7 +18,10 @@ use super::source::{
     ProcessSource, QueryFailure, RawArguments, RawPaths, RawProcessInfo, RawUsage, RawVnode,
     RunningApplication, Timebase, VnodeObject,
 };
-use super::uses::{InventoryGap, PathUseKind, UseLimits, argument_paths, collect_path_uses};
+use super::uses::{
+    InventoryGap, LinkedObjectUse, MAX_LINKED_OBJECTS, PathUseKind, UseLimits, argument_paths,
+    collect_path_uses,
+};
 use svalnir_core::file::{DeviceNumber, InodeNumber};
 
 const USER: Uid = Uid::new(501);
@@ -327,6 +330,81 @@ fn each_kind_of_use_is_found_and_paths_outside_the_scope_are_not_kept() {
     // No argument outside the scope is in the inventory.
     let text: String = format!("{inventory:?}");
     assert!(!text.contains("hunter2"));
+}
+
+/// A vnode at `text`, with the identity of the file there, and `links`
+/// names.
+fn linked_vn(text: &str, links: u16) -> RawVnode {
+    let mut vnode: RawVnode = vn(text);
+    vnode.vnode.links = links;
+    vnode
+}
+
+#[test]
+fn an_object_with_more_than_one_name_outside_the_scope_is_kept_by_its_identity() {
+    // A process of a pnpm project opens a file of the content store and
+    // maps a native module of the uv cache. Each object has a second name,
+    // which can be in a unit: the path is outside the scope, so only the
+    // identity can show the use.
+    let mut entry: Entry = Entry::plain(10);
+    entry.open = Ok(RawPaths {
+        paths: vec![
+            linked_vn("/Users/u/.pnpm-store/v3/files/ab/c", 2),
+            // The same object two times, and an object with one name.
+            linked_vn("/Users/u/.pnpm-store/v3/files/ab/c", 2),
+            linked_vn("/etc/hosts", 1),
+        ],
+        truncated: false,
+    });
+    entry.mapped = Ok(RawPaths {
+        paths: vec![linked_vn("/Users/u/.cache/uv/archive-v0/x/m.so", 3)],
+        truncated: false,
+    });
+    let inventory = collect(&Table::new(vec![entry, Entry::plain(12)]));
+    assert_eq!(inventory.gap, None);
+    assert_eq!(inventory.processes.len(), 1);
+    let record = &inventory.processes[0];
+    assert_eq!(record.uses, Vec::new());
+    assert_eq!(
+        record.linked,
+        vec![
+            LinkedObjectUse {
+                kind: PathUseKind::OpenFile,
+                object: object_of(b"/Users/u/.pnpm-store/v3/files/ab/c"),
+            },
+            LinkedObjectUse {
+                kind: PathUseKind::MappedFile,
+                object: object_of(b"/Users/u/.cache/uv/archive-v0/x/m.so"),
+            },
+        ]
+    );
+    // The record keeps the identity and no path outside the scope.
+    let text: String = format!("{inventory:?}");
+    assert!(!text.contains("pnpm-store"), "{text}");
+    // A path in the scope is a use by its path, not a linked object.
+    let mut in_scope: Entry = Entry::plain(10);
+    in_scope.open = Ok(RawPaths {
+        paths: vec![linked_vn("/Users/u/app/node_modules/a.js", 2)],
+        truncated: false,
+    });
+    let inventory = collect(&Table::new(vec![in_scope]));
+    assert_eq!(inventory.processes[0].uses.len(), 1);
+    assert_eq!(inventory.processes[0].linked, Vec::new());
+}
+
+#[test]
+fn more_linked_objects_than_the_bound_make_the_inventory_incomplete() {
+    let paths: Vec<RawVnode> = (0..=MAX_LINKED_OBJECTS)
+        .map(|index| linked_vn(&format!("/Users/u/.pnpm-store/f{index}"), 2))
+        .collect();
+    let mut entry: Entry = Entry::plain(10);
+    entry.open = Ok(RawPaths {
+        paths,
+        truncated: false,
+    });
+    let inventory = collect(&Table::new(vec![entry]));
+    assert_eq!(inventory.gap, Some(InventoryGap::LinkedObjectsTruncated));
+    assert_eq!(inventory.processes[0].linked.len(), MAX_LINKED_OBJECTS);
 }
 
 #[test]

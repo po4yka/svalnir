@@ -535,6 +535,11 @@ impl<S: RecordStore, E: EvictionExecutor, C: ClockSource> RequestHandler
         let outcome: Outcome = Outcome::condition(Condition::FrameMalformed);
         encode(&outcome.response, None, outcome.penalized)
     }
+
+    fn peer_unverified(&self) -> Reply {
+        let outcome: Outcome = Outcome::condition(Condition::PeerUnverified);
+        encode(&outcome.response, None, outcome.penalized)
+    }
 }
 
 /// Encodes a response. A response over the size limit is replaced by a

@@ -123,6 +123,13 @@ impl RequestHandler for Recorder {
             penalized: true,
         }
     }
+
+    fn peer_unverified(&self) -> Reply {
+        Reply {
+            payload: b"peer unverified".to_vec(),
+            penalized: true,
+        }
+    }
 }
 
 #[test]

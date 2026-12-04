@@ -28,7 +28,9 @@ use crate::testing::{
     rejection_of, replace_with_new_file, request, session, step_key, step_of,
 };
 use crate::transport::fake::{FakeMessage, FakePeer, FakeTransport};
-use crate::transport::{RequestHandler as _, Transport as _, TransportError, UnverifiedReason};
+use crate::transport::{
+    Reply, RequestHandler as _, Transport as _, TransportError, UnverifiedReason,
+};
 use crate::validation::{BoundedEviction, HelperState};
 
 fn code_of(error: &ActionError) -> &str {
@@ -48,6 +50,32 @@ fn step_state(harness: &Harness, step: &str) -> Option<StepState> {
 }
 
 // The peer.
+
+#[test]
+fn a_message_of_another_peer_than_its_connection_gets_the_refusal_of_an_unverified_peer() {
+    let harness: Harness = Harness::new();
+    let file: PathBuf = harness.fixture.file("cache/a.tmp");
+
+    let reply: Reply = harness.service.peer_unverified();
+    let response: HelperResponse = decode_response(&reply.payload).unwrap();
+    let rejection = rejection_of(&response);
+    assert_eq!(code_of(&rejection.error), "helper_peer_unverified");
+    assert_eq!(rejection.error.family, ErrorFamily::Authority);
+    assert_eq!(rejection.error.dispatch, DispatchState::NotSubmitted);
+    assert_eq!(response.request_id, None);
+    assert!(reply.penalized);
+
+    // The reply is the same as the reply to a message of a peer whose code
+    // the platform did not verify.
+    let (unverified, _) = harness.send_bytes(
+        &peer().unverified(UnverifiedReason::RequirementNotSatisfied),
+        b"not a request",
+    );
+    assert_eq!(response, unverified);
+
+    assert_eq!(harness.consumed(), 0);
+    assert!(file.exists());
+}
 
 #[test]
 fn a_peer_that_is_not_verified_is_refused_before_its_message_is_decoded() {

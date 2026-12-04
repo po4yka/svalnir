@@ -25,7 +25,9 @@
 //! token of each message with the peer of its connection: the user, the
 //! login session, the process identifier, and the process version
 //! (`ConnectionPeer`). A message of another process, or of another image
-//! of the same process identifier, is refused with no reply.
+//! of the same process identifier, gets the refusal of a peer that is not
+//! verified (`helper_peer_unverified`), and the transport then closes the
+//! connection.
 //!
 //! # Refusal of a peer that is not verified
 //!
@@ -205,14 +207,30 @@ pub(crate) enum PeerMismatch {
 /// The facts of each message come from the audit token of that message
 /// ([`ConnectionPeer::admit`]). A message whose token does not name the
 /// same user, login session, process, and process generation as the
-/// connection is refused: the connection then belongs to no peer that the
-/// helper validated.
+/// connection is refused ([`MessageAdmission::RefusedAndClosed`]): the
+/// connection then belongs to no peer that the helper validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConnectionPeer {
     effective_uid: u32,
     audit_session: i32,
     pid: i32,
     pid_version: Option<u32>,
+}
+
+/// What a transport does with one message, by its audit token
+/// ([`ConnectionPeer::admit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageAdmission {
+    /// The message is of the peer of the connection. The transport checks
+    /// its code identity and gives it to the handler with these facts.
+    Admitted(MessagePeer),
+    /// The message is not of the peer of the connection. The transport
+    /// replies with the refusal of a peer that is not verified
+    /// ([`RequestHandler::peer_unverified`]), then cancels the connection,
+    /// and counts one penalized message of the user of the connection. It
+    /// runs no code identity check for the message and gives no byte of it
+    /// to the handler, so no request is decoded.
+    RefusedAndClosed(PeerMismatch),
 }
 
 /// The facts of one admitted message, from its audit token.
@@ -247,17 +265,14 @@ impl ConnectionPeer {
     /// version of its token. Each later message must have the same
     /// version.
     ///
-    /// # Errors
-    ///
-    /// Returns [`PeerMismatch::NoToken`] when there is no token or the
-    /// token names no process, and [`PeerMismatch::Changed`] when the
-    /// token differs from the connection. A refused message binds
-    /// nothing.
-    pub(crate) fn admit(&mut self, token: Option<AuditToken>) -> Result<MessagePeer, PeerMismatch> {
-        let token: AuditToken = token.ok_or(PeerMismatch::NoToken)?;
-        if token.pid() <= 0 {
-            return Err(PeerMismatch::NoToken);
-        }
+    /// The result is [`MessageAdmission::RefusedAndClosed`] with
+    /// [`PeerMismatch::NoToken`] when there is no token or the token names
+    /// no process, and with [`PeerMismatch::Changed`] when the token
+    /// differs from the connection. A refused message binds nothing.
+    pub(crate) fn admit(&mut self, token: Option<AuditToken>) -> MessageAdmission {
+        let Some(token) = token.filter(|token: &AuditToken| token.pid() > 0) else {
+            return MessageAdmission::RefusedAndClosed(PeerMismatch::NoToken);
+        };
         let same_process: bool = token.effective_uid() == self.effective_uid
             && token.audit_session() == self.audit_session
             && token.pid() == self.pid
@@ -265,10 +280,10 @@ impl ConnectionPeer {
                 .pid_version
                 .is_none_or(|version: u32| version == token.pid_version());
         if !same_process {
-            return Err(PeerMismatch::Changed);
+            return MessageAdmission::RefusedAndClosed(PeerMismatch::Changed);
         }
         self.pid_version = Some(token.pid_version());
-        Ok(MessagePeer {
+        MessageAdmission::Admitted(MessagePeer {
             effective_uid: token.effective_uid(),
             audit_session: token.audit_session(),
         })
@@ -643,6 +658,12 @@ pub trait RequestHandler: Send + Sync {
 
     /// Makes the reply to a transport message that is not a request frame.
     fn malformed_frame(&self) -> Reply;
+
+    /// Makes the reply to a message that is not of the peer of its
+    /// connection ([`MessageAdmission::RefusedAndClosed`]): the refusal of
+    /// a peer that is not verified, with no request identifier. The
+    /// handler decodes nothing and changes no state for it.
+    fn peer_unverified(&self) -> Reply;
 }
 
 /// The reason a transport stopped.

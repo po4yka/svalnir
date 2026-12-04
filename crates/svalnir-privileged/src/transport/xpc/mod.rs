@@ -25,9 +25,11 @@
 //! `xpc_connection_get_pid`). The first message binds the connection to
 //! the process version of its audit token. A message whose token names
 //! another user, session, process, or process version, or that has no
-//! token, gets no reply: the transport cancels the connection, counts a
-//! penalized message of the user of the connection, and calls no code
-//! identity API for it.
+//! token, gets the refusal of a peer that is not verified
+//! (`helper_peer_unverified`) as its reply. The transport then cancels the
+//! connection and counts one penalized message of the user of the
+//! connection. It calls no code identity API for the message and gives no
+//! byte of it to the handler.
 //!
 //! The Mach service listener also gives the requirement to XPC with
 //! `xpc_connection_set_peer_code_signing_requirement` (macOS 12 and
@@ -76,7 +78,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer, IdleClock, MessagePeer,
+    AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer, IdleClock, MessageAdmission,
     PEER_IDLE_TIMEOUT, PeerFacts, PeerPolicy, PenaltyLimiter, Reply, RequestHandler, Transport,
     TransportError, UnverifiedReason, check_hardening, requirement_text,
 };
@@ -367,13 +369,19 @@ fn accept(peer: &sys::Connection, shared: Shared) {
                 }
                 let token: Option<AuditToken> = message.audit_token().map(AuditToken::from_words);
                 // A poisoned binding cannot compare, so it admits nothing.
-                let admitted: Option<MessagePeer> = bound
-                    .lock()
-                    .ok()
-                    .and_then(|mut bound| bound.admit(token).ok());
-                let Some(sender) = admitted else {
-                    // No reply: the message is not one of the peer that
-                    // the connection has.
+                let admission: Option<MessageAdmission> =
+                    bound.lock().ok().map(|mut bound| bound.admit(token));
+                let Some(MessageAdmission::Admitted(sender)) = admission else {
+                    // The message is not one of the peer that the
+                    // connection has: the refusal of a peer that is not
+                    // verified, with no code identity check and no
+                    // decoding, then the end of the connection. The
+                    // transport counts the one penalty itself.
+                    let refusal: Reply = handler.peer_unverified();
+                    if let Some(mut answer) = message.create_reply() {
+                        answer.set_data(RESPONSE_KEY, &refusal.payload);
+                        connection.send(&answer);
+                    }
                     connection.cancel();
                     if let Ok(mut limiter) = limiter.lock() {
                         limiter.penalize(effective_uid, now);

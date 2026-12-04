@@ -8,8 +8,9 @@ use super::{
     CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_RUNTIME, CodeVerification, ConnectionCounter,
     ConnectionPeer, DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, EntitlementValue, IdleClock,
     MACH_SERVICE_NAME, MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
-    MAX_PENALIZED_USERS, MessagePeer, PENALTY_WINDOW, PeerFacts, PeerMismatch, PeerPolicy,
-    PenaltyLimiter, PolicyError, SigningFacts, UnverifiedReason, check_hardening, requirement_text,
+    MAX_PENALIZED_USERS, MessageAdmission, MessagePeer, PENALTY_WINDOW, PeerFacts, PeerMismatch,
+    PeerPolicy, PenaltyLimiter, PolicyError, SigningFacts, UnverifiedReason, check_hardening,
+    requirement_text,
 };
 use svalnir_core::process::Uid;
 
@@ -196,20 +197,27 @@ fn connection() -> ConnectionPeer {
 fn the_facts_of_a_message_come_from_its_own_audit_token() {
     let mut peer: ConnectionPeer = connection();
 
-    let admitted = peer.admit(Some(token(USER, SESSION.cast_signed(), PID, 7)));
+    let admission: MessageAdmission = peer.admit(Some(token(USER, SESSION.cast_signed(), PID, 7)));
 
     assert_eq!(
-        admitted,
-        Ok(MessagePeer {
+        admission,
+        MessageAdmission::Admitted(MessagePeer {
             effective_uid: USER,
             audit_session: SESSION.cast_signed(),
         })
     );
     // The same process generation is admitted again.
-    assert!(
-        peer.admit(Some(token(USER, SESSION.cast_signed(), PID, 7)))
-            .is_ok()
-    );
+    assert!(admitted(peer.admit(Some(token(
+        USER,
+        SESSION.cast_signed(),
+        PID,
+        7
+    )))));
+}
+
+/// Whether the transport handles the message.
+fn admitted(admission: MessageAdmission) -> bool {
+    matches!(admission, MessageAdmission::Admitted(_))
 }
 
 #[test]
@@ -225,12 +233,12 @@ fn a_message_of_another_user_session_or_process_is_refused() {
         let mut peer: ConnectionPeer = connection();
         assert_eq!(
             peer.admit(Some(other)),
-            Err(PeerMismatch::Changed),
+            MessageAdmission::RefusedAndClosed(PeerMismatch::Changed),
             "{other:?}"
         );
         // The refused message bound nothing: the peer of the connection
         // is still admitted, with any process version.
-        assert!(peer.admit(Some(token(USER, session, PID, 9))).is_ok());
+        assert!(admitted(peer.admit(Some(token(USER, session, PID, 9)))));
     }
 }
 
@@ -238,29 +246,32 @@ fn a_message_of_another_user_session_or_process_is_refused() {
 fn a_reused_process_identifier_is_refused_after_the_first_message() {
     let session: i32 = SESSION.cast_signed();
     let mut peer: ConnectionPeer = connection();
-    assert!(peer.admit(Some(token(USER, session, PID, 7))).is_ok());
+    assert!(admitted(peer.admit(Some(token(USER, session, PID, 7)))));
 
     // Another image with the same process identifier, user, and session.
     assert_eq!(
         peer.admit(Some(token(USER, session, PID, 8))),
-        Err(PeerMismatch::Changed)
+        MessageAdmission::RefusedAndClosed(PeerMismatch::Changed)
     );
-    assert!(peer.admit(Some(token(USER, session, PID, 7))).is_ok());
+    assert!(admitted(peer.admit(Some(token(USER, session, PID, 7)))));
 }
 
 #[test]
 fn a_message_with_no_token_or_no_process_is_refused() {
     let session: i32 = SESSION.cast_signed();
     let mut peer: ConnectionPeer = connection();
-    assert_eq!(peer.admit(None), Err(PeerMismatch::NoToken));
+    assert_eq!(
+        peer.admit(None),
+        MessageAdmission::RefusedAndClosed(PeerMismatch::NoToken)
+    );
     let mut no_process: ConnectionPeer = ConnectionPeer::new(USER, session, 0);
     assert_eq!(
         no_process.admit(Some(token(USER, session, 0, 7))),
-        Err(PeerMismatch::NoToken)
+        MessageAdmission::RefusedAndClosed(PeerMismatch::NoToken)
     );
     assert_eq!(
         no_process.admit(Some(token(USER, session, -1, 7))),
-        Err(PeerMismatch::NoToken)
+        MessageAdmission::RefusedAndClosed(PeerMismatch::NoToken)
     );
 }
 

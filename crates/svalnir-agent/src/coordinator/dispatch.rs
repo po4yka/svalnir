@@ -1644,8 +1644,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         // Foreground protection, read again immediately before the call of
         // each step of an automatic plan: an application that became the
         // active application in the grace period, for example to answer a
-        // save dialog, gets no force step.
-        if let Some((text, family)) = self.foreground_refusal(active, &processes) {
+        // save dialog, gets no force step. An unknown state refuses only a
+        // force step: a graceful request lets the application decide.
+        if let Some((text, family)) = self.foreground_refusal(active, &processes, is_force(step)) {
             let error = Self::step_error(active, step, text, family, ActionStage::Dispatch);
             self.end_without_call(
                 active,
@@ -1698,16 +1699,19 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         &self,
         active: &Active,
         processes: &[ProcessIdentity],
+        force: bool,
     ) -> Option<(&'static str, ErrorFamily)> {
         if !active.is_automatic() {
             return None;
         }
         match self.authority.foreground(processes) {
-            ForegroundCheck::Permitted => None,
             ForegroundCheck::Foreground => {
                 Some((code::TARGET_FOREGROUND, ErrorFamily::Eligibility))
             }
-            ForegroundCheck::Unknown => Some((code::FOREGROUND_UNKNOWN, ErrorFamily::Evidence)),
+            ForegroundCheck::Unknown if force => {
+                Some((code::FOREGROUND_UNKNOWN, ErrorFamily::Evidence))
+            }
+            ForegroundCheck::Permitted | ForegroundCheck::Unknown => None,
         }
     }
 

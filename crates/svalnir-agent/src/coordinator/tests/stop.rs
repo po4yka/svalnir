@@ -637,6 +637,35 @@ fn an_automatic_plan_whose_target_is_active_gets_no_graceful_request() {
 }
 
 #[test]
+fn an_unknown_foreground_state_permits_the_graceful_request_of_an_automatic_plan() {
+    // An unknown state refuses only the force step: a graceful request
+    // lets the application decide, for example to ask to save.
+    let mut bench = Bench::new();
+    let member = bench.host.spawn(4242);
+    let incident = incident_id("incident_1");
+    bench.authority.open_incident(&incident, bench.clock.now());
+    bench.authority.records().foreground = ForegroundCheck::Unknown;
+    let plan = automatic_stop_plan(
+        "plan_1",
+        &bench.authority,
+        &incident,
+        TriggerClass::GlobalCriticalMemory,
+        vec![member],
+        Escalation::ForceAfterGrace,
+        bench.clock.now(),
+    );
+    let mut coordinator = bench.start();
+    let request = automatic_request(&plan, allowance(&incident, coordinator.executor_epoch(), 3));
+    let operation_id = admitted(&mut coordinator, request);
+    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    // The graceful request was called with the state unknown from the
+    // start; the force step was not.
+    assert_eq!(bench.host.calls().len(), 1);
+    assert!(view.operation.steps()[0].results()[0].failure.is_none());
+    assert_force_refused(&view, code::FOREGROUND_UNKNOWN);
+}
+
+#[test]
 fn a_manual_stop_of_the_active_application_is_not_refused_for_the_foreground() {
     // The user chose the target of a manual plan: foreground protection is
     // a rule of the automatic guard.

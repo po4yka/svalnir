@@ -238,10 +238,18 @@ pub fn save_scan(
         .map_err(SaveScanError::Store)
 }
 
+/// The largest number of older saved scans that one save deletes to make
+/// room for a new scan.
+const MAX_SCANS_DELETED_FOR_ROOM: usize = 64;
+
 /// Saves `record` with the rows of its directory index in one transaction.
-/// When the size limit of the store refuses the rows, the record is saved
-/// with no index, and a reader of the record finds no row of its index.
-/// Returns whether the index was saved.
+///
+/// When the size limit of the store refuses the save, the oldest saved
+/// scans are deleted one at a time, at most
+/// [`MAX_SCANS_DELETED_FOR_ROOM`], and the save is tried again: a new scan
+/// replaces an older one, and the metric samples stay. With no older scan
+/// left, the record is saved with no index, and a reader of the record
+/// finds no row of its index. Returns whether the index was saved.
 ///
 /// # Errors
 ///
@@ -252,13 +260,25 @@ pub fn insert_with_index(
     record: &ScanRecord,
     rows: &[DirectoryRow],
 ) -> Result<bool, StoreError> {
-    match store.insert_scan_with_index(record, rows) {
-        Ok(()) => Ok(true),
-        Err(StoreError::Full(_)) if !rows.is_empty() => {
-            store.insert_scan(record)?;
-            Ok(false)
+    let mut deleted: usize = 0;
+    loop {
+        let saved: Result<bool, StoreError> = if rows.is_empty() {
+            store.insert_scan(record).map(|()| false)
+        } else {
+            store.insert_scan_with_index(record, rows).map(|()| true)
+        };
+        match saved {
+            Err(StoreError::Full(_))
+                if deleted < MAX_SCANS_DELETED_FOR_ROOM && store.delete_oldest_scan()? > 0 =>
+            {
+                deleted += 1;
+            }
+            Err(StoreError::Full(_)) if !rows.is_empty() => {
+                store.insert_scan(record)?;
+                return Ok(false);
+            }
+            other => return other,
         }
-        Err(error) => Err(error),
     }
 }
 

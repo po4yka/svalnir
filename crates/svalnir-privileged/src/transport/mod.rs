@@ -15,7 +15,7 @@
 //!
 //! | Fact | Source on macOS | Use |
 //! | --- | --- | --- |
-//! | Code identity | The Security framework checks the code of the process that sent the message against the requirement of the product ([`PeerPolicy`]); the signature must also have the hardened runtime flag and no `com.apple.security.get-task-allow` entitlement, and the process must not be debuggable or debugged | Only a verified peer is a caller. Each other peer is refused before its message is decoded. |
+//! | Code identity | The Security framework checks the code of the process that sent the message against the requirement of the product ([`PeerPolicy`]); the signature must also have the hardened runtime flag and none of the entitlements `com.apple.security.get-task-allow`, `com.apple.security.cs.disable-library-validation`, and `com.apple.security.cs.allow-dyld-environment-variables`, and the process must not be debuggable or debugged | Only a verified peer is a caller. Each other peer is refused before its message is decoded. |
 //! | Effective user | The audit token of the message | The principal of each grant lookup and of each step record. |
 //! | Login session | The audit session identifier of the audit token of the message | Each step is bound to one login session. |
 //!
@@ -368,6 +368,11 @@ pub enum UnverifiedReason {
     /// `com.apple.security.get-task-allow`, or the kernel reports it as
     /// debuggable or debugged.
     Debuggable,
+    /// The code satisfies the requirement, and its signature has an
+    /// entitlement that lets the process load code that another process
+    /// can write: `com.apple.security.cs.disable-library-validation` or
+    /// `com.apple.security.cs.allow-dyld-environment-variables`.
+    InjectionEntitlement,
     /// The code satisfies the requirement, and the platform gave no
     /// signing flags or entitlements for it.
     SigningInformationUnavailable,
@@ -387,6 +392,17 @@ pub(crate) const CS_DEBUGGED: u32 = 0x1000_0000;
 /// The entitlement that lets another process of the same user get the
 /// task port of a process, and thus run its code with its identity.
 pub(crate) const GET_TASK_ALLOW_ENTITLEMENT: &str = "com.apple.security.get-task-allow";
+
+/// The entitlement that lets a process with the hardened runtime load a
+/// library that another team or no team signed, and thus code that
+/// another process of the same user can write.
+pub(crate) const DISABLE_LIBRARY_VALIDATION_ENTITLEMENT: &str =
+    "com.apple.security.cs.disable-library-validation";
+
+/// The entitlement that lets the `DYLD_*` environment variables of a
+/// process with the hardened runtime insert a library into it.
+pub(crate) const ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT: &str =
+    "com.apple.security.cs.allow-dyld-environment-variables";
 
 /// The value of one entitlement of the signature of a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,15 +430,33 @@ pub(crate) struct SigningFacts {
     pub(crate) dynamic_status: Option<u32>,
     /// The value of [`GET_TASK_ALLOW_ENTITLEMENT`].
     pub(crate) get_task_allow: EntitlementValue,
+    /// The value of [`DISABLE_LIBRARY_VALIDATION_ENTITLEMENT`].
+    pub(crate) disable_library_validation: EntitlementValue,
+    /// The value of [`ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT`].
+    pub(crate) allow_dyld_environment_variables: EntitlementValue,
+}
+
+impl EntitlementValue {
+    /// Whether the value permits what the entitlement grants: a value
+    /// that is not the boolean `false` and is present permits it.
+    const fn grants(self) -> bool {
+        match self {
+            Self::Absent | Self::False => false,
+            Self::True | Self::Other => true,
+        }
+    }
 }
 
 /// Checks the signing facts of a peer whose code satisfies the
 /// requirement of the product.
 ///
-/// The signature must have the hardened runtime flag, the entitlement
-/// [`GET_TASK_ALLOW_ENTITLEMENT`] must be absent or `false`, and the
-/// kernel must report the running process as neither debuggable nor
-/// debugged. A fact that the platform did not give is a refusal.
+/// The signature must have the hardened runtime flag, the entitlements
+/// [`GET_TASK_ALLOW_ENTITLEMENT`],
+/// [`DISABLE_LIBRARY_VALIDATION_ENTITLEMENT`], and
+/// [`ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT`] must each be absent or
+/// `false`, and the kernel must report the running process as neither
+/// debuggable nor debugged. A fact that the platform did not give is a
+/// refusal.
 ///
 /// # Errors
 ///
@@ -436,11 +470,12 @@ pub(crate) fn check_hardening(facts: &SigningFacts) -> Result<(), UnverifiedReas
     if signature_flags & CS_RUNTIME == 0 {
         return Err(UnverifiedReason::NotHardened);
     }
-    match facts.get_task_allow {
-        EntitlementValue::Absent | EntitlementValue::False => {}
-        EntitlementValue::True | EntitlementValue::Other => {
-            return Err(UnverifiedReason::Debuggable);
-        }
+    if facts.get_task_allow.grants() {
+        return Err(UnverifiedReason::Debuggable);
+    }
+    if facts.disable_library_validation.grants() || facts.allow_dyld_environment_variables.grants()
+    {
+        return Err(UnverifiedReason::InjectionEntitlement);
     }
     if dynamic_status & (CS_GET_TASK_ALLOW | CS_DEBUGGED) != 0 {
         return Err(UnverifiedReason::Debuggable);

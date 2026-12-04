@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use super::fake::FakePeer;
 use super::{
-    AGENT_SIGNING_IDENTIFIER, AuditToken, CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_RUNTIME,
-    CodeVerification, ConnectionCounter, ConnectionPeer, EntitlementValue, IdleClock,
+    AGENT_SIGNING_IDENTIFIER, ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT, AuditToken,
+    CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_RUNTIME, CodeVerification, ConnectionCounter,
+    ConnectionPeer, DISABLE_LIBRARY_VALIDATION_ENTITLEMENT, EntitlementValue, IdleClock,
     MACH_SERVICE_NAME, MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
     MAX_PENALIZED_USERS, MessagePeer, PENALTY_WINDOW, PeerFacts, PeerMismatch, PeerPolicy,
     PenaltyLimiter, PolicyError, SigningFacts, UnverifiedReason, check_hardening, requirement_text,
@@ -282,6 +283,8 @@ fn hardened() -> SigningFacts {
         signature_flags: Some(CS_RUNTIME),
         dynamic_status: Some(0x1 | CS_RUNTIME),
         get_task_allow: EntitlementValue::Absent,
+        disable_library_validation: EntitlementValue::Absent,
+        allow_dyld_environment_variables: EntitlementValue::Absent,
     }
 }
 
@@ -334,6 +337,86 @@ fn a_peer_that_another_process_can_debug_is_not_verified() {
             "{status:#x}"
         );
     }
+}
+
+/// The facts of a hardened peer whose entitlement `name` has `value`.
+fn with_injection_entitlement(name: &str, value: EntitlementValue) -> SigningFacts {
+    match name {
+        DISABLE_LIBRARY_VALIDATION_ENTITLEMENT => SigningFacts {
+            disable_library_validation: value,
+            ..hardened()
+        },
+        ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT => SigningFacts {
+            allow_dyld_environment_variables: value,
+            ..hardened()
+        },
+        _ => unreachable!("not an injection entitlement: {name}"),
+    }
+}
+
+const INJECTION_ENTITLEMENTS: [&str; 2] = [
+    DISABLE_LIBRARY_VALIDATION_ENTITLEMENT,
+    ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT,
+];
+
+#[test]
+fn a_peer_with_an_injection_entitlement_that_is_true_is_not_verified() {
+    for name in INJECTION_ENTITLEMENTS {
+        assert_eq!(
+            check_hardening(&with_injection_entitlement(name, EntitlementValue::True)),
+            Err(UnverifiedReason::InjectionEntitlement),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_with_an_injection_entitlement_that_is_not_a_boolean_is_not_verified() {
+    for name in INJECTION_ENTITLEMENTS {
+        assert_eq!(
+            check_hardening(&with_injection_entitlement(name, EntitlementValue::Other)),
+            Err(UnverifiedReason::InjectionEntitlement),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_with_an_injection_entitlement_that_is_false_or_absent_passes() {
+    for name in INJECTION_ENTITLEMENTS {
+        for value in [EntitlementValue::False, EntitlementValue::Absent] {
+            assert_eq!(
+                check_hardening(&with_injection_entitlement(name, value)),
+                Ok(()),
+                "{name} {value:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_peer_with_both_injection_entitlements_is_not_verified() {
+    let facts: SigningFacts = SigningFacts {
+        disable_library_validation: EntitlementValue::True,
+        allow_dyld_environment_variables: EntitlementValue::True,
+        ..hardened()
+    };
+    assert_eq!(
+        check_hardening(&facts),
+        Err(UnverifiedReason::InjectionEntitlement)
+    );
+}
+
+#[test]
+fn the_injection_entitlements_have_the_names_of_the_platform() {
+    assert_eq!(
+        DISABLE_LIBRARY_VALIDATION_ENTITLEMENT,
+        "com.apple.security.cs.disable-library-validation"
+    );
+    assert_eq!(
+        ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT,
+        "com.apple.security.cs.allow-dyld-environment-variables"
+    );
 }
 
 #[test]

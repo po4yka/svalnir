@@ -15,7 +15,7 @@
 //!
 //! | Fact | Call |
 //! | --- | --- |
-//! | Code identity | `SecCodeCreateWithXPCMessage` for the message, then `SecCodeCheckValidity` against the requirement of the [`PeerPolicy`], then `SecCodeCopySigningInformation` of the same code object: the hardened runtime flag, no `com.apple.security.get-task-allow` entitlement, and a process that the kernel reports as neither debuggable nor debugged |
+//! | Code identity | `SecCodeCreateWithXPCMessage` for the message, then `SecCodeCheckValidity` against the requirement of the [`PeerPolicy`], then `SecCodeCopySigningInformation` of the same code object: the hardened runtime flag, none of the entitlements `com.apple.security.get-task-allow`, `com.apple.security.cs.disable-library-validation`, and `com.apple.security.cs.allow-dyld-environment-variables`, and a process that the kernel reports as neither debuggable nor debugged |
 //! | Effective user | The audit token of the message (`xpc_dictionary_get_audit_token`) |
 //! | Login session | The audit session identifier of the same audit token |
 //!

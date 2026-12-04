@@ -63,6 +63,10 @@ fn a_peer_that_is_not_verified_is_refused_before_its_message_is_decoded() {
         UnverifiedReason::RequirementNotSatisfied,
         UnverifiedReason::Unsigned,
         UnverifiedReason::Platform(-67_030),
+        UnverifiedReason::NotHardened,
+        UnverifiedReason::Debuggable,
+        UnverifiedReason::InjectionEntitlement,
+        UnverifiedReason::SigningInformationUnavailable,
     ] {
         // A request that the helper accepts from the agent, and bytes that
         // are not a request: the reply is the same, so the helper decoded

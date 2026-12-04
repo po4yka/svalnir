@@ -44,7 +44,10 @@ use std::time::Duration;
 
 use block2::{Block, RcBlock};
 
-use crate::transport::{EntitlementValue, GET_TASK_ALLOW_ENTITLEMENT, SigningFacts};
+use crate::transport::{
+    ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT, DISABLE_LIBRARY_VALIDATION_ENTITLEMENT,
+    EntitlementValue, GET_TASK_ALLOW_ENTITLEMENT, SigningFacts,
+};
 
 /// A pointer to an XPC object (`xpc_object_t`).
 type XpcObject = *mut c_void;
@@ -348,6 +351,8 @@ unsafe fn signing_facts(code: *mut c_void) -> SigningFacts {
         signature_flags: None,
         dynamic_status: None,
         get_task_allow: EntitlementValue::Other,
+        disable_library_validation: EntitlementValue::Other,
+        allow_dyld_environment_variables: EntitlementValue::Other,
     };
     let mut information: *const c_void = std::ptr::null();
     // SAFETY: the caller states that `code` is live, and `information` is
@@ -375,10 +380,22 @@ unsafe fn signing_facts(code: *mut c_void) -> SigningFacts {
     // `SecCodeCopySigningInformation`.
     let get_task_allow: EntitlementValue =
         unsafe { entitlement(information.as_ptr(), GET_TASK_ALLOW_ENTITLEMENT) };
+    // SAFETY: as for `get_task_allow`.
+    let disable_library_validation: EntitlementValue =
+        unsafe { entitlement(information.as_ptr(), DISABLE_LIBRARY_VALIDATION_ENTITLEMENT) };
+    // SAFETY: as for `get_task_allow`.
+    let allow_dyld_environment_variables: EntitlementValue = unsafe {
+        entitlement(
+            information.as_ptr(),
+            ALLOW_DYLD_ENVIRONMENT_VARIABLES_ENTITLEMENT,
+        )
+    };
     SigningFacts {
         signature_flags,
         dynamic_status,
         get_task_allow,
+        disable_library_validation,
+        allow_dyld_environment_variables,
     }
 }
 

@@ -16,10 +16,11 @@ This directory has the fuzz harnesses of the validation family VAL-14 in [docs/V
 | `git_index` | The Git index parser of `git.linked-worktree` | No panic. A path has no NUL. The number of entries is in the bound of the file size. |
 | `property_lists` | The XML property list parsers of the Xcode rules and the binary property list parser of `simulator.devices` | No panic. An accepted dictionary has no key two times. An accepted XML dictionary has 64 keys at most. |
 | `tool_outputs` | The parser of the output of `paseo ls --json` and the parser of `Package.resolved` | No panic. A busy directory of a Paseo listing is absolute. Two parses of the same `Package.resolved` give the same pins. |
+| `bulk_records` | The `getattrlistbulk(2)` record parser of the scanner of `svalnir-agent`, with the split of a batch into records | No panic. No more entries than the claimed count and than the batch holds. A name ends with its one NUL and has no other NUL. An exact record never names a directory. |
 
 The private decoders of the journal read their text from an SQLite row, so no target calls them directly. The `journal_records` target decodes the same types with the same `serde_json` call.
 
-The last four targets call private parsers of `svalnir-agent` through the module `svalnir_agent::fuzzing`, which only a build with the feature `test-support` has. The fuzz crate enables that feature. The Paseo parser resolves a listed path on the host with a read-only call, so the target gives a home directory that does not exist.
+The targets `process_arguments`, `git_index`, `property_lists`, `tool_outputs`, and `bulk_records` call private parsers of `svalnir-agent` through the module `svalnir_agent::fuzzing`, which only a build with the feature `test-support` has. The fuzz crate enables that feature. The Paseo parser resolves a listed path on the host with a read-only call, so the target gives a home directory that does not exist. The kernel packs the records of `getattrlistbulk`, but a file name in a record is chosen by whoever named the file, for example in a downloaded archive or a shared folder.
 
 ### Decoders with no target
 
@@ -35,7 +36,7 @@ The review of the decoders of untrusted input (REL-11, 2026-12-02) found these d
 
 ## Seed corpora
 
-`seeds/TARGET/` has the seed inputs of each target. The JSON seeds are the `serde_json` encodings of the sample values of the unit tests of `svalnir-core` and `svalnir-privileged`. The configuration seeds are copies of `crates/svalnir-cli/fixtures/`.
+`seeds/TARGET/` has the seed inputs of each target. The JSON seeds are the `serde_json` encodings of the sample values of the unit tests of `svalnir-core` and `svalnir-privileged`. The configuration seeds are copies of `crates/svalnir-cli/fixtures/`. The seeds of `bulk_records` are batches in the little-endian layout of the record helper of the unit tests of the scanner, with a first byte that gives the claimed count.
 
 ## Run a target
 

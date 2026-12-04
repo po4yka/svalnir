@@ -1025,6 +1025,66 @@ const _: () = assert!(bits::UF_COMPRESSED == libc::UF_COMPRESSED);
 #[cfg(target_os = "macos")]
 const _: () = assert!(bits::SF_DATALESS == SF_DATALESS);
 
+/// The record that starts at `offset` of a batch `buffer`, and the offset
+/// of the next record. A record has at least its length and the returned
+/// attribute set (24 bytes), and its length keeps it in the buffer.
+fn split_record(buffer: &[u8], offset: usize) -> io::Result<(&[u8], usize)> {
+    let header: [u8; 4] = buffer
+        .get(offset..offset.saturating_add(4))
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(invalid_record)?;
+    let length: usize =
+        usize::try_from(u32::from_ne_bytes(header)).map_err(|_| invalid_record())?;
+    let end: usize = offset
+        .checked_add(length)
+        .filter(|end| *end <= buffer.len() && length >= 24)
+        .ok_or_else(invalid_record)?;
+    let record: &[u8] = buffer.get(offset..end).ok_or_else(invalid_record)?;
+    Ok((record, end))
+}
+
+/// One entry of [`fuzz_bulk_records`]: the name with its NUL terminator,
+/// and whether the record gave the metadata of `fstatat` exactly.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuzzBulkEntry {
+    /// The name, with its NUL terminator.
+    pub name: Vec<u8>,
+    /// The record was exact, so the scanner would not call `fstatat`.
+    pub exact: bool,
+    /// The exact record named a directory.
+    pub exact_directory: bool,
+}
+
+/// The fuzz entry of the `getattrlistbulk(2)` record parser (`fuzz/`,
+/// VAL-14): reads at most `count` records from a batch `buffer` as
+/// the scanner reads a batch of the kernel, and stops at the first record
+/// that is not valid. A file name in a record is chosen by whoever named
+/// the file. Only a build with the feature `test-support` has it.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn fuzz_bulk_records(buffer: &[u8], count: usize) -> Vec<FuzzBulkEntry> {
+    let mut entries: Vec<FuzzBulkEntry> = Vec::new();
+    let mut offset: usize = 0;
+    let mut name: Vec<u8> = Vec::new();
+    for _ in 0..count {
+        let Ok((record, end)) = split_record(buffer, offset) else {
+            break;
+        };
+        offset = end;
+        let Ok(fields) = parse_record(record, &mut name) else {
+            break;
+        };
+        let metadata: Option<RawMetadata> = exact_metadata(&fields);
+        entries.push(FuzzBulkEntry {
+            name: name.clone(),
+            exact: metadata.is_some(),
+            exact_directory: metadata.is_some_and(|metadata| metadata.kind == EntryKind::Directory),
+        });
+    }
+    entries
+}
+
 impl BulkDir {
     /// Reads the first batch. Returns the descriptor when the call fails.
     fn start(descriptor: OwnedFd) -> Result<Self, OwnedFd> {
@@ -1108,19 +1168,7 @@ impl BulkDir {
                 self.fill()?;
                 continue;
             }
-            let header: [u8; 4] = self
-                .buffer
-                .get(self.offset..self.offset.saturating_add(4))
-                .and_then(|slice| slice.try_into().ok())
-                .ok_or_else(invalid_record)?;
-            let length: usize =
-                usize::try_from(u32::from_ne_bytes(header)).map_err(|_| invalid_record())?;
-            let end: usize = self
-                .offset
-                .checked_add(length)
-                .filter(|end| *end <= self.buffer.len() && length >= 24)
-                .ok_or_else(invalid_record)?;
-            let record: &[u8] = &self.buffer[self.offset..end];
+            let (record, end): (&[u8], usize) = split_record(&self.buffer, self.offset)?;
             self.offset = end;
             self.remaining -= 1;
             let fields: BulkFields = parse_record(record, name)?;
@@ -1318,5 +1366,27 @@ mod bulk_tests {
         let mut open: Vec<u8> = whole;
         open[32..36].copy_from_slice(&2_u32.to_ne_bytes());
         assert!(parse_record(&open, &mut name).is_err());
+    }
+
+    #[test]
+    fn a_batch_is_split_by_the_length_of_each_record() {
+        let mut batch: Vec<u8> = record(&file_fields(), b"a");
+        let mut directory = file_fields();
+        directory.object_type = 2;
+        batch.extend_from_slice(&record(&directory, b"src"));
+        let entries = super::fuzz_bulk_records(&batch, 8);
+        let names: Vec<&[u8]> = entries.iter().map(|entry| &entry.name[..]).collect();
+        assert_eq!(names, [&b"a\0"[..], &b"src\0"[..]]);
+        assert!(entries[0].exact && !entries[1].exact);
+        // The claimed count bounds the records that are read.
+        assert_eq!(super::fuzz_bulk_records(&batch, 1).len(), 1);
+        // A length past the end of the batch, and a length shorter than the
+        // attribute set, stop the batch.
+        let mut long: Vec<u8> = batch.clone();
+        long[..4].copy_from_slice(&u32::MAX.to_ne_bytes());
+        assert_eq!(super::fuzz_bulk_records(&long, 8).len(), 0);
+        let mut short: Vec<u8> = batch;
+        short[..4].copy_from_slice(&20_u32.to_ne_bytes());
+        assert_eq!(super::fuzz_bulk_records(&short, 8).len(), 0);
     }
 }

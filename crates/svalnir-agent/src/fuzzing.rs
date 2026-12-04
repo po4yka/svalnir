@@ -10,6 +10,7 @@
 //! | [`fuzz_binary_plist`] | The binary property list parser of `simulator.devices` | `device.plist` of a simulator device |
 //! | [`fuzz_paseo_listing`] | The parser of `paseo ls --json` | The output of the Paseo executable |
 //! | [`parse_pins`] | The `Package.resolved` parser | A file of Swift Package Manager |
+//! | [`fuzz_bulk_records`] | The `getattrlistbulk(2)` record parser of the scanner | A batch of directory entries, whose names the owners of the files chose |
 
 #[cfg(target_os = "macos")]
 pub use crate::platform::process::fuzz_procargs;
@@ -19,3 +20,5 @@ pub use crate::rules::nested_git::swiftpm::parse_pins;
 pub use crate::rules::owner_tools::fuzz_binary_plist;
 pub use crate::rules::projects::fuzz_paseo_listing;
 pub use crate::rules::worktrees::fuzz_index;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use crate::scan::{FuzzBulkEntry, fuzz_bulk_records};

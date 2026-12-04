@@ -95,3 +95,10 @@ path = "fuzz_targets/tool_outputs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bulk_records"
+path = "fuzz_targets/bulk_records.rs"
+test = false
+doc = false
+bench = false

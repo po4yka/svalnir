@@ -52,6 +52,16 @@ pub enum GuardedArea {
     Contacts,
     /// `Library/Application Support/MobileSync`, the device backups.
     DeviceBackups,
+    /// `Library/Containers`: the containers of sandboxed applications.
+    /// Since macOS 14, a read of the data of another application asks the
+    /// user.
+    Containers,
+    /// `Library/Group Containers`: the shared containers of application
+    /// groups, under the same control as [`GuardedArea::Containers`].
+    GroupContainers,
+    /// `Library/CloudStorage`: the folders of the File Provider domains of
+    /// cloud storage applications.
+    CloudStorage,
     /// `.Trash`.
     Trash,
     /// `Desktop`, a guarded folder of `[scan].guarded_folders`.
@@ -64,7 +74,7 @@ pub enum GuardedArea {
 
 impl GuardedArea {
     /// Each area, in a fixed sequence.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Mail,
         Self::Messages,
         Self::Safari,
@@ -73,6 +83,9 @@ impl GuardedArea {
         Self::Calendars,
         Self::Contacts,
         Self::DeviceBackups,
+        Self::Containers,
+        Self::GroupContainers,
+        Self::CloudStorage,
         Self::Trash,
     ];
 
@@ -87,6 +100,9 @@ impl GuardedArea {
             Self::Calendars => "Calendars",
             Self::Contacts => "Contacts",
             Self::DeviceBackups => "Device backups",
+            Self::Containers => "Application containers",
+            Self::GroupContainers => "Group containers",
+            Self::CloudStorage => "Cloud storage",
             Self::Trash => "Trash",
             Self::Desktop => "Desktop",
             Self::Documents => "Documents",
@@ -106,6 +122,9 @@ impl GuardedArea {
             Self::Calendars => &["Library", "Calendars"],
             Self::Contacts => &["Library", "Application Support", "AddressBook"],
             Self::DeviceBackups => &["Library", "Application Support", "MobileSync"],
+            Self::Containers => &["Library", "Containers"],
+            Self::GroupContainers => &["Library", "Group Containers"],
+            Self::CloudStorage => &["Library", "CloudStorage"],
             Self::Trash => &[".Trash"],
             Self::Desktop => &["Desktop"],
             Self::Documents => &["Documents"],
@@ -153,6 +172,34 @@ fn names(path: &[u8]) -> Vec<&[u8]> {
     result
 }
 
+/// The names of a path, with the prefix `/System/Volumes/Data` removed: the
+/// data volume of macOS has each user directory also at that path, through
+/// the firmlinks of the system volume, so `/System/Volumes/Data/Users/ada`
+/// is the home directory `/Users/ada`.
+fn gate_names(path: &[u8]) -> Vec<&[u8]> {
+    const DATA_VOLUME: [&[u8]; 3] = [b"System", b"Volumes", b"Data"];
+    let mut all: Vec<&[u8]> = names(path);
+    let on_data_volume: bool = all.len() > DATA_VOLUME.len()
+        && all
+            .iter()
+            .zip(DATA_VOLUME)
+            .all(|(name, prefix)| name.eq_ignore_ascii_case(prefix));
+    if on_data_volume {
+        all.drain(..DATA_VOLUME.len());
+    }
+    all
+}
+
+/// Whether two names of the home directory path can be the same name. The
+/// case of ASCII letters is ignored. Two names that differ count as the
+/// same when one of them has a byte that is not ASCII: they can be the same
+/// name in two Unicode normalization forms (macOS keeps a name as it was
+/// written, and the account record and a path can use different forms).
+/// The gate then closes in doubt, which opens nothing.
+fn home_name_matches(left: &[u8], right: &[u8]) -> bool {
+    left.eq_ignore_ascii_case(right) || !left.is_ascii() || !right.is_ascii()
+}
+
 fn name_matches(expected: &str, actual: &[u8]) -> bool {
     match expected.strip_prefix('*') {
         Some(suffix) => {
@@ -166,18 +213,24 @@ fn name_matches(expected: &str, actual: &[u8]) -> bool {
 impl ConsentGate {
     /// The gated area whose path is `path`, when the gate is closed: the
     /// process does not have Full Disk Access. Names are compared with the
-    /// case of ASCII letters ignored, as on a volume that ignores case.
+    /// case of ASCII letters ignored, as on a volume that ignores case. A
+    /// path through the data volume (`/System/Volumes/Data`) is the same
+    /// path, and a name of the home directory path that is not ASCII
+    /// matches in doubt ([`home_name_matches`]). A caller that walks below
+    /// a root gives the path with the root resolved
+    /// ([`ConsentGate::resolved_root`]), so a symbolic link in the root
+    /// path does not hide an area.
     pub fn closed_area(&self, path: &[u8]) -> Option<GuardedArea> {
         if self.full_disk_access.opens_gated_areas() {
             return None;
         }
-        let home: Vec<&[u8]> = names(self.home.as_bytes());
-        let all: Vec<&[u8]> = names(path);
+        let home: Vec<&[u8]> = gate_names(self.home.as_bytes());
+        let all: Vec<&[u8]> = gate_names(path);
         let relative: &[&[u8]] = all.get(home.len()..)?;
         let in_home: bool = all
             .iter()
             .zip(&home)
-            .all(|(left, right)| left.eq_ignore_ascii_case(right));
+            .all(|(left, right)| home_name_matches(left, right));
         if !in_home || all.len() < home.len() {
             return None;
         }
@@ -196,13 +249,13 @@ impl ConsentGate {
     /// not one: a scan root in a left-out folder opens it, because the user
     /// asked for that folder.
     pub fn left_out_area(&self, path: &[u8]) -> Option<GuardedArea> {
-        let home: Vec<&[u8]> = names(self.home.as_bytes());
-        let all: Vec<&[u8]> = names(path);
+        let home: Vec<&[u8]> = gate_names(self.home.as_bytes());
+        let all: Vec<&[u8]> = gate_names(path);
         if all.len() != home.len() + 1
             || !all
                 .iter()
                 .zip(&home)
-                .all(|(left, right)| left.eq_ignore_ascii_case(right))
+                .all(|(left, right)| home_name_matches(left, right))
         {
             return None;
         }
@@ -211,6 +264,19 @@ impl ConsentGate {
             .iter()
             .find(|folder| folder.folder_name().as_bytes().eq_ignore_ascii_case(name))
             .map(|folder| GuardedArea::of_folder(*folder))
+    }
+
+    /// The path of `root` with each symbolic link resolved, when it is
+    /// different from `root`: the path that the gate compares for a walk
+    /// below `root`. `None` when the path is the same or cannot be
+    /// resolved; the gate then compares `root` as given.
+    pub fn resolved_root(root: &[u8]) -> Option<Vec<u8>> {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+        let resolved: Vec<u8> = std::fs::canonicalize(std::ffi::OsStr::from_bytes(root))
+            .ok()?
+            .into_os_string()
+            .into_vec();
+        (resolved != root).then_some(resolved)
     }
 
     /// The gated area that contains `path` or is `path`, when the gate is
@@ -245,7 +311,7 @@ mod tests {
     #[test]
     fn each_area_of_the_table_is_closed_without_full_disk_access() {
         let closed = gate(FullDiskAccess::NotGranted);
-        let cases: [(&[u8], GuardedArea); 9] = [
+        let cases: [(&[u8], GuardedArea); 12] = [
             (b"/Users/ada/Library/Mail", GuardedArea::Mail),
             (b"/Users/ada/Library/Messages", GuardedArea::Messages),
             (b"/Users/ada/Library/Safari", GuardedArea::Safari),
@@ -265,6 +331,15 @@ mod tests {
             (
                 b"/Users/ada/Library/Application Support/MobileSync",
                 GuardedArea::DeviceBackups,
+            ),
+            (b"/Users/ada/Library/Containers", GuardedArea::Containers),
+            (
+                b"/Users/ada/Library/Group Containers",
+                GuardedArea::GroupContainers,
+            ),
+            (
+                b"/Users/ada/Library/CloudStorage",
+                GuardedArea::CloudStorage,
             ),
             (b"/Users/ada/.Trash", GuardedArea::Trash),
         ];
@@ -325,5 +400,51 @@ mod tests {
         );
         assert_eq!(closed.closed_area_containing(b"/Users/ada"), None);
         assert_eq!(closed.closed_area_containing(b"/"), None);
+    }
+
+    #[test]
+    fn a_path_through_the_data_volume_is_the_same_path() {
+        let closed = gate(FullDiskAccess::NotGranted);
+        assert_eq!(
+            closed.closed_area(b"/System/Volumes/Data/Users/ada/Library/Mail"),
+            Some(GuardedArea::Mail)
+        );
+        assert_eq!(
+            closed.closed_area_containing(b"/System/Volumes/Data/Users/ada/Library/Safari/x"),
+            Some(GuardedArea::Safari)
+        );
+        let mut on_data = gate(FullDiskAccess::NotGranted);
+        on_data.home =
+            LosslessPath::from_bytes(b"/System/Volumes/Data/Users/ada".to_vec()).unwrap();
+        assert_eq!(
+            on_data.closed_area(b"/Users/ada/Library/Mail"),
+            Some(GuardedArea::Mail)
+        );
+        // `/System/Volumes/Data` alone is not a home directory path.
+        assert_eq!(closed.closed_area(b"/System/Volumes/Data"), None);
+    }
+
+    #[test]
+    fn a_home_name_that_is_not_ascii_closes_in_doubt() {
+        let mut closed = gate(FullDiskAccess::NotGranted);
+        // `é` precomposed (NFC) in the account record.
+        closed.home = LosslessPath::from_bytes(b"/Users/ren\xc3\xa9".to_vec()).unwrap();
+        // `e` and a combining acute accent (NFD) in the path.
+        assert_eq!(
+            closed.closed_area(b"/Users/rene\xcc\x81/Library/Mail"),
+            Some(GuardedArea::Mail)
+        );
+        let mut left_out = closed.clone();
+        left_out.full_disk_access = FullDiskAccess::Granted;
+        left_out.left_out = vec![svalnir_core::config::GuardedFolder::Desktop];
+        assert_eq!(
+            left_out.left_out_area(b"/Users/rene\xcc\x81/Desktop"),
+            Some(GuardedArea::Desktop)
+        );
+        // An ASCII name that differs is another path.
+        assert_eq!(
+            closed.closed_area(b"/Volumes/ren\xc3\xa9/Library/Mail"),
+            None
+        );
     }
 }

@@ -44,16 +44,26 @@ use crate::output::{ErrorBody, ErrorStage};
 
 /// The locations below the home directory that a request of a coding
 /// agent cannot change: credentials and keys, the configuration of tools,
-/// and the data of applications.
-pub(crate) const HOME_LOCATIONS: [&str; 15] = [
+/// and the data of applications. A location can be a file, such as the
+/// credential files of package managers and of Git.
+pub(crate) const HOME_LOCATIONS: [&str; 24] = [
     ".ssh",
     ".gnupg",
     ".aws",
     ".kube",
     ".docker",
     ".config",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    ".password-store",
     "Applications",
     "Library/Keychains",
+    "Library/Cookies",
+    "Library/Safari",
     "Library/Application Support",
     "Library/Containers",
     "Library/Group Containers",
@@ -461,5 +471,59 @@ mod tests {
                 "{protected}"
             );
         }
+    }
+
+    #[test]
+    fn credential_files_and_browser_data_are_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let home: PathBuf = std::fs::canonicalize(temp.path()).unwrap().join("home");
+        std::fs::create_dir_all(home.join(".cargo/registry/cache")).unwrap();
+        std::fs::create_dir_all(home.join(".password-store/work")).unwrap();
+        std::fs::create_dir_all(home.join("Library/Cookies")).unwrap();
+        std::fs::create_dir_all(home.join("Library/Safari/LocalStorage")).unwrap();
+        std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+        std::fs::create_dir_all(home.join(".docker")).unwrap();
+        for file in [
+            ".netrc",
+            ".npmrc",
+            ".pypirc",
+            ".git-credentials",
+            ".cargo/credentials.toml",
+            ".password-store/work/token.gpg",
+            "Library/Cookies/Cookies.binarycookies",
+            ".config/gh/hosts.yml",
+            ".docker/config.json",
+        ] {
+            std::fs::write(home.join(file), b"secret").unwrap();
+        }
+        for protected in [
+            // A credential file itself.
+            ".netrc",
+            ".pypirc",
+            ".git-credentials",
+            ".cargo/credentials.toml",
+            // A directory that contains a credential file.
+            ".cargo",
+            // A path below a directory location.
+            ".password-store/work",
+            ".password-store/work/token.gpg",
+            "Library/Cookies/Cookies.binarycookies",
+            "Library/Safari/LocalStorage",
+            ".config/gh/hosts.yml",
+            ".docker/config.json",
+        ] {
+            assert!(
+                matches!(
+                    finding(&home.join(protected), &home),
+                    Finding::ProtectedLocation
+                ),
+                "{protected}"
+            );
+        }
+        // The caches of Cargo are not credentials.
+        assert!(matches!(
+            finding(&home.join(".cargo/registry/cache"), &home),
+            Finding::Clear
+        ));
     }
 }

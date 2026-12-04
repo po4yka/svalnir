@@ -39,7 +39,6 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -50,9 +49,10 @@ use svalnir_core::rule::Fact;
 use svalnir_core::time::WallTime;
 
 use crate::executor::owner::{
-    ExecutableKind, ExecutableProblem, ensure_trusted_directories, trusted_kind,
+    ExecutableKind, ExecutableProblem, QueryFailure, QueryOutput, ReadQuery,
+    ensure_trusted_directories, object_of, run_read_query, trusted_kind,
 };
-use crate::rules::git::{GitFailure, GitOutput, GitTool, GitToolProblem, Repository, run_bounded};
+use crate::rules::git::{GitOutput, GitTool, GitToolProblem, Repository};
 
 /// The largest output of the Git query, in bytes.
 const MAX_GIT_OUTPUT: usize = 4 * 1024;
@@ -888,11 +888,15 @@ struct PaseoLaunch {
 /// interpreter path that path. The interpreter must be a Mach-O file that
 /// passes the same rule.
 ///
-/// The binding at the start is by path only: the check does not hold the
-/// file, so the owner rule of the folders above the file and of the link
-/// folder is the protection against a replacement between the check and the
-/// start. The modules that the interpreter loads (the `node_modules` of
-/// Paseo) are not checked.
+/// The command starts as a read query of the owner executor
+/// ([`run_read_query`]): with the responsibility disclaim of TCC, so that
+/// the program, its interpreter, and the modules that it loads do not get
+/// the privacy access of the agent; suspended, with its main text compared
+/// with the checked program (or interpreter) before it runs; in a process
+/// group of its own; and with a fixed environment. The script of an
+/// interpreter is bound by path only, and the modules that the interpreter
+/// loads (the `node_modules` of Paseo) are not checked: they are files of
+/// the user, which the disclaim keeps from the privacy access of the agent.
 #[derive(Debug, Clone)]
 pub struct PaseoAgents {
     enabled: bool,
@@ -957,11 +961,13 @@ impl PaseoAgents {
 
     /// The command that passes the checks.
     fn launch(&self, home: &Path) -> Result<PaseoLaunch, &'static str> {
+        // The program of a test is a `#!/bin/sh` script, which starts
+        // through its interpreter as a checked script does.
         #[cfg(test)]
         if let Some(executable) = &self.unchecked {
             return Ok(PaseoLaunch {
-                program: executable.clone(),
-                script: None,
+                program: PathBuf::from("/bin/sh"),
+                script: Some(executable.clone()),
                 interpreter_directory: None,
             });
         }
@@ -1063,32 +1069,57 @@ impl AgentStatus for PaseoAgents {
             Ok(launch) => launch,
             Err(reason) => return failed(reason),
         };
-        let mut path: OsString = OsString::new();
+        let mut path: OsString = OsString::from("PATH=");
         if let Some(directory) = &launch.interpreter_directory {
             path.push(directory);
             path.push(":");
         }
         path.push("/usr/bin:/bin");
-        let mut command: Command = Command::new(&launch.program);
+        let (Some(path), Some(home_text)) = (path.to_str(), home.to_str()) else {
+            return failed("paseo_not_started");
+        };
+        let environment: Vec<String> = vec![
+            format!("HOME={home_text}"),
+            path.to_owned(),
+            "LC_ALL=C".to_owned(),
+            "NO_COLOR=1".to_owned(),
+        ];
+        // The main text of the suspended process must be the checked
+        // program: a replacement between the check and the start never runs.
+        let Some(object) = fs::metadata(&launch.program)
+            .ok()
+            .as_ref()
+            .and_then(object_of)
+        else {
+            return failed("paseo_not_started");
+        };
+        let mut arguments: Vec<&OsStr> = vec![launch.program.as_os_str()];
         if let Some(script) = &launch.script {
-            command.arg(script);
+            arguments.push(script.as_os_str());
         }
-        command
-            .env_clear()
-            .env("HOME", home)
-            .env("PATH", path)
-            .env("LC_ALL", "C")
-            .env("NO_COLOR", "1")
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .args(PASEO_ARGUMENTS);
-        let output: GitOutput = match run_bounded(command, MAX_PASEO_OUTPUT, self.deadline) {
+        arguments.extend(PASEO_ARGUMENTS.iter().map(OsStr::new));
+        // The agent can have Full Disk Access. Paseo and the modules that it
+        // loads are files of the user, so the query starts with the
+        // responsibility disclaim: the process does not get the privacy
+        // access of the agent (`docs/THREAT_MODEL.md` section 1).
+        let query = ReadQuery {
+            program: &launch.program,
+            object: &object,
+            arguments: &arguments,
+            environment: &environment,
+            directory: Path::new("/"),
+            max_output: MAX_PASEO_OUTPUT,
+            deadline: self.deadline,
+        };
+        let output: QueryOutput = match run_read_query(&query) {
             Ok(output) => output,
-            Err(GitFailure::NotStarted) => return failed("paseo_not_started"),
-            Err(GitFailure::Timeout) => return failed("paseo_timeout"),
-            Err(GitFailure::Signaled) => return failed("paseo_signaled"),
-            Err(GitFailure::ReadFailed) => return failed("paseo_read_failed"),
+            Err(QueryFailure::DisclaimUnavailable | QueryFailure::NotStarted) => {
+                return failed("paseo_not_started");
+            }
+            Err(QueryFailure::ExecutableChanged) => return failed("paseo_not_trusted"),
+            Err(QueryFailure::Timeout) => return failed("paseo_timeout"),
+            Err(QueryFailure::Signaled) => return failed("paseo_signaled"),
+            Err(QueryFailure::ReadFailed) => return failed("paseo_read_failed"),
         };
         if output.code != 0 {
             return failed("paseo_failed");

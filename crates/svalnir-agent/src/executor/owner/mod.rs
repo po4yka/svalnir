@@ -46,4 +46,4 @@ pub use query::{QueryFailure, QueryOutput, ReadQuery, run_read_query};
 pub use verify::{
     ExecutableKind, ExecutableProblem, examine_executable, examine_program, executable_kind,
 };
-pub(crate) use verify::{ensure_trusted_directories, trusted_kind};
+pub(crate) use verify::{ensure_trusted_directories, object_of, trusted_kind};

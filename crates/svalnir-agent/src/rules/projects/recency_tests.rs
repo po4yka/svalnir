@@ -625,6 +625,30 @@ printf '[{"status":"running","cwd":"%s"},{"status":"running","cwd":"/%s"}]' "$PA
     );
 }
 
+#[test]
+fn the_paseo_command_starts_as_a_read_query_in_a_group_of_its_own() {
+    // The command starts through the read query of the owner executor: with
+    // the responsibility disclaim, so that it does not get the privacy
+    // access of the agent, suspended until its main text is compared, and in
+    // a process group of its own. A command that the agent starts with
+    // `std::process::Command` stays in the group of the agent, so the group
+    // shows which path started it.
+    let directory: TempDir = TempDir::new().unwrap();
+    let home: &Path = directory.path();
+    let listing = PaseoAgents::new(true, Some(home))
+        .with_unchecked(
+            program(
+                home,
+                r#"group=$(/bin/ps -o pgid= -p $$ | /usr/bin/tr -d ' ')
+[ "$group" = "$$" ] || exit 7
+printf '[]'"#,
+            ),
+            Duration::from_secs(5),
+        )
+        .agent_listing();
+    assert_eq!(listing, AgentListing::Listed { busy: Vec::new() });
+}
+
 // ---------------------------------------------------------------------
 // The Git source.
 // ---------------------------------------------------------------------

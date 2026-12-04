@@ -54,7 +54,7 @@ fn is_trusted(metadata: &Metadata, principal: Uid) -> bool {
 }
 
 /// The device and the inode of `metadata`.
-pub(super) fn object_of(metadata: &Metadata) -> Option<FileObjectEvidence> {
+pub(crate) fn object_of(metadata: &Metadata) -> Option<FileObjectEvidence> {
     // `st_dev` is a signed number, and the standard library gives it with
     // its sign extended.
     let device: i32 = i32::try_from(i64::from_ne_bytes(metadata.dev().to_ne_bytes())).ok()?;

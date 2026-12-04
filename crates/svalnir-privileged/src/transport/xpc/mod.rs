@@ -382,7 +382,9 @@ fn accept(peer: &sys::Connection, shared: Shared) {
                         answer.set_data(RESPONSE_KEY, &refusal.payload);
                         connection.send(&answer);
                     }
-                    connection.cancel();
+                    // After the send of the refusal: a cancellation can
+                    // drop a reply that XPC has not sent yet.
+                    connection.cancel_after_sends();
                     if let Ok(mut limiter) = limiter.lock() {
                         limiter.penalize(effective_uid, now);
                     }

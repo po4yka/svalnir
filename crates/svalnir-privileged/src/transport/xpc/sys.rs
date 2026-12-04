@@ -106,6 +106,7 @@ unsafe extern "C" {
     fn xpc_connection_resume(connection: XpcObject);
     fn xpc_connection_cancel(connection: XpcObject);
     fn xpc_connection_send_message(connection: XpcObject, message: XpcObject);
+    fn xpc_connection_send_barrier(connection: XpcObject, barrier: &Block<dyn Fn()>);
     fn xpc_connection_get_euid(connection: XpcObject) -> libc::uid_t;
     // `au_asid_t` of `bsm/audit.h` is `pid_t`.
     fn xpc_connection_get_asid(connection: XpcObject) -> libc::pid_t;
@@ -578,6 +579,20 @@ impl Connection {
     pub(super) fn cancel(&self) {
         // SAFETY: the connection is live.
         unsafe { xpc_connection_cancel(self.0.as_ptr()) };
+    }
+
+    /// Cancels the connection after XPC sent each message that was given
+    /// to it before this call, so that a last reply is not dropped by the
+    /// cancellation.
+    pub(super) fn cancel_after_sends(&self) {
+        let connection: Self = self.clone();
+        // The block keeps a reference to the connection until it ran.
+        let barrier: RcBlock<dyn Fn()> = RcBlock::new(move || connection.cancel());
+        // SAFETY: the connection is live, and `barrier` is a live block
+        // with the signature of `dispatch_block_t`. XPC copies the block
+        // and calls it on the queue of the connection after the messages
+        // that were sent before.
+        unsafe { xpc_connection_send_barrier(self.0.as_ptr(), &barrier) };
     }
 
     /// Sends a reply dictionary.

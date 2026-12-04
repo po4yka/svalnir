@@ -16,12 +16,16 @@
 //! | Fact | Source on macOS | Use |
 //! | --- | --- | --- |
 //! | Code identity | The Security framework checks the code of the process that sent the message against the requirement of the product ([`PeerPolicy`]) | Only a verified peer is a caller. Each other peer is refused before its message is decoded. |
-//! | Effective user | `xpc_connection_get_euid` | The principal of each grant lookup and of each step record. |
-//! | Login session | `xpc_connection_get_asid`, the audit session identifier | Each step is bound to one login session. |
+//! | Effective user | The audit token of the message | The principal of each grant lookup and of each step record. |
+//! | Login session | The audit session identifier of the audit token of the message | Each step is bound to one login session. |
 //!
 //! The process identifier of the peer is not a fact of this interface: a
 //! process identifier can name another process a moment later, and the
-//! helper derives no authority from it.
+//! helper derives no authority from it. A transport compares the audit
+//! token of each message with the peer of its connection: the user, the
+//! login session, the process identifier, and the process version
+//! (`ConnectionPeer`). A message of another process, or of another image
+//! of the same process identifier, is refused with no reply.
 //!
 //! # Refusal of a peer that is not verified
 //!
@@ -100,6 +104,131 @@ impl ConnectionCounter {
             self.by_user.remove(&user);
         }
         self.total = self.total.saturating_sub(1);
+    }
+}
+
+/// The audit token of one message: `audit_token_t` of `bsm/audit.h`, eight
+/// words that the kernel wrote for the process that sent the message.
+///
+/// The positions of the words are those that `audit_token_to_au32` of
+/// `bsm/libbsm.h` reads: the audit user, the effective user, the effective
+/// group, the real user, the real group, the process identifier, the
+/// audit session identifier, and the process version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AuditToken([u32; 8]);
+
+impl AuditToken {
+    /// The token with these eight words, as the platform wrote them.
+    pub(crate) const fn from_words(words: [u32; 8]) -> Self {
+        Self(words)
+    }
+
+    /// The effective user of the process.
+    pub(crate) const fn effective_uid(self) -> u32 {
+        self.0[1]
+    }
+
+    /// The process identifier, a `pid_t`.
+    pub(crate) const fn pid(self) -> i32 {
+        self.0[5].cast_signed()
+    }
+
+    /// The audit session identifier, an `au_asid_t` (`pid_t`).
+    pub(crate) const fn audit_session(self) -> i32 {
+        self.0[6].cast_signed()
+    }
+
+    /// The process version: the kernel gives each new process image a new
+    /// value, so a process identifier that names another process a moment
+    /// later has another version.
+    pub(crate) const fn pid_version(self) -> u32 {
+        self.0[7]
+    }
+}
+
+/// Why a transport refused a message for the facts of its token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeerMismatch {
+    /// The platform gave no audit token for the message.
+    NoToken,
+    /// The token names another user, another login session, another
+    /// process, or another generation of the process than the connection.
+    Changed,
+}
+
+/// The peer of one connection, as the platform reported it for the
+/// connection, and the process generation of its first message.
+///
+/// The facts of each message come from the audit token of that message
+/// ([`ConnectionPeer::admit`]). A message whose token does not name the
+/// same user, login session, process, and process generation as the
+/// connection is refused: the connection then belongs to no peer that the
+/// helper validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConnectionPeer {
+    effective_uid: u32,
+    audit_session: i32,
+    pid: i32,
+    pid_version: Option<u32>,
+}
+
+/// The facts of one admitted message, from its audit token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MessagePeer {
+    /// The effective user of the token.
+    pub(crate) effective_uid: u32,
+    /// The audit session identifier of the token.
+    pub(crate) audit_session: i32,
+}
+
+impl ConnectionPeer {
+    /// The peer that the platform recorded for a connection.
+    pub(crate) const fn new(effective_uid: u32, audit_session: i32, pid: i32) -> Self {
+        Self {
+            effective_uid,
+            audit_session,
+            pid,
+            pid_version: None,
+        }
+    }
+
+    /// The effective user that the platform recorded for the connection.
+    pub(crate) const fn effective_uid(&self) -> u32 {
+        self.effective_uid
+    }
+
+    /// Admits one message with the audit token `token`, and gives the
+    /// facts of the message from it.
+    ///
+    /// The first admitted message binds the connection to the process
+    /// version of its token. Each later message must have the same
+    /// version.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerMismatch::NoToken`] when there is no token or the
+    /// token names no process, and [`PeerMismatch::Changed`] when the
+    /// token differs from the connection. A refused message binds
+    /// nothing.
+    pub(crate) fn admit(&mut self, token: Option<AuditToken>) -> Result<MessagePeer, PeerMismatch> {
+        let token: AuditToken = token.ok_or(PeerMismatch::NoToken)?;
+        if token.pid() <= 0 {
+            return Err(PeerMismatch::NoToken);
+        }
+        let same_process: bool = token.effective_uid() == self.effective_uid
+            && token.audit_session() == self.audit_session
+            && token.pid() == self.pid
+            && self
+                .pid_version
+                .is_none_or(|version: u32| version == token.pid_version());
+        if !same_process {
+            return Err(PeerMismatch::Changed);
+        }
+        self.pid_version = Some(token.pid_version());
+        Ok(MessagePeer {
+            effective_uid: token.effective_uid(),
+            audit_session: token.audit_session(),
+        })
     }
 }
 

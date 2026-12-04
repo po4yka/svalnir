@@ -4,10 +4,10 @@ use std::time::Instant;
 
 use super::fake::FakePeer;
 use super::{
-    AGENT_SIGNING_IDENTIFIER, CodeVerification, ConnectionCounter, MACH_SERVICE_NAME,
-    MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
-    MAX_PENALIZED_USERS, PENALTY_WINDOW, PeerFacts, PeerPolicy, PenaltyLimiter, PolicyError,
-    UnverifiedReason, requirement_text,
+    AGENT_SIGNING_IDENTIFIER, AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer,
+    MACH_SERVICE_NAME, MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
+    MAX_PENALIZED_USERS, MessagePeer, PENALTY_WINDOW, PeerFacts, PeerMismatch, PeerPolicy,
+    PenaltyLimiter, PolicyError, UnverifiedReason, requirement_text,
 };
 use svalnir_core::process::Uid;
 
@@ -167,4 +167,108 @@ fn the_connection_limit_is_for_one_user_and_for_the_transport() {
     // A close of a user with no counted connection changes nothing.
     counter.close(user + 1);
     assert_eq!(counter.total, MAX_PEER_CONNECTIONS);
+}
+
+/// The audit token of a process of `uid` in `session` with `pid` and
+/// `version`, in the word order of `bsm/libbsm.h`.
+fn token(uid: u32, session: i32, pid: i32, version: u32) -> AuditToken {
+    AuditToken::from_words([
+        uid,
+        uid,
+        20,
+        uid,
+        20,
+        pid.cast_unsigned(),
+        session.cast_unsigned(),
+        version,
+    ])
+}
+
+const PID: i32 = 4242;
+
+fn connection() -> ConnectionPeer {
+    ConnectionPeer::new(USER, SESSION.cast_signed(), PID)
+}
+
+#[test]
+fn the_facts_of_a_message_come_from_its_own_audit_token() {
+    let mut peer: ConnectionPeer = connection();
+
+    let admitted = peer.admit(Some(token(USER, SESSION.cast_signed(), PID, 7)));
+
+    assert_eq!(
+        admitted,
+        Ok(MessagePeer {
+            effective_uid: USER,
+            audit_session: SESSION.cast_signed(),
+        })
+    );
+    // The same process generation is admitted again.
+    assert!(
+        peer.admit(Some(token(USER, SESSION.cast_signed(), PID, 7)))
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_message_of_another_user_session_or_process_is_refused() {
+    let session: i32 = SESSION.cast_signed();
+    for other in [
+        token(USER + 1, session, PID, 7),
+        token(0, session, PID, 7),
+        token(USER, session + 1, PID, 7),
+        token(USER, -1, PID, 7),
+        token(USER, session, PID + 1, 7),
+    ] {
+        let mut peer: ConnectionPeer = connection();
+        assert_eq!(
+            peer.admit(Some(other)),
+            Err(PeerMismatch::Changed),
+            "{other:?}"
+        );
+        // The refused message bound nothing: the peer of the connection
+        // is still admitted, with any process version.
+        assert!(peer.admit(Some(token(USER, session, PID, 9))).is_ok());
+    }
+}
+
+#[test]
+fn a_reused_process_identifier_is_refused_after_the_first_message() {
+    let session: i32 = SESSION.cast_signed();
+    let mut peer: ConnectionPeer = connection();
+    assert!(peer.admit(Some(token(USER, session, PID, 7))).is_ok());
+
+    // Another image with the same process identifier, user, and session.
+    assert_eq!(
+        peer.admit(Some(token(USER, session, PID, 8))),
+        Err(PeerMismatch::Changed)
+    );
+    assert!(peer.admit(Some(token(USER, session, PID, 7))).is_ok());
+}
+
+#[test]
+fn a_message_with_no_token_or_no_process_is_refused() {
+    let session: i32 = SESSION.cast_signed();
+    let mut peer: ConnectionPeer = connection();
+    assert_eq!(peer.admit(None), Err(PeerMismatch::NoToken));
+    let mut no_process: ConnectionPeer = ConnectionPeer::new(USER, session, 0);
+    assert_eq!(
+        no_process.admit(Some(token(USER, session, 0, 7))),
+        Err(PeerMismatch::NoToken)
+    );
+    assert_eq!(
+        no_process.admit(Some(token(USER, session, -1, 7))),
+        Err(PeerMismatch::NoToken)
+    );
+}
+
+#[test]
+fn the_words_of_an_audit_token_are_read_in_the_order_of_libbsm() {
+    let token: AuditToken = AuditToken::from_words([1, 2, 3, 4, 5, 6, u32::MAX, 8]);
+    assert_eq!(token.effective_uid(), 2);
+    assert_eq!(token.pid(), 6);
+    // `au_asid_t` is signed: the default session is -1, not a large
+    // session number.
+    assert_eq!(token.audit_session(), -1);
+    assert_eq!(token.pid_version(), 8);
 }

@@ -16,8 +16,18 @@
 //! | Fact | Call |
 //! | --- | --- |
 //! | Code identity | `SecCodeCreateWithXPCMessage` for the message, then `SecCodeCheckValidity` against the requirement of the [`PeerPolicy`] |
-//! | Effective user | `xpc_connection_get_euid` |
-//! | Login session | `xpc_connection_get_asid` |
+//! | Effective user | The audit token of the message (`xpc_dictionary_get_audit_token`) |
+//! | Login session | The audit session identifier of the same audit token |
+//!
+//! At a new connection the transport records the effective user, the
+//! audit session, and the process identifier that XPC reports for it
+//! (`xpc_connection_get_euid`, `xpc_connection_get_asid`, and
+//! `xpc_connection_get_pid`). The first message binds the connection to
+//! the process version of its audit token. A message whose token names
+//! another user, session, process, or process version, or that has no
+//! token, gets no reply: the transport cancels the connection, counts a
+//! penalized message of the user of the connection, and calls no code
+//! identity API for it.
 //!
 //! The Mach service listener also gives the requirement to XPC with
 //! `xpc_connection_set_peer_code_signing_requirement` (macOS 12 and
@@ -63,8 +73,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::{
-    CodeVerification, ConnectionCounter, PeerFacts, PeerPolicy, PenaltyLimiter, Reply,
-    RequestHandler, Transport, TransportError, UnverifiedReason, requirement_text,
+    AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer, MessagePeer, PeerFacts,
+    PeerPolicy, PenaltyLimiter, Reply, RequestHandler, Transport, TransportError, UnverifiedReason,
+    requirement_text,
 };
 use crate::request::{CodeIdentity, MAX_ENCODED_REQUEST_BYTES};
 
@@ -253,10 +264,13 @@ fn accept(
     live: &Arc<Mutex<ConnectionCounter>>,
     limiter: &Arc<Mutex<PenaltyLimiter>>,
 ) {
-    // The platform recorded the two values for the connection. They are
-    // not values of a message.
-    let effective_uid: u32 = peer.effective_uid();
-    let audit_session: i64 = i64::from(peer.audit_session());
+    // The platform recorded the values for the connection. The facts of
+    // each message come from the audit token of that message, which must
+    // agree with them.
+    let recorded: ConnectionPeer =
+        ConnectionPeer::new(peer.effective_uid(), peer.audit_session(), peer.pid());
+    let effective_uid: u32 = recorded.effective_uid();
+    let bound: Mutex<ConnectionPeer> = Mutex::new(recorded);
     // A counter that cannot count admits no connection.
     let counted: bool = live.lock().is_ok_and(|mut live| live.open(effective_uid));
     // The handler has a reference to its own connection, to reply and to
@@ -289,10 +303,25 @@ fn accept(
                     connection.cancel();
                     return;
                 }
+                let token: Option<AuditToken> = message.audit_token().map(AuditToken::from_words);
+                // A poisoned binding cannot compare, so it admits nothing.
+                let admitted: Option<MessagePeer> = bound
+                    .lock()
+                    .ok()
+                    .and_then(|mut bound| bound.admit(token).ok());
+                let Some(sender) = admitted else {
+                    // No reply: the message is not one of the peer that
+                    // the connection has.
+                    connection.cancel();
+                    if let Ok(mut limiter) = limiter.lock() {
+                        limiter.penalize(effective_uid, now);
+                    }
+                    return;
+                };
                 let facts: PeerFacts = PeerFacts::from_platform(
                     verifier.verify(message),
-                    Some(effective_uid),
-                    Some(audit_session),
+                    Some(sender.effective_uid),
+                    Some(i64::from(sender.audit_session)),
                 );
                 let reply: Reply = match request_bytes(message) {
                     Some(bytes) => handler.handle(&facts, bytes),

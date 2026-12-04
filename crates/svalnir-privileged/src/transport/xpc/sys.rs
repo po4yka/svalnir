@@ -47,6 +47,12 @@ struct Opaque {
     _private: [u8; 0],
 }
 
+/// `audit_token_t` of `bsm/audit.h`: eight `unsigned int` words.
+#[repr(C)]
+struct AuditTokenWords {
+    val: [u32; 8],
+}
+
 /// `XPC_CONNECTION_MACH_SERVICE_LISTENER` of `xpc/connection.h`.
 const MACH_SERVICE_LISTENER: u64 = 1;
 
@@ -81,6 +87,12 @@ unsafe extern "C" {
     fn xpc_connection_get_euid(connection: XpcObject) -> libc::uid_t;
     // `au_asid_t` of `bsm/audit.h` is `pid_t`.
     fn xpc_connection_get_asid(connection: XpcObject) -> libc::pid_t;
+    fn xpc_connection_get_pid(connection: XpcObject) -> libc::pid_t;
+    // Exported by libxpc and declared in no public header of the SDK. It
+    // writes the audit token that the kernel attached to a received
+    // message, and leaves the buffer as it is for a dictionary that this
+    // process made.
+    fn xpc_dictionary_get_audit_token(dictionary: XpcObject, token: *mut AuditTokenWords);
     fn xpc_connection_set_peer_code_signing_requirement(
         connection: XpcObject,
         requirement: *const c_char,
@@ -325,6 +337,13 @@ impl Connection {
         // recorded for the connection.
         unsafe { xpc_connection_get_asid(self.0.as_ptr()) }
     }
+
+    /// The process identifier of the peer, from the platform.
+    pub(super) fn pid(&self) -> i32 {
+        // SAFETY: the connection is live. The call reads a value that XPC
+        // recorded for the connection.
+        unsafe { xpc_connection_get_pid(self.0.as_ptr()) }
+    }
 }
 
 /// A dictionary that this process made: a reply, or a request of a test.
@@ -383,6 +402,18 @@ impl<'event> Message<'event> {
         // bytes of the message. The message is immutable and lives for
         // `'event`, and `u8` has no alignment requirement.
         Some(unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) })
+    }
+
+    /// The audit token that the kernel attached to the message. `None`
+    /// when XPC wrote no token: the buffer starts as zeros, and a token of
+    /// a received message names a process, so it is never all zeros.
+    pub(super) fn audit_token(self) -> Option<[u32; 8]> {
+        let mut token: AuditTokenWords = AuditTokenWords { val: [0; 8] };
+        // SAFETY: the message is a live dictionary for `'event`, and
+        // `token` is valid for a write of one `audit_token_t`, which has
+        // the layout of `AuditTokenWords`.
+        unsafe { xpc_dictionary_get_audit_token(self.pointer.as_ptr(), &raw mut token) };
+        (token.val != [0; 8]).then_some(token.val)
     }
 
     /// Makes the reply dictionary of the message. `None` when the peer

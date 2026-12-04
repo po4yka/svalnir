@@ -1,5 +1,3 @@
-//! The parse-and-validate pass.
-
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -20,44 +18,26 @@ use super::template::{TEMPLATE_REVISION, Template};
 use crate::id::RuleId;
 use crate::quantity::{Bytes, EntryCount};
 
-/// The largest accepted size of a configuration text, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
-/// The largest number of `[[memory_guard.app_budgets]]` tables.
 pub const MAX_APP_BUDGETS: usize = 256;
 
-/// The result of [`parse_and_validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Validation {
-    /// The checks that ran and the checks that need the agent.
     pub checks: CheckReport,
-    /// The validated configuration, or each finding of the portable checks.
-    /// A list of findings is not empty.
     pub result: Result<ValidatedConfig, Vec<Finding>>,
 }
 
 impl Validation {
-    /// The validated configuration, when the portable checks passed.
     pub fn config(&self) -> Option<&ValidatedConfig> {
         self.result.as_ref().ok()
     }
 
-    /// The findings. The list is empty when the portable checks passed.
     pub fn findings(&self) -> &[Finding] {
         self.result.as_ref().err().map_or(&[], Vec::as_slice)
     }
 }
 
-/// Parses a configuration text and does the portable checks: syntax, schema,
-/// and the required relationships of `docs/POLICY_SPEC.md` section 3.
-///
-/// The function is pure. It does not read a file, the environment, or the
-/// clock, and it does not expand a path. It reports each finding of the
-/// document, not only the first finding.
-///
-/// A result without findings is a validated proposal. It is not a statement
-/// that the configuration can become active: [`Validation::checks`] names
-/// the live checks that only the agent can do.
 pub fn parse_and_validate(text: &str) -> Validation {
     let mut context: Context = Context::default();
     let table: Option<Table> = parse_document(&mut context, text);
@@ -94,8 +74,6 @@ fn parse_document(context: &mut Context, text: &str) -> Option<Table> {
                 .span()
                 .and_then(|span| text.get(..span.start))
                 .map(location_after);
-            // The parser message can repeat text of the document, thus the
-            // finding has a fixed message and the position.
             context.report_at(
                 FindingCode::Syntax,
                 "",
@@ -107,7 +85,6 @@ fn parse_document(context: &mut Context, text: &str) -> Option<Table> {
     }
 }
 
-/// The position of the character that follows `before`.
 fn location_after(before: &str) -> Location {
     let line: usize = before.matches('\n').count() + 1;
     let line_start: usize = before.rfind('\n').map_or(0, |index| index + 1);
@@ -121,8 +98,6 @@ fn location_after(before: &str) -> Location {
     }
 }
 
-/// Reads the document. The flag is false when the schema version stopped the
-/// read before the tables.
 fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfig>, bool) {
     let template: Template = Template::schema_v1();
     let mut root: TableReader<'_> = TableReader::new(Some(table), String::new());
@@ -138,8 +113,6 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
         );
         return (None, false);
     }
-    // An absent or mistyped version has a finding. Read the tables as
-    // version 1, so that one pass shows the other findings also.
     let _: Option<i64> = root.require(context, "schema_version", version);
 
     let agent_table: TableReader<'_> = root.table(context, "agent");
@@ -166,7 +139,6 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
     let privacy: Privacy = read_privacy(context, privacy_table, &template.privacy);
     root.finish(context);
 
-    // A plan that the agent prepares must allow the grace interval.
     require_order(
         context,
         FindingCode::TimingOrder,
@@ -191,15 +163,12 @@ fn read_document(context: &mut Context, table: &Table) -> (Option<ValidatedConfi
     (Some(config), true)
 }
 
-/// The relation that two values must have.
 #[derive(Debug, Clone, Copy)]
 enum Relation {
     Less,
     AtMost,
 }
 
-/// Reports a finding when `left` and `right` do not have the relation. A
-/// `None` value already has a finding, and the function ignores the pair.
 fn require_order<T: PartialOrd>(
     context: &mut Context,
     code: FindingCode,
@@ -236,7 +205,6 @@ fn require_order<T: PartialOrd>(
     );
 }
 
-/// Reads an enumeration value.
 fn read_choice<T: Copy>(
     context: &mut Context,
     read: Read<(String, &str)>,
@@ -266,8 +234,6 @@ fn read_choice<T: Copy>(
     }
 }
 
-/// Converts each text of a list and reports each entry that occurs again.
-/// An absent list is empty.
 fn read_list<T: Ord + Clone>(
     context: &mut Context,
     read: Read<Vec<(String, &str)>>,
@@ -326,8 +292,6 @@ const BUNDLE_ID_GRAMMAR: &str =
     "a bundle identifier has 1 to 255 characters of `A-Za-z0-9`, `.`, `-`, and `_`";
 const IDENTIFIER_GRAMMAR: &str = "the identifier has 1 to 128 characters of `A-Za-z0-9._:-`";
 
-/// Reads `[agent]`. The second value is `plan_ttl` for the check against the
-/// grace period, or `None` when the key has a finding.
 fn read_agent(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -355,8 +319,6 @@ fn read_agent(
         .or_template(defaults.plan_ttl);
     let manual_plan_ttl = table.duration(context, "manual_plan_ttl");
 
-    // The fast sampling interval must fit the maximum qualification gap and
-    // the decision freshness limit.
     let pressure_path: String = table.key_path("pressure_sample_interval");
     for (key, limit) in [
         ("max_qualifying_sample_gap", max_gap),
@@ -384,9 +346,6 @@ fn read_agent(
     (agent, plan_ttl)
 }
 
-/// The value of the key, or the template value when the key is absent or
-/// has a finding. A value with a finding never reaches a caller, because the
-/// result then has no configuration.
 fn value_or<T>(read: Read<T>, template: T) -> T {
     match read {
         Read::Valid(value) => value,
@@ -398,8 +357,6 @@ fn names<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     values.collect()
 }
 
-/// Reads `[protections]`. An absent `excluded_paths` has the personal
-/// folders of the template; a list in the document replaces them.
 fn read_protections(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -421,8 +378,6 @@ fn read_protections(
     }
 }
 
-/// Reads a protection flag. In schema version 1, `false` is a finding: the
-/// flag makes the protection visible and cannot remove it.
 fn read_protection(context: &mut Context, table: &mut TableReader<'_>, key: &'static str) -> bool {
     if table.boolean(context, key) == Read::Valid(false) {
         context.report(
@@ -448,9 +403,6 @@ fn read_exclusions(context: &mut Context, mut table: TableReader<'_>) -> DiskExc
     exclusions
 }
 
-/// Checks a sequence of values that must ascend. Each valid value is
-/// compared with the nearest valid value before it, thus a value with a
-/// finding does not hide a wrong order of its neighbors.
 fn require_ascending<T: PartialOrd + Copy, const N: usize>(
     context: &mut Context,
     code: FindingCode,
@@ -514,7 +466,6 @@ fn read_item_limit(
     }
 }
 
-/// The byte thresholds and ceilings of `[disk_guard]`.
 fn read_disk_sizes(
     context: &mut Context,
     table: &mut TableReader<'_>,
@@ -566,8 +517,6 @@ fn read_disk_sizes(
     ]
 }
 
-/// Reads the volume selectors. An enabled guard with an explicit empty list
-/// is a finding, because the guard then protects nothing.
 fn read_volumes(
     context: &mut Context,
     table: &mut TableReader<'_>,
@@ -704,17 +653,12 @@ fn read_disk_guard(
     }
 }
 
-/// The `id` and `bundle_id` values of the budgets that are read.
 #[derive(Debug, Default)]
 struct BudgetIdentifiers {
     ids: BTreeSet<AppBudgetId>,
     bundle_ids: BTreeSet<BundleId>,
 }
 
-/// Reads one application budget. `None` means that a required key is absent
-/// or has a finding. A valid identifier goes into `seen` also when another
-/// key of the budget has a finding, so that a later budget with the same
-/// identifier gets its finding in the same pass.
 fn read_app_budget(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -764,7 +708,6 @@ fn read_app_budget(
     let soft: Option<Bytes> = table.require(context, "footprint_soft", soft_read);
     let stop_read = table.size(context, "footprint_stop");
     let stop: Option<Bytes> = table.require(context, "footprint_stop", stop_read);
-    // An absent recovery threshold has the value of the soft threshold.
     let recover: Option<Bytes> = match table.size(context, "footprint_recover") {
         Read::Absent => soft,
         Read::Invalid => None,
@@ -813,11 +756,6 @@ fn read_app_budget(
     })
 }
 
-/// Reads the application budgets.
-///
-/// The second value is true when the document has budget tables, or when it
-/// has an `app_budgets` key that was rejected (wrong type or too many entries).
-/// A rejected key already has its finding; it is not the same as no budget.
 fn read_app_budgets(context: &mut Context, table: &mut TableReader<'_>) -> (Vec<AppBudget>, bool) {
     let mut seen: BudgetIdentifiers = BudgetIdentifiers::default();
     let before: usize = context.finding_count();
@@ -831,8 +769,6 @@ fn read_app_budgets(context: &mut Context, table: &mut TableReader<'_>) -> (Vec<
     (budgets, count)
 }
 
-/// Reads `[memory_guard]`. The second value is `grace_period` for the check
-/// against the plan lifetime, or `None` when the key has a finding.
 fn read_memory_guard(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -882,8 +818,6 @@ fn read_memory_guard(
         read_app_budgets(context, &mut table);
     table.finish(context);
 
-    // An enabled guard with no eligible group and no budget can select no
-    // application: the protection is silently off.
     let enabled: bool = value_or(enabled, defaults.enabled);
     if enabled && !budget_tables && eligible_groups.as_ref().is_some_and(Vec::is_empty) {
         context.report(
@@ -920,9 +854,6 @@ fn read_memory_guard(
     (memory_guard, grace)
 }
 
-/// Reads `[cleanup]`. A quiet period outside [`MIN_QUIET_PERIOD`] to
-/// [`MAX_QUIET_PERIOD`] has a finding. The template has no layout, so the
-/// layouts are the tables of the document only.
 fn read_cleanup(context: &mut Context, mut table: TableReader<'_>, defaults: &Cleanup) -> Cleanup {
     let mut projects_table: TableReader<'_> = table.table(context, "projects");
     let path: String = projects_table.key_path("quiet_period");
@@ -965,10 +896,6 @@ fn read_cleanup(context: &mut Context, mut table: TableReader<'_>, defaults: &Cl
     Cleanup { projects, caches }
 }
 
-/// Reads `paseo_executable` of `[cleanup.projects]`: a path that starts with
-/// `/` or `~/`, with no `.` or `..` component, that names a file below its
-/// base. The key has no effect while `paseo_agents` is false, so it is not a
-/// finding then.
 fn read_paseo_executable(context: &mut Context, table: &mut TableReader<'_>) -> Option<ConfigPath> {
     let key: String = table.key_path("paseo_executable");
     let Read::Valid((_, text)) = table.text(context, "paseo_executable") else {

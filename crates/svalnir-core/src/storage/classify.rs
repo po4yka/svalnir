@@ -1,19 +1,3 @@
-//! The classifier: one category for each path.
-//!
-//! The path rules (home paths, absolute paths, the Trash of a volume, and
-//! the search roots) are in a tree of path names from `/`. A [`Placement`]
-//! of a directory keeps the nodes of the tree that its path reaches, so the
-//! placement of a child compares only the children of those nodes. Below
-//! the deepest path rule, the set is empty and the placement of a child
-//! costs one look-up of the layouts by name.
-//!
-//! The deepest location that contains an object gives its category. Two
-//! rules of one path compare their categories in the order of the table of
-//! `docs/RESOURCE_MODEL.md` section 8, then their positions in the rule
-//! list. An object that no location contains has the category `other` in
-//! the home directory and `system` outside it; with no known home
-//! directory, the category is `other`.
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -26,38 +10,26 @@ use super::rules::{
 };
 use super::{Confidence, StorageCategory};
 
-/// The position of a rule in [`Classifier::rules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RuleId(u32);
 
 impl RuleId {
-    /// The position in [`Classifier::rules`].
     pub const fn index(self) -> usize {
         self.0 as usize
     }
 }
 
-/// The inputs of a classifier that come from the host and the
-/// configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClassifierContext {
-    /// The home directory of the user, as an absolute path. `None` when it
-    /// is not known.
     pub home: Option<LosslessPath>,
-    /// The user, for the Trash folder of a volume.
     pub user: Option<Uid>,
-    /// The configured project search roots, as absolute paths.
     pub search_roots: Vec<LosslessPath>,
-    /// The layouts of generated directories, in their order of precedence.
     pub layouts: Vec<DirectoryLayout>,
 }
 
-/// One name of a path rule.
 #[derive(Debug, Clone)]
 enum Segment {
-    /// A name, compared with the case of ASCII letters ignored.
     Literal(Vec<u8>),
-    /// Each one name.
     Any,
 }
 
@@ -70,17 +42,13 @@ impl Segment {
     }
 }
 
-/// One node of the tree of path rules.
 #[derive(Debug, Clone, Default)]
 struct Node {
     children: Vec<(Segment, u32)>,
-    /// The rules whose path ends at this node.
     rules: Vec<RuleId>,
-    /// Whether the node is the home directory.
     home: bool,
 }
 
-/// A layout with its names split.
 #[derive(Debug, Clone)]
 struct LayoutEntry {
     rule: RuleId,
@@ -88,57 +56,40 @@ struct LayoutEntry {
     first_is_pattern: bool,
 }
 
-/// The classification of a directory, which its children inherit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placement {
-    /// The nodes of the tree of path rules that the path reaches.
     active: Vec<u32>,
-    /// The rule of the deepest location that contains the directory.
     location: Option<RuleId>,
-    /// The category of that location.
     located: Option<StorageCategory>,
-    /// The rule whose location is this directory.
     matched: Option<RuleId>,
-    /// Whether the directory is the home directory or below it.
     in_home: bool,
-    /// Whether the home directory is known.
     home_known: bool,
 }
 
 impl Placement {
-    /// The category of the directory.
     pub fn category(&self) -> StorageCategory {
         fallback(self.located, self.in_home, self.home_known)
     }
 
-    /// The rule whose location is exactly this directory.
     pub fn matched(&self) -> Option<RuleId> {
         self.matched
     }
 
-    /// The rule of the deepest location that contains the directory.
     pub fn location(&self) -> Option<RuleId> {
         self.location
     }
 }
 
-/// The classification of an object that is not a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Classification {
-    /// The category of the object.
     pub category: StorageCategory,
-    /// The rule whose location is exactly this object.
     pub matched: Option<RuleId>,
 }
 
-/// The kind of an object that is not a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeafKind {
-    /// A regular file.
     File,
-    /// A symbolic link.
     Symlink,
-    /// A FIFO, a socket, or a device node.
     Other,
 }
 
@@ -150,8 +101,6 @@ fn fallback(located: Option<StorageCategory>, in_home: bool, home_known: bool) -
     }
 }
 
-/// The names of a path: each name between `/`, with no empty name and no
-/// `.`. A `..` removes the name before it, as a lexical step.
 fn names(path: &[u8]) -> Vec<&[u8]> {
     let mut result: Vec<&[u8]> = Vec::new();
     for name in path.split(|byte| *byte == b'/') {
@@ -170,34 +119,25 @@ fn is_pattern(name: &[u8]) -> bool {
     name.iter().any(|byte| matches!(byte, b'*' | b'?'))
 }
 
-/// The longest extension that an extension rule can have. A longer
-/// extension matches no rule, and the classifier does not copy it.
 const MAX_EXTENSION_BYTES: usize = 16;
 
-/// The name extension of a file name, with the case kept: the bytes after
-/// the last `.`, when the name has a `.` after its first byte.
 fn extension_of(name: &[u8]) -> Option<&[u8]> {
     let position: usize = name.iter().rposition(|byte| *byte == b'.')?;
     (position > 0 && position + 1 < name.len()).then(|| &name[position + 1..])
 }
 
-/// The classifier of one scan.
 #[derive(Debug, Clone)]
 pub struct Classifier {
     rules: Vec<StorageRule>,
     nodes: Vec<Node>,
-    /// The layouts by their last name, for a last name that is a literal.
     layouts_by_name: HashMap<Vec<u8>, Vec<usize>>,
-    /// The layouts of one name that is a pattern.
     pattern_layouts: Vec<usize>,
     layouts: Vec<LayoutEntry>,
-    /// The extension rules, by the extension in lowercase letters.
     extensions: HashMap<Vec<u8>, RuleId>,
     home_known: bool,
 }
 
 impl Classifier {
-    /// Makes the classifier of the built-in rules and of `context`.
     pub fn new(context: &ClassifierContext) -> Self {
         let mut classifier = Self {
             rules: Vec::with_capacity(BUILTIN_RULES.len() + context.layouts.len()),
@@ -250,18 +190,14 @@ impl Classifier {
         classifier
     }
 
-    /// The rules, in their positions: the built-in rules, then the rules of
-    /// the layouts of the context.
     pub fn rules(&self) -> &[StorageRule] {
         &self.rules
     }
 
-    /// The rule at `id`.
     pub fn rule(&self, id: RuleId) -> Option<&StorageRule> {
         self.rules.get(id.index())
     }
 
-    /// Adds the path of names to the tree, and returns its node.
     fn insert(&mut self, path: &[Vec<u8>]) -> u32 {
         let mut node: u32 = 0;
         for name in path {
@@ -378,8 +314,6 @@ impl Classifier {
         self.rules.push(rule);
     }
 
-    /// The better of two rules for one path: the earlier category, then the
-    /// earlier rule.
     fn better(&self, current: Option<RuleId>, candidate: RuleId) -> RuleId {
         let key = |id: RuleId| {
             self.rule(id)
@@ -391,9 +325,6 @@ impl Classifier {
         }
     }
 
-    /// The nodes that a child named `name` of `active` reaches, the best rule
-    /// of a path rule that ends there and that applies to `kind`, and whether
-    /// one of them is the home directory.
     fn step(
         &self,
         active: &[u32],
@@ -430,8 +361,6 @@ impl Classifier {
         (reached, best, home)
     }
 
-    /// The best layout rule for the directory at `path`, whose last name is
-    /// the name of the directory.
     fn layout_rule(&self, path: &[&[u8]], probe: &mut dyn MarkerProbe) -> Option<RuleId> {
         let name: &[u8] = path.last()?;
         let mut best: Option<RuleId> = None;
@@ -497,10 +426,6 @@ impl Classifier {
             .any(|marker| probe.has_marker(count, marker))
     }
 
-    /// The placement of the scan root at `path`, an absolute path. The path
-    /// rules apply to each name of the path. A layout applies only to the
-    /// last name: `probe` answers for the root directory (level 0) and the
-    /// directories above it.
     pub fn place_root(&self, path: &[u8], probe: &mut dyn MarkerProbe) -> Placement {
         let all: Vec<&[u8]> = names(path);
         let mut placement = Placement {
@@ -529,9 +454,6 @@ impl Classifier {
         placement
     }
 
-    /// The placement of the directory at `path`, a child of the directory
-    /// of `parent`. `probe` answers for the child (level 0) and the
-    /// directories above it.
     pub fn place_directory(
         &self,
         parent: &Placement,
@@ -564,16 +486,12 @@ impl Classifier {
         }
     }
 
-    /// The classification of the object `name`, which is not a directory, in
-    /// the directory of `parent`.
     pub fn place_leaf(&self, parent: &Placement, name: &[u8], kind: LeafKind) -> Classification {
         let (_, mut best, _) = if parent.active.is_empty() {
             (Vec::new(), None, false)
         } else {
             self.step(&parent.active, name, false)
         };
-        // A path rule of kind `Any` can name a file; an extension rule
-        // applies to a regular file only.
         if kind == LeafKind::File
             && let Some(extension) = extension_of(name)
             && extension.len() <= MAX_EXTENSION_BYTES
@@ -595,7 +513,6 @@ impl Classifier {
         }
     }
 
-    /// The confidence of the rule `id`, for a report.
     pub fn confidence(&self, id: RuleId) -> Option<Confidence> {
         self.rule(id).map(|rule| rule.confidence)
     }

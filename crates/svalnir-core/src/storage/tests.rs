@@ -12,7 +12,6 @@ use super::{
 
 const HOME: &str = "/Users/ada";
 
-/// A probe that finds the markers whose name is in its list, at each level.
 struct Markers(Vec<&'static str>);
 
 impl MarkerProbe for Markers {
@@ -21,7 +20,6 @@ impl MarkerProbe for Markers {
     }
 }
 
-/// A probe that records each question.
 #[derive(Default)]
 struct Recorder(Vec<(usize, String)>);
 
@@ -64,8 +62,6 @@ fn context() -> ClassifierContext {
     }
 }
 
-/// The category of `path`, with each directory placed below the root `/`
-/// one name at a time, as a scan does.
 fn walk(classifier: &Classifier, path: &str, probe: &mut dyn MarkerProbe) -> StorageCategory {
     let mut placement = classifier.place_root(b"/", probe);
     let mut current = String::new();
@@ -219,12 +215,10 @@ fn an_object_that_no_location_contains_has_a_fallback_category() {
     );
     assert_eq!(category("/usr/local/lib"), StorageCategory::System);
     assert_eq!(category("/Users"), StorageCategory::System);
-    // The Trash of another user on a volume is not the Trash of this user.
     assert_eq!(
         category("/Volumes/Backup/.Trashes/502"),
         StorageCategory::System
     );
-    // With no known home directory, the fallback is `other`.
     let classifier = Classifier::new(&ClassifierContext::default());
     assert_eq!(
         walk(&classifier, "/usr/local", &mut NoMarkers),
@@ -250,7 +244,6 @@ fn the_deepest_location_wins() {
 
 #[test]
 fn the_earlier_category_wins_for_one_path() {
-    // A search root that is also the Documents folder is developer data.
     let mut with_documents = context();
     with_documents.search_roots =
         vec![LosslessPath::from_bytes(b"/Users/ada/Documents".to_vec()).unwrap()];
@@ -272,7 +265,6 @@ fn a_layout_needs_its_name_and_a_marker() {
         ),
         StorageCategory::Documents
     );
-    // `target` needs the project marker and the inner marker.
     assert_eq!(
         walk(
             &classifier,
@@ -302,7 +294,6 @@ fn a_layout_asks_for_its_markers_at_the_project_directory() {
         &mut probe,
     );
     assert_eq!(placement.category(), StorageCategory::BuildOutput);
-    // Two names: the project directory is two levels above the candidate.
     assert_eq!(probe.0, vec![(2, "*.tf".to_owned())]);
     assert!(placement.matched().is_some());
 }
@@ -360,9 +351,6 @@ fn the_names_ignore_the_case_of_ascii_letters() {
 
 #[test]
 fn the_root_placement_is_the_placement_of_a_walk_with_no_marker() {
-    // A deterministic random walk: each path of names from a small set has
-    // the same category when it is placed in one step and one name at a
-    // time. With no marker, no layout matches, so the two methods agree.
     let names: [&str; 14] = [
         "Users",
         "ada",

@@ -1,6 +1,3 @@
-//! The memory guard: the global-pressure trigger, the application-budget
-//! trigger, candidate eligibility, ranking, and the first intervention.
-
 use super::{
     BASE_CONFIG, GIB, Harness, SECOND, app, app_with, application_association, memory_snapshot,
     monotonic, process,
@@ -23,7 +20,6 @@ fn explanation(reason: DecisionReason, detail: ReasonDetail) -> Explanation {
     Explanation::new(reason, detail)
 }
 
-/// Gives the same pressure state every five seconds, from `from` to `to`.
 fn pressure_hold(
     harness: &mut Harness,
     from: u64,
@@ -39,7 +35,6 @@ fn pressure_hold(
 
 #[test]
 fn only_sustained_critical_pressure_makes_the_global_trigger_ready() {
-    // (pressure state, state after 300 seconds)
     let cases: [(PressureState, TriggerState); 4] = [
         (PressureState::Normal, TriggerState::Normal),
         (PressureState::Warning, TriggerState::Advisory),
@@ -97,7 +92,6 @@ fn an_unknown_pressure_state_is_blocked_and_resets_the_window() {
         unknown.global.critical_window.transition,
         WindowTransition::Reset(ResetCause::EvidenceUnusable { .. })
     ));
-    // The time before the unknown state does not count.
     let again: MemoryEvaluation = pressure_hold(&mut harness, 20, 30, &PressureState::Critical);
     assert_eq!(again.global.state, TriggerState::Qualifying);
     assert_eq!(
@@ -132,7 +126,6 @@ fn pressure_evidence_that_is_not_usable_blocks_the_global_trigger() {
             ReasonDetail::CorroborationMissing,
         ),
         (
-            // The corroborating observation is 15 seconds old.
             Box::new(|snapshot| snapshot.corroborating = vec![super::corroboration(0)]),
             DecisionReason::MetricUnavailable,
             ReasonDetail::CorroborationMissing,
@@ -148,7 +141,6 @@ fn pressure_evidence_that_is_not_usable_blocks_the_global_trigger() {
             ReasonDetail::CorroborationMissing,
         ),
         (
-            // The pressure state does not corroborate itself.
             Box::new(|snapshot| {
                 snapshot.corroborating[0].metric_id = crate::observation::metric::MEMORY_PRESSURE;
             }),
@@ -156,7 +148,6 @@ fn pressure_evidence_that_is_not_usable_blocks_the_global_trigger() {
             ReasonDetail::CorroborationMissing,
         ),
         (
-            // The pressure observation is 15 seconds old.
             Box::new(|snapshot| {
                 snapshot.pressure = Some(super::pressure_observation(PressureState::Critical, 0));
             }),
@@ -212,7 +203,6 @@ fn a_warning_holds_the_incident_and_recovery_needs_normal_pressure() {
     let mut harness: Harness = Harness::new();
     pressure_hold(&mut harness, 0, 15, &PressureState::Critical);
 
-    // A warning state permits no new step and is not recovery.
     let held: MemoryEvaluation = pressure_hold(&mut harness, 20, 200, &PressureState::Warning);
     assert_eq!(held.global.state, TriggerState::Held);
     assert!(held.global.latched);
@@ -225,7 +215,6 @@ fn a_warning_holds_the_incident_and_recovery_needs_normal_pressure() {
     );
     assert!(harness.memory.incident.is_some());
 
-    // Critical pressure must qualify again.
     assert_eq!(
         pressure_hold(&mut harness, 205, 215, &PressureState::Critical)
             .global
@@ -240,7 +229,6 @@ fn a_warning_holds_the_incident_and_recovery_needs_normal_pressure() {
         TriggerState::Ready
     );
 
-    // Normal pressure for less than the stable interval, then a warning.
     assert_eq!(
         pressure_hold(&mut harness, 225, 280, &PressureState::Normal)
             .global
@@ -272,7 +260,6 @@ fn budget(evaluation: &MemoryEvaluation) -> &BudgetTrigger {
 
 #[test]
 fn each_footprint_boundary_gives_its_level() {
-    // (footprint, level, state of the first sample, advisory)
     let cases: [(u64, FootprintLevel, TriggerState, bool); 5] = [
         (
             4 * GIB - 1,
@@ -373,7 +360,6 @@ fn a_large_footprint_alone_is_not_a_trigger() {
     let mut harness: Harness = Harness::new();
     let mut last: Option<(MemoryEvaluation, MemorySnapshot)> = None;
     for seconds in (0..=600).step_by(5) {
-        // No budget names this application, and the pressure is normal.
         let snapshot: MemorySnapshot = memory_snapshot(
             PressureState::Normal,
             seconds,
@@ -404,7 +390,6 @@ fn a_large_footprint_alone_is_not_a_trigger() {
 fn a_new_process_generation_resets_the_budget_window() {
     let mut harness: Harness = Harness::new();
     harness.worker_hold(0, 10, 7 * GIB);
-    // The same PID with a new start: a new generation of the application.
     let mut last: Option<MemoryEvaluation> = None;
     for seconds in (15..=40).step_by(5) {
         let worker: ApplicationCandidate = app_with(
@@ -426,8 +411,6 @@ fn a_new_process_generation_resets_the_budget_window() {
         }
         last = Some(evaluation);
     }
-    // 40 s is 30 seconds after the first sample and 25 seconds after the
-    // new generation.
     assert_eq!(budget(&last.unwrap()).state, TriggerState::Qualifying);
     let worker: ApplicationCandidate = app_with(
         "BuildWorker",
@@ -447,7 +430,6 @@ fn a_new_process_generation_resets_the_budget_window() {
 fn a_membership_change_resets_the_budget_window() {
     let mut harness: Harness = Harness::new();
     harness.worker_hold(0, 25, 7 * GIB);
-    // A helper process joined: a new membership snapshot with two members.
     let mut worker: ApplicationCandidate = app_with(
         "BuildWorker",
         "gen_BuildWorker",
@@ -478,7 +460,6 @@ fn a_footprint_below_stop_holds_the_episode_until_stable_recovery() {
     harness.worker_hold(0, 30, 7 * GIB);
     harness.memory.incident.as_mut().unwrap().consumed_slots = 1;
 
-    // Below stop and above recover: no further step, and the episode stays.
     let held: MemoryEvaluation = harness.worker_hold(35, 200, 3 * GIB + 1);
     assert_eq!(budget(&held).state, TriggerState::Held);
     assert!(budget(&held).latched);
@@ -491,7 +472,6 @@ fn a_footprint_below_stop_holds_the_episode_until_stable_recovery() {
     );
     assert_eq!(harness.memory.incident.unwrap().consumed_slots, 1);
 
-    // At the recovery threshold for less than the stable interval.
     let recovering: MemoryEvaluation = harness.worker_hold(205, 260, 3 * GIB);
     assert_eq!(budget(&recovering).state, TriggerState::Recovering);
     assert!(harness.memory.incident.is_some());
@@ -507,8 +487,6 @@ fn an_exit_recovers_the_episode_only_after_the_cooldown_with_a_complete_inventor
     let mut harness: Harness = Harness::new();
     harness.worker_hold(0, 30, 7 * GIB);
 
-    // The application is absent. The cooldown is 10 minutes and the stable
-    // interval is 60 seconds: the longer one applies.
     let mut last: Option<MemoryEvaluation> = None;
     for seconds in (35..=630).step_by(5) {
         last = Some(harness.pressure_at(seconds, PressureState::Normal));
@@ -521,8 +499,6 @@ fn an_exit_recovers_the_episode_only_after_the_cooldown_with_a_complete_inventor
         Nanoseconds::new(600 * SECOND)
     );
 
-    // An inventory that is not complete does not show that the
-    // application is absent.
     let mut partial: MemorySnapshot = memory_snapshot(PressureState::Normal, 635, Vec::new());
     partial.inventory.as_mut().unwrap().coverage = Coverage::Partial;
     let blocked: MemoryEvaluation = harness.memory(635, &partial);
@@ -536,7 +512,6 @@ fn an_exit_recovers_the_episode_only_after_the_cooldown_with_a_complete_inventor
     );
     assert!(budget(&blocked).latched);
 
-    // The window starts again.
     for seconds in (640..=1235).step_by(5) {
         last = Some(harness.pressure_at(seconds, PressureState::Normal));
     }
@@ -548,7 +523,6 @@ fn an_exit_recovers_the_episode_only_after_the_cooldown_with_a_complete_inventor
 
 #[test]
 fn ambiguous_or_unverified_attribution_blocks_the_budget() {
-    // Two verified instances of the application.
     let mut harness: Harness = Harness::new();
     let mut second: ApplicationCandidate =
         app_with("BuildWorker", "gen_second", "members_second", 7 * GIB, 0);
@@ -569,8 +543,6 @@ fn ambiguous_or_unverified_attribution_blocks_the_budget() {
         ReasonDetail::AmbiguousInstances
     );
 
-    // A process that claims the bundle identifier with an attribution
-    // method that this build does not recognize.
     let mut claimed: ApplicationCandidate = app("BuildWorker", 7 * GIB, 0);
     claimed.processes[0].association = ProcessAssociation::Application {
         instance_id: ApplicationInstanceId::new("app_BuildWorker").unwrap(),
@@ -586,8 +558,6 @@ fn ambiguous_or_unverified_attribution_blocks_the_budget() {
     );
 }
 
-/// Plans the intervention at `seconds` with normal pressure and one
-/// candidate, and returns the decision for the candidate.
 fn decide(
     harness: &mut Harness,
     seconds: u64,
@@ -838,7 +808,6 @@ fn each_candidate_fact_gives_its_decision_and_reason() {
 fn a_stale_footprint_skips_the_candidate() {
     let mut harness: Harness = Harness::new();
     let mut snapshot: MemorySnapshot = memory_snapshot(PressureState::Normal, 20, Vec::new());
-    // The footprint is 20 seconds old.
     snapshot.applications = vec![app("Editor", 2 * GIB, 0)];
     let evaluation: MemoryEvaluation = harness.memory(20, &snapshot);
     let clock: EvaluationClock = harness.clock(20);
@@ -857,7 +826,6 @@ fn a_stale_footprint_skips_the_candidate() {
 
 #[test]
 fn the_configuration_decides_foreground_and_group_eligibility() {
-    // With `protect_foreground` off, the foreground status has no effect.
     let text: String =
         BASE_CONFIG.replace("protect_foreground = true", "protect_foreground = false");
     for foreground in [ForegroundStatus::Foreground, ForegroundStatus::Unknown] {
@@ -871,7 +839,6 @@ fn the_configuration_decides_foreground_and_group_eligibility() {
         );
     }
 
-    // With no eligible group, only an application with a budget is in scope.
     let text: String = BASE_CONFIG.replace(
         r#"eligible_groups = ["background-user-applications", "managed-jobs"]"#,
         "eligible_groups = []",
@@ -909,7 +876,6 @@ fn a_cooldown_of_the_application_skips_a_new_instance() {
             boot_id: BootId::new(boot).unwrap(),
         },
     };
-    // (end of the cooldown, boot, reason at 100 s)
     let cases: [(u64, &str, Option<ReasonDetail>); 4] = [
         (101, "boot_1", Some(ReasonDetail::ApplicationCooldown)),
         (100, "boot_1", None),
@@ -919,7 +885,6 @@ fn a_cooldown_of_the_application_skips_a_new_instance() {
     for (until, boot, detail) in cases {
         let mut harness: Harness = Harness::new();
         harness.memory.cooldowns.push(cooldown(until, boot));
-        // A relaunch: a new instance and generation of the same application.
         let mut relaunched: ApplicationCandidate = app_with(
             "Editor",
             "gen_relaunched",
@@ -938,7 +903,6 @@ fn a_cooldown_of_the_application_skips_a_new_instance() {
             .into_iter()
             .collect();
         assert_eq!(decided.reasons, expected, "until {until} in {boot}");
-        // The evaluation keeps the cooldowns of the caller.
         assert_eq!(harness.memory.cooldowns.len(), 1);
     }
 
@@ -977,9 +941,6 @@ fn eligible_candidates_are_ranked_in_the_sequence_of_the_specification() {
         .iter()
         .map(|decision| (decision.membership_snapshot.as_str(), decision.rank))
         .collect();
-    // The application with a budget is first, then the larger footprint,
-    // then the instance identity. The protected application has no rank,
-    // however large it is.
     assert_eq!(
         order,
         [
@@ -999,7 +960,6 @@ fn eligible_candidates_are_ranked_in_the_sequence_of_the_specification() {
         1
     );
 
-    // The sequence of the input has no effect.
     let mut reversed: MemorySnapshot = snapshot.clone();
     reversed.applications.reverse();
     let again: InterventionPlan =
@@ -1007,8 +967,6 @@ fn eligible_candidates_are_ranked_in_the_sequence_of_the_specification() {
     assert_eq!(again, plan);
 }
 
-/// Critical pressure and the build worker above its stop threshold, every
-/// five seconds to `to`.
 fn both_triggers(harness: &mut Harness, to: u64) -> (MemoryEvaluation, MemorySnapshot) {
     let mut last: Option<(MemoryEvaluation, MemorySnapshot)> = None;
     for seconds in (0..=to).step_by(5) {
@@ -1028,7 +986,6 @@ fn both_triggers(harness: &mut Harness, to: u64) -> (MemoryEvaluation, MemorySna
 #[test]
 fn the_global_trigger_admits_the_top_ranked_eligible_application() {
     let mut harness: Harness = Harness::new();
-    // At 15 s the global trigger is ready, and the budget is not.
     let (evaluation, snapshot) = both_triggers(&mut harness, 15);
     assert_eq!(evaluation.global.state, TriggerState::Ready);
     assert_eq!(budget(&evaluation).state, TriggerState::Qualifying);
@@ -1040,7 +997,6 @@ fn the_global_trigger_admits_the_top_ranked_eligible_application() {
         plan.first.admission_trigger,
         Some(AdmissionTrigger::GlobalPressure)
     );
-    // The explicitly configured application is before the larger one.
     assert_eq!(
         plan.first.target.as_ref().unwrap().as_str(),
         "members_BuildWorker"
@@ -1085,7 +1041,6 @@ fn two_triggers_for_one_application_give_one_intervention_and_one_incident() {
 
 #[test]
 fn the_application_slots_are_exact_at_the_limit() {
-    // (consumed, reserved, remaining, state)
     let cases: [(u32, u32, u32, TriggerState); 5] = [
         (0, 0, 3, TriggerState::Ready),
         (2, 0, 1, TriggerState::Ready),
@@ -1111,7 +1066,6 @@ fn the_application_slots_are_exact_at_the_limit() {
         assert_eq!(evaluation.slots_remaining, remaining);
         assert_eq!(evaluation.global.state, state, "{consumed} + {reserved}");
         assert_eq!(budget(&evaluation).state, state, "{consumed} + {reserved}");
-        // The evaluation does not change the usage.
         assert_eq!(harness.memory.incident, Some(incident));
 
         let clock: EvaluationClock = harness.clock(35);
@@ -1157,8 +1111,6 @@ fn an_outstanding_operation_inhibits_the_next_intervention() {
         )]
     );
 
-    // The incident stays open through recovery while the operation is
-    // outstanding.
     for seconds in (40..=120).step_by(5) {
         harness.pressure_at(seconds, PressureState::Normal);
     }
@@ -1186,7 +1138,6 @@ fn authority_decides_whether_the_first_intervention_is_admissible() {
         )]
     );
     assert_eq!(plan.first.force_escalation, ForceEscalation::NotGranted);
-    // The eligibility of a candidate does not depend on the grant.
     assert_eq!(plan.decisions[0].decision, CandidateDecision::Eligible);
 
     let mut no_force_grant: Harness = Harness::new();
@@ -1235,7 +1186,6 @@ fn a_plan_with_no_eligible_candidate_names_no_target() {
     let clock: EvaluationClock = harness.clock(15);
     let plan: InterventionPlan =
         plan_intervention(&harness.context(&clock), &evaluation, &snapshot);
-    // Critical pressure does not select a protected target.
     assert_eq!(plan.first.target, None);
     assert!(!plan.first.admissible_now);
     assert_eq!(
@@ -1250,8 +1200,6 @@ fn a_plan_with_no_eligible_candidate_names_no_target() {
 
 #[test]
 fn the_footprint_of_the_candidate_is_the_only_memory_value_that_is_read() {
-    // The corroborating observation has a large swap value, and the
-    // pressure is normal: nothing qualifies.
     let mut harness: Harness = Harness::new();
     let mut last: Option<MemoryEvaluation> = None;
     for seconds in (0..=300).step_by(5) {
@@ -1293,8 +1241,6 @@ fn a_budget_binds_its_application_without_regard_to_ascii_case() {
             memory_snapshot(PressureState::Normal, seconds, vec![worker]);
         last = Some(harness.memory(seconds, &snapshot));
     }
-    // An exact comparison would see no running instance, and a complete
-    // inventory would then show the application as absent.
     let evaluation: MemoryEvaluation = last.unwrap();
     assert_eq!(budget(&evaluation).level, FootprintLevel::Stop);
     assert_eq!(budget(&evaluation).state, TriggerState::Ready);
@@ -1302,8 +1248,6 @@ fn a_budget_binds_its_application_without_regard_to_ascii_case() {
 
 #[test]
 fn a_target_with_no_admission_trigger_is_never_admissible() {
-    // The evaluation has a ready budget for one instance. The snapshot of
-    // the plan has a different instance of the application.
     let text: String = BASE_CONFIG.replace(
         r#"eligible_groups = ["background-user-applications", "managed-jobs"]"#,
         "eligible_groups = []",
@@ -1553,7 +1497,6 @@ fn lists_above_their_limits_are_cut_and_the_candidate_list_counts_as_stale() {
     let mut applications: Vec<ApplicationCandidate> = (0..=MAX_APPLICATION_CANDIDATES)
         .map(|index| app(&format!("App{index:05}"), GIB, 0))
         .collect();
-    // The job sorts first, so the cut keeps it.
     applications.push(job("AAJob", 2 * GIB, 0));
     let mut snapshot: MemorySnapshot = memory_snapshot(PressureState::Normal, 0, applications);
     snapshot.corroborating = vec![snapshot.corroborating[0].clone(); MAX_CORROBORATING + 1];

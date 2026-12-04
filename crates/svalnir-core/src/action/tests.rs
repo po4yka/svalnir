@@ -1,5 +1,3 @@
-//! Tests of the plan, the operation, the envelope, and the outcomes.
-
 use serde_json::{Value, json};
 
 use super::{
@@ -37,12 +35,8 @@ use crate::time::{MonotonicNanos, WallTime};
 
 mod owner;
 
-// Fixtures.
-
-/// A change of a plan content in a table of rejected plans.
 type PlanChange = Box<dyn FnOnce(&mut PlanContent)>;
 
-/// A change of an envelope content in a table of rejected envelopes.
 type EnvelopeChange = Box<dyn FnOnce(&mut EnvelopeContent)>;
 
 fn charge(bytes: u64, items: u64) -> WorkCharge {
@@ -171,8 +165,6 @@ fn clock(now: u64) -> EvaluationClock {
     }
 }
 
-/// A manual filesystem plan of `class` with the targets `a` (60 bytes) and
-/// `b` (40 bytes).
 fn file_content(class: &ActionClass) -> PlanContent {
     PlanContent {
         schema_version: PLAN_SCHEMA_VERSION,
@@ -209,7 +201,6 @@ fn file_content(class: &ActionClass) -> PlanContent {
     }
 }
 
-/// A manual application plan with the force strategy `escalation`.
 fn application_content(escalation: Escalation) -> PlanContent {
     use ActionClass::{ForceApplicationExit, RequestApplicationExit};
     let steps = match escalation {
@@ -238,7 +229,6 @@ fn application_content(escalation: Escalation) -> PlanContent {
     }
 }
 
-/// The application plan of an automatic memory trigger.
 fn automatic_application_content(class: TriggerClass, escalation: Escalation) -> PlanContent {
     let mut content = application_content(escalation);
     content.trigger = automatic(class);
@@ -274,8 +264,6 @@ fn failure(family: ErrorFamily, dispatch: DispatchState) -> ActionError {
     }
 }
 
-/// A target result record of `effect` with the usual values of that
-/// effect.
 fn record(target: &str, effect: TargetEffect) -> TargetResultRecord {
     use DispatchState::{NotSubmitted, SubmissionUncertain, Submitted};
     let (dispatch, native, attribution, stop_reason, error) = match effect {
@@ -329,7 +317,6 @@ fn record(target: &str, effect: TargetEffect) -> TargetResultRecord {
             None,
         ),
     };
-    // A verified effect is an observation: it has a source and a time.
     let verified: bool = effect.is_verified();
     TargetResultRecord {
         target_id: target_id(target),
@@ -353,7 +340,6 @@ fn result(target: &str, effect: TargetEffect) -> TargetResult {
     Checked::new(record(target, effect)).unwrap()
 }
 
-/// A skipped result with the stop reason `FAILED`.
 fn failed_skip(target: &str) -> TargetResult {
     Checked::new(TargetResultRecord {
         stop_reason: StopReason::Failed,
@@ -363,7 +349,6 @@ fn failed_skip(target: &str) -> TargetResult {
     .unwrap()
 }
 
-/// Moves a step from `Admitted` to `Verifying` on the durable path.
 fn submit(operation: &mut Operation, step: &str) {
     use DispatchState::{NotSubmitted, Submitted};
     let id = step_id(step);
@@ -384,8 +369,6 @@ fn settle_step(operation: &mut Operation, step: &str, results: Vec<TargetResult>
         .unwrap();
 }
 
-// Plans.
-
 #[test]
 fn a_plan_of_each_filesystem_class_seals() {
     for class in [
@@ -399,14 +382,11 @@ fn a_plan_of_each_filesystem_class_seals() {
         assert!(plan.target(&target_id("a")).is_some());
         assert!(plan.target(&target_id("z")).is_none());
     }
-    // An automatic eviction plan of the agent.
     let mut content = file_content(&ActionClass::EvictRegenerableData);
     content.trigger = automatic(TriggerClass::DiskPressure);
     content.principal.role = ClientRole::Agent;
     content.authority.action_grants = vec![grant_ref()];
     seal(content);
-    // A helper plan names the privilege grant, and the helper can remove
-    // an object that the user does not own.
     let mut content = file_content(&ActionClass::EvictRegenerableData);
     content.executor = ExecutorRole::Helper;
     content.authority.privilege_grant = Some(privilege_ref());
@@ -418,7 +398,6 @@ fn a_plan_of_each_filesystem_class_seals() {
         }),
     };
     seal(content);
-    // A manual Trash plan needs no rule.
     let mut content = file_content(&ActionClass::MoveToTrash);
     content.targets[0] = PlanTarget {
         target_id: target_id("a"),
@@ -500,8 +479,6 @@ fn an_approval_binds_the_identity_and_the_digest() {
         digest: plan.digest().clone(),
     };
     assert!(plan.is_bound_by(&approval));
-    // The approval of the Trash plan does not bind the same targets with
-    // permanent deletion.
     let delete = seal(file_content(&ActionClass::DeleteSelectedFiles));
     assert!(!delete.is_bound_by(&approval));
     let other_id = PlanApproval {
@@ -541,11 +518,9 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         json!({ "work_bytes": "60", "items": "1" })
     );
 
-    // A changed target with the digest of the reviewed plan.
     let mut changed = value.clone();
     changed["content"]["targets"][0]["binding"]["relative_entry"]["value"] = json!("Documents");
     assert!(serde_json::from_value::<Plan>(changed).is_err());
-    // A broader action class with the digest of the reviewed plan.
     let mut changed = value.clone();
     for index in 0..2 {
         changed["content"]["steps"][index]["action_class"] = json!("DeleteSelectedFiles");
@@ -557,7 +532,6 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
     let mut changed = value.clone();
     changed["approved"] = json!(true);
     assert!(serde_json::from_value::<Plan>(changed).is_err());
-    // A field that this build does not read is not dropped silently.
     for pointer in ["/content", "/content/targets/0/binding", "/content/limits"] {
         let mut changed = value.clone();
         changed.pointer_mut(pointer).unwrap()["replacement_path"] = json!("/");
@@ -566,8 +540,6 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
             "{pointer}"
         );
     }
-    // A value that this build does not recognize makes the plan not
-    // executable.
     let mut changed = value.clone();
     changed["content"]["steps"][0]["action_class"] = json!("EmptyTrash");
     assert!(serde_json::from_value::<Plan>(changed).is_err());
@@ -611,20 +583,16 @@ fn a_manual_eviction_plan_may_admit_repositories_and_no_other_plan_may() {
         json!("checkout")
     );
     assert!(serde_json::from_value::<Plan>(value).is_ok());
-    // An automatic plan never admits a repository.
     let mut content =
         with_repositories(&ActionClass::EvictRegenerableData, vec![admitted("a/.git")]);
     content.trigger = automatic(TriggerClass::DiskPressure);
     content.principal.role = ClientRole::Agent;
     content.authority.action_grants = vec![grant_ref()];
     assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
-    // A class other than the eviction admits none.
     for class in [ActionClass::MoveToTrash, ActionClass::DeleteSelectedFiles] {
         let content = with_repositories(&class, vec![admitted("a/.git")]);
         assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
     }
-    // A path that is absolute, not canonical, or twice, and a list that is
-    // too long.
     let evict = ActionClass::EvictRegenerableData;
     for list in [
         vec![admitted("/a/.git")],
@@ -637,7 +605,6 @@ fn a_manual_eviction_plan_may_admit_repositories_and_no_other_plan_may() {
         let content = with_repositories(&evict, list);
         assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
     }
-    // The limit itself seals.
     let list: Vec<AdmittedRepository> = (0..256).map(|n| admitted(&format!("p{n}/.git"))).collect();
     seal(with_repositories(&evict, list));
 }
@@ -654,7 +621,6 @@ fn a_submodule_entry_needs_a_checkout_entry_that_contains_it() {
     let evict = ActionClass::EvictRegenerableData;
     let module = |path: &str| admitted_kind(path, RepositoryKind::Submodule);
     let git_file = |path: &str| admitted_kind(path, RepositoryKind::SubmoduleGitFile);
-    // A checkout with one submodule: its Git directory and its `.git` file.
     let plan = seal(with_repositories(
         &evict,
         vec![
@@ -668,7 +634,6 @@ fn a_submodule_entry_needs_a_checkout_entry_that_contains_it() {
     assert_eq!(kinds[1]["kind"], json!("submodule"));
     assert_eq!(kinds[2]["kind"], json!("submodule_git_file"));
     assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
-    // A checkout at the top of the target.
     seal(with_repositories(
         &evict,
         vec![
@@ -678,10 +643,8 @@ fn a_submodule_entry_needs_a_checkout_entry_that_contains_it() {
         ],
     ));
     for list in [
-        // No checkout.
         vec![module("checkouts/dep/.git/modules/sub")],
         vec![git_file("checkouts/dep/sub/.git")],
-        // Not below `modules` of the checkout.
         vec![
             admitted("checkouts/dep/.git"),
             module("checkouts/dep/.git/sub"),
@@ -690,8 +653,6 @@ fn a_submodule_entry_needs_a_checkout_entry_that_contains_it() {
             admitted("checkouts/dep/.git"),
             module("checkouts/dep/.git/modules/"),
         ],
-        // Not below the work tree, inside the `.git` directory, the `.git`
-        // of the checkout itself, or not a `.git` name.
         vec![
             admitted("checkouts/dep/.git"),
             git_file("checkouts/other/sub/.git"),
@@ -708,14 +669,11 @@ fn a_submodule_entry_needs_a_checkout_entry_that_contains_it() {
             admitted("checkouts/dep/.git"),
             git_file("checkouts/dep/sub/config"),
         ],
-        // A checkout record names a `.git` entry.
         vec![admitted("checkouts/dep/.git/modules/sub")],
-        // A bare mirror is not a checkout.
         vec![
             admitted_kind("repositories/dep", RepositoryKind::BareMirror),
             module("repositories/dep/modules/sub"),
         ],
-        // A kind that this build does not recognize.
         vec![admitted_kind(
             "checkouts/dep/.git",
             RepositoryKind::from_wire("worktree"),
@@ -754,19 +712,16 @@ fn only_a_rule_target_of_an_eviction_binds_the_confined_hard_link_policy() {
         json!("confined")
     );
     assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
-    // Another class binds no confined policy.
     for class in [ActionClass::MoveToTrash, ActionClass::DeleteSelectedFiles] {
         let content = with_hard_links(&class, HardLinkPolicy::Confined);
         assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
     }
-    // A target with no rule has no layout and no policy of one.
     let mut content = with_hard_links(&ActionClass::EvictRegenerableData, HardLinkPolicy::Confined);
     if let TargetBinding::File(file) = &mut content.targets[0].binding {
         file.rule = None;
         file.layout = None;
     }
     assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
-    // A policy that this build does not recognize is not a default.
     let content = with_hard_links(
         &ActionClass::EvictRegenerableData,
         HardLinkPolicy::from_wire("borrowed"),
@@ -786,18 +741,15 @@ fn the_shared_hard_link_policy_is_for_a_manual_eviction_only() {
         json!("shared")
     );
     assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
-    // Another class binds no shared policy.
     for class in [ActionClass::MoveToTrash, ActionClass::DeleteSelectedFiles] {
         let content = with_hard_links(&class, HardLinkPolicy::Shared);
         assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
     }
-    // An automatic plan never binds it.
     let mut content = with_hard_links(&ActionClass::EvictRegenerableData, HardLinkPolicy::Shared);
     content.trigger = automatic(TriggerClass::DiskPressure);
     content.principal.role = ClientRole::Agent;
     content.authority.action_grants = vec![grant_ref()];
     assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
-    // The same automatic plan with the confined policy seals.
     let mut content = with_hard_links(&ActionClass::EvictRegenerableData, HardLinkPolicy::Confined);
     content.trigger = automatic(TriggerClass::DiskPressure);
     content.principal.role = ClientRole::Agent;
@@ -812,7 +764,6 @@ fn a_stored_plan_of_the_earlier_schema_version_is_refused() {
         HardLinkPolicy::Confined,
     ));
     let stored = serde_json::to_value(&plan).unwrap();
-    // A plan of version 5 has no hard-link policy in its file binding.
     let mut earlier = stored.clone();
     earlier["content"]["schema_version"] = json!(5);
     earlier["content"]["targets"][0]["binding"]
@@ -820,8 +771,6 @@ fn a_stored_plan_of_the_earlier_schema_version_is_refused() {
         .unwrap()
         .remove("hard_links");
     assert!(serde_json::from_value::<Plan>(earlier).is_err());
-    // A binding of the present version with no policy is not decoded: no
-    // absent field gets a default value.
     let mut absent = stored;
     absent["content"]["targets"][0]["binding"]
         .as_object_mut()
@@ -864,24 +813,19 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
             PlanError::Duplicate,
             Box::new(|c| c.steps[1].step_id = step_id("s1")),
         ),
-        // A step for a target that the plan does not have.
         (
             PlanError::StepTarget,
             Box::new(|c| c.steps[1].target_id = target_id("z")),
         ),
-        // A target with no step, and a target with two steps.
         (PlanError::StepTarget, Box::new(|c| drop(c.steps.pop()))),
         (
             PlanError::StepTarget,
             Box::new(|c| c.steps.push(step("s3", EvictRegenerableData, "a"))),
         ),
-        // A manual trigger has no incident.
         (
             PlanError::Trigger,
             Box::new(|c| c.trigger.incident_id = Some(IncidentId::new("i").unwrap())),
         ),
-        // An automatic trigger needs its incident, the agent role, and a
-        // grant.
         (
             PlanError::Trigger,
             Box::new(|c| c.trigger.class = TriggerClass::DiskPressure),
@@ -897,7 +841,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
                 c.authority.action_grants = vec![grant_ref()];
             }),
         ),
-        // A memory trigger does not select a filesystem class.
         (
             PlanError::Trigger,
             Box::new(|c| {
@@ -906,7 +849,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
                 c.authority.action_grants = vec![grant_ref()];
             }),
         ),
-        // An automatic trigger names its decision.
         (
             PlanError::Trigger,
             Box::new(|c| {
@@ -916,8 +858,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
                 c.authority.action_grants = vec![grant_ref()];
             }),
         ),
-        // A helper acts only under its own grant, and the user executor
-        // names none.
         (
             PlanError::Authority,
             Box::new(|c| c.executor = ExecutorRole::Helper),
@@ -926,17 +866,14 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
             PlanError::Authority,
             Box::new(|c| c.authority.privilege_grant = Some(privilege_ref())),
         ),
-        // One plan has one filesystem class.
         (
             PlanError::Steps,
             Box::new(|c| c.steps[1].action_class = MoveToTrash),
         ),
-        // An application class does not apply to a file target.
         (
             PlanError::Binding,
             Box::new(|c| c.steps[1].action_class = ActionClass::ForceApplicationExit),
         ),
-        // Eviction needs the rule revision.
         (
             PlanError::Binding,
             Box::new(|c| {
@@ -947,7 +884,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
                 });
             }),
         ),
-        // The user executor does not change the object of another user.
         (
             PlanError::Binding,
             Box::new(|c| {
@@ -957,7 +893,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
                 });
             }),
         ),
-        // The limit is the bound of the sum of the charges.
         (PlanError::Limits, Box::new(|c| c.limits.work = None)),
         (
             PlanError::Limits,
@@ -979,7 +914,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
             PlanError::Limits,
             Box::new(|c| c.limits.verification_window = Nanoseconds::ZERO),
         ),
-        // A filesystem plan has no force strategy and no grace period.
         (
             PlanError::Limits,
             Box::new(|c| c.limits.escalation = Escalation::ImmediateForce),
@@ -992,7 +926,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
             PlanError::Validity,
             Box::new(|c| c.validity.expires_at = c.validity.created_at),
         ),
-        // A value that this build does not recognize.
         (
             PlanError::Unrecognized,
             Box::new(|c| c.steps[0].action_class = ActionClass::from_wire("EmptyTrash")),
@@ -1022,8 +955,6 @@ fn a_filesystem_plan_that_does_not_agree_with_itself_is_rejected() {
     for (index, (expected, change)) in cases.into_iter().enumerate() {
         assert_eq!(rejected(change, base()), expected, "case {index}");
     }
-    // A manual trigger selects each class, and the two manual-only
-    // classes have no automatic plan.
     for class in [MoveToTrash, DeleteSelectedFiles] {
         let error = rejected(
             |c| {
@@ -1057,7 +988,6 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
         association: ProcessAssociation::Unattributed,
         ..member("proc_3", 5000)
     };
-    // A method that this build does not recognize can be a name match.
     let by_name = ProcessIdentity {
         association: ProcessAssociation::Application {
             instance_id: ApplicationInstanceId::new("app_1").unwrap(),
@@ -1077,7 +1007,6 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
     let graceful = || application_content(Escalation::None);
     let escalating = || application_content(Escalation::ForceAfterGrace);
     let cases: Vec<(PlanError, PlanContent, PlanChange)> = vec![
-        // The steps agree with the force strategy.
         (
             PlanError::Steps,
             graceful(),
@@ -1113,13 +1042,11 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
             graceful(),
             Box::new(|c| c.limits.escalation = Escalation::from_wire("kill_group")),
         ),
-        // A filesystem class does not apply to an application target.
         (
             PlanError::Steps,
             graceful(),
             Box::new(|c| c.steps[0].action_class = ActionClass::MoveToTrash),
         ),
-        // A file target and an application target are not in one plan.
         (
             PlanError::Steps,
             graceful(),
@@ -1128,7 +1055,6 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
                 c.steps.insert(0, step("s1", ActionClass::MoveToTrash, "a"));
             }),
         ),
-        // The grace period exists exactly with force after grace.
         (
             PlanError::Limits,
             escalating(),
@@ -1149,8 +1075,6 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
             graceful(),
             Box::new(|c| c.limits.work = Some(charge(1, 1))),
         ),
-        // The members have positive evidence for this instance and this
-        // user.
         (
             PlanError::Count,
             graceful(),
@@ -1181,7 +1105,6 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
             graceful(),
             Box::new(with_members(vec![other_instance])),
         ),
-        // The process-control surface has no helper executor.
         (
             PlanError::Binding,
             graceful(),
@@ -1190,7 +1113,6 @@ fn an_application_plan_that_does_not_agree_with_itself_is_rejected() {
                 c.authority.privilege_grant = Some(privilege_ref());
             }),
         ),
-        // A disk trigger does not select an application intervention.
         (
             PlanError::Trigger,
             graceful(),
@@ -1213,7 +1135,6 @@ fn a_plan_expires_at_its_expiry_and_in_another_clock_context() {
     assert!(!plan.is_expired(&clock(1_999)));
     assert!(plan.is_expired(&clock(2_000)));
     assert!(plan.is_expired(&clock(u64::MAX)));
-    // A time before the plan was built is not comparable.
     assert!(plan.is_expired(&clock(999)));
     let other_boot = EvaluationClock {
         boot_id: BootId::new("boot_2").unwrap(),
@@ -1241,8 +1162,6 @@ fn an_application_binding_is_the_membership_snapshot_of_the_policy_candidate() {
     let binding =
         ApplicationBinding::from_candidate(&candidate(ProtectionFact::NotProtected, members()));
     assert_eq!(binding, Ok(application_binding()));
-    // A hard protection, or an unknown one, gives no target. A manual
-    // request does not remove it.
     assert_eq!(
         ApplicationBinding::from_candidate(&candidate(ProtectionFact::Protected, members())),
         Err(CandidateBindingError::Protected)
@@ -1251,7 +1170,6 @@ fn an_application_binding_is_the_membership_snapshot_of_the_policy_candidate() {
         ApplicationBinding::from_candidate(&candidate(ProtectionFact::Unknown, members())),
         Err(CandidateBindingError::ProtectionUnknown)
     );
-    // The members have positive evidence for one instance.
     let unattributed = ProcessIdentity {
         association: ProcessAssociation::Unattributed,
         ..member("proc_3", 5000)
@@ -1275,14 +1193,11 @@ fn an_application_binding_is_the_membership_snapshot_of_the_policy_candidate() {
         );
     }
 
-    // The binding gives its members to the catalog of hard protections.
     let binding = application_binding();
     let context = |control_plane| ProtectionContext {
         principal: Uid::new(501),
         control_plane,
     };
-    // The fixture members have no executable evidence, so the catalog
-    // cannot classify them.
     assert_eq!(
         binding.hard_protection(&context(Some(&[]))),
         ProtectionFact::Unknown
@@ -1304,8 +1219,6 @@ fn an_application_binding_is_the_membership_snapshot_of_the_policy_candidate() {
         ProtectionFact::Protected
     );
 }
-
-// Target results.
 
 #[test]
 fn the_usual_result_of_each_effect_is_consistent() {
@@ -1349,7 +1262,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         change(&mut record);
         record.check()
     };
-    // A verified effect needs a submitted call.
     for effect in [
         TargetEffect::Trashed,
         TargetEffect::Removed,
@@ -1373,7 +1285,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         check(&|r| r.dispatch = NotSubmitted, TargetEffect::UnknownOutcome),
         Err(OutcomeError::Dispatch)
     );
-    // A verified effect is an effect of the action.
     assert_eq!(
         check(
             &|r| r.attribution = Attribution::NotApplicable,
@@ -1386,7 +1297,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         TargetEffect::ExitVerified,
     )
     .unwrap();
-    // A no-op is not an effect of the action.
     for attribution in [Attribution::Established, Attribution::Possible] {
         assert_eq!(
             check(
@@ -1403,7 +1313,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
             Err(OutcomeError::Attribution)
         );
     }
-    // After a possible call, the cause of the absence is not established.
     let after_crash = |attribution: Attribution| {
         move |r: &mut TargetResultRecord| {
             r.dispatch = SubmissionUncertain;
@@ -1429,7 +1338,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         ),
         Err(OutcomeError::Attribution)
     );
-    // A skipped target has a reason, and a refusal is a failure.
     assert_eq!(
         check(
             &|r| r.stop_reason = StopReason::Completed,
@@ -1458,7 +1366,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         ),
         Err(OutcomeError::StopReason)
     );
-    // A target in its final condition is not a failure.
     for effect in [TargetEffect::AlreadyAbsent, TargetEffect::AlreadyExited] {
         assert_eq!(
             check(
@@ -1471,8 +1378,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
             Err(OutcomeError::StopReason)
         );
     }
-    // A failure and a precondition skip have an error record, and no
-    // other result has one.
     for stop_reason in [StopReason::Failed, StopReason::TargetSkipped] {
         assert_eq!(
             check(
@@ -1501,7 +1406,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         ),
         Err(OutcomeError::Failure)
     );
-    // The native evidence agrees with the dispatch state.
     assert_eq!(
         check(
             &|r| r.evidence.native = NativeResult::NotCalled,
@@ -1516,7 +1420,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         ),
         Err(OutcomeError::Evidence)
     );
-    // Only a Trash move has an item in Trash.
     let trash_item = |r: &mut TargetResultRecord| {
         r.evidence.trash_item = Some(LosslessPath::from_bytes("/Users/a/.Trash/a 2").unwrap());
     };
@@ -1529,7 +1432,6 @@ fn a_result_that_claims_more_than_its_evidence_is_rejected() {
         check(&trash_item, TargetEffect::Skipped),
         Err(OutcomeError::Evidence)
     );
-    // Decoding runs the same check.
     let mut value = serde_json::to_value(result("a", TargetEffect::Removed)).unwrap();
     value["dispatch"] = json!("not_submitted");
     assert!(serde_json::from_value::<TargetResult>(value).is_err());
@@ -1549,8 +1451,6 @@ fn an_unknown_effect_stays_unknown() {
         aggregate(&[decoded, result("b", TargetEffect::Removed)]),
         Ok(OperationState::UnknownOutcome)
     );
-    // An unknown stop reason or dispatch state is not read as a normal
-    // end.
     for (field, text) in [
         ("stop_reason", "RETIRED"),
         ("dispatch", "queued"),
@@ -1564,8 +1464,6 @@ fn an_unknown_effect_stays_unknown() {
     }
     let native: NativeResult = serde_json::from_value(json!({ "kind": "signal_queued" })).unwrap();
     assert_eq!(native, NativeResult::Unrecognized);
-    // A record with an unknown native result or an unknown attribution is
-    // not checked, so it is not read as a removal with no call.
     let mut value = serde_json::to_value(result("a", TargetEffect::Removed)).unwrap();
     value["dispatch"] = json!("not_submitted");
     value["evidence"]["native"] = json!({ "kind": "signal_queued" });
@@ -1597,8 +1495,6 @@ fn an_unknown_effect_stays_unknown() {
     }
 }
 
-// Aggregation.
-
 #[test]
 #[expect(clippy::too_many_lines, reason = "the test is one table of cases")]
 fn aggregation_follows_the_precedence_of_the_specification() {
@@ -1617,18 +1513,15 @@ fn aggregation_follows_the_precedence_of_the_specification() {
             vec![result("a", E::Removed), result("b", E::Removed)],
         ),
         (Completed, vec![result("a", E::Trashed)]),
-        // Verified actions with a target that was absent.
         (
             Completed,
             vec![result("a", E::Removed), result("b", E::AlreadyAbsent)],
         ),
-        // Each target was absent before dispatch.
         (
             NoAction,
             vec![result("a", E::AlreadyAbsent), result("b", E::AlreadyAbsent)],
         ),
         (NoAction, vec![result("a", E::AlreadyExited)]),
-        // Canceled before dispatch.
         (
             NoAction,
             vec![result("a", E::Skipped), result("b", E::Skipped)],
@@ -1637,7 +1530,6 @@ fn aggregation_follows_the_precedence_of_the_specification() {
             NoAction,
             vec![result("a", E::AlreadyAbsent), result("b", E::Skipped)],
         ),
-        // Cancellation after a verified removal.
         (
             Partial,
             vec![result("a", E::Removed), result("b", E::Skipped)],
@@ -1647,10 +1539,8 @@ fn aggregation_follows_the_precedence_of_the_specification() {
             vec![result("a", E::Removed), result("b", E::Refused)],
         ),
         (Partial, vec![result("a", E::Removed), failed_skip("b")]),
-        // A known failure and no verified effect.
         (Failed, vec![result("a", E::Refused)]),
         (Failed, vec![failed_skip("a"), failed_skip("b")]),
-        // A settled error is before `NoAction` and before `Incomplete`.
         (Failed, vec![result("a", E::Skipped), failed_skip("b")]),
         (
             Failed,
@@ -1660,10 +1550,7 @@ fn aggregation_follows_the_precedence_of_the_specification() {
             Failed,
             vec![result("app", E::StillRunning), failed_skip("b")],
         ),
-        // A submitted graceful request that leaves the application
-        // running is not `NoAction`.
         (Incomplete, vec![result("app", E::StillRunning)]),
-        // The unknown outcome is before each other result.
         (UnknownOutcome, vec![result("a", E::UnknownOutcome)]),
         (
             UnknownOutcome,
@@ -1681,8 +1568,6 @@ fn aggregation_follows_the_precedence_of_the_specification() {
             UnknownOutcome,
             vec![result("a", E::UnknownOutcome), result("b", E::Skipped)],
         ),
-        // A graceful step and a force step for one target: the last
-        // result is the final condition.
         (
             Completed,
             vec![
@@ -1705,8 +1590,6 @@ fn aggregation_follows_the_precedence_of_the_specification() {
             Failed,
             vec![result("app", E::StillRunning), result("app", E::Refused)],
         ),
-        // An unknown graceful outcome stays unknown after a verified
-        // force step.
         (
             UnknownOutcome,
             vec![
@@ -1722,7 +1605,6 @@ fn aggregation_follows_the_precedence_of_the_specification() {
     assert_eq!(aggregate_step(&[]), Err(OutcomeError::NoResults));
 }
 
-/// The effect of each final result, with its target and member.
 fn final_effects(results: &[TargetResult]) -> Vec<(String, Option<String>, TargetEffect)> {
     final_results(results)
         .into_iter()
@@ -1736,7 +1618,6 @@ fn final_effects(results: &[TargetResult]) -> Vec<(String, Option<String>, Targe
         .collect()
 }
 
-/// The effect of each counted result, with its target and member.
 fn counted_effects(results: &[TargetResult]) -> Vec<(String, Option<String>, TargetEffect)> {
     counted_results(results)
         .into_iter()
@@ -1762,8 +1643,6 @@ fn a_step_that_did_not_run_does_not_hide_the_observed_condition_in_a_count() {
     let member = |generation: &str, effect: TargetEffect| {
         ("app".to_owned(), Some(generation.to_owned()), effect)
     };
-    // A cancel during the grace period: the force step records `Skipped`
-    // with no call, and the application still runs.
     let results = vec![
         result("app", TargetEffect::StillRunning),
         result("app", TargetEffect::Skipped),
@@ -1772,8 +1651,6 @@ fn a_step_that_did_not_run_does_not_hide_the_observed_condition_in_a_count() {
         counted_effects(&results),
         vec![("app".to_owned(), None, TargetEffect::StillRunning)]
     );
-    // The graceful step needs a reconciliation, and the force step is
-    // skipped: the count keeps the indeterminate effect, as the state does.
     let results = vec![
         for_member("proc_1", TargetEffect::UnknownOutcome),
         result("app", TargetEffect::Skipped),
@@ -1783,8 +1660,6 @@ fn a_step_that_did_not_run_does_not_hide_the_observed_condition_in_a_count() {
         vec![member("proc_1", TargetEffect::UnknownOutcome)]
     );
     assert_eq!(aggregate(&results), Ok(OperationState::UnknownOutcome));
-    // A verified member and a skipped member, then a force step with no
-    // call: the verified exit stays in the count.
     let results = vec![
         for_member("proc_1", TargetEffect::ExitVerified),
         for_member("proc_2", TargetEffect::Skipped),
@@ -1797,8 +1672,6 @@ fn a_step_that_did_not_run_does_not_hide_the_observed_condition_in_a_count() {
             member("proc_2", TargetEffect::Skipped),
         ]
     );
-    // A target with no earlier record counts its skip, and a step with a
-    // call still replaces the earlier records.
     let results = vec![
         result("b", TargetEffect::Skipped),
         result("app", TargetEffect::StillRunning),
@@ -1811,8 +1684,6 @@ fn a_step_that_did_not_run_does_not_hide_the_observed_condition_in_a_count() {
             ("app".to_owned(), None, TargetEffect::ExitVerified),
         ]
     );
-    // The aggregation keeps its rules: the later record is the final
-    // condition of the target.
     assert_eq!(
         final_effects(&[
             result("app", TargetEffect::StillRunning),
@@ -1831,9 +1702,6 @@ fn the_last_step_gives_the_one_final_result_of_a_target() {
         })
         .unwrap()
     };
-    // Defect D-18 of host run 5: a graceful step that left the target
-    // running and a force step that verified its exit are one target with
-    // one final result, not one exit and one process that still runs.
     let results = vec![
         result("app", TargetEffect::StillRunning),
         result("app", TargetEffect::ExitVerified),
@@ -1843,7 +1711,6 @@ fn the_last_step_gives_the_one_final_result_of_a_target() {
         vec![("app".to_owned(), None, TargetEffect::ExitVerified)]
     );
     assert_eq!(aggregate(&results), Ok(OperationState::Completed));
-    // The same for one member of an application target.
     let results = vec![
         for_member("proc_1", TargetEffect::StillRunning),
         for_member("proc_1", TargetEffect::ExitVerified),
@@ -1856,8 +1723,6 @@ fn the_last_step_gives_the_one_final_result_of_a_target() {
             TargetEffect::ExitVerified
         )]
     );
-    // A graceful step that already verified the exit has one result, and
-    // a force step that is not necessary records `AlreadyExited`.
     let results = vec![result("app", TargetEffect::ExitVerified)];
     assert_eq!(
         final_effects(&results),
@@ -1871,10 +1736,6 @@ fn the_last_step_gives_the_one_final_result_of_a_target() {
         final_effects(&results),
         vec![("app".to_owned(), None, TargetEffect::AlreadyExited)]
     );
-    // A record for the target as a whole replaces the earlier records of
-    // its members, and a record for a member replaces the earlier record
-    // for the target as a whole. A member with no later record keeps its
-    // result.
     let results = vec![
         for_member("proc_1", TargetEffect::StillRunning),
         for_member("proc_2", TargetEffect::StillRunning),
@@ -1905,7 +1766,6 @@ fn the_last_step_gives_the_one_final_result_of_a_target() {
             ),
         ]
     );
-    // Other targets keep their own results, in execution sequence.
     let results = vec![
         result("b", TargetEffect::Removed),
         result("app", TargetEffect::StillRunning),
@@ -1932,7 +1792,6 @@ fn aggregation_keeps_the_members_of_an_application_apart() {
         })
         .unwrap()
     };
-    // A verified exit and a member that still runs.
     let results = vec![
         for_member("proc_1", TargetEffect::ExitVerified),
         for_member("proc_2", TargetEffect::StillRunning),
@@ -1944,8 +1803,6 @@ fn aggregation_keeps_the_members_of_an_application_apart() {
         for_member("proc_2", TargetEffect::ExitVerified),
     ];
     assert_eq!(aggregate(&results), Ok(OperationState::Completed));
-    // A later record for one member replaces the earlier record for the
-    // target as a whole, and the reverse.
     let results = vec![
         result("app", TargetEffect::StillRunning),
         for_member("proc_1", TargetEffect::ExitVerified),
@@ -1958,8 +1815,6 @@ fn aggregation_keeps_the_members_of_an_application_apart() {
         result("app", TargetEffect::ExitVerified),
     ];
     assert_eq!(aggregate(&results), Ok(OperationState::Completed));
-    // After a crash, the absence of the target has a possible cause only,
-    // and the operation is not `NoAction`.
     let after_crash = Checked::new(TargetResultRecord {
         dispatch: DispatchState::SubmissionUncertain,
         attribution: Attribution::Possible,
@@ -1989,8 +1844,6 @@ fn each_step_state_of_an_aggregate_has_the_name_of_the_operation_state() {
         assert_eq!(aggregate_step(&results), Ok(state));
     }
 }
-
-// Operations.
 
 #[test]
 fn an_admitted_operation_has_the_steps_of_its_plan() {
@@ -2036,8 +1889,6 @@ fn volatile_admission_is_only_for_a_critical_memory_intervention() {
     for step in operation.steps() {
         assert_eq!(step.progress().durability(), &Durability::Volatile);
     }
-    // No filesystem action, no manual process control, and no budget
-    // trigger.
     let mut evict = file_content(&ActionClass::EvictRegenerableData);
     evict.trigger = automatic(TriggerClass::DiskPressure);
     evict.principal.role = ClientRole::Agent;
@@ -2067,7 +1918,6 @@ fn a_filesystem_operation_settles_from_its_recorded_results() {
     let mut operation = admit(&plan);
     submit(&mut operation, "s1");
     assert_eq!(operation.dispatch(), DispatchState::Submitted);
-    // The operation does not settle while a step has no result.
     assert_eq!(operation.settle(), Err(OperationError::Unfinished));
     settle_step(
         &mut operation,
@@ -2075,7 +1925,6 @@ fn a_filesystem_operation_settles_from_its_recorded_results() {
         vec![result("a", TargetEffect::Removed)],
     );
     assert_eq!(operation.settle(), Err(OperationError::Unfinished));
-    // The cancellation stops the second step before its intent.
     settle_step(
         &mut operation,
         "s2",
@@ -2087,7 +1936,6 @@ fn a_filesystem_operation_settles_from_its_recorded_results() {
     assert_eq!(operation.settle(), Ok(&OperationState::Partial));
     assert_eq!(operation.target_results().len(), 2);
 
-    // A settled operation does not change.
     assert_eq!(operation.settle(), Err(OperationError::Settled));
     assert_eq!(
         operation.settle_step(
@@ -2113,7 +1961,6 @@ fn a_step_takes_only_results_that_its_progress_supports() {
     let plan = seal(file_content(&ActionClass::DeleteSelectedFiles));
     let mut operation = admit(&plan);
     let s1 = step_id("s1");
-    // A verified effect for a step whose dispatch was not consumed.
     assert!(matches!(
         operation.settle_step(
             &s1,
@@ -2125,7 +1972,6 @@ fn a_step_takes_only_results_that_its_progress_supports() {
         ))
     ));
     assert_eq!(operation.step(&s1).unwrap().results(), []);
-    // A result state has no direct write.
     for state in [
         StepState::Completed,
         StepState::NoAction,
@@ -2144,7 +1990,6 @@ fn a_step_takes_only_results_that_its_progress_supports() {
         operation.settle_step(&s1, Vec::new(), Durability::Durable),
         Err(OperationError::Outcome(OutcomeError::NoResults))
     );
-    // A result for a target of a different step.
     assert_eq!(
         operation.settle_step(
             &s1,
@@ -2161,14 +2006,12 @@ fn a_step_takes_only_results_that_its_progress_supports() {
         ),
         Err(OperationError::UnknownStep)
     );
-    // The intent cannot be recorded: the step fails with no call.
     operation
         .settle_step(&s1, vec![failed_skip("a")], Durability::PersistenceFailed)
         .unwrap();
     let step = operation.step(&s1).unwrap();
     assert_eq!(step.progress().state(), &StepState::Failed);
     assert_eq!(operation.durability(), Durability::PersistenceFailed);
-    // A skipped result after a submitted call is not possible.
     submit(&mut operation, "s2");
     assert_eq!(
         operation.settle_step(
@@ -2206,13 +2049,10 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
         )
     };
 
-    // The graceful step is not settled.
     let mut operation = admit(&plan);
     assert_eq!(intent(&mut operation), Err(OperationError::Sequence));
     submit(&mut operation, "graceful");
     assert_eq!(intent(&mut operation), Err(OperationError::Sequence));
-    // The application still runs after the grace period: the force step
-    // is permitted, and the operation completes with the verified exit.
     settle_step(
         &mut operation,
         "graceful",
@@ -2232,7 +2072,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
     );
     assert_eq!(operation.settle(), Ok(&OperationState::Completed));
 
-    // The application exits after the graceful request: no escalation.
     let mut operation = admit(&plan);
     submit(&mut operation, "graceful");
     settle_step(
@@ -2252,8 +2091,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
     );
     assert_eq!(operation.settle(), Ok(&OperationState::Completed));
 
-    // The application was not running at the graceful step: no call and
-    // no escalation.
     let mut operation = admit(&plan);
     settle_step(
         &mut operation,
@@ -2268,7 +2105,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
     );
     assert_eq!(operation.settle(), Ok(&OperationState::NoAction));
 
-    // The graceful step was canceled before its call: no force step.
     let mut operation = admit(&plan);
     settle_step(
         &mut operation,
@@ -2277,8 +2113,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
     );
     assert_eq!(intent(&mut operation), Err(OperationError::Sequence));
 
-    // The graceful step failed before its call, for example because its
-    // intent was not recorded: no force step.
     let mut operation = admit(&plan);
     settle_step(&mut operation, "graceful", vec![failed_skip("app")]);
     assert_eq!(
@@ -2290,8 +2124,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
         &StepState::Failed
     );
     assert_eq!(intent(&mut operation), Err(OperationError::Sequence));
-    // A submitted result for the force step needs a consumed dispatch,
-    // which needs the sequence check.
     assert!(matches!(
         operation.settle_step(
             &force,
@@ -2302,8 +2134,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
     ));
     assert_eq!(operation.step(&force).unwrap().results(), []);
 
-    // The backend refused the graceful request and the application still
-    // runs: the force step is permitted.
     let mut operation = admit(&plan);
     submit(&mut operation, "graceful");
     settle_step(
@@ -2313,8 +2143,6 @@ fn a_force_step_follows_only_a_settled_graceful_step_that_left_the_target() {
     );
     intent(&mut operation).unwrap();
 
-    // The trigger clears during the grace period: the result is
-    // `Incomplete`, as in the example of `docs/INTERFACES.md` section 7.
     let mut operation = admit(&plan);
     submit(&mut operation, "graceful");
     settle_step(
@@ -2361,8 +2189,6 @@ fn a_force_step_follows_a_graceful_step_that_left_one_member_running() {
             .state(),
         &StepState::Partial
     );
-    // One member still runs after the grace period: the force step is
-    // permitted.
     operation
         .advance_step(
             &force,
@@ -2411,7 +2237,6 @@ fn an_unknown_outcome_blocks_the_next_step_until_reconciliation() {
             )
             .unwrap();
     }
-    // A crash after the dispatch consumption.
     settle_step(
         &mut operation,
         "graceful",
@@ -2424,7 +2249,6 @@ fn an_unknown_outcome_blocks_the_next_step_until_reconciliation() {
         &DispatchState::SubmissionUncertain
     );
     assert_eq!(operation.dispatch(), DispatchState::SubmissionUncertain);
-    // No force step while the graceful outcome is unknown.
     assert_eq!(
         operation.advance_step(
             &force,
@@ -2443,8 +2267,6 @@ fn an_unknown_outcome_blocks_the_next_step_until_reconciliation() {
     settle_step(&mut operation, "force", vec![skipped]);
     assert_eq!(operation.settle(), Ok(&OperationState::UnknownOutcome));
 
-    // Reconciliation finds the application absent. The submission stays
-    // uncertain, the cause is possible only, and the step settles.
     let mut absent = operation.clone();
     let after_crash = Checked::new(TargetResultRecord {
         dispatch: DispatchState::SubmissionUncertain,
@@ -2465,8 +2287,6 @@ fn an_unknown_outcome_blocks_the_next_step_until_reconciliation() {
     );
     assert_eq!(absent.dispatch(), DispatchState::SubmissionUncertain);
 
-    // Reconciliation proves that no call was submitted. The step and the
-    // operation take the settled result.
     let not_submitted = Checked::new(TargetResultRecord {
         stop_reason: StopReason::Failed,
         failure: Some(failure(ErrorFamily::Outcome, DispatchState::NotSubmitted)),
@@ -2499,7 +2319,6 @@ fn an_operation_round_trips_and_a_state_without_results_is_rejected() {
         operation
     );
 
-    // A written state that no result supports.
     for state in ["Completed", "NoAction", "Failed", "UnknownOutcome"] {
         let mut changed = value.clone();
         changed["state"] = json!(state);
@@ -2520,7 +2339,6 @@ fn an_operation_round_trips_and_a_state_without_results_is_rejected() {
     let mut changed = value.clone();
     changed["admission_durability"] = json!("persistence_failed");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
-    // A filesystem operation has no volatile record.
     let mut changed = value.clone();
     changed["admission_durability"] = json!("volatile");
     for index in 0..2 {
@@ -2532,8 +2350,6 @@ fn an_operation_round_trips_and_a_state_without_results_is_rejected() {
         "state": "DispatchConsumed", "dispatch": "not_submitted", "durability": "volatile"
     });
     assert!(serde_json::from_value::<Operation>(changed).is_err());
-    // A result state of the operation with a step that this build cannot
-    // read and that has no result.
     let mut changed = value.clone();
     changed["state"] = json!("Completed");
     changed["steps"][0]["progress"]["durability"] = json!("replicated");
@@ -2557,17 +2373,13 @@ fn an_operation_round_trips_and_a_state_without_results_is_rejected() {
         serde_json::from_value::<Operation>(value.clone()).unwrap(),
         operation
     );
-    // The same results do not support `Completed`.
     let mut changed = value.clone();
     changed["state"] = json!("Completed");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
-    // A result of one step under another step.
     let mut changed = value.clone();
     changed["steps"][1]["results"][0]["target_id"] = json!("a");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
 
-    // A state that this build does not recognize is kept, is not settled,
-    // and does not change.
     let mut newer = value;
     newer["state"] = json!("Archived");
     let mut decoded: Operation = serde_json::from_value(newer.clone()).unwrap();
@@ -2590,8 +2402,6 @@ fn an_operation_round_trips_and_a_state_without_results_is_rejected() {
 
 #[test]
 fn a_decoded_operation_follows_the_step_sequence_and_the_recording_rule() {
-    // A force step that is in progress after a graceful step that
-    // completed the target.
     let plan = seal(application_content(Escalation::ForceAfterGrace));
     let mut operation = admit(&plan);
     submit(&mut operation, "graceful");
@@ -2614,8 +2424,6 @@ fn a_decoded_operation_follows_the_step_sequence_and_the_recording_rule() {
         assert!(serde_json::from_value::<Operation>(changed).is_err());
     }
 
-    // A volatile operation of the critical-memory exception round trips,
-    // and the same record with another trigger is rejected.
     let critical = seal(automatic_application_content(
         TriggerClass::GlobalCriticalMemory,
         Escalation::None,
@@ -2641,7 +2449,6 @@ fn a_decoded_operation_follows_the_step_sequence_and_the_recording_rule() {
             "{trigger}"
         );
     }
-    // A durable admission has no volatile step, and the reverse.
     let mut changed = value.clone();
     changed["admission_durability"] = json!("durable");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
@@ -2649,8 +2456,6 @@ fn a_decoded_operation_follows_the_step_sequence_and_the_recording_rule() {
     changed["steps"][0]["progress"]["durability"] = json!("durable");
     assert!(serde_json::from_value::<Operation>(changed).is_err());
 }
-
-// Request envelopes.
 
 fn lease(resource: LeaseResource) -> ResourceLease {
     ResourceLease {
@@ -2755,7 +2560,6 @@ fn an_envelope_round_trips() {
         json!({ "kind": "work", "charge": { "work_bytes": "60", "items": "1" } })
     );
     assert_eq!(value["limits"]["deadline"], json!("4000"));
-    // Decoding runs the check.
     let mut changed = value;
     changed["recording"] = json!("volatile_critical_exception");
     assert!(serde_json::from_value::<RequestEnvelope>(changed).is_err());
@@ -2786,13 +2590,11 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
             file_envelope(),
             Box::new(|e| e.recording = RecordingMode::from_wire("best_effort")),
         ),
-        // No filesystem mutation has volatile recording.
         (
             EnvelopeError::Recording,
             file_envelope(),
             Box::new(|e| e.recording = RecordingMode::VolatileCriticalException),
         ),
-        // The budget trigger has no volatile recording.
         (
             EnvelopeError::Recording,
             application_envelope(
@@ -2801,8 +2603,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
             ),
             Box::new(|_| {}),
         ),
-        // The envelope has its own copy of the target, with the binding
-        // rules of the plan.
         (
             EnvelopeError::Unrecognized,
             file_envelope(),
@@ -2846,7 +2646,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
                 });
             }),
         ),
-        // The slot is a slot of the incident of the trigger.
         (
             EnvelopeError::Target,
             critical(),
@@ -2856,7 +2655,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
                 };
             }),
         ),
-        // The trigger identities agree with the trigger class.
         (
             EnvelopeError::Trigger,
             file_envelope(),
@@ -2867,7 +2665,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
             critical(),
             Box::new(|e| e.trigger.decision_id = None),
         ),
-        // The step agrees with the force strategy and the grace period.
         (
             EnvelopeError::Escalation,
             critical(),
@@ -2888,7 +2685,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
             file_envelope(),
             Box::new(|e| e.limits.grace = Some(Nanoseconds::new(1))),
         ),
-        // The privilege grant agrees with the executor.
         (
             EnvelopeError::Authority,
             file_envelope(),
@@ -2904,13 +2700,11 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
             file_envelope(),
             Box::new(|e| e.executor = ExecutorRole::from_wire("root_shell")),
         ),
-        // A memory trigger does not select a filesystem class.
         (
             EnvelopeError::Trigger,
             critical(),
             Box::new(|e| e.action_class = ActionClass::EvictRegenerableData),
         ),
-        // The class, the target, and the reservation are of one kind.
         (
             EnvelopeError::Target,
             file_envelope(),
@@ -2923,7 +2717,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
                 e.limits.reservation = Reservation::ApplicationSlot { incident_id: None };
             }),
         ),
-        // The reservation is the full charge of the unit.
         (
             EnvelopeError::Target,
             file_envelope(),
@@ -2944,7 +2737,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
                 });
             }),
         ),
-        // An automatic slot is a slot of its incident.
         (
             EnvelopeError::Target,
             critical(),
@@ -2957,8 +2749,6 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
             file_envelope(),
             Box::new(|e| e.evidence.valid_until = e.evidence.observed_at),
         ),
-        // The step holds a lease of its own operation and executor
-        // lifetime.
         (
             EnvelopeError::Lease,
             file_envelope(),
@@ -2981,13 +2771,10 @@ fn an_envelope_that_does_not_agree_with_itself_is_rejected() {
         change(&mut content);
         assert_eq!(content.check(), Err(expected), "case {index}");
     }
-    // The durable path is permitted for each admitted class.
     let durable_critical =
         application_envelope(TriggerClass::GlobalCriticalMemory, RecordingMode::Durable);
     durable_critical.check().unwrap();
 }
-
-// Resource effects.
 
 fn capacity_observation(volume: &str, value: &Value) -> Observation<Bytes> {
     let available = !value.is_null();
@@ -3025,13 +2812,10 @@ fn a_capacity_change_is_signed_and_is_never_a_guess() {
     let observed = |bytes: &str| capacity_observation("volume_1", &json!(bytes));
     let gain = CapacityEffect::new(observed("1000"), observed("1500"));
     assert_eq!(gain.delta(), Some(ByteDelta::new(500).unwrap()));
-    // A negative change is valid.
     let loss = CapacityEffect::new(observed("1500"), observed("1000"));
     assert_eq!(loss.delta(), Some(ByteDelta::new(-500).unwrap()));
-    // A completed operation can have no improvement. Zero is a value.
     let none = CapacityEffect::new(observed("1000"), observed("1000"));
     assert_eq!(none.delta(), Some(ByteDelta::ZERO));
-    // An observation that is not available gives no change, not zero.
     let unavailable = capacity_observation("volume_1", &Value::Null);
     for effect in [
         CapacityEffect::new(observed("1000"), unavailable.clone()),
@@ -3040,7 +2824,6 @@ fn a_capacity_change_is_signed_and_is_never_a_guess() {
     ] {
         assert_eq!(effect.delta(), None);
     }
-    // Two scopes have no difference.
     let other = capacity_observation("volume_2", &json!("9000"));
     assert_eq!(CapacityEffect::new(observed("1000"), other).delta(), None);
     assert_eq!(gain.before().value(), Some(&Bytes::new(1_000)));
@@ -3058,7 +2841,6 @@ fn a_resource_effect_round_trips_and_an_unknown_resource_stays_unknown() {
         serde_json::from_value::<ResourceEffect>(value.clone()).unwrap(),
         effect
     );
-    // A written change that is not the difference of the observations.
     let mut changed = value.clone();
     changed["delta"] = json!("500");
     assert!(serde_json::from_value::<ResourceEffect>(changed).is_err());
@@ -3101,12 +2883,9 @@ fn a_capacity_effect_records_whether_its_after_sample_settled() {
     let mut not_settled = value.clone();
     not_settled["after_sample"]["state"] = json!("not_settled");
     assert!(serde_json::from_value::<ResourceEffect>(not_settled).is_ok());
-    // A record of an earlier journal with no after-sample state is refused:
-    // the journal has no migration.
     let mut earlier = value;
     earlier.as_object_mut().unwrap().remove("after_sample");
     assert!(serde_json::from_value::<ResourceEffect>(earlier).is_err());
 }
 
-// Regression tests of the review of Milestone 2.
 mod review;

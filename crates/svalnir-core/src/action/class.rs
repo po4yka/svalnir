@@ -1,39 +1,17 @@
-//! Action classes and trigger classes.
-//!
-//! `docs/ACTION_CONTRACTS.md` section 1 owns the action classes. Section 3
-//! owns the trigger of a request, and section 12 owns the limits of the
-//! critical-memory exception.
-
 use crate::encoding::wire_enum;
 
 wire_enum! {
-    /// One class of mutation. The serialized spelling is the name in the
-    /// specification.
-    ///
-    /// A class that this build does not recognize is in no family: each
-    /// predicate of this type returns `false` for it, and no trigger can
-    /// select it.
     ActionClass {
-        /// Move explicitly selected entries to Trash.
         MoveToTrash => "MoveToTrash",
-        /// Permanently remove explicitly selected entries of the user.
         DeleteSelectedFiles => "DeleteSelectedFiles",
-        /// Permanently remove candidates that a reviewed cleanup rule
-        /// selected.
         EvictRegenerableData => "EvictRegenerableData",
-        /// Run the fixed cleanup operation of a producer on one measured
-        /// scope of a reviewed rule.
         RunOwnerOperation => "RunOwnerOperation",
-        /// Ask a verified application or managed job to exit gracefully.
         RequestApplicationExit => "RequestApplicationExit",
-        /// Force a verified application or managed job to exit.
         ForceApplicationExit => "ForceApplicationExit",
     }
 }
 
 impl ActionClass {
-    /// Each class that this build knows, in the sequence of the
-    /// specification.
     pub const ALL: [Self; 6] = [
         Self::MoveToTrash,
         Self::DeleteSelectedFiles,
@@ -43,8 +21,6 @@ impl ActionClass {
         Self::ForceApplicationExit,
     ];
 
-    /// Whether the class changes the filesystem. A filesystem class always
-    /// needs durable recording.
     pub fn is_filesystem(&self) -> bool {
         matches!(
             self,
@@ -55,9 +31,6 @@ impl ActionClass {
         )
     }
 
-    /// Whether a step of the class acts on a file target: a filesystem
-    /// class other than `RunOwnerOperation`, whose target is the scope of
-    /// a command.
     pub fn takes_file_target(&self) -> bool {
         matches!(
             self,
@@ -65,7 +38,6 @@ impl ActionClass {
         )
     }
 
-    /// Whether the class removes data permanently.
     pub fn is_permanent_removal(&self) -> bool {
         matches!(
             self,
@@ -73,7 +45,6 @@ impl ActionClass {
         )
     }
 
-    /// Whether the class is a step of an application intervention.
     pub fn is_application_intervention(&self) -> bool {
         matches!(
             self,
@@ -81,13 +52,6 @@ impl ActionClass {
         )
     }
 
-    /// Whether a trigger of class `trigger` can select this action class.
-    ///
-    /// `MoveToTrash` and `DeleteSelectedFiles` are manual only. An automatic
-    /// disk incident selects only `EvictRegenerableData` and
-    /// `RunOwnerOperation`, and an automatic
-    /// memory trigger selects only an application intervention. A value that
-    /// this build does not recognize gives `false`.
     pub fn accepts_trigger(&self, trigger: &TriggerClass) -> bool {
         match trigger {
             TriggerClass::Manual => self.is_recognized(),
@@ -103,24 +67,15 @@ impl ActionClass {
 }
 
 wire_enum! {
-    /// The original trigger class of a plan. An operation keeps the class
-    /// of its plan: a budget-triggered operation cannot become a
-    /// critical-memory operation during execution.
     TriggerClass {
-        /// A person approved the plan.
         Manual => "manual",
-        /// An automatic disk incident.
         DiskPressure => "disk_pressure",
-        /// Sustained global critical memory pressure.
         GlobalCriticalMemory => "global_critical_memory",
-        /// A sustained application-budget violation.
         ApplicationBudget => "application_budget",
     }
 }
 
 impl TriggerClass {
-    /// Whether the trigger is a standing automatic policy. A value that this
-    /// build does not recognize gives `false`; it is also not manual.
     pub fn is_automatic(&self) -> bool {
         matches!(
             self,

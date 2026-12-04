@@ -1,16 +1,3 @@
-//! The template that supplies the value of each omitted key.
-//!
-//! `docs/POLICY_SPEC.md` section 3 requires that an omitted value resolves
-//! through a versioned, bounded template and that omission never means
-//! unlimited. The numbers here are the illustrative values of section 4 of
-//! that document. They are provisional: the specification states that the
-//! release defaults are not yet decided.
-//!
-//! An omitted key never expands authority. A guard is not enabled, force
-//! quit and the volatile journal are not permitted, and the lists of approved
-//! rules and eligible groups are empty. The three profiles have the same
-//! template at this revision.
-
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -22,15 +9,8 @@ use super::schema::{
 };
 use crate::quantity::{Bytes, EntryCount};
 
-/// The revision of the template. Increase it when a value changes.
 pub const TEMPLATE_REVISION: u32 = 6;
 
-/// The personal folders of the home directory: the default of
-/// `[protections].excluded_paths` (`docs/POLICY_SPEC.md` section 12). Each
-/// path protects the folder, each entry below it, and each directory that
-/// contains it, for manual and automatic actions. A document that gives
-/// the key replaces the list; `excluded_paths = []` permits a manual
-/// selection inside these folders.
 pub const PERSONAL_FOLDERS: [&str; 9] = [
     "~/Desktop",
     "~/Documents",
@@ -50,8 +30,6 @@ const fn gibibytes(count: u64) -> Bytes {
     Bytes::new(count * GIBIBYTE)
 }
 
-/// The values of the omitted keys. Of `[protections]`, only
-/// `excluded_paths` has a default that is not empty.
 #[derive(Debug, Clone)]
 pub(super) struct Template {
     pub(super) agent: AgentConfig,
@@ -66,7 +44,6 @@ pub(super) struct Template {
 }
 
 impl Template {
-    /// The template of schema version 1, revision [`TEMPLATE_REVISION`].
     pub(super) fn schema_v1() -> Self {
         Self {
             agent: AgentConfig {

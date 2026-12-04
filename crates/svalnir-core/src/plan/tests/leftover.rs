@@ -1,6 +1,3 @@
-//! Tests of the builder of a manual stop of the leftovers of closed
-//! coding-agent sessions, and of the limit of the rule "System executable".
-
 use super::{Fixture, SECOND, USER, path};
 use crate::action::{ActionClass, PlanError, TargetBinding, TriggerClass};
 use crate::id::{BootId, ProcessGenerationId, StepId, TargetId};
@@ -32,7 +29,6 @@ const PROTECTION: ProtectionContext<'static> = ProtectionContext {
     control_plane: Some(&CONTROL_PLANE),
 };
 
-/// A process of the user with no application or job evidence.
 fn process(generation: &str, pid: i32, executable: &str) -> ProcessIdentity {
     ProcessIdentity {
         generation_id: ProcessGenerationId::new(generation).unwrap(),
@@ -146,7 +142,6 @@ fn a_leftover_that_runs_a_system_executable_is_not_protected_in_a_manual_plan() 
     let script = process("gen_python", 4_310, "/usr/bin/python3");
     let outcome: PlanOutcome = build(&fixture, vec![target(0, &script)], StopStrategy::Graceful);
     assert!(outcome.plan.is_some(), "{:?}", outcome.preview.omitted);
-    // With no limit, the rule "System executable" protects it.
     assert_eq!(
         hard_protection(std::slice::from_ref(&script), &PROTECTION),
         ProtectionFact::Protected
@@ -171,8 +166,6 @@ fn an_automatic_plan_never_gets_the_limit() {
         process_target_protection(&script, &PROTECTION, automatic),
         ProtectionFact::Protected
     );
-    // A process target with session facts in an automatic plan is refused
-    // by the check of the plan, as each process target is.
     let mut binding = crate::action::ProcessBinding {
         process: script,
         session: Some(facts),
@@ -229,13 +222,11 @@ fn each_other_rule_of_the_catalog_still_protects_a_leftover() {
         HardProtectionExplanation::Protected { entry, .. } => Some(entry),
         HardProtectionExplanation::NotProtected | HardProtectionExplanation::Unknown { .. } => None,
     };
-    // A Svalnir executable below a system directory.
     let control = process("gen_svalnir", 4_320, "/usr/libexec/svalnir-agent");
     assert_eq!(
         entry(&control),
         Some(HardProtectionEntry::ControlPlaneExecutable)
     );
-    // The control plane, root, another user, and `launchd`.
     let plane = process("gen_plane", 900, "/usr/bin/python3");
     let mut plane = plane;
     plane.start_time = ProcessStartTime::new(1);
@@ -249,7 +240,6 @@ fn each_other_rule_of_the_catalog_still_protects_a_leftover() {
     let mut launchd = process("gen_launchd", 1, "/sbin/launchd");
     launchd.pid = Pid::new(1).unwrap();
     assert_eq!(entry(&launchd), Some(HardProtectionEntry::Launchd));
-    // A bundle identifier of the login session.
     let mut finder = process("gen_finder", 4_322, "/usr/bin/python3");
     finder.association = ProcessAssociation::Application {
         instance_id: crate::id::ApplicationInstanceId::new("app_finder").unwrap(),
@@ -260,7 +250,6 @@ fn each_other_rule_of_the_catalog_still_protects_a_leftover() {
         entry(&finder),
         Some(HardProtectionEntry::SessionApplication)
     );
-    // With no known control plane the fact is not known.
     let unknown = ProtectionContext {
         principal: USER,
         control_plane: None,
@@ -307,7 +296,6 @@ fn a_protected_leftover_is_left_out_with_its_reason_and_the_others_stay() {
             ),
         ]
     );
-    // With each leftover protected, there is no plan.
     let none: PlanOutcome = build(&fixture, vec![target(1, &tool)], StopStrategy::Graceful);
     assert!(none.plan.is_none());
     assert_eq!(none.preview.omitted.len(), 1);
@@ -395,7 +383,6 @@ fn a_deadline_that_does_not_end_before_the_plan_expires_is_refused() {
     let fixture: Fixture = Fixture::new();
     let server = process("gen_server", 4_300, "/Users/u/project/server");
     let mut long: StopLimits = limits();
-    // The lifetime of the fixture is 600 s.
     long.execution_deadline = Nanoseconds::new(600 * SECOND);
     long.max_execution_deadline = long.execution_deadline;
     let refused = build_leftover_stop_plan(
@@ -485,8 +472,6 @@ fn the_end_of_an_open_session_binds_each_process_with_no_session_facts() {
         .iter()
         .map(|target| match &target.binding {
             TargetBinding::Process(binding) => {
-                // No sealed facts: the limit of the rule "System
-                // executable" never applies to the end of a session.
                 assert_eq!(binding.session, None);
                 &binding.process
             }

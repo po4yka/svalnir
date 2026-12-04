@@ -1,9 +1,3 @@
-//! Reads typed values from a parsed TOML table and collects the findings.
-//!
-//! The reader does not stop at the first problem. `serde` deserialization
-//! into a structure stops at the first error, thus this module reads the
-//! `toml::Table` key by key.
-
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -14,20 +8,15 @@ use crate::byte_size::{ByteSizeParseError, parse_byte_size};
 use crate::duration::{DurationParseError, parse_duration};
 use crate::quantity::Bytes;
 
-/// The largest number of findings in one result. One more finding with the
-/// code `too_many_findings` shows that the list is not complete.
 pub const MAX_FINDINGS: usize = 128;
 
-/// The largest number of entries in one list of the document.
 pub const MAX_LIST_ENTRIES: usize = 1024;
 
-/// The largest number of characters of a key in a finding path.
 const MAX_KEY_CHARACTERS: usize = 64;
 
 const ZERO_NOT_PERMITTED: &str =
     "must be larger than zero; a zero value does not disable a protection";
 
-/// The findings and the explicit keys of one validation.
 #[derive(Debug, Default)]
 pub(super) struct Context {
     findings: Vec<Finding>,
@@ -68,7 +57,6 @@ impl Context {
         });
     }
 
-    /// The number of findings so far.
     pub(super) fn finding_count(&self) -> usize {
         self.findings.len()
     }
@@ -82,21 +70,14 @@ impl Context {
     }
 }
 
-/// The result of a read of one key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Read<T> {
-    /// The document does not have the key.
     Absent,
-    /// The document has the key, and a finding tells why the value is not
-    /// accepted.
     Invalid,
-    /// The document has the key with an accepted value.
     Valid(T),
 }
 
 impl<T> Read<T> {
-    /// The value for the relationship checks: the template value for an
-    /// absent key, `None` for a value that has a finding.
     pub(super) fn or_template(self, template: T) -> Option<T> {
         match self {
             Self::Absent => Some(template),
@@ -114,8 +95,6 @@ impl<T> Read<T> {
     }
 }
 
-/// Makes a key safe for a finding path: a bare key stays as it is, another
-/// key is quoted and escaped, and a long key is cut.
 fn path_segment(key: &str) -> String {
     let bare: bool = !key.is_empty()
         && key
@@ -132,7 +111,6 @@ fn path_segment(key: &str) -> String {
     }
 }
 
-/// Joins a table path and a key.
 pub(super) fn join_path(table: &str, key: &str) -> String {
     if table.is_empty() {
         path_segment(key)
@@ -141,7 +119,6 @@ pub(super) fn join_path(table: &str, key: &str) -> String {
     }
 }
 
-/// A table of the document, or the position of an absent table.
 #[derive(Debug)]
 pub(super) struct TableReader<'a> {
     table: Option<&'a Table>,
@@ -158,12 +135,10 @@ impl<'a> TableReader<'a> {
         }
     }
 
-    /// The path of a key of this table.
     pub(super) fn key_path(&self, key: &str) -> String {
         join_path(&self.path, key)
     }
 
-    /// The path of this table.
     pub(super) fn path(&self) -> &str {
         &self.path
     }
@@ -190,7 +165,6 @@ impl<'a> TableReader<'a> {
         }
     }
 
-    /// Reports an absent required key.
     pub(super) fn require<T>(
         &self,
         context: &mut Context,
@@ -211,7 +185,6 @@ impl<'a> TableReader<'a> {
         }
     }
 
-    /// A child table. A value of another type gives a finding.
     pub(super) fn table(&mut self, context: &mut Context, key: &'static str) -> Self {
         let path: String = self.key_path(key);
         let table: Option<&'a Table> = match self.take(context, key) {
@@ -225,7 +198,6 @@ impl<'a> TableReader<'a> {
         Self::new(table, path)
     }
 
-    /// The tables of an array of tables, each with its path.
     pub(super) fn table_array(
         &mut self,
         context: &mut Context,
@@ -281,7 +253,6 @@ impl<'a> TableReader<'a> {
         })
     }
 
-    /// A count that is larger than zero.
     pub(super) fn positive_count(&mut self, context: &mut Context, key: &'static str) -> Read<u64> {
         let path: String = self.key_path(key);
         self.integer(context, key)
@@ -294,7 +265,6 @@ impl<'a> TableReader<'a> {
             })
     }
 
-    /// A string, with the path of the key.
     pub(super) fn text(
         &mut self,
         context: &mut Context,
@@ -305,7 +275,6 @@ impl<'a> TableReader<'a> {
         })
     }
 
-    /// A byte size that is larger than zero.
     pub(super) fn size(&mut self, context: &mut Context, key: &'static str) -> Read<Bytes> {
         self.read(context, key, |context, path, value| {
             let text: &str = text_value(context, path, value)?;
@@ -324,7 +293,6 @@ impl<'a> TableReader<'a> {
         })
     }
 
-    /// A duration that is larger than zero and fits 64-bit nanoseconds.
     pub(super) fn duration(&mut self, context: &mut Context, key: &'static str) -> Read<Duration> {
         self.read(context, key, |context, path, value| {
             let text: &str = text_value(context, path, value)?;
@@ -351,7 +319,6 @@ impl<'a> TableReader<'a> {
         })
     }
 
-    /// A list of strings, each with its path.
     pub(super) fn text_list(
         &mut self,
         context: &mut Context,
@@ -383,7 +350,6 @@ impl<'a> TableReader<'a> {
         })
     }
 
-    /// Reports each key of the table that the schema does not have.
     pub(super) fn finish(self, context: &mut Context) {
         let Some(table) = self.table else {
             return;
@@ -409,7 +375,6 @@ fn text_value<'a>(context: &mut Context, path: &str, value: &'a Value) -> Option
     }
 }
 
-/// The code and a message that does not repeat the value.
 fn size_problem(error: &ByteSizeParseError) -> (FindingCode, &'static str) {
     const UNITS: &str = "use an integer and one of the units `B`, `KiB`, `MiB`, `GiB`, or `TiB`, \
                          for example `20GiB`";
@@ -433,7 +398,6 @@ fn size_problem(error: &ByteSizeParseError) -> (FindingCode, &'static str) {
     }
 }
 
-/// The code and a message that does not repeat the value.
 fn duration_problem(error: &DurationParseError) -> (FindingCode, &'static str) {
     const UNITS: &str = "use an integer and one of the units `ms`, `s`, `m`, `h`, or `d`, \
                          for example `30s`";

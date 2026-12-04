@@ -1,14 +1,3 @@
-//! The explanation of a plan, for `clean show --plan ID` and for the review
-//! before an approval.
-//!
-//! Owning specifications: `docs/CLEANUP_RULES.md` section 13 (preview and
-//! explainability) and `docs/INTERFACES.md` section 5 (the scope and the
-//! consequence that a client shows before it records an approval).
-//!
-//! The explanation is data. A client makes its text from it. It keeps an
-//! admission charge apart from a size estimate, and it never states an
-//! estimate as reclaimed capacity.
-
 use serde::Serialize;
 
 use super::apply::{BoundRevisions, bound_revisions};
@@ -31,39 +20,23 @@ use crate::quantity::{Bytes, Nanoseconds};
 use crate::rule::RuleRef;
 use crate::time::{MonotonicNanos, WallTime};
 
-/// The statement that each explanation has about its sizes.
 pub const ESTIMATE_STATEMENT: &str = "Each size is an estimate from the time of the plan. An estimate is not a promise of \
      reclaimed capacity, and the admission charge is not a size.";
 
-/// The material consequence of a mode. A client shows it before it records
-/// an approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Consequence {
-    /// The entries move to Trash. That is not reclaimed capacity.
     TrashNotReclaimed,
-    /// The entries are removed permanently. There is no undo.
     PermanentNoUndo,
-    /// The rule removes its candidates permanently. There is no undo, and
-    /// the producer must make the data again.
     EvictionNoUndo,
-    /// The application gets a request to exit and can decline it.
     GracefulExit,
-    /// The application gets a request to exit and is forced to exit if it
-    /// runs after the grace period.
     ForceAfterGrace,
-    /// The application is forced to exit with no request first.
     ImmediateForce,
-    /// The producer removes the data that it does not use. There is no
-    /// undo, and the command can remove data that appeared after the plan.
     OwnerPruneNoUndo,
-    /// The producer removes its cache data, also data that a project can
-    /// use now. There is no undo, and the next build gets the data again.
     OwnerClearNoUndo,
 }
 
 impl Consequence {
-    /// The consequence of a mode.
     pub const fn of(mode: PlanMode) -> Self {
         match mode {
             PlanMode::Cleanup(CleanupMode::Trash) => Self::TrashNotReclaimed,
@@ -77,7 +50,6 @@ impl Consequence {
         }
     }
 
-    /// The statement of the consequence.
     pub const fn statement(self) -> &'static str {
         match self {
             Self::TrashNotReclaimed => {
@@ -115,29 +87,18 @@ impl Consequence {
         }
     }
 
-    /// Whether the mode removes data with no undo, or can lose data that
-    /// is not saved.
     pub const fn is_irreversible(self) -> bool {
         !matches!(self, Self::TrashNotReclaimed | Self::GracefulExit)
     }
 }
 
-/// The validity of a plan at the time of the explanation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExpiryView {
-    /// The wall-clock time at which the plan was built, for display only.
-    /// The expiry is a monotonic time.
     pub created_wall: WallTime,
-    /// The monotonic time at which the plan was built.
     pub created_at: MonotonicNanos,
-    /// The monotonic time at which the plan expires.
     pub expires_at: MonotonicNanos,
-    /// The time for which the plan is valid.
     pub lifetime: Option<Nanoseconds>,
-    /// Whether the plan is expired at the time of the explanation. It is
-    /// also expired when the clock is in a different clock domain or boot.
     pub expired: bool,
-    /// The time that remains. `None` when the plan is expired.
     pub remaining: Option<Nanoseconds>,
 }
 
@@ -162,171 +123,91 @@ impl ExpiryView {
     }
 }
 
-/// One member of an application target, or the process of a process
-/// target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemberView {
-    /// The identity of the process generation.
     pub generation_id: ProcessGenerationId,
-    /// The process ID at the time of the plan.
     pub pid: Pid,
-    /// The executable path, when the plan has the evidence.
     pub executable: Option<LosslessPath>,
 }
 
-/// One target of a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TargetExplanation {
-    /// A file entry.
     File {
-        /// The identity of the target.
         target_id: TargetId,
-        /// The path at the time of the plan, for display. `None` when the
-        /// preview has no record of the target.
         path: Option<LosslessPath>,
-        /// The approved root.
         root_id: RootId,
-        /// The entry, relative to the root.
         relative_entry: LosslessPath,
-        /// The volume.
         volume_id: VolumeId,
-        /// The type of the object.
         object_type: FileObjectType,
-        /// The owner.
         owner: Uid,
-        /// Whether the plan has the native identifiers of the object.
         has_object_evidence: bool,
-        /// The rule revision that selected the entry.
         rule: Option<RuleRef>,
-        /// The admission charge. It is not a size.
         admission_charge: WorkCharge,
-        /// The size estimates. The estimate of reclaimable bytes is `None`
-        /// for a mode that reclaims no capacity.
         estimate: SizeEstimate,
     },
-    /// An application or a managed job.
     Application {
-        /// The identity of the target.
         target_id: TargetId,
-        /// The running instance.
         instance_id: ApplicationInstanceId,
-        /// The member list that the plan froze.
         membership: MembershipSnapshotId,
-        /// The members. No other process is a target.
         members: Vec<MemberView>,
     },
-    /// One process with no verified membership. No other process is a
-    /// target.
     Process {
-        /// The identity of the target.
         target_id: TargetId,
-        /// The process.
         process: MemberView,
     },
-    /// One command of a producer on one measured scope.
     OwnerOperation {
-        /// The identity of the target.
         target_id: TargetId,
-        /// The approved root of the scope.
         root_id: RootId,
-        /// The path of the scope root.
         root_path: LosslessPath,
-        /// The volume.
         volume_id: VolumeId,
-        /// The owner of the scope.
         owner: Uid,
-        /// The rule revision.
         rule: RuleRef,
-        /// The kind of the operation.
         operation: OwnerOperationKind,
-        /// The bound of the declaration.
         bound: OwnerOperationBound,
-        /// The path of the executable.
         executable: LosslessPath,
-        /// The arguments after the name of the executable.
         arguments: Vec<String>,
-        /// The expected effect statement of the declaration.
         expected_effect: String,
-        /// The measurement of the scope by the plan builder.
         measured: ScopeMeasurement,
-        /// The admission charge. It is not a size.
         admission_charge: WorkCharge,
     },
 }
 
-/// The sums of a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Totals {
-    /// The number of targets.
     pub targets: usize,
-    /// The sum of the admission charges of a filesystem plan.
     pub admission_charge: Option<WorkCharge>,
-    /// The sum of the estimates of the logical size. `None` when a target
-    /// has no estimate.
     pub estimated_logical_bytes: Option<Bytes>,
-    /// The sum of the estimates of reclaimable bytes. `None` when a target
-    /// has no estimate, and for a mode that reclaims no capacity.
     pub estimated_reclaimable_bytes: Option<Bytes>,
 }
 
-/// The fields of a sealed plan that an approval covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanSummary {
-    /// The identity of the plan.
     pub plan_id: PlanId,
-    /// The digest of the plan content. An approval names it.
     pub digest: ContentDigest,
-    /// The action classes of the steps, each one time, in the sequence of
-    /// the steps.
     pub action_classes: Vec<ActionClass>,
-    /// The policy revision, the grant generations, and the rule revisions
-    /// that the plan binds.
     pub revisions: BoundRevisions,
-    /// The validity.
     pub expiry: ExpiryView,
-    /// The time that the execution can use after admission.
     pub execution_deadline: Nanoseconds,
-    /// The grace period between a graceful request and a force step.
     pub grace: Option<Nanoseconds>,
-    /// The time for which the outcome of one step is observed.
     pub verification_window: Nanoseconds,
 }
 
-/// The explanation of the result of a builder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanExplanation {
-    /// The mode.
     pub mode: PlanMode,
-    /// The consequence of the mode.
     pub consequence: Consequence,
-    /// The statement of the consequence.
     pub consequence_statement: &'static str,
-    /// Whether the effect of the mode counts as reclaimed capacity. A move
-    /// to Trash and an application stop do not.
     pub counts_as_reclaimed_capacity: bool,
-    /// The statement about the sizes: [`ESTIMATE_STATEMENT`].
     pub estimate_statement: &'static str,
-    /// The sealed plan. `None` when no entry is in the plan; nothing can
-    /// be approved then.
     pub plan: Option<PlanSummary>,
-    /// The targets, in the sequence of the plan.
     pub targets: Vec<TargetExplanation>,
-    /// The sums.
     pub totals: Totals,
-    /// The batches of a filesystem plan.
     pub batches: Vec<PlanBatch>,
-    /// Each entry that was left out, with each reason.
     pub omitted: Vec<Omission>,
-    /// The name of the selection preset, when one filtered the entries. A
-    /// preset grants no authority.
     pub preset: Option<String>,
 }
 
-/// The explanation of one target. With `reclaims` false, the mode
-/// reclaims no capacity, and the target has no estimate of reclaimable
-/// bytes: an estimate for a permanent removal is not shown for a move to
-/// Trash.
 fn target_explanation(
     target: &PlanTarget,
     preview: Option<&TargetPreview>,
@@ -380,7 +261,6 @@ fn target_explanation(
     }
 }
 
-/// The view of one process of a target.
 fn member_view(member: &ProcessIdentity) -> MemberView {
     MemberView {
         generation_id: member.generation_id.clone(),
@@ -392,8 +272,6 @@ fn member_view(member: &ProcessIdentity) -> MemberView {
     }
 }
 
-/// The checked sum of one estimate over the targets. `None` when a target
-/// has no estimate, when the sum overflows, or when there is no target.
 fn sum_estimates(
     targets: &[TargetExplanation],
     part: impl Fn(&SizeEstimate) -> Option<Bytes>,
@@ -412,16 +290,7 @@ fn sum_estimates(
     sum
 }
 
-/// Explains the result of a builder at the time of `clock`.
-///
-/// The targets come from the sealed plan, so the explanation shows what an
-/// approval of the digest covers. The display path and the size estimates
-/// of a target come from the preview record with the same target identity;
-/// a target with no record has no path and no estimate. The entries that
-/// were left out, the batches, and the preset name come from the preview.
 pub fn explain(outcome: &PlanOutcome, clock: &EvaluationClock) -> PlanExplanation {
-    // The mode of a sealed plan comes from the plan, which the digest
-    // covers. The recorded mode applies only when there is no plan.
     let mode: PlanMode = outcome
         .plan
         .as_ref()

@@ -1,5 +1,3 @@
-//! Tests of the authorization question.
-
 use std::collections::BTreeSet;
 
 use super::super::{
@@ -30,8 +28,6 @@ use crate::rule::{HardLinkPolicy, LayoutSupport, LifecycleState};
 const DISK: PolicyId = PolicyId::DiskGuard;
 const MEMORY: PolicyId = PolicyId::MemoryGuard;
 
-/// One question, with the values of a permitted automatic step at second
-/// 200. A test changes one value.
 struct Ask {
     state: AuthorityState,
     inhibition: InstanceInhibition,
@@ -57,7 +53,6 @@ fn evidence_at(seconds: u64) -> EvidenceStamp {
 
 impl Ask {
     fn new(state: AuthorityState, plan: Plan, step: &'static str) -> Self {
-        // An automatic plan has the budget record of its incident.
         let guard = match plan.trigger.class {
             TriggerClass::DiskPressure => Some(DISK),
             TriggerClass::GlobalCriticalMemory | TriggerClass::ApplicationBudget => Some(MEMORY),
@@ -87,20 +82,16 @@ impl Ask {
         }
     }
 
-    /// The automatic eviction step of the disk guard.
     fn eviction(state: AuthorityState) -> Self {
         let plan = eviction_plan(&state);
         Self::new(state, plan, "s1")
     }
 
-    /// A step of the automatic intervention of the memory guard, with
-    /// force after grace.
     fn intervention(state: AuthorityState, class: TriggerClass, step: &'static str) -> Self {
         let plan = intervention_plan(&state, class, Escalation::ForceAfterGrace);
         Self::new(state, plan, step)
     }
 
-    /// The manual step of `class`, with the approval of its plan.
     fn manual(state: AuthorityState, class: &ActionClass) -> Self {
         let plan = seal(file_content(&state, class, None));
         let approval = approval_of(&plan);
@@ -131,7 +122,6 @@ impl Ask {
             evidence: self.evidence.as_ref(),
         };
         let first = authorize(&context, &request);
-        // The answer is a function of its inputs.
         assert_eq!(first, authorize(&context, &request));
         first
     }
@@ -148,7 +138,6 @@ fn approval_of(plan: &Plan) -> PlanApproval {
     }
 }
 
-/// A record with the critical-memory exception configured and granted.
 fn volatile_state() -> AuthorityState {
     let state = active_state(&config(&[(
         "allow_volatile_journal_on_critical = false",
@@ -158,8 +147,6 @@ fn volatile_state() -> AuthorityState {
     enabled(&state, MEMORY, &[Acceptance::ForceQuit])
 }
 
-/// The critical-memory step with volatile recording and the budget record
-/// of its incident.
 fn volatile_ask(state: AuthorityState) -> Ask {
     let incident = IncidentBudget::open(
         incident_id(),
@@ -174,8 +161,6 @@ fn volatile_ask(state: AuthorityState) -> Ask {
         ..Ask::intervention(state, TriggerClass::GlobalCriticalMemory, "graceful")
     }
 }
-
-// Permitted steps.
 
 #[test]
 fn an_automatic_eviction_of_an_active_guard_is_permitted() {
@@ -217,7 +202,6 @@ fn each_step_of_an_automatic_intervention_is_permitted_for_each_memory_trigger()
             );
         }
     }
-    // A graceful request alone.
     let state = enabled_state();
     let plan = intervention_plan(&state, TriggerClass::ApplicationBudget, Escalation::None);
     Ask::new(state, plan, "graceful").answer().unwrap();
@@ -226,7 +210,6 @@ fn each_step_of_an_automatic_intervention_is_permitted_for_each_memory_trigger()
 #[test]
 fn a_manual_step_with_the_approval_of_its_plan_is_permitted() {
     for class in [ActionClass::MoveToTrash, ActionClass::DeleteSelectedFiles] {
-        // No guard is enabled: a manual step needs no standing grant.
         let ask = Ask::manual(active_state(&base_config()), &class);
         let authorization = ask.answer().unwrap();
         assert_eq!(
@@ -238,8 +221,6 @@ fn a_manual_step_with_the_approval_of_its_plan_is_permitted() {
         );
         assert_eq!(authorization.action_class, class);
     }
-    // A manual application plan with a force step. The automatic force
-    // setting of the memory guard has no effect on it.
     let state = active_state(&config(&[(
         "allow_force_quit = true",
         "allow_force_quit = false",
@@ -255,8 +236,6 @@ fn a_manual_step_with_the_approval_of_its_plan_is_permitted() {
 
 #[test]
 fn a_pause_and_a_guard_condition_do_not_refuse_a_manual_step() {
-    // Paused, with the two guards disabled, and with the `observe`
-    // profile.
     let observing = config(&[(r#"profile = "balanced""#, r#"profile = "observe""#)]);
     let (state, _) = activated(&enabled_state(), &observing, "policy_2");
     let at = clock(150);
@@ -305,8 +284,6 @@ fn a_manual_rule_action_needs_a_rule_that_is_validated_for_manual_use() {
             RefusalReason::RuleModeNotValidated
         );
     }
-    // A selected-file deletion is not a rule action: its plan binds no
-    // rule revision, in each lifecycle state of the rule.
     for lifecycle in [LifecycleState::Proposed, manual.clone(), automatic()] {
         assert_eq!(
             ask(&lifecycle, &ActionClass::DeleteSelectedFiles).reason(),
@@ -345,7 +322,6 @@ fn the_bound_hard_link_policy_of_an_eviction_is_the_policy_of_the_declaration() 
     ask(refuse.clone(), refuse.clone(), &evict)
         .answer()
         .unwrap();
-    // A manual plan that binds the other policy, in each direction.
     assert_eq!(
         ask(refuse.clone(), confined.clone(), &evict).reason(),
         RefusalReason::HardLinkPolicyMismatch
@@ -354,13 +330,9 @@ fn the_bound_hard_link_policy_of_an_eviction_is_the_policy_of_the_declaration() 
         ask(confined.clone(), refuse.clone(), &evict).reason(),
         RefusalReason::HardLinkPolicyMismatch
     );
-    // A move to Trash removes no name of an object, so the policy of the
-    // layout does not apply to it.
     ask(confined.clone(), refuse, &ActionClass::MoveToTrash)
         .answer()
         .unwrap();
-    // An automatic plan of the disk guard, whose declaration of the layout
-    // has the refuse policy.
     let state = enabled_state();
     let plan = confined_eviction_plan(&state);
     assert_eq!(
@@ -369,8 +341,6 @@ fn the_bound_hard_link_policy_of_an_eviction_is_the_policy_of_the_declaration() 
     );
 }
 
-/// The automatic eviction plan of the disk guard that binds the confined
-/// hard-link policy. The declaration of its layout has the refuse policy.
 fn confined_eviction_plan(state: &AuthorityState) -> Plan {
     let mut content = file_content(
         state,
@@ -388,15 +358,11 @@ fn confined_eviction_plan(state: &AuthorityState) -> Plan {
     ))
 }
 
-// Refusals.
-
-/// Each refusal, with the reason that the test expects.
 fn refusals() -> Vec<(RefusalReason, Ask)> {
     use RefusalReason as R;
     let mut cases: Vec<(RefusalReason, Ask)> = Vec::new();
     let mut case = |reason: RefusalReason, ask: Ask| cases.push((reason, ask));
 
-    // The request.
     case(
         R::StepNotInPlan,
         Ask {
@@ -425,7 +391,6 @@ fn refusals() -> Vec<(RefusalReason, Ask)> {
             ..Ask::eviction(enabled_state())
         },
     );
-    // The record of the same incident identity for the other guard.
     let other_guard = IncidentBudget::open(
         incident_id(),
         MEMORY,
@@ -448,7 +413,6 @@ fn refusals() -> Vec<(RefusalReason, Ask)> {
         },
     );
 
-    // The principal and the revision.
     case(
         R::WrongPrincipal,
         Ask {
@@ -488,13 +452,11 @@ fn refusals() -> Vec<(RefusalReason, Ask)> {
     cases
 }
 
-/// The refusals of a manual step.
 fn manual_refusals() -> Vec<(RefusalReason, Ask)> {
     use RefusalReason as R;
     let mut cases: Vec<(RefusalReason, Ask)> = Vec::new();
     let mut case = |reason: RefusalReason, ask: Ask| cases.push((reason, ask));
 
-    // A manual step.
     case(
         R::ManualApprovalMissing,
         Ask {
@@ -514,7 +476,6 @@ fn manual_refusals() -> Vec<(RefusalReason, Ask)> {
             ..manual
         },
     );
-    // A manual deletion that names the standing grant of the disk guard.
     let state = enabled_state();
     let mut content = file_content(&state, &ActionClass::DeleteSelectedFiles, None);
     content.authority.action_grants = vec![grant_ref(&state, DISK)];
@@ -530,7 +491,6 @@ fn manual_refusals() -> Vec<(RefusalReason, Ask)> {
     cases
 }
 
-/// The refusals of the pause and of the standing of the guard.
 fn guard_refusals() -> Vec<(RefusalReason, Ask)> {
     use RefusalReason as R;
     let mut cases: Vec<(RefusalReason, Ask)> = Vec::new();
@@ -560,8 +520,6 @@ fn guard_refusals() -> Vec<(RefusalReason, Ask)> {
         },
     );
 
-    // The plan is bound to the revision in effect and to the current
-    // generation of the grant, so only the standing refuses.
     let off = config(&[(
         "[disk_guard]\nenabled = true",
         "[disk_guard]\nenabled = false",
@@ -595,7 +553,6 @@ fn guard_refusals() -> Vec<(RefusalReason, Ask)> {
     let (state, _) = activated(&enabled_state(), &wider, "policy_2");
     case(R::AcceptanceRequired, Ask::eviction(state));
 
-    // The plan names an earlier generation of the grant.
     let state = enabled_state();
     let mut content = file_content(
         &state,
@@ -611,14 +568,11 @@ fn guard_refusals() -> Vec<(RefusalReason, Ask)> {
     cases
 }
 
-/// The refusals of the scope of the grant, of the rule, and of the
-/// evidence.
 fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
     use RefusalReason as R;
     let mut cases: Vec<(RefusalReason, Ask)> = Vec::new();
     let mut case = |reason: RefusalReason, ask: Ask| cases.push((reason, ask));
 
-    // The memory guard has no force quit, and the plan has a force step.
     let graceful_only = || {
         let state = active_state(&config(&[(
             "allow_force_quit = true",
@@ -634,7 +588,6 @@ fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
         R::EscalationNotGranted,
         Ask::intervention(graceful_only(), TriggerClass::ApplicationBudget, "graceful"),
     );
-    // An immediate force is not a strategy of the configuration.
     let state = enabled_state();
     let plan = intervention_plan(
         &state,
@@ -643,7 +596,6 @@ fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
     );
     case(R::EscalationNotGranted, Ask::new(state, plan, "force"));
 
-    // A revision of the rule that the grant does not have.
     let state = enabled_state();
     let content = file_content(
         &state,
@@ -665,14 +617,12 @@ fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
             ..Ask::eviction(enabled_state())
         },
     );
-    // The layout is the one that the sealed plan binds for the target.
     let state = enabled_state();
     let plan = eviction_plan_of_layout(&state, "layout-v9");
     case(R::LayoutNotSupported, Ask::new(state, plan, "s1"));
     let state = enabled_state();
     let plan = confined_eviction_plan(&state);
     case(R::HardLinkPolicyMismatch, Ask::new(state, plan, "s1"));
-    // A rule that is only proposed cannot act automatically.
     case(
         R::RuleModeNotValidated,
         Ask {
@@ -700,7 +650,6 @@ fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
             ..Ask::eviction(enabled_state())
         },
     );
-    // The measurement is older than the resume at second 190.
     let at = clock(190);
     let resumed = resume(
         &enabled_state(),
@@ -721,15 +670,12 @@ fn scope_refusals() -> Vec<(RefusalReason, Ask)> {
     cases
 }
 
-/// The refusals of the critical-memory exception of the journal.
 fn volatile_refusals() -> Vec<(RefusalReason, Ask)> {
     use RefusalReason as R;
     let volatile = RecordingMode::VolatileCriticalException;
     let mut cases: Vec<(RefusalReason, Ask)> = Vec::new();
     let mut case = |reason: RefusalReason, ask: Ask| cases.push((reason, ask));
 
-    // Outside its scope: a filesystem action, an application-budget
-    // trigger, and manual process control.
     case(
         R::VolatileExceptionNotApplicable,
         Ask {
@@ -760,13 +706,11 @@ fn volatile_refusals() -> Vec<(RefusalReason, Ask)> {
         },
     );
 
-    // The configuration in effect does not have the option.
     case(
         R::VolatileExceptionNotConfigured,
         volatile_ask(enabled_state()),
     );
 
-    // The option is configured, and the grant does not have it.
     let mut not_granted = volatile_ask(volatile_state());
     not_granted.state.guards[1]
         .grant
@@ -775,7 +719,6 @@ fn volatile_refusals() -> Vec<(RefusalReason, Ask)> {
         .allow_volatile_journal_on_critical = false;
     case(R::VolatileExceptionNotGranted, not_granted);
 
-    // The request has no budget record of the incident.
     case(
         R::IncidentRecordMissing,
         Ask {
@@ -783,7 +726,6 @@ fn volatile_refusals() -> Vec<(RefusalReason, Ask)> {
             ..volatile_ask(volatile_state())
         },
     );
-    // The incident opened before the option was configured and granted.
     let before = IncidentBudget::open(
         incident_id(),
         MEMORY,
@@ -818,19 +760,13 @@ fn each_refusal_has_its_reason_and_its_error_family() {
         assert_eq!(error.dispatch, DispatchState::NotSubmitted);
         assert_eq!(error.plan_id.as_ref(), Some(&ask.plan.plan_id));
         assert_eq!(error.operation_id, None);
-        // No call was submitted, so the next step is the step of the
-        // family.
         assert_eq!(
             error.permitted_next_step(),
             expected.family().permitted_next_step()
         );
         seen.insert(expected.code());
     }
-    // A sealed plan binds the layout of each rule target (`Plan::seal`
-    // refuses a rule target with none), so no sealed plan gives this
-    // reason. It stays for a binding that a later change makes possible.
     seen.insert(RefusalReason::LayoutMissing.code());
-    // The table has each reason of the module.
     let all: BTreeSet<&'static str> = RefusalReason::ALL.iter().map(|one| one.code()).collect();
     assert_eq!(all.len(), RefusalReason::ALL.len());
     assert_eq!(seen, all);
@@ -862,8 +798,6 @@ fn each_reason_has_the_family_of_its_contract_boundary() {
 
 #[test]
 fn the_critical_memory_exception_is_permitted_only_in_its_exact_scope() {
-    // The option was configured and granted before the incident opened,
-    // and the step is an automatic global-pressure termination.
     for step in ["graceful", "force"] {
         let ask = Ask {
             step,
@@ -875,7 +809,6 @@ fn the_critical_memory_exception_is_permitted_only_in_its_exact_scope() {
             RecordingMode::VolatileCriticalException
         );
     }
-    // With durable recording, the same step needs no exception.
     let ask = Ask {
         recording: RecordingMode::Durable,
         ..volatile_ask(enabled_state())
@@ -892,14 +825,11 @@ fn a_paused_agent_refuses_each_automatic_step_and_resumes_with_a_new_measurement
     };
     let none = InstanceInhibition::default();
     let paused = durable(pause(&enabled_state(), &hour, &control(&at, 150)).unwrap()).state;
-    // The plans are of the record before the pause: a pause changes no
-    // revision and no grant.
     let ask = |clock_seconds: u64, evidence_seconds: u64| Ask {
         clock: clock(clock_seconds),
         evidence: Some(evidence_at(evidence_seconds)),
         ..Ask::eviction(paused.clone())
     };
-    // One second before the expiry.
     assert_eq!(ask(189, 188).reason(), RefusalReason::AutomationPaused);
     assert_eq!(
         Ask {
@@ -909,8 +839,6 @@ fn a_paused_agent_refuses_each_automatic_step_and_resumes_with_a_new_measurement
         .reason(),
         RefusalReason::AutomationPaused
     );
-    // At the expiry the pause inhibits nothing, and a measurement from the
-    // time of the pause is not sufficient.
     assert_eq!(
         ask(190, 189).reason(),
         RefusalReason::MeasurementBeforeResume
@@ -918,7 +846,6 @@ fn a_paused_agent_refuses_each_automatic_step_and_resumes_with_a_new_measurement
     ask(190, 190).answer().unwrap();
     ask(200, 195).answer().unwrap();
 
-    // A pause that only the instance has refuses also.
     let failed = pause(&enabled_state(), &hour, &control(&at, 150))
         .unwrap()
         .acknowledge(&none, Persistence::Failed);
@@ -930,8 +857,6 @@ fn a_paused_agent_refuses_each_automatic_step_and_resumes_with_a_new_measurement
     };
     assert_eq!(volatile.reason(), RefusalReason::AutomationPaused);
 
-    // After a resume at second 170, only a measurement that is not older
-    // is accepted.
     let later = clock(170);
     let resumed = resume(
         &paused,
@@ -949,10 +874,7 @@ fn a_paused_agent_refuses_each_automatic_step_and_resumes_with_a_new_measurement
     };
     assert_eq!(after(169).reason(), RefusalReason::MeasurementBeforeResume);
     after(170).answer().unwrap();
-    // A measurement that is later than the check is not usable.
     assert_eq!(after(176).reason(), RefusalReason::TriggerEvidenceStale);
-    // In the next boot, each measurement of that boot is newer than the
-    // resume.
     let rebooted = Ask {
         clock: clock_in("boot_2", 5),
         evidence: Some(EvidenceStamp {
@@ -962,15 +884,9 @@ fn a_paused_agent_refuses_each_automatic_step_and_resumes_with_a_new_measurement
         inhibition: resumed.inhibition.clone(),
         ..Ask::eviction(resumed.state.clone())
     };
-    // The plan is of the earlier boot, so it is expired; the evidence
-    // check is not the reason.
     assert_eq!(rebooted.reason(), RefusalReason::PlanExpired);
 }
 
-/// A resume in one process (a client) and the authorization in a
-/// different instance (the agent, with an inhibition of its own that saw
-/// no resume): the durable floor of the record refuses evidence from
-/// before the resume.
 #[test]
 fn the_durable_resume_floor_applies_to_an_instance_that_did_not_see_the_resume() {
     let at = clock(150);
@@ -979,7 +895,6 @@ fn the_durable_resume_floor_applies_to_an_instance_that_did_not_see_the_resume()
         duration: None,
     };
     let paused = durable(pause(&enabled_state(), &endless, &control(&at, 150)).unwrap()).state;
-    // The client resumes at second 170. Its instance ends after the write.
     let client = InstanceInhibition::default();
     let resumed: AuthorityState = resume(
         &paused,
@@ -991,7 +906,6 @@ fn the_durable_resume_floor_applies_to_an_instance_that_did_not_see_the_resume()
     .acknowledge(&client, Persistence::Durable)
     .state;
     assert_eq!(resumed.resume_floor.as_ref().unwrap().at, monotonic(170));
-    // The agent reads the record. Its own inhibition has no floor.
     let agent = |evidence_seconds: u64| Ask {
         clock: clock(175),
         evidence: Some(evidence_at(evidence_seconds)),
@@ -1001,7 +915,6 @@ fn the_durable_resume_floor_applies_to_an_instance_that_did_not_see_the_resume()
     assert_eq!(agent(169).reason(), RefusalReason::MeasurementBeforeResume);
     agent(170).answer().unwrap();
     agent(174).answer().unwrap();
-    // The floor of a different boot is not a floor of this boot.
     assert_eq!(
         measurement_floor(
             &resumed,
@@ -1022,8 +935,6 @@ fn evidence_for(clock: &EvaluationClock) -> EvidenceStamp {
 
 #[test]
 fn a_disabled_or_revoked_guard_refuses_the_next_step_of_a_plan_in_progress() {
-    // The plan was admitted with the first generation of the grant. The
-    // force step is checked again at its dispatch boundary.
     let state = enabled_state();
     let admitted = Ask::intervention(state.clone(), TriggerClass::GlobalCriticalMemory, "force");
     admitted.answer().unwrap();
@@ -1039,8 +950,6 @@ fn a_disabled_or_revoked_guard_refuses_the_next_step_of_a_plan_in_progress() {
     };
     assert_eq!(at_dispatch.reason(), RefusalReason::GuardDisabled);
 
-    // The guard is enabled again: the plan of the first generation stays
-    // invalid.
     let again = enabled(&disabled, MEMORY, &[Acceptance::ForceQuit]);
     let old_plan = Ask {
         state: again,
@@ -1062,28 +971,22 @@ fn a_disabled_or_revoked_guard_refuses_the_next_step_of_a_plan_in_progress() {
 
 #[test]
 fn the_grant_of_one_guard_does_not_authorize_the_other_guard() {
-    // Only the disk guard is enabled.
     let state = enabled(
         &active_state(&base_config()),
         DISK,
         &[Acceptance::PermanentEviction],
     );
-    // An intervention plan that names the disk grant.
     let mut content = application_content(&state, Escalation::None);
     content = as_automatic(&state, content, TriggerClass::GlobalCriticalMemory, DISK);
     let ask = Ask::new(state, seal(content), "graceful");
     assert_eq!(ask.reason(), RefusalReason::GuardDisabled);
 
-    // The two guards are enabled, and the plan of the memory guard names
-    // the disk grant.
     let state = enabled_state();
     let mut content = application_content(&state, Escalation::None);
     content = as_automatic(&state, content, TriggerClass::ApplicationBudget, DISK);
     let ask = Ask::new(state, seal(content), "graceful");
     assert_eq!(ask.reason(), RefusalReason::ActionGrantMismatch);
 
-    // The plan names the grant of its guard and the grant of the other
-    // guard: each named grant must be the grant of the guard.
     let state = enabled_state();
     let mut content = application_content(&state, Escalation::None);
     content = as_automatic(&state, content, TriggerClass::ApplicationBudget, MEMORY);
@@ -1097,17 +1000,12 @@ fn the_grant_of_one_guard_does_not_authorize_the_other_guard() {
 
 #[test]
 fn a_timed_pause_of_an_earlier_boot_refuses_each_automatic_step_after_its_wall_clock_expiry() {
-    // A pause of 40 seconds from second 150 of the first boot.
     let at = clock(150);
     let request = PauseRequest {
         principal: USER,
         duration: Some(Nanoseconds::new(40 * super::SECOND)),
     };
     let paused = durable(pause(&enabled_state(), &request, &control(&at, 150)).unwrap()).state;
-    // The second boot starts while the pause applies. At its second 100
-    // the wall clock is 20 seconds after the recorded expiry. The wall
-    // clock is not evidence that the pause ended, so the pause is
-    // retained.
     let boot = "boot_2";
     let ask = |evidence_seconds: u64| {
         let mut content = file_content(
@@ -1131,7 +1029,6 @@ fn a_timed_pause_of_an_earlier_boot_refuses_each_automatic_step_after_its_wall_c
             state: &ask.state,
             inhibition: &ask.inhibition,
             registry: &ask.registry,
-            // The wall clock is at second 210: 20 seconds after the expiry.
             clock: control(&ask.clock, 210),
         };
         let request = ActionRequest {
@@ -1156,9 +1053,6 @@ fn a_timed_pause_of_an_earlier_boot_refuses_each_automatic_step_after_its_wall_c
 #[test]
 fn a_manual_step_of_a_class_with_no_rule_mode_cannot_bind_a_rule() {
     let state = enabled_state();
-    // A permanent deletion of selected files that names a rule revision.
-    // The rule has no mode for the class, so no lifecycle state permits
-    // it. The registry has the rule as validated for automatic eviction.
     let plan = seal(file_content(
         &state,
         &ActionClass::DeleteSelectedFiles,
@@ -1170,7 +1064,6 @@ fn a_manual_step_of_a_class_with_no_rule_mode_cannot_bind_a_rule() {
         ..Ask::new(state.clone(), plan, "s1")
     };
     assert_eq!(ask.reason(), RefusalReason::RuleNotGranted);
-    // With no rule, the approval is the authority.
     Ask::manual(state, &ActionClass::DeleteSelectedFiles)
         .answer()
         .unwrap();
@@ -1185,16 +1078,12 @@ fn the_plan_contract_refuses_a_force_step_with_no_force_strategy() {
         TriggerClass::GlobalCriticalMemory,
         MEMORY,
     );
-    // The plan has a force step and names no force strategy.
     content.limits.escalation = Escalation::None;
-    // The plan contract refuses the plan, so the authorization never sees
-    // a force step with no force strategy.
     assert!(matches!(Plan::seal(content), Err(PlanError::Steps)));
 }
 
 #[test]
 fn a_layout_that_is_only_proposed_is_not_evicted_under_a_validated_layout_of_its_rule() {
-    // One rule revision with a validated layout and a proposed layout.
     let mut declaration = declaration(TEMPORARY, "r1", automatic());
     declaration.layouts.push(LayoutSupport {
         layout: "layout-v2".to_owned(),
@@ -1215,10 +1104,7 @@ fn a_layout_that_is_only_proposed_is_not_evicted_under_a_validated_layout_of_its
             ..Ask::new(state, plan, "s1")
         }
     };
-    // The target of the validated layout is permitted.
     ask("layout-v1").answer().unwrap();
-    // The target of the proposed layout is refused. The request has no
-    // field with which a caller can name the validated layout.
     assert_eq!(
         ask("layout-v2").reason(),
         RefusalReason::RuleModeNotValidated
@@ -1237,7 +1123,6 @@ fn each_step_of_a_plan_of_two_rules_needs_the_validation_of_its_own_rule() {
         &ActionClass::EvictRegenerableData,
         Some(rule_ref(TEMPORARY, "r1")),
     );
-    // A second target and step of the second rule.
     let mut second = content.targets[0].clone();
     second.target_id = super::target_id("b");
     if let TargetBinding::File(file) = &mut second.binding {
@@ -1256,11 +1141,8 @@ fn each_step_of_a_plan_of_two_rules_needs_the_validation_of_its_own_rule() {
         registry,
         ..Ask::new(state.clone(), plan.clone(), step)
     };
-    // Both rules validated: each step is permitted.
     ask(registry_with(&manual), "s1").answer().unwrap();
     ask(registry_with(&manual), "s2").answer().unwrap();
-    // The second rule is only proposed: its step is refused, the step of
-    // the first rule is not.
     let mixed = || {
         Registry(vec![
             rule(TEMPORARY, "r1", manual.clone()),

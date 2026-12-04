@@ -1,107 +1,58 @@
-//! The lifecycle states of a plan, an operation, and a step.
-//!
-//! `docs/ACTION_CONTRACTS.md` section 6 owns the states and
-//! `docs/ARCHITECTURE.md` section 7 has the summary diagram. The state names
-//! are the names in the specification. `Prepared` describes a plan,
-//! `Admitted` describes an operation and a step that has no intent record,
-//! and `IntentCommitted`, `DispatchConsumed`, and `Verifying` describe a
-//! step. A request that fails admission has no state: it is a rejection.
-//!
-//! Dispatch and durability are separate facts. [`StepProgress`] keeps the
-//! three values together and accepts only the combinations and the
-//! transitions that the specification permits.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::encoding::wire_enum;
 
 wire_enum! {
-    /// The state of a plan.
     PlanState {
-        /// The immutable plan exists. No mutation authority is consumed.
         Prepared => "Prepared",
     }
 }
 
 wire_enum! {
-    /// The state of an admitted operation.
     OperationState {
-        /// The operation, its reservations, and its executor are established.
         Admitted => "Admitted",
-        /// Each requested final target condition is verified.
         Completed => "Completed",
-        /// Some effects are verified; other work was skipped, was refused,
-        /// or failed.
         Partial => "Partial",
-        /// Work was submitted, no effect is verified, and an intentional
-        /// stop left the target condition unmet.
         Incomplete => "Incomplete",
-        /// No external mutation was submitted and no error needs a failed
-        /// result.
         NoAction => "NoAction",
-        /// No effect is verified and a known failure prevents completion.
         Failed => "Failed",
-        /// The evidence cannot establish the effect. Reconciliation is
-        /// necessary before a conflicting retry.
         UnknownOutcome => "UnknownOutcome",
     }
 }
 
 wire_enum! {
-    /// The state of one step of an admitted operation.
     StepState {
-        /// The operation is admitted and the step has no intent record.
         Admitted => "Admitted",
-        /// The intent and its budget context are durably recorded.
         IntentCommitted => "IntentCommitted",
-        /// The step is single-use. No other request can submit it.
         DispatchConsumed => "DispatchConsumed",
-        /// The external call was submitted and its outcome is observed.
         Verifying => "Verifying",
-        /// Each requested final target condition of the step is verified.
         Completed => "Completed",
-        /// Some effects of the step are verified.
         Partial => "Partial",
-        /// The step was submitted and an intentional stop left the target
-        /// condition unmet.
         Incomplete => "Incomplete",
-        /// No external call was issued for the step.
         NoAction => "NoAction",
-        /// A known failure prevents completion of the step.
         Failed => "Failed",
-        /// The evidence cannot establish the effect of the step.
         UnknownOutcome => "UnknownOutcome",
     }
 }
 
 wire_enum! {
-    /// Whether the external call of a step or a target was submitted.
     DispatchState {
-        /// No external call was submitted.
         NotSubmitted => "not_submitted",
-        /// The external call was submitted.
         Submitted => "submitted",
-        /// The evidence cannot establish whether the call was submitted.
         SubmissionUncertain => "submission_uncertain",
     }
 }
 
 wire_enum! {
-    /// How a record was kept.
     Durability {
-        /// The record is in the durable journal.
         Durable => "durable",
-        /// The record is in bounded volatile state only. Only the
-        /// critical-memory exception makes this value.
         Volatile => "volatile",
-        /// An earlier boundary was durable and a later write failed.
         PersistenceFailed => "persistence_failed",
     }
 }
 
 impl OperationState {
-    /// Each state that this build knows.
     pub const ALL: [Self; 7] = [
         Self::Admitted,
         Self::Completed,
@@ -112,9 +63,6 @@ impl OperationState {
         Self::UnknownOutcome,
     ];
 
-    /// Whether the state is a settled result. `UnknownOutcome` is not
-    /// settled: it needs reconciliation. A value that this build does not
-    /// recognize is not settled.
     pub fn is_settled(&self) -> bool {
         matches!(
             self,
@@ -122,11 +70,6 @@ impl OperationState {
         )
     }
 
-    /// Whether the operation can go from this state to `next`.
-    ///
-    /// `Admitted` goes to each result. `UnknownOutcome` goes to a settled
-    /// result when reconciliation establishes it. A settled result and a
-    /// value that this build does not recognize go nowhere.
     pub fn can_transition_to(&self, next: &Self) -> bool {
         match self {
             Self::Admitted => next.is_settled() || matches!(next, Self::UnknownOutcome),
@@ -135,12 +78,6 @@ impl OperationState {
         }
     }
 
-    /// The state after the transition to `next`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TransitionError::NotPermitted`] when the specification does
-    /// not permit the transition.
     pub fn transition(&self, next: Self) -> Result<Self, TransitionError> {
         if self.can_transition_to(&next) {
             Ok(next)
@@ -154,7 +91,6 @@ impl OperationState {
 }
 
 impl StepState {
-    /// Each state that this build knows.
     pub const ALL: [Self; 10] = [
         Self::Admitted,
         Self::IntentCommitted,
@@ -168,8 +104,6 @@ impl StepState {
         Self::UnknownOutcome,
     ];
 
-    /// Whether the state is a settled result. `UnknownOutcome` is not
-    /// settled.
     pub fn is_settled(&self) -> bool {
         matches!(
             self,
@@ -177,20 +111,6 @@ impl StepState {
         )
     }
 
-    /// Whether the step can go from this state to `next` on the normal
-    /// durable path.
-    ///
-    /// | From | To |
-    /// | --- | --- |
-    /// | `Admitted` | `IntentCommitted`, `NoAction`, `Failed` |
-    /// | `IntentCommitted` | `DispatchConsumed`, `NoAction`, `Failed` |
-    /// | `DispatchConsumed` | `Verifying`, `NoAction`, `UnknownOutcome` |
-    /// | `Verifying` | `Completed`, `Partial`, `Incomplete`, `Failed`, `UnknownOutcome` |
-    /// | `UnknownOutcome` | each settled state, through reconciliation |
-    ///
-    /// The critical-memory exception has one more transition, `Admitted` to
-    /// `DispatchConsumed` with volatile durability. Only
-    /// [`StepProgress::advance`] permits it.
     pub fn can_transition_to(&self, next: &Self) -> bool {
         match self {
             Self::Admitted => matches!(next, Self::IntentCommitted | Self::NoAction | Self::Failed),
@@ -216,7 +136,6 @@ impl StepState {
         }
     }
 
-    /// Whether `dispatch` can be the dispatch state of a step in this state.
     fn accepts_dispatch(&self, dispatch: &DispatchState) -> bool {
         use DispatchState::{NotSubmitted, SubmissionUncertain, Submitted};
         match self {
@@ -224,8 +143,6 @@ impl StepState {
                 matches!(dispatch, NotSubmitted)
             }
             Self::Verifying => matches!(dispatch, Submitted),
-            // Reconciliation can settle a step whose submission stays
-            // uncertain, for example a target that is absent after a crash.
             Self::Completed | Self::Partial | Self::Incomplete | Self::UnknownOutcome => {
                 matches!(dispatch, Submitted | SubmissionUncertain)
             }
@@ -234,9 +151,6 @@ impl StepState {
         }
     }
 
-    /// Whether `durability` can be the durability of a step in this state.
-    /// `IntentCommitted` is durable. `Admitted` and `DispatchConsumed` are
-    /// durable, or volatile for the critical-memory exception.
     fn accepts_durability(&self, durability: &Durability) -> bool {
         match self {
             Self::IntentCommitted => matches!(durability, Durability::Durable),
@@ -250,13 +164,10 @@ impl StepState {
 }
 
 impl DispatchState {
-    /// Whether an external call was, or possibly was, submitted.
     pub fn is_possibly_submitted(&self) -> bool {
         matches!(self, Self::Submitted | Self::SubmissionUncertain)
     }
 
-    /// A recorded submission stays recorded. An uncertain submission can
-    /// become submitted or, when reconciliation proves it, not submitted.
     fn can_become(&self, next: &Self) -> bool {
         match self {
             Self::NotSubmitted | Self::SubmissionUncertain => next.is_recognized(),
@@ -267,14 +178,10 @@ impl DispatchState {
 }
 
 impl Durability {
-    /// Whether the record is durable. Only this value permits a filesystem
-    /// dispatch.
     pub fn is_durable(&self) -> bool {
         matches!(self, Self::Durable)
     }
 
-    /// A volatile or failed record never becomes durable in place, and a
-    /// durable record never becomes volatile.
     fn can_become(&self, next: &Self) -> bool {
         match self {
             Self::Durable => matches!(next, Self::Durable | Self::PersistenceFailed),
@@ -285,43 +192,16 @@ impl Durability {
     }
 }
 
-/// The reason a state change was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TransitionError {
-    /// The specification does not permit the transition.
     #[error("the transition from `{from}` to `{to}` is not permitted")]
-    NotPermitted {
-        /// The current state.
-        from: String,
-        /// The requested state.
-        to: String,
-    },
-    /// The dispatch state does not agree with the state, or a recorded
-    /// submission would be removed.
+    NotPermitted { from: String, to: String },
     #[error("the dispatch state `{dispatch}` is not permitted for the state `{state}`")]
-    Dispatch {
-        /// The state.
-        state: String,
-        /// The dispatch state.
-        dispatch: String,
-    },
-    /// The durability does not agree with the state, or a volatile or failed
-    /// record would be reported as durable.
+    Dispatch { state: String, dispatch: String },
     #[error("the durability `{durability}` is not permitted for the state `{state}`")]
-    Durability {
-        /// The state.
-        state: String,
-        /// The durability.
-        durability: String,
-    },
+    Durability { state: String, durability: String },
 }
 
-/// The state, the dispatch state, and the durability of one step.
-///
-/// The fields are private. [`StepProgress::admitted`] makes the first value
-/// and [`StepProgress::advance`] makes each later value, so a value of this
-/// type always has a permitted combination. A decoded value with a field
-/// that this build does not recognize is kept as it is and cannot advance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "StepProgressWire")]
 pub struct StepProgress {
@@ -375,15 +255,6 @@ fn check_combination(
 }
 
 impl StepProgress {
-    /// The progress of a step of an operation that was admitted with
-    /// `durability`: `Admitted`, not submitted.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TransitionError::Durability`] when `durability` is
-    /// `persistence_failed` or a value that this build does not recognize:
-    /// an admission is durable, or volatile for the critical-memory
-    /// exception.
     pub fn admitted(durability: Durability) -> Result<Self, TransitionError> {
         if !matches!(durability, Durability::Durable | Durability::Volatile) {
             return Err(TransitionError::Durability {
@@ -398,44 +269,24 @@ impl StepProgress {
         })
     }
 
-    /// The state of the step.
     pub fn state(&self) -> &StepState {
         &self.state
     }
 
-    /// Whether the external call was submitted.
     pub fn dispatch(&self) -> &DispatchState {
         &self.dispatch
     }
 
-    /// How the record of the step is kept.
     pub fn durability(&self) -> &Durability {
         &self.durability
     }
 
-    /// Whether this build recognizes the three values.
     pub fn is_recognized(&self) -> bool {
         self.state.is_recognized()
             && self.dispatch.is_recognized()
             && self.durability.is_recognized()
     }
 
-    /// The progress after the step goes to `state` with `dispatch` and
-    /// `durability`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`TransitionError`] when:
-    ///
-    /// - The specification does not permit the transition. `Admitted` to
-    ///   `DispatchConsumed` is permitted only when the step was admitted
-    ///   with volatile durability.
-    /// - `dispatch` or `durability` is not permitted for `state`.
-    /// - A recorded submission would be removed, or a submission would be
-    ///   recorded for a step whose dispatch was not consumed.
-    /// - A volatile or failed record would become durable, or a durable
-    ///   record would become volatile.
-    /// - A value is one that this build does not recognize.
     pub fn advance(
         &self,
         state: StepState,
@@ -453,7 +304,6 @@ impl StepProgress {
                 to: state.as_str().to_owned(),
             });
         }
-        // A call exists only after the dispatch of the step was consumed.
         let first_submission: bool = matches!(self.dispatch, DispatchState::NotSubmitted)
             && dispatch.is_possibly_submitted();
         let consumed: bool = matches!(self.state, StepState::DispatchConsumed);
@@ -575,7 +425,6 @@ mod tests {
             assert!(!operation.can_transition_to(known));
             assert!(!known.can_transition_to(&operation));
         }
-        // The spelling is exact.
         assert!(!OperationState::from_wire("completed").is_recognized());
         assert!(!PlanState::from_wire("prepared").is_recognized());
         assert_eq!(
@@ -639,7 +488,6 @@ mod tests {
         assert_eq!(done.state(), &StepState::Completed);
         assert_eq!(done.dispatch(), &Submitted);
         assert!(done.durability().is_durable());
-        // A result commit can fail after the durable boundaries.
         let degraded = step
             .advance(
                 StepState::Completed,
@@ -648,7 +496,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(degraded.durability(), &Durability::PersistenceFailed);
-        // A settled step does not change.
         assert!(
             done.advance(StepState::Verifying, Submitted, durable)
                 .is_err()
@@ -662,7 +509,6 @@ mod tests {
         let committed = admitted
             .advance(StepState::IntentCommitted, NotSubmitted, durable.clone())
             .unwrap();
-        // No call exists before the dispatch is consumed.
         assert!(matches!(
             admitted.advance(StepState::IntentCommitted, Submitted, durable.clone()),
             Err(TransitionError::Dispatch { .. })
@@ -670,7 +516,6 @@ mod tests {
         let consumed = committed
             .advance(StepState::DispatchConsumed, NotSubmitted, durable.clone())
             .unwrap();
-        // `Verifying` means that the call was submitted.
         for dispatch in [NotSubmitted, SubmissionUncertain] {
             assert!(
                 consumed
@@ -678,7 +523,6 @@ mod tests {
                     .is_err()
             );
         }
-        // `NoAction` means that no call was issued.
         assert!(
             consumed
                 .advance(StepState::NoAction, Submitted, durable.clone())
@@ -687,7 +531,6 @@ mod tests {
         consumed
             .advance(StepState::NoAction, NotSubmitted, durable.clone())
             .unwrap();
-        // A crash after consumption leaves the submission uncertain.
         let unknown = consumed
             .advance(
                 StepState::UnknownOutcome,
@@ -700,15 +543,12 @@ mod tests {
                 .advance(StepState::UnknownOutcome, NotSubmitted, durable.clone())
                 .is_err()
         );
-        // Reconciliation can prove that no call was submitted.
         unknown
             .advance(StepState::NoAction, NotSubmitted, durable.clone())
             .unwrap();
         unknown
             .advance(StepState::Completed, Submitted, durable.clone())
             .unwrap();
-        // Reconciliation can settle a step whose submission stays
-        // uncertain.
         for state in [
             StepState::Completed,
             StepState::Partial,
@@ -718,8 +558,6 @@ mod tests {
                 .advance(state, SubmissionUncertain, durable.clone())
                 .unwrap();
         }
-        // A call exists only after the dispatch was consumed: a step that
-        // fails before it has no submission.
         for early in [&admitted, &committed] {
             for dispatch in [Submitted, SubmissionUncertain] {
                 assert!(matches!(
@@ -731,7 +569,6 @@ mod tests {
                 .advance(StepState::Failed, NotSubmitted, durable.clone())
                 .unwrap();
         }
-        // A recorded submission is not removed.
         let verifying = consumed
             .advance(StepState::Verifying, Submitted, durable.clone())
             .unwrap();
@@ -753,19 +590,16 @@ mod tests {
     fn a_volatile_record_is_never_reported_as_durable_intent() {
         let volatile = Durability::Volatile;
         let admitted = StepProgress::admitted(volatile.clone()).unwrap();
-        // The exception records intent and consumption together.
         let consumed = admitted
             .advance(StepState::DispatchConsumed, NotSubmitted, volatile.clone())
             .unwrap();
         assert_eq!(consumed.durability(), &Durability::Volatile);
-        // `IntentCommitted` is a durable state.
         for durability in [volatile.clone(), Durability::Durable] {
             assert!(matches!(
                 admitted.advance(StepState::IntentCommitted, NotSubmitted, durability),
                 Err(TransitionError::NotPermitted { .. })
             ));
         }
-        // A volatile record does not become durable in place.
         assert!(matches!(
             consumed.advance(StepState::Verifying, Submitted, Durability::Durable),
             Err(TransitionError::Durability { .. })
@@ -776,7 +610,6 @@ mod tests {
         verifying
             .advance(StepState::Completed, Submitted, volatile.clone())
             .unwrap();
-        // The durable path cannot skip the intent record.
         let durable = StepProgress::admitted(Durability::Durable).unwrap();
         assert!(matches!(
             durable.advance(
@@ -786,12 +619,10 @@ mod tests {
             ),
             Err(TransitionError::NotPermitted { .. })
         ));
-        // A durable record does not become volatile.
         assert!(matches!(
             durable.advance(StepState::NoAction, NotSubmitted, volatile),
             Err(TransitionError::Durability { .. })
         ));
-        // A failed write cannot consume a dispatch.
         let committed = durable
             .advance(
                 StepState::IntentCommitted,
@@ -814,7 +645,6 @@ mod tests {
                 Durability::PersistenceFailed,
             )
             .unwrap();
-        // An admission is durable or volatile.
         assert!(StepProgress::admitted(Durability::PersistenceFailed).is_err());
         let failed_admission = json!({
             "state": "Admitted", "dispatch": "not_submitted", "durability": "persistence_failed"
@@ -839,7 +669,6 @@ mod tests {
                 Durability::Durable,
             )
             .unwrap();
-        // The call was submitted, and the write of the record failed.
         let verifying = consumed
             .advance(
                 StepState::Verifying,
@@ -848,12 +677,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(verifying.durability(), &Durability::PersistenceFailed);
-        // The record does not become durable again.
         assert!(matches!(
             verifying.advance(StepState::Completed, Submitted, Durability::Durable),
             Err(TransitionError::Durability { .. })
         ));
-        // It can stay in the failed-write condition.
         verifying
             .advance(
                 StepState::Completed,

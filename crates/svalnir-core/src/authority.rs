@@ -1,14 +1,3 @@
-//! The three authority records.
-//!
-//! `docs/ARCHITECTURE.md` section 11 owns the records. A [`PolicyRevision`]
-//! describes behavior, an [`ActionGrant`] authorizes product actions, and a
-//! [`PrivilegeGrant`] limits the helper independently. They are distinct
-//! types: one cannot be used in the place of another.
-//!
-//! This module has the records and the questions that a record can answer
-//! about itself. The activation and revocation logic is in
-//! [`crate::grant`].
-
 use serde::{Deserialize, Serialize};
 
 use crate::action::{ActionClass, Escalation, WorkCharge};
@@ -20,29 +9,17 @@ use crate::rule::RuleRef;
 use crate::time::WallTime;
 
 unsigned_quantity! {
-    /// The generation of a grant. Each change and each revocation of the
-    /// grant makes a larger generation, so a plan that names an earlier
-    /// generation does not match.
     Generation
 }
 checked_arithmetic!(Generation);
 
 impl Generation {
-    /// The generation after this one. `None` on overflow.
     #[must_use]
     pub const fn next(self) -> Option<Self> {
         self.checked_add(Self::new(1))
     }
 }
 
-/// The decoding of an optional field of an authority record that must be
-/// present in the encoded form, with `null` for an absent value.
-///
-/// The derived decoding gives `None` for a key that is absent. For an
-/// expiry, a pause, or a bound grant, `None` is the value that restricts
-/// least, so a record with a missing or misspelled key would decode with
-/// more authority than it was written with. With this function the absent
-/// key is a decoding error.
 pub(crate) mod required_option {
     use serde::{Deserialize, Deserializer};
 
@@ -55,82 +32,47 @@ pub(crate) mod required_option {
     }
 }
 
-/// One activated policy revision: the validated configuration that is in
-/// effect.
-///
-/// The record cannot grant OS access and cannot broaden a helper limit. An
-/// edit of the configuration file does not make a revision.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyRevision {
-    /// The identity of the revision.
     pub revision_id: PolicyRevisionId,
-    /// The schema version of the configuration.
     pub schema_version: u32,
-    /// The digest of the validated configuration.
     pub content: ContentDigest,
-    /// The wall-clock time of the activation, for history only.
     pub activated_at: WallTime,
 }
 
-/// A reference to one generation of an action grant.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionGrantRef {
-    /// The grant.
     pub grant_id: ActionGrantId,
-    /// The generation that the plan was built with.
     pub generation: Generation,
 }
 
-/// A reference to one generation of a privilege grant.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivilegeGrantRef {
-    /// The grant.
     pub grant_id: PrivilegeGrantId,
-    /// The revocation generation that the plan was built with.
     pub generation: Generation,
 }
 
-/// Standing product consent for specified actions.
-///
-/// The record is same-user state. It is not independent proof of human
-/// intent, and it does not make an incompatible rule or a broader target
-/// valid.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionGrant {
-    /// The identity of the grant.
     pub grant_id: ActionGrantId,
-    /// The generation of this record.
     pub generation: Generation,
-    /// The user that gave the consent.
     pub principal: Uid,
-    /// The policy revision that the consent was given for.
     pub policy_revision: PolicyRevisionId,
-    /// The action classes that the grant covers.
     pub action_classes: Vec<ActionClass>,
-    /// The rule revisions that the grant covers for
-    /// `EvictRegenerableData`.
     pub rules: Vec<RuleRef>,
-    /// The force strategies that the grant permits, in addition to a
-    /// graceful request: `force_after_grace`, `immediate_force`, or both.
     pub escalations: Vec<Escalation>,
-    /// Whether the critical-memory exception of the journal is permitted.
     pub allow_volatile_journal_on_critical: bool,
-    /// The wall-clock time of the consent, for history only.
     pub granted_at: WallTime,
-    /// The time after which the grant does not apply. `None` means that the
-    /// grant applies until it is revoked.
     #[serde(deserialize_with = "required_option::deserialize")]
     pub expires_at: Option<WallTime>,
-    /// True when the grant was revoked. A revoked grant covers nothing.
     pub revoked: bool,
 }
 
 impl ActionGrant {
-    /// The reference to this generation.
     pub fn reference(&self) -> ActionGrantRef {
         ActionGrantRef {
             grant_id: self.grant_id.clone(),
@@ -138,28 +80,18 @@ impl ActionGrant {
         }
     }
 
-    /// Whether the grant applies at `now`: it is not revoked and not
-    /// expired. The grant does not apply at its expiry time.
     pub fn is_in_effect(&self, now: WallTime) -> bool {
         !self.revoked && self.expires_at.is_none_or(|expiry| now < expiry)
     }
 
-    /// Whether `reference` names this grant and this generation.
     pub fn matches(&self, reference: &ActionGrantRef) -> bool {
         self.grant_id == reference.grant_id && self.generation == reference.generation
     }
 
-    /// Whether the grant covers `class` at `now`. A class that this build
-    /// does not recognize is not covered.
     pub fn covers_class(&self, class: &ActionClass, now: WallTime) -> bool {
         self.is_in_effect(now) && class.is_recognized() && self.action_classes.contains(class)
     }
 
-    /// Whether the grant covers the exact rule revision for a step of
-    /// `class` at `now`. Only a class that removes the data of a rule
-    /// (`EvictRegenerableData` and `RunOwnerOperation`) has a rule, and the
-    /// grant must cover that class: a grant of eviction does not cover the
-    /// command of a producer for the same rule.
     pub fn covers_rule(&self, class: &ActionClass, rule: &RuleRef, now: WallTime) -> bool {
         let has_rule: bool = matches!(
             class,
@@ -168,18 +100,12 @@ impl ActionGrant {
         has_rule && self.covers_class(class, now) && self.rules.contains(rule)
     }
 
-    /// Whether the grant permits an application intervention with the
-    /// force strategy `escalation` at `now`: it covers the action class of
-    /// each step, and it names the strategy when the strategy has a force
-    /// step. An escalation that this build does not recognize is not
-    /// permitted.
     pub fn permits_escalation(&self, escalation: &Escalation, now: WallTime) -> bool {
         let graceful: bool = self.covers_class(&ActionClass::RequestApplicationExit, now);
         let force: bool = self.covers_class(&ActionClass::ForceApplicationExit, now)
             && self.escalations.contains(escalation);
         match escalation {
             Escalation::None => graceful,
-            // The graceful step comes first.
             Escalation::ForceAfterGrace => graceful && force,
             Escalation::ImmediateForce => force,
             Escalation::Unrecognized(_) => false,
@@ -187,40 +113,23 @@ impl ActionGrant {
     }
 }
 
-/// Administrator-approved limits that the helper owns.
-///
-/// The helper enforces the record independently of the policy, the paths,
-/// the catalogs, and the metrics of the caller. An agent counter cannot
-/// authorize a helper action over this ceiling.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivilegeGrant {
-    /// The identity of the grant.
     pub grant_id: PrivilegeGrantId,
-    /// The revocation generation of this record.
     pub generation: Generation,
-    /// The user whose requests the grant covers.
     pub principal: Uid,
-    /// The action classes that the helper can do for the principal.
     pub action_classes: Vec<ActionClass>,
-    /// The approved roots. The helper resolves each root again.
     pub roots: Vec<RootId>,
-    /// The ceiling of one delegated operation.
     pub ceiling: WorkCharge,
-    /// Whether the helper permits the critical-memory exception of the
-    /// journal.
     pub allow_volatile_journal_on_critical: bool,
-    /// The wall-clock time of the approval, for history only.
     pub approved_at: WallTime,
-    /// The time after which the grant does not apply.
     #[serde(deserialize_with = "required_option::deserialize")]
     pub expires_at: Option<WallTime>,
-    /// True when the grant was revoked.
     pub revoked: bool,
 }
 
 impl PrivilegeGrant {
-    /// The reference to this generation.
     pub fn reference(&self) -> PrivilegeGrantRef {
         PrivilegeGrantRef {
             grant_id: self.grant_id.clone(),
@@ -228,19 +137,14 @@ impl PrivilegeGrant {
         }
     }
 
-    /// Whether the grant applies at `now`: it is not revoked and not
-    /// expired.
     pub fn is_in_effect(&self, now: WallTime) -> bool {
         !self.revoked && self.expires_at.is_none_or(|expiry| now < expiry)
     }
 
-    /// Whether `reference` names this grant and this generation.
     pub fn matches(&self, reference: &PrivilegeGrantRef) -> bool {
         self.grant_id == reference.grant_id && self.generation == reference.generation
     }
 
-    /// Whether the grant covers a delegated step of `class` for
-    /// `principal` under `root` with `charge` at `now`.
     pub fn covers(
         &self,
         principal: Uid,
@@ -258,17 +162,11 @@ impl PrivilegeGrant {
     }
 }
 
-/// The authority that a plan binds to. A change of one of these values
-/// after the plan was built stops the plan.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityBinding {
-    /// The effective policy revision.
     pub policy_revision: PolicyRevisionId,
-    /// The action grants and their generations. A manual plan can have
-    /// none: its authority is the approval that is bound to the plan.
     pub action_grants: Vec<ActionGrantRef>,
-    /// The privilege grant, when a helper does a step of the plan.
     #[serde(deserialize_with = "required_option::deserialize")]
     pub privilege_grant: Option<PrivilegeGrantRef>,
 }
@@ -348,16 +246,12 @@ mod tests {
         let grant = action_grant();
         let evict = ActionClass::EvictRegenerableData;
         assert!(grant.covers_class(&evict, at(199)));
-        // The grant does not apply at its expiry time.
         assert!(!grant.covers_class(&evict, at(200)));
         assert!(!grant.covers_class(&ActionClass::DeleteSelectedFiles, at(150)));
         assert!(!grant.covers_class(&ActionClass::from_wire("EmptyTrash"), at(150)));
         assert!(grant.covers_rule(&evict, &rule("r1"), at(150)));
-        // Another revision of the same rule is not covered.
         assert!(!grant.covers_rule(&evict, &rule("r2"), at(150)));
         assert!(!grant.covers_rule(&evict, &rule("r1"), at(200)));
-        // A grant of eviction does not cover the command of a producer
-        // for the same rule revision.
         assert!(!grant.covers_rule(&ActionClass::RunOwnerOperation, &rule("r1"), at(150)));
         assert!(!grant.covers_rule(&ActionClass::DeleteSelectedFiles, &rule("r1"), at(150)));
 
@@ -384,14 +278,12 @@ mod tests {
         assert!(!grant.permits_escalation(&Escalation::ImmediateForce, at(150)));
         assert!(!grant.permits_escalation(&Escalation::from_wire("kill_group"), at(150)));
         assert!(!grant.permits_escalation(&Escalation::ForceAfterGrace, at(200)));
-        // The named strategy alone is not the force action class.
         let no_force_class = ActionGrant {
             action_classes: vec![ActionClass::RequestApplicationExit],
             ..grant.clone()
         };
         assert!(no_force_class.permits_escalation(&Escalation::None, at(150)));
         assert!(!no_force_class.permits_escalation(&Escalation::ForceAfterGrace, at(150)));
-        // Force after grace needs the graceful class also.
         let force_only = ActionGrant {
             action_classes: vec![ActionClass::ForceApplicationExit],
             escalations: vec![Escalation::ForceAfterGrace, Escalation::ImmediateForce],
@@ -400,7 +292,6 @@ mod tests {
         assert!(!force_only.permits_escalation(&Escalation::ForceAfterGrace, at(150)));
         assert!(!force_only.permits_escalation(&Escalation::None, at(150)));
         assert!(force_only.permits_escalation(&Escalation::ImmediateForce, at(150)));
-        // A cleanup grant permits no application intervention.
         let cleanup_only = ActionGrant {
             action_classes: vec![ActionClass::EvictRegenerableData],
             ..grant
@@ -474,7 +365,6 @@ mod tests {
             serde_json::from_value::<PrivilegeGrant>(value.clone()).unwrap(),
             privilege
         );
-        // The two grant records are not interchangeable.
         assert!(serde_json::from_value::<ActionGrant>(value).is_err());
 
         let revision = PolicyRevision {

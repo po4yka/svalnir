@@ -97,6 +97,10 @@ pedantic = { level = "warn", priority = -1 }
 # Pedantic lints that add noise without a matching project invariant.
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+# The code bans comments (scripts/comment-lint.sh), so no item has an
+# `# Errors` or `# Panics` doc section to give.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 # Production control paths handle failure explicitly (AGENTS.md).
 unwrap_used = "warn"
 expect_used = "warn"

@@ -1,6 +1,3 @@
-//! Tests of the owner-operation binding, its plan, its envelope, and its
-//! results (`docs/ACTION_CONTRACTS.md` sections 3, 7, and 9).
-
 use serde_json::json;
 
 use super::super::{
@@ -92,7 +89,6 @@ fn owner_target(kind: OwnerOperationKind) -> PlanTarget {
     }
 }
 
-/// A manual plan with one owner operation of `kind`.
 fn owner_content(kind: OwnerOperationKind) -> PlanContent {
     let mut content: PlanContent = file_content(&ActionClass::RunOwnerOperation);
     content.targets = vec![owner_target(kind)];
@@ -153,7 +149,6 @@ fn the_digest_covers_the_executable_and_the_arguments() {
 fn a_bounded_prune_is_the_only_automatic_owner_operation() {
     let plan = seal(automatic_owner_content(OwnerOperationKind::Prune));
     assert!(plan.trigger.class.is_automatic());
-    // A `clear` is manual only, and an unbounded command too.
     assert_eq!(
         super::super::Plan::seal(automatic_owner_content(OwnerOperationKind::Clear)),
         Err(PlanError::Trigger)
@@ -161,7 +156,6 @@ fn a_bounded_prune_is_the_only_automatic_owner_operation() {
     let mut unbounded = automatic_owner_content(OwnerOperationKind::Prune);
     owner_of(&mut unbounded).bound = OwnerOperationBound::Unbounded;
     assert_eq!(super::super::Plan::seal(unbounded), Err(PlanError::Trigger));
-    // A manual unbounded command seals.
     let mut manual = owner_content(OwnerOperationKind::Prune);
     owner_of(&mut manual).bound = OwnerOperationBound::Unbounded;
     assert!(super::super::Plan::seal(manual).is_ok());
@@ -340,13 +334,11 @@ fn an_owner_operation_plan_that_does_not_agree_with_itself_is_rejected() {
             "the case `{name}`"
         );
     }
-    // A file target is not the scope of a command.
     let mut content = file_content(&ActionClass::RunOwnerOperation);
     content.targets.truncate(1);
     content.steps.truncate(1);
     content.limits.work = Some(charge(60, 1));
     assert_eq!(super::super::Plan::seal(content), Err(PlanError::Binding));
-    // Owner operations of two kinds have no one consequence.
     let mut mixed = owner_content(OwnerOperationKind::Prune);
     let mut second = owner_target(OwnerOperationKind::Clear);
     second.target_id = target_id("owner_2");
@@ -360,7 +352,6 @@ fn an_owner_operation_plan_that_does_not_agree_with_itself_is_rejected() {
         .push(step("s2", ActionClass::RunOwnerOperation, "owner_2"));
     mixed.limits.work = Some(charge(8192, 8));
     assert_eq!(super::super::Plan::seal(mixed), Err(PlanError::Steps));
-    // An owner operation and an eviction are two classes.
     let mut classes = owner_content(OwnerOperationKind::Prune);
     classes.targets.push(file_target("a", 60));
     classes

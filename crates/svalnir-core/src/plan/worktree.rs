@@ -1,12 +1,3 @@
-//! The builder of the plan that moves one linked Git worktree to the Trash
-//! (`docs/CLEANUP_RULES.md` section 12, `git.linked-worktree`, "Removal
-//! mode"; `docs/ACTION_CONTRACTS.md` section 7, `MoveToTrash`).
-//!
-//! The caller inspected the worktree and bound its targets. This builder
-//! makes the targets and the steps in the fixed sequence (the directory,
-//! then the record) and seals the worktree binding with them. It reads no
-//! file and runs no Git command.
-
 use super::context::{
     PlanBatch, PlanBuildError, PlanContext, PlanOutcome, PlanParts, PlanPreview, SizeEstimate,
     TargetPreview,
@@ -20,35 +11,22 @@ use crate::file::LosslessPath;
 use crate::id::{StepId, TargetId};
 use crate::quantity::Nanoseconds;
 
-/// One target of a worktree plan: its identities and its file binding.
 #[derive(Debug, Clone)]
 pub struct WorktreeTarget {
-    /// The identity of the target.
     pub target_id: TargetId,
-    /// The identity of its one step.
     pub step_id: StepId,
-    /// The binding: the directory of the worktree below the directory that
-    /// contains it, or the record below `.git/worktrees`.
     pub binding: FileBinding,
 }
 
-/// The inputs of [`build_worktree_plan`].
 #[derive(Debug, Clone)]
 pub struct WorktreePlanRequest<'a> {
-    /// The sealed evidence of the worktree.
     pub worktree: &'a WorktreeBinding,
-    /// The target of the directory, for a worktree whose directory is
-    /// present.
     pub directory: Option<WorktreeTarget>,
-    /// The target of the record.
     pub record: WorktreeTarget,
-    /// The time that the execution can use after admission.
     pub execution_deadline: Nanoseconds,
-    /// The time for which the outcome of one step is observed.
     pub verification_window: Nanoseconds,
 }
 
-/// The absolute path of a file binding: its root path and its entry.
 fn bound_path(binding: &FileBinding) -> Option<LosslessPath> {
     let mut bytes: Vec<u8> = binding.root_path.as_bytes().to_vec();
     bytes.push(b'/');
@@ -56,17 +34,6 @@ fn bound_path(binding: &FileBinding) -> Option<LosslessPath> {
     LosslessPath::from_bytes(bytes).ok()
 }
 
-/// Builds the manual `MoveToTrash` plan of one linked worktree, with the
-/// targets in the fixed sequence and the worktree binding sealed.
-///
-/// A move to the Trash is not reclaimed capacity, so each target has no
-/// estimate of reclaimable bytes.
-///
-/// # Errors
-///
-/// Returns a [`PlanBuildError`] when a value of the plan does not agree:
-/// the check of the foundation refuses a binding that is not one of a plan
-/// ([`PlanBuildError::Plan`]).
 pub fn build_worktree_plan(
     context: &PlanContext<'_>,
     request: &WorktreePlanRequest<'_>,

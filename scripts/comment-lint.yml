@@ -1,0 +1,23 @@
+id: no-comment-rust
+language: rust
+severity: warning
+message: Comment. Put the reason in a name, a type, a test, or docs/adr/; see .claude/skills/delete-comment/SKILL.md
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  not:
+    any:
+      - regex: '^// SAFETY: '
+      - regex: '^// design-lint: allow\('
+---
+id: no-comment-bash
+language: bash
+severity: warning
+message: Comment. Put the reason in a name, a usage function, or docs/adr/; see .claude/skills/delete-comment/SKILL.md
+rule:
+  kind: comment
+  not:
+    any:
+      - regex: '^#!'
+      - regex: '^# shellcheck '

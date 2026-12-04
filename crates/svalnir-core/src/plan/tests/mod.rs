@@ -1,6 +1,3 @@
-//! Tests of the manual plan builder. Each test uses synthetic inputs: no
-//! file, process, or clock of the host is read.
-
 mod apply;
 mod cleanup;
 mod explain;
@@ -38,16 +35,12 @@ use crate::time::{MonotonicNanos, WallTime};
 
 const SECOND: u64 = 1_000_000_000;
 
-/// The user of each plan.
 const USER: Uid = Uid::new(501);
 
-/// The time at which each plan is built, in seconds.
 const BUILT_AT: u64 = 1_000;
 
-/// The lifetime of each plan: ten minutes.
 const LIFETIME: Nanoseconds = Nanoseconds::new(600 * SECOND);
 
-/// The layout of the rule of the tests.
 const LAYOUT: &str = "temporary-v1";
 
 fn path(text: &str) -> LosslessPath {
@@ -92,7 +85,6 @@ fn authority() -> AuthorityBinding {
     }
 }
 
-/// The inputs that stay the same in one test.
 struct Fixture {
     config: ValidatedConfig,
     clock: EvaluationClock,
@@ -100,7 +92,6 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A fixture whose `[protections]` table has the lines of `text`.
     fn with_protections(text: &str) -> Self {
         Self {
             config: config_with(text),
@@ -109,7 +100,6 @@ impl Fixture {
         }
     }
 
-    /// A fixture with no user protection.
     fn new() -> Self {
         Self::with_protections("")
     }
@@ -208,13 +198,10 @@ fn rule_with(lifecycle: LifecycleState) -> Rule {
     Checked::new(declaration(lifecycle)).unwrap()
 }
 
-/// The rule of the tests, validated for manual eviction.
 fn rule() -> Rule {
     rule_with(manual_validated())
 }
 
-/// A file serial number for the entry `name`: each name has its own
-/// number, so two entries of the tests are two objects.
 fn inode_of(name: &str) -> u64 {
     name.bytes()
         .fold(14_695_981_039_346_656_037_u64, |hash, byte| {
@@ -222,9 +209,6 @@ fn inode_of(name: &str) -> u64 {
         })
 }
 
-/// One selected directory `/Users/a/Library/Caches/NAME` of the user, with
-/// a charge of `bytes` and ten items, no protection, and satisfied evidence
-/// of the rule of the tests.
 fn entry(name: &str, bytes: u64) -> CleanupEntry {
     CleanupEntry {
         target_id: TargetId::new(format!("target_{name}")).unwrap(),
@@ -263,7 +247,6 @@ fn entry(name: &str, bytes: u64) -> CleanupEntry {
     }
 }
 
-/// Limits that leave no entry of the tests out.
 fn limits() -> CleanupLimits {
     CleanupLimits {
         plan: charge(1_000_000_000, 10_000),
@@ -282,7 +265,6 @@ fn request<'a>(mode: ModeSelection<'a>, entries: &'a [CleanupEntry]) -> CleanupR
     }
 }
 
-/// Each mode, with the rule of the `evict` mode.
 fn modes(rule: &Rule) -> [ModeSelection<'_>; 3] {
     [
         ModeSelection::Trash,
@@ -291,14 +273,11 @@ fn modes(rule: &Rule) -> [ModeSelection<'_>; 3] {
     ]
 }
 
-/// Builds a `trash` plan of the entries with no user protection.
 fn trash(entries: &[CleanupEntry]) -> PlanOutcome {
     let fixture: Fixture = Fixture::new();
     build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, entries)).unwrap()
 }
 
-/// The target identities of the plan of an outcome, in the sequence of the
-/// plan.
 fn planned(outcome: &PlanOutcome) -> Vec<&str> {
     outcome.plan.as_ref().map_or_else(Vec::new, |plan| {
         plan.targets

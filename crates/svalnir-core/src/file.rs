@@ -1,52 +1,27 @@
-//! Lossless filesystem names and file-object evidence.
-//!
-//! `docs/RESOURCE_MODEL.md` section 2 and `docs/INTERFACES.md` section 3 own
-//! these contracts. A path is presentation data and addressing data; it is
-//! not target identity. A name that is not valid UTF-8 keeps its bytes.
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::encoding::unsigned_quantity;
 
-/// The reason a path was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PathError {
-    /// The path has no bytes.
     #[error("the path is empty")]
     Empty,
-    /// The path has a NUL byte.
     #[error("the path has a NUL byte")]
     ContainsNul,
-    /// The `hex` text is not lowercase hexadecimal byte pairs.
     #[error("the path is not lowercase hexadecimal byte pairs")]
     MalformedHex,
-    /// The `hex` encoding was used for bytes that are valid UTF-8.
     #[error("the path is valid UTF-8 and must use the `utf8` encoding")]
     NotCanonical,
-    /// The encoding tag is not `utf8` or `hex`.
     #[error("the path has an encoding that is not supported")]
     UnsupportedEncoding,
 }
 
-/// A filesystem path that keeps its exact bytes.
-///
-/// JSON encodes the path as a tagged object. A path that is valid UTF-8 is
-/// `{"encoding": "utf8", "value": "/Users/a"}`. Another path is
-/// `{"encoding": "hex", "value": "2f66ff"}`: its bytes as lowercase
-/// hexadecimal. Each path has one encoding, so decoding rejects `hex` for
-/// bytes that are valid UTF-8. Decoding also rejects an empty path, a NUL
-/// byte, an unknown encoding, and a field other than `encoding` and `value`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "PathWire", into = "PathWire")]
 pub struct LosslessPath(Vec<u8>);
 
 impl LosslessPath {
-    /// Makes a path from its bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`PathError`] when the path is empty or has a NUL byte.
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Result<Self, PathError> {
         let bytes: Vec<u8> = bytes.into();
         if bytes.is_empty() {
@@ -58,20 +33,14 @@ impl LosslessPath {
         Ok(Self(bytes))
     }
 
-    /// The exact bytes of the path.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
-    /// The path as text, when its bytes are valid UTF-8.
     pub fn as_utf8(&self) -> Option<&str> {
         std::str::from_utf8(&self.0).ok()
     }
 
-    /// Text for display only. A backslash is `\\`, a control character or an
-    /// invisible format character (for example a bidirectional override) is
-    /// `\u{..}`, and a byte that is not valid UTF-8 is `\xNN`. Do not use
-    /// the label to address a file.
     pub fn display_label(&self) -> String {
         let mut label = String::with_capacity(self.0.len());
         for chunk in self.0.utf8_chunks() {
@@ -93,9 +62,6 @@ impl LosslessPath {
     }
 }
 
-/// Whether the character changes how the text around it is shown and has no
-/// glyph of its own: zero-width characters, bidirectional controls, and line
-/// and paragraph separators.
 #[must_use]
 pub fn is_invisible_format(character: char) -> bool {
     matches!(
@@ -120,17 +86,11 @@ pub fn is_invisible_format(character: char) -> bool {
 
 #[cfg(unix)]
 impl LosslessPath {
-    /// Makes a path from a platform path.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`PathError`] when the path is empty or has a NUL byte.
     pub fn from_path(path: &std::path::Path) -> Result<Self, PathError> {
         use std::os::unix::ffi::OsStrExt as _;
         Self::from_bytes(path.as_os_str().as_bytes())
     }
 
-    /// The platform path with the same bytes.
     pub fn to_path_buf(&self) -> std::path::PathBuf {
         use std::os::unix::ffi::OsStrExt as _;
         std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&self.0))
@@ -169,7 +129,6 @@ impl From<LosslessPath> for PathWire {
     }
 }
 
-/// Appends the two lowercase hexadecimal digits of `byte`.
 fn push_hex(text: &mut String, byte: u8) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     text.push(char::from(DIGITS[usize::from(byte >> 4)]));
@@ -210,41 +169,27 @@ impl TryFrom<PathWire> for LosslessPath {
     }
 }
 
-/// A device number as `stat` and `statfs` report it (`dev_t`).
-///
-/// The number identifies a mounted filesystem only while it stays mounted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DeviceNumber(i32);
 
 impl DeviceNumber {
-    /// Makes the value from the native number.
     pub const fn new(value: i32) -> Self {
         Self(value)
     }
 
-    /// The native number.
     pub const fn get(self) -> i32 {
         self.0
     }
 }
 
 unsigned_quantity! {
-    /// A file serial number as `stat` reports it (`st_ino`).
     InodeNumber
 }
 
-/// The native identifiers of one file object.
-///
-/// Two names with the same evidence on one mount generation are the same
-/// object, for example hard links. The evidence alone is not a durable
-/// identity: a filesystem can use an inode number again, and a device number
-/// can name another filesystem after a remount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FileObjectEvidence {
-    /// The device that holds the object.
     pub device: DeviceNumber,
-    /// The file serial number on that device.
     pub inode: InodeNumber,
 }
 
@@ -353,7 +298,6 @@ mod tests {
             assert_eq!(message, error.to_string());
         }
         assert!(serde_json::from_value::<LosslessPath>(json!("/a")).is_err());
-        // A second representation in one object is ambiguous.
         let competing = json!({ "encoding": "utf8", "value": "/a", "bytes": "2f62" });
         assert!(serde_json::from_value::<LosslessPath>(competing).is_err());
         assert_eq!(LosslessPath::from_bytes(Vec::new()), Err(PathError::Empty));

@@ -1,27 +1,14 @@
-//! The types of the application inventory (`docs/RESOURCE_MODEL.md`
-//! section 8, "Application inventory").
-//!
-//! The inventory lists the application bundles of the host and the data
-//! that evidence connects to each one. This module has the pure parts: the
-//! folders, the evidence classes, the fixed data locations, and the form of
-//! a bundle identifier and of an application group. It reads no file.
-
 use serde::{Deserialize, Serialize};
 
-/// An application folder of the inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppFolder {
-    /// `/Applications`.
     Local,
-    /// `/System/Applications`, on the sealed system volume.
     System,
-    /// `Applications` in the home directory of the account record.
     User,
 }
 
 impl AppFolder {
-    /// The stable name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -32,23 +19,15 @@ impl AppFolder {
     }
 }
 
-/// The evidence that connects a data entry to an application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceClass {
-    /// The name of the entry is the exact bundle identifier.
     IdentifierExact,
-    /// The entry is a group container of an application group that the
-    /// signature of the bundle declares.
     AppGroup,
-    /// The name of the entry is the bundle name, with no identifier. This is
-    /// weak evidence: it is never identifier evidence, and no selection
-    /// takes it by default.
     NameOnly,
 }
 
 impl EvidenceClass {
-    /// The stable name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -58,50 +37,34 @@ impl EvidenceClass {
         }
     }
 
-    /// Whether the evidence is weak (`name_only`).
     #[must_use]
     pub const fn is_weak(self) -> bool {
         matches!(self, Self::NameOnly)
     }
 
-    /// Whether a selection takes an entry of this class when the user names
-    /// no entry.
     #[must_use]
     pub const fn selected_by_default(self) -> bool {
         !self.is_weak()
     }
 }
 
-/// A fixed data location of the Library of the home directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataLocation {
-    /// `Library/Containers/ID`.
     Container,
-    /// `Library/Group Containers/GROUP`.
     GroupContainer,
-    /// `Library/Application Support/ID` or `NAME`.
     ApplicationSupport,
-    /// `Library/Caches/ID` or `NAME`.
     Caches,
-    /// `Library/HTTPStorages/ID` and `ID.binarycookies`.
     HttpStorage,
-    /// `Library/WebKit/ID`.
     Webkit,
-    /// `Library/Logs/ID` or `NAME`.
     Logs,
-    /// `Library/Preferences/ID.plist`.
     Preferences,
-    /// `Library/Saved Application State/ID.savedState`.
     SavedState,
-    /// `Library/Application Scripts/ID`.
     ApplicationScripts,
-    /// `Library/Cookies/ID.binarycookies`.
     Cookies,
 }
 
 impl DataLocation {
-    /// The stable name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -119,8 +82,6 @@ impl DataLocation {
         }
     }
 
-    /// The parent directory of the location, relative to the home
-    /// directory.
     #[must_use]
     pub const fn directory(self) -> &'static str {
         match self {
@@ -138,34 +99,20 @@ impl DataLocation {
         }
     }
 
-    /// Whether macOS guards the data of another application at this
-    /// location, so that only Full Disk Access opens an entry.
     #[must_use]
     pub const fn is_guarded(self) -> bool {
         matches!(self, Self::Container | Self::GroupContainer)
     }
 }
 
-/// One candidate name of a data entry: its location, the name in the
-/// directory of the location, and its evidence class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataCandidate {
-    /// The location.
     pub location: DataLocation,
-    /// The name in [`DataLocation::directory`].
     pub name: String,
-    /// The evidence class.
     pub evidence: EvidenceClass,
-    /// The application group, for a group container.
     pub group: Option<String>,
 }
 
-/// The candidate names of the data of one application, in a fixed
-/// sequence: the `identifier_exact` names, the group containers, then the
-/// `name_only` names. `identifier` and each group must be valid
-/// ([`is_valid_identifier`]); an invalid group is left out. A `name_only`
-/// name that is equal to a stronger candidate of the same location is left
-/// out, and so is a bundle name that is not a valid single name.
 #[must_use]
 pub fn data_candidates(identifier: &str, groups: &[String], name: &str) -> Vec<DataCandidate> {
     let exact = |location: DataLocation, name: String| DataCandidate {
@@ -225,12 +172,8 @@ pub fn data_candidates(identifier: &str, groups: &[String], name: &str) -> Vec<D
     list
 }
 
-/// The longest valid identifier, in bytes.
 pub const MAX_IDENTIFIER_BYTES: usize = 255;
 
-/// Whether `text` is a valid bundle identifier or application group: 1 to
-/// 255 bytes of ASCII letters, digits, `.`, `-`, and `_`, not starting
-/// with `.`. Such a text is one name of a path, never `.` or `..`.
 #[must_use]
 pub fn is_valid_identifier(text: &str) -> bool {
     !text.is_empty()
@@ -241,8 +184,6 @@ pub fn is_valid_identifier(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
-/// Whether `name` is a valid single name of a path: not empty, not `.` or
-/// `..`, with no `/` and no NUL, and at most 255 bytes.
 #[must_use]
 pub fn is_valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -252,8 +193,6 @@ pub fn is_valid_name(name: &str) -> bool {
         && !name.contains(['/', '\0'])
 }
 
-/// Whether `identifier` is an identifier of Apple: it starts with
-/// `com.apple.`, with the case of ASCII letters ignored.
 #[must_use]
 pub fn is_apple_identifier(identifier: &str) -> bool {
     identifier
@@ -315,10 +254,8 @@ mod tests {
         assert_eq!(classes(EvidenceClass::IdentifierExact), 11);
         assert_eq!(classes(EvidenceClass::AppGroup), 1);
         assert_eq!(classes(EvidenceClass::NameOnly), 3);
-        // A bundle name equal to the identifier gives no weak entry.
         let same = data_candidates("Example", &[], "example");
         assert!(same.iter().all(|c| c.evidence != EvidenceClass::NameOnly));
-        // A bundle name that is not one name gives no weak entry.
         let bad = data_candidates("com.example.App", &[], "..");
         assert!(bad.iter().all(|c| c.evidence != EvidenceClass::NameOnly));
         assert!(DataLocation::Container.is_guarded());

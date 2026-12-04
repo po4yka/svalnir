@@ -1,119 +1,60 @@
-//! The rules of the storage classifier.
-//!
-//! A rule has a stable identifier, a matcher, a kind, a category, a label,
-//! an explanation, and a confidence. [`BUILTIN_RULES`] is the fixed table.
-//! The [`Classifier`](super::Classifier) adds one rule for the configured
-//! project search roots and one rule for each layout of a generated
-//! directory that its context gives.
-
 use std::borrow::Cow;
 
 use super::{Confidence, StorageCategory};
 
-/// What the last entry of a marker must be. A symbolic link is never a
-/// marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MarkerKind {
-    /// A regular file.
     File,
-    /// A directory.
     Directory,
 }
 
-/// One marker entry: a name, a pattern with `*` and `?` (compared with the
-/// case kept), or a path of names with `/` between them and no pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Marker {
-    /// The name, the pattern, or the path.
     pub name: Cow<'static, str>,
-    /// What the last entry must be.
     pub kind: MarkerKind,
 }
 
-/// The layout of a generated directory: the names of the directory below
-/// the project directory, and the markers that identify the project.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DirectoryLayout {
-    /// The layout name, for example `node-modules`.
     pub layout: Cow<'static, str>,
-    /// One to three names with `/` between them. The first name can be a
-    /// pattern with `*` and `?`; each other name is a literal.
     pub directory: Cow<'static, str>,
-    /// The project markers. One of them must be in the directory that holds
-    /// the first name. A layout with no project marker matches nothing.
     pub project_markers: Vec<Marker>,
-    /// A regular file that the generated directory must have, when the
-    /// layout has one.
     pub inner_marker: Option<Cow<'static, str>>,
-    /// The confidence of a match.
     pub confidence: Confidence,
 }
 
-/// How a rule finds its locations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Matcher {
-    /// A path relative to the home directory: names with `/` between them.
-    /// A name `*` matches each one name. Names are compared with the case
-    /// of ASCII letters ignored.
     HomePath(Cow<'static, str>),
-    /// An absolute path, with the same grammar as [`Matcher::HomePath`].
     AbsolutePath(Cow<'static, str>),
-    /// The Trash folder of the user on another volume:
-    /// `/Volumes/*/.Trashes/UID`, with the user ID of the context.
     VolumeTrash,
-    /// A configured project search root of the context.
     SearchRoot,
-    /// A directory of a layout, with its markers.
     Layout(DirectoryLayout),
-    /// A regular file with this name extension, compared with the case of
-    /// ASCII letters ignored.
     Extension(Cow<'static, str>),
 }
 
-/// What kind of object a rule can match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchKind {
-    /// The object at the path, of each kind.
     Any,
-    /// A directory only.
     Directory,
-    /// A regular file only.
     File,
 }
 
-/// One rule of the classifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StorageRule {
-    /// The stable identifier: the category identifier, a dot, and a name.
     pub id: Cow<'static, str>,
-    /// How the rule finds its locations.
     pub matcher: Matcher,
-    /// What kind of object the rule can match.
     pub kind: MatchKind,
-    /// The category of a location of the rule.
     pub category: StorageCategory,
-    /// A short label for a person.
     pub label: Cow<'static, str>,
-    /// One sentence that explains the location.
     pub explanation: Cow<'static, str>,
-    /// How sure the rule is.
     pub confidence: Confidence,
 }
 
-/// The answer to a question of the classifier about a marker entry.
-///
-/// The caller opens no file and reads no content to answer: it reads the
-/// metadata of a name, or the names of a directory, relative to a directory
-/// that the caller has open, and follows no symbolic link.
 pub trait MarkerProbe {
-    /// Whether the directory `levels_up` levels above the candidate
-    /// directory has an entry that matches `marker`. Level 0 is the
-    /// candidate directory, and level 1 its parent. Returns `false` when the
-    /// caller cannot read that directory.
     fn has_marker(&mut self, levels_up: usize, marker: &Marker) -> bool;
 }
 
-/// A probe that finds no marker. With it, no layout matches.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoMarkers;
 
@@ -180,14 +121,9 @@ use StorageCategory::{
     Media, Pictures, Trash,
 };
 
-/// The number of built-in rules.
 pub const BUILTIN_RULE_COUNT: usize = 67;
 
-/// The built-in rules. For two rules of one path, the category that is earlier
-/// in the table of the specification wins, then the rule that is earlier in
-/// this table.
 pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
-    // Applications.
     absolute(
         "applications.system_folder",
         "/Applications",
@@ -234,7 +170,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The data that a group of applications of one developer shares.",
         High,
     ),
-    // Developer data.
     home(
         "developer_data.xcode",
         "Library/Developer",
@@ -371,7 +306,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The local model and data set store of the Hugging Face tools.",
         Medium,
     ),
-    // Build output with a fixed path. The layouts come from the context.
     home(
         "build_output.xcode_derived_data",
         "Library/Developer/Xcode/DerivedData/*",
@@ -380,7 +314,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The build products and the indexes of one Xcode project.",
         High,
     ),
-    // Caches.
     home(
         "caches.user_library",
         "Library/Caches",
@@ -493,7 +426,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The package cache of Hex.",
         Medium,
     ),
-    // Container storage.
     home(
         "container_storage.docker_desktop",
         "Library/Containers/com.docker.docker/Data/vms",
@@ -578,7 +510,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
     extension("container_storage.vdi", "vdi", "VDI disk image"),
     extension("container_storage.qcow2", "qcow2", "QCOW2 disk image"),
     extension("container_storage.vhdx", "vhdx", "VHDX disk image"),
-    // Documents.
     home(
         "documents.desktop",
         "Desktop",
@@ -603,7 +534,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The Downloads folder of the user.",
         High,
     ),
-    // Pictures.
     home(
         "pictures.pictures",
         "Pictures",
@@ -612,7 +542,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The Pictures folder of the user, with each photo library in it.",
         High,
     ),
-    // Media.
     home(
         "media.movies",
         "Movies",
@@ -629,7 +558,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The Music folder of the user.",
         High,
     ),
-    // Cloud folders.
     home(
         "cloud_folders.icloud_drive",
         "Library/Mobile Documents",
@@ -646,7 +574,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         "The local content of the file provider folders of cloud services.",
         High,
     ),
-    // Trash.
     home(
         "trash.home",
         ".Trash",
@@ -664,8 +591,6 @@ pub const BUILTIN_RULES: [StorageRule; BUILTIN_RULE_COUNT] = [
         explanation: Cow::Borrowed("The Trash folder of the user on another volume."),
         confidence: High,
     },
-    // Developer data: the rule of the configured search roots. The
-    // classifier adds these paths from the context.
     StorageRule {
         id: Cow::Borrowed("developer_data.search_root"),
         matcher: Matcher::SearchRoot,

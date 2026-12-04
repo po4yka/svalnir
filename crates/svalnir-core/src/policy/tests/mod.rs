@@ -1,8 +1,3 @@
-//! Tests of the policy evaluation, with injected time and observations.
-//!
-//! This file has the fixtures. A time in a fixture is in whole seconds on
-//! one monotonic timeline.
-
 mod disk;
 mod memory;
 mod protection;
@@ -38,11 +33,8 @@ const SECOND: u64 = 1_000_000_000;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
-/// The user of each evaluation.
 const USER: Uid = Uid::new(501);
 
-/// The configuration of the tests: the example of `docs/POLICY_SPEC.md`
-/// section 4, with protected identities and an excluded path.
 const BASE_CONFIG: &str = r#"
 schema_version = 1
 
@@ -215,8 +207,6 @@ fn volume_evidence(
     }
 }
 
-/// A snapshot with the startup data volume at `bytes` of available
-/// capacity, sampled at `seconds`.
 fn disk_snapshot(bytes: u64, seconds: u64) -> DiskSnapshot {
     DiskSnapshot {
         rule_allowances: Vec::new(),
@@ -259,8 +249,6 @@ fn corroboration(seconds: u64) -> CorroboratingEvidence {
     ))
 }
 
-/// A snapshot with the pressure state, one corroborating observation, a
-/// complete inventory, and the applications, all sampled at `seconds`.
 fn memory_snapshot(
     state: PressureState,
     seconds: u64,
@@ -320,8 +308,6 @@ fn application_association(name: &str) -> ProcessAssociation {
     }
 }
 
-/// A background application `com.example.NAME` of the user, with one
-/// process of generation `generation` in membership snapshot `snapshot`.
 fn app_with(
     name: &str,
     generation: &str,
@@ -353,14 +339,11 @@ fn app(name: &str, footprint: u64, seconds: u64) -> ApplicationCandidate {
     )
 }
 
-/// The state of the two guards and the inputs that stay the same between
-/// the evaluations of one scenario.
 struct Harness {
     config: ValidatedConfig,
     disk: DiskGuardState,
     memory: MemoryGuardState,
     continuity: u64,
-    /// The time of the latest clock discontinuity, in seconds.
     last_discontinuity: Option<u64>,
     grants: AssumedGrants,
     home: Option<LosslessPath>,
@@ -400,7 +383,6 @@ impl Harness {
         }
     }
 
-    /// Evaluates the disk guard at `seconds` and keeps the next state.
     fn disk(&mut self, seconds: u64, snapshot: &DiskSnapshot) -> DiskEvaluation {
         let clock: EvaluationClock = self.clock(seconds);
         let evaluation: DiskEvaluation =
@@ -409,14 +391,12 @@ impl Harness {
         evaluation
     }
 
-    /// Evaluates the disk guard with a fresh capacity sample at `seconds`.
     fn disk_at(&mut self, seconds: u64, bytes: u64) -> VolumeTrigger {
         self.disk(seconds, &disk_snapshot(bytes, seconds))
             .volumes
             .remove(0)
     }
 
-    /// Gives the same capacity every five seconds, from `from` to `to`.
     fn disk_hold(&mut self, from: u64, to: u64, bytes: u64) -> VolumeTrigger {
         let mut last: Option<VolumeTrigger> = None;
         for seconds in (from..=to).step_by(5) {
@@ -425,7 +405,6 @@ impl Harness {
         last.unwrap()
     }
 
-    /// Evaluates the memory guard at `seconds` and keeps the next state.
     fn memory(&mut self, seconds: u64, snapshot: &MemorySnapshot) -> MemoryEvaluation {
         let clock: EvaluationClock = self.clock(seconds);
         let evaluation: MemoryEvaluation =
@@ -434,14 +413,10 @@ impl Harness {
         evaluation
     }
 
-    /// Evaluates the memory guard with a fresh pressure sample at
-    /// `seconds` and no application.
     fn pressure_at(&mut self, seconds: u64, state: PressureState) -> MemoryEvaluation {
         self.memory(seconds, &memory_snapshot(state, seconds, Vec::new()))
     }
 
-    /// Evaluates the memory guard with normal pressure and the build
-    /// worker at `footprint`, sampled at `seconds`.
     fn worker_at(&mut self, seconds: u64, footprint: u64) -> MemoryEvaluation {
         let worker: ApplicationCandidate = app("BuildWorker", footprint, seconds);
         self.memory(
@@ -450,7 +425,6 @@ impl Harness {
         )
     }
 
-    /// Gives the same footprint every five seconds, from `from` to `to`.
     fn worker_hold(&mut self, from: u64, to: u64, footprint: u64) -> MemoryEvaluation {
         let mut last: Option<MemoryEvaluation> = None;
         for seconds in (from..=to).step_by(5) {
@@ -460,7 +434,6 @@ impl Harness {
     }
 }
 
-/// An allowance with no practical bound for each rule of the candidates.
 pub(super) fn ample_allowances(
     candidates: &[crate::policy::CleanupCandidate],
 ) -> Vec<crate::policy::RuleAllowance> {

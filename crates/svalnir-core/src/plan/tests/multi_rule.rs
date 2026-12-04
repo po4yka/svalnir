@@ -1,5 +1,3 @@
-//! A manual eviction plan of more than one rule (`CLN-04`).
-
 use super::{
     Fixture, charge, declaration, entry, limits, manual_validated, planned, request, rule,
     rule_reference,
@@ -10,8 +8,6 @@ use crate::plan::OmissionReason as Reason;
 use crate::plan::{CleanupEntry, ModeSelection, PlanBuildError, build_cleanup_plan};
 use crate::rule::{Rule, RuleRef, RuleRefusal};
 
-/// The second rule of the tests: the rule of the tests with another
-/// identity.
 fn other_reference() -> RuleRef {
     RuleRef {
         id: RuleId::new("other.cache").unwrap(),
@@ -27,7 +23,6 @@ fn other_rule() -> Rule {
     Checked::new(declaration).unwrap()
 }
 
-/// An entry of the second rule.
 fn other_entry(name: &str, bytes: u64) -> CleanupEntry {
     let mut entry = entry(name, bytes);
     if let Some(evidence) = entry.rule.as_mut() {
@@ -36,8 +31,6 @@ fn other_entry(name: &str, bytes: u64) -> CleanupEntry {
     entry
 }
 
-/// The rule that the plan binds for each target, in the sequence of the
-/// plan.
 fn bound_rules(outcome: &crate::plan::PlanOutcome) -> Vec<(String, String)> {
     outcome.plan.as_ref().map_or_else(Vec::new, |plan| {
         plan.targets
@@ -115,7 +108,6 @@ fn a_rule_that_the_registry_refuses_gives_no_plan() {
         .unwrap_err(),
         PlanBuildError::Rule(RuleRefusal::ModeNotValidated)
     );
-    // No rule, and one rule two times, give no plan either.
     for rules in [&[][..], &[Ok(&first), Ok(&first)][..]] {
         assert!(matches!(
             build_cleanup_plan(
@@ -130,8 +122,6 @@ fn a_rule_that_the_registry_refuses_gives_no_plan() {
 #[test]
 fn each_entry_keeps_the_checks_of_its_own_rule() {
     let first = rule();
-    // The second rule supports no directory, and the evidence of an entry
-    // of a different revision is not its evidence.
     let mut declaration = declaration(manual_validated());
     declaration.reference = other_reference();
     declaration.exclusions.supported_object_types =
@@ -159,7 +149,6 @@ fn each_entry_keeps_the_checks_of_its_own_rule() {
 #[test]
 fn the_targets_of_one_rule_charge_no_more_than_one_pass_of_it() {
     let first = rule();
-    // The pass of the second rule is 5000 bytes.
     let second = other_rule();
     let rules = [Ok(&first), Ok(&second)];
     let entries = [
@@ -173,13 +162,11 @@ fn the_targets_of_one_rule_charge_no_more_than_one_pass_of_it() {
         &request(ModeSelection::EvictRules { rules: &rules }, &entries),
     )
     .unwrap();
-    // The first rule is not limited by the pass of the second.
     assert_eq!(planned(&outcome), ["target_a1", "target_b1", "target_b3"]);
     assert_eq!(
         reasons_of(&outcome, "target_b2"),
         [Reason::ExceedsPlanLimit]
     );
-    // The plan ceiling of the request still applies to the sum.
     let mut narrow = request(ModeSelection::EvictRules { rules: &rules }, &entries);
     narrow.limits = crate::plan::CleanupLimits {
         plan: charge(10_000, 1_000),
@@ -194,7 +181,6 @@ fn a_target_that_two_rules_select_is_in_the_plan_one_time() {
     let first = rule();
     let second = other_rule();
     let rules = [Ok(&first), Ok(&second)];
-    // One object that both rules found: the same path and the same object.
     let mut twice = other_entry("a", 100);
     twice.target_id = crate::id::TargetId::new("target_a_other").unwrap();
     twice.step_id = crate::id::StepId::new("step_a_other").unwrap();

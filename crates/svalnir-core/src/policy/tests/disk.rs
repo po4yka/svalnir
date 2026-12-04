@@ -1,6 +1,3 @@
-//! The disk guard: thresholds, the sustained window, the emergency
-//! shortening, recovery hysteresis, capacity domains, and cleanup candidates.
-
 use super::{
     BASE_CONFIG, GIB, Harness, MIB, SECOND, ample_allowances, capacity_reading, disk_snapshot,
     shared, volume, volume_evidence,
@@ -26,7 +23,6 @@ fn explanation(reason: DecisionReason, detail: ReasonDetail) -> Explanation {
 
 #[test]
 fn each_threshold_boundary_gives_its_level_and_state() {
-    // (available bytes, level, state of the first sample)
     let cases: [(u64, CapacityLevel, TriggerState); 9] = [
         (
             30 * GIB,
@@ -104,7 +100,6 @@ fn the_reclaim_threshold_needs_the_sustained_duration() {
 fn a_gap_resets_the_sustained_window() {
     let mut harness: Harness = Harness::new();
     harness.disk_hold(0, 10, 9 * GIB);
-    // No sample for 15 seconds; the largest gap is 10 seconds.
     let after_gap: VolumeTrigger = harness.disk_at(25, 9 * GIB);
     assert_eq!(
         after_gap.entry_window.transition,
@@ -121,8 +116,6 @@ fn a_gap_resets_the_sustained_window() {
 fn a_stale_sample_blocks_the_trigger_and_resets_the_window() {
     let mut harness: Harness = Harness::new();
     harness.disk_hold(0, 10, 9 * GIB);
-    // The evaluation at 25 s reads the sample of 10 s again: its age is
-    // 15 seconds and the largest age is 10 seconds.
     let stale: VolumeTrigger = harness
         .disk(25, &disk_snapshot(9 * GIB, 10))
         .volumes
@@ -142,7 +135,6 @@ fn a_stale_sample_blocks_the_trigger_and_resets_the_window() {
         WindowTransition::Reset(ResetCause::EvidenceUnusable { .. })
     ));
 
-    // The window needs the full duration again.
     assert_eq!(
         harness.disk_hold(30, 55, 9 * GIB).state,
         TriggerState::Qualifying
@@ -165,7 +157,6 @@ fn a_sample_at_the_age_limit_is_fresh() {
 fn a_clock_discontinuity_resets_the_sustained_window() {
     let mut harness: Harness = Harness::new();
     harness.disk_hold(0, 10, 9 * GIB);
-    // The caller reports a wake.
     harness.continuity += 1;
     let after_wake: VolumeTrigger = harness.disk_at(15, 9 * GIB);
     assert_eq!(
@@ -261,8 +252,6 @@ fn unusable_capacity_is_blocked_and_never_a_safe_level() {
     for (change, detail) in unusable {
         let mut harness: Harness = Harness::new();
         harness.disk_hold(0, 25, 9 * GIB);
-        // A measured zero would be an emergency. No value is not a zero and
-        // not a normal level.
         let mut snapshot: DiskSnapshot = disk_snapshot(0, 30);
         change(&mut snapshot.volumes[0]);
         let trigger: VolumeTrigger = harness.disk(30, &snapshot).volumes.remove(0);
@@ -307,7 +296,6 @@ fn the_emergency_threshold_shortens_the_wait() {
     assert!(ready.emergency_window.qualified);
     assert!(!ready.entry_window.qualified);
 
-    // Exactly at the emergency threshold the shorter wait does not apply.
     let mut harness: Harness = Harness::new();
     harness.disk_at(0, 2 * GIB);
     assert_eq!(harness.disk_at(5, 2 * GIB).state, TriggerState::Qualifying);
@@ -317,8 +305,6 @@ fn the_emergency_threshold_shortens_the_wait() {
 fn recovery_needs_the_higher_target_for_the_stable_interval() {
     let mut harness: Harness = Harness::new();
     assert_eq!(harness.disk_hold(0, 30, 9 * GIB).state, TriggerState::Ready);
-    // The executor charged the incident. The evaluation must keep the
-    // usage through each later step.
     let charged: WorkUsage = WorkUsage {
         consumed_bytes: Bytes::new(3 * GIB),
         reserved_bytes: Bytes::ZERO,
@@ -327,15 +313,11 @@ fn recovery_needs_the_higher_target_for_the_stable_interval() {
     };
     harness.disk.incidents[0].usage = charged;
 
-    // Above the reclaim threshold and below the recovery target: the same
-    // incident continues.
     let continuing: VolumeTrigger = harness.disk_at(35, 15 * GIB);
     assert_eq!(continuing.state, TriggerState::Ready);
     assert_eq!(continuing.level, CapacityLevel::Warning);
     assert!(continuing.incident_open);
 
-    // At the recovery target: new dispatch stops and the stable window
-    // starts.
     let recovering: VolumeTrigger = harness.disk_hold(40, 90, 25 * GIB);
     assert_eq!(recovering.state, TriggerState::Recovering);
     assert!(!recovering.recovery_window.qualified);
@@ -347,8 +329,6 @@ fn recovery_needs_the_higher_target_for_the_stable_interval() {
         )]
     );
 
-    // A drop before stability: the incident and its usage stay, and the
-    // continuation must qualify again.
     let dropped: VolumeTrigger = harness.disk_at(95, 25 * GIB - 1);
     assert_eq!(dropped.state, TriggerState::Qualifying);
     assert!(dropped.incident_open);
@@ -363,7 +343,6 @@ fn recovery_needs_the_higher_target_for_the_stable_interval() {
     assert_eq!(harness.disk_at(125, 24 * GIB).state, TriggerState::Ready);
     assert_eq!(harness.disk.incidents[0].usage, charged);
 
-    // The target for the full stable interval closes the incident.
     assert_eq!(
         harness.disk_hold(130, 185, 26 * GIB).state,
         TriggerState::Recovering
@@ -375,8 +354,6 @@ fn recovery_needs_the_higher_target_for_the_stable_interval() {
     assert!(!recovered.incident_open);
     assert_eq!(harness.disk.incidents, []);
 
-    // After the incident, the entry predicate applies again: 15 GiB is a
-    // warning and not a continuation.
     assert_eq!(harness.disk_at(195, 15 * GIB).state, TriggerState::Advisory);
 }
 
@@ -397,8 +374,6 @@ fn a_gap_during_an_incident_needs_requalification_and_keeps_the_incident() {
         TriggerState::Ready
     );
 
-    // The shorter wait applies during an incident only below the emergency
-    // threshold.
     harness.continuity += 1;
     assert_eq!(harness.disk_at(135, GIB).state, TriggerState::Qualifying);
     assert_eq!(harness.disk_at(140, GIB).state, TriggerState::Ready);
@@ -478,8 +453,6 @@ fn volumes_of_one_domain_are_counted_once_and_unverified_ones_are_not_summed() {
     assert_eq!(capacity.domains[0].selectors, ["startup-data", "system"]);
     assert_eq!(capacity.domains[1].available, Bytes::new(100 * GIB));
     assert_eq!(capacity.not_summed, ["unverified"]);
-    // 39 GiB and 100 GiB: not 40 + 39, and not the 500 GiB of the volume
-    // whose membership is not verified.
     assert_eq!(capacity.total_available, Some(Bytes::new(139 * GIB)));
     assert!(!evaluation.volumes[3].domain_verified);
     assert_eq!(evaluation.volumes[3].domain, None);
@@ -569,8 +542,6 @@ fn temporary(id: &str, work: u64, items: u64) -> CleanupCandidate {
     candidate(id, "svalnir.expired-temporary", work, items)
 }
 
-/// Evaluates the guard at `seconds` with a fresh 9 GiB sample and plans the
-/// cleanup of the candidates.
 fn plan_at(harness: &mut Harness, seconds: u64, candidates: Vec<CleanupCandidate>) -> CleanupPlan {
     let mut snapshot: DiskSnapshot = disk_snapshot(9 * GIB, seconds);
     snapshot.rule_allowances = ample_allowances(&candidates);
@@ -789,7 +760,6 @@ fn eligible_candidates_are_ranked_in_the_sequence_of_the_specification() {
     long_inactivity.facts.activity = inactive(100);
     let mut same_as_e: CleanupCandidate = temporary("d", MIB, 1);
     same_as_e.facts.activity = inactive(100);
-    // A large estimate has no effect on the rank.
     second_rule.estimated_reclaimable_bytes = Some(Bytes::new(900 * GIB));
 
     let expected: [&str; 6] = ["d", "e", "c", "b", "f", "a"];
@@ -803,7 +773,6 @@ fn eligible_candidates_are_ranked_in_the_sequence_of_the_specification() {
     ];
     let mut backward: Vec<CleanupCandidate> = forward.clone();
     backward.reverse();
-    // The sequence of the input has no effect.
     for candidates in [forward, backward] {
         let plan: CleanupPlan = plan_at(&mut Harness::new(), 0, candidates);
         let order: Vec<&str> = plan
@@ -827,7 +796,6 @@ fn eligible_candidates_are_ranked_in_the_sequence_of_the_specification() {
 
 #[test]
 fn the_batch_ceilings_admit_the_exact_limit_and_skip_one_more() {
-    // The batch ceilings are 1 GiB and 256 entries.
     let plan: CleanupPlan = plan_at(
         &mut Harness::new(),
         0,
@@ -875,10 +843,7 @@ fn a_candidate_that_does_not_fit_the_rest_of_the_batch_waits_for_a_later_batch()
         .iter()
         .map(|decision| decision.in_first_batch)
         .collect();
-    // 600 MiB + 424 MiB is the 1 GiB ceiling. The 256-entry ceiling then
-    // has 56 entries left, and the last candidate has 57.
     assert_eq!(in_batch, [true, false, true, false]);
-    // A candidate that waits for a later batch is skipped for this one.
     for waiting in [&plan.decisions[1], &plan.decisions[3]] {
         assert_eq!(waiting.decision, CandidateDecision::Skipped);
         assert_eq!(
@@ -898,7 +863,6 @@ fn a_candidate_that_does_not_fit_the_rest_of_the_batch_waits_for_a_later_batch()
     );
 }
 
-/// A harness with an open incident, at 30 s.
 fn with_incident() -> Harness {
     let mut harness: Harness = Harness::new();
     assert_eq!(harness.disk_hold(0, 30, 9 * GIB).state, TriggerState::Ready);
@@ -907,7 +871,6 @@ fn with_incident() -> Harness {
 
 #[test]
 fn the_pass_and_incident_allowances_are_exact_at_their_limits() {
-    // The incident ceiling is 16 GiB: 512 MiB are left.
     let mut harness: Harness = with_incident();
     harness.disk.incidents[0].usage.consumed_bytes = Bytes::new(15 * GIB);
     harness.disk.incidents[0].usage.reserved_bytes = Bytes::new(512 * MIB);
@@ -933,7 +896,6 @@ fn the_pass_and_incident_allowances_are_exact_at_their_limits() {
     );
     assert!(plan.first_batches[0].admissible_now);
 
-    // The pass ceiling is 8 GiB: 100 MiB are left in the pass in progress.
     let mut harness: Harness = with_incident();
     harness.disk.incidents[0].passes_started = 1;
     harness.disk.incidents[0].current_pass = Some(WorkUsage {
@@ -958,7 +920,6 @@ fn the_pass_and_incident_allowances_are_exact_at_their_limits() {
     );
     assert_eq!(plan.first_batches[0].allowance.passes_remaining, 2);
 
-    // The entry ceiling of the incident is 4096.
     let mut harness: Harness = with_incident();
     harness.disk.incidents[0].usage.consumed_items = EntryCount::new(4000);
     let plan: CleanupPlan = plan_at(
@@ -979,8 +940,6 @@ fn the_pass_and_incident_allowances_are_exact_at_their_limits() {
 #[test]
 fn usage_above_a_lowered_limit_leaves_no_allowance() {
     let mut harness: Harness = with_incident();
-    // The consumed usage is larger than the ceiling, as after a policy
-    // change that lowers the limit.
     harness.disk.incidents[0].usage.consumed_bytes = Bytes::new(20 * GIB);
     harness.disk.incidents[0].usage.reserved_bytes = Bytes::MAX;
     let plan: CleanupPlan = plan_at(&mut harness, 35, vec![temporary("a", 1, 1)]);
@@ -1015,7 +974,6 @@ fn an_incident_with_no_pass_left_is_exhausted() {
     );
     assert_eq!(harness.disk_at(40, 9 * GIB).state, TriggerState::Exhausted);
 
-    // One pass before the limit, a new pass can start.
     let mut harness: Harness = with_incident();
     harness.disk.incidents[0].passes_started = 1;
     let plan: CleanupPlan = plan_at(&mut harness, 35, vec![temporary("a", 1, 1)]);
@@ -1031,7 +989,6 @@ fn a_cooldown_inhibits_the_next_pass_until_its_end() {
         clock_domain: ClockDomainId::new("clock_main").unwrap(),
         boot_id: BootId::new(boot).unwrap(),
     };
-    // (end of the cooldown, boot, evaluation time, state, reason)
     let cases: [(u64, &str, u64, TriggerState, Option<ReasonDetail>); 4] = [
         (
             100,
@@ -1048,7 +1005,6 @@ fn a_cooldown_inhibits_the_next_pass_until_its_end() {
             Some(ReasonDetail::PassCooldown),
         ),
         (35, "boot_1", 35, TriggerState::Ready, None),
-        // The end of a cooldown of an earlier boot is not known.
         (
             1,
             "boot_0",
@@ -1078,7 +1034,6 @@ fn the_first_batch_tells_why_it_is_not_admissible() {
     use ReasonDetail as Detail;
     let one = || vec![temporary("a", MIB, 1)];
 
-    // The trigger is not sustained.
     let plan: CleanupPlan = plan_at(&mut Harness::new(), 0, one());
     assert_eq!(
         plan.first_batches[0].blocked_by,
@@ -1089,12 +1044,10 @@ fn the_first_batch_tells_why_it_is_not_admissible() {
     );
     assert_eq!(plan.first_batches[0].targets.len(), 1);
 
-    // The trigger is ready: admissible.
     let plan: CleanupPlan = plan_at(&mut with_incident(), 35, one());
     assert!(plan.first_batches[0].admissible_now);
     assert_eq!(plan.first_batches[0].blocked_by, []);
 
-    // No grant.
     let mut harness: Harness = with_incident();
     harness.grants = AssumedGrants::none(GrantBasis::Recorded);
     let plan: CleanupPlan = plan_at(&mut harness, 35, one());
@@ -1106,7 +1059,6 @@ fn the_first_batch_tells_why_it_is_not_admissible() {
         )]
     );
 
-    // The guard is disabled, and the profile is `observe`.
     let text: String = BASE_CONFIG
         .replacen("enabled = true", "enabled = false", 1)
         .replace(r#"profile = "balanced""#, r#"profile = "observe""#);
@@ -1121,7 +1073,6 @@ fn the_first_batch_tells_why_it_is_not_admissible() {
         ]
     );
 
-    // No eligible candidate.
     let plan: CleanupPlan = plan_at(&mut with_incident(), 35, Vec::new());
     assert_eq!(
         plan.first_batches[0].blocked_by,
@@ -1178,8 +1129,6 @@ fn equal_inputs_give_an_equal_disk_evaluation() {
 fn a_sample_from_before_a_wake_is_not_usable() {
     let mut harness: Harness = Harness::new();
     harness.disk_hold(0, 10, 9 * GIB);
-    // The host woke at 12 s. The evaluation at 15 s reads the sample of
-    // 10 s again: its age is 5 seconds, and it is from before the wake.
     harness.continuity += 1;
     harness.last_discontinuity = Some(12);
     let cached: VolumeTrigger = harness
@@ -1194,7 +1143,6 @@ fn a_sample_from_before_a_wake_is_not_usable() {
             ReasonDetail::SampleBeforeDiscontinuity
         )]
     );
-    // The window starts at the first sample after the wake.
     assert_eq!(
         harness.disk_hold(15, 40, 9 * GIB).state,
         TriggerState::Qualifying
@@ -1205,7 +1153,6 @@ fn a_sample_from_before_a_wake_is_not_usable() {
 #[test]
 fn a_path_that_is_not_canonical_skips_the_candidate() {
     let paths: [&str; 3] = [
-        // The components show a cache; the file is in an excluded directory.
         "/Users/tester/Library/Caches/x/../../../Documents/f",
         "Users/tester/Library/Caches/x",
         "/Users/tester/./Library/Caches/x",
@@ -1234,8 +1181,6 @@ fn a_domain_change_or_unusable_evidence_does_not_close_or_reset_an_incident() {
         snapshot.volumes[0].identity.capacity_domain = CapacityDomainMembership::Exclusive;
         snapshot
     };
-    // The volume reports a different capacity domain, and its capacity is
-    // not available.
     let mut unusable: DiskSnapshot = moved(30 * GIB, 35);
     unusable.volumes[0].available.reading =
         Reading::Unavailable(UnavailableReason::TransientFailure);
@@ -1244,8 +1189,6 @@ fn a_domain_change_or_unusable_evidence_does_not_close_or_reset_an_incident() {
     assert!(blocked.incident_open);
     assert_eq!(harness.disk.incidents.len(), 1);
 
-    // With usable capacity, the volume stays in its incident: no new
-    // incident with a new allowance opens for the new domain.
     let mut last: Option<VolumeTrigger> = None;
     for seconds in (40..=70).step_by(5) {
         last = Some(
@@ -1316,15 +1259,11 @@ fn a_continuation_window_does_not_qualify_the_entry_predicate() {
         harness.disk(seconds, &two_volumes(9 * GIB, 26 * GIB, seconds));
     }
     assert_eq!(harness.disk.incidents.len(), 1);
-    // The first volume recovers from 35 s to 95 s. The second volume is
-    // below the recovery target from 80 s: a continuation window.
     for seconds in (35..=95).step_by(5) {
         let system: u64 = if seconds < 80 { 26 * GIB } else { 15 * GIB };
         harness.disk(seconds, &two_volumes(26 * GIB, system, seconds));
     }
     assert_eq!(harness.disk.incidents, []);
-    // The second volume goes below the reclaim threshold at 100 s. The
-    // entry needs 30 seconds from there, not from 80 s.
     for seconds in (100..=125).step_by(5) {
         let evaluation: DiskEvaluation =
             harness.disk(seconds, &two_volumes(26 * GIB, 9 * GIB, seconds));
@@ -1344,7 +1283,6 @@ fn the_volumes_of_one_domain_share_one_allowance_in_a_plan() {
     for seconds in (0..=35).step_by(5) {
         harness.disk(seconds, &two_volumes(9 * GIB, 9 * GIB, seconds));
     }
-    // 1 GiB of the incident ceiling is left.
     harness.disk.incidents[0].usage.consumed_bytes = Bytes::new(15 * GIB);
     let mut on_system: CleanupCandidate = temporary("b_system", GIB, 1);
     on_system.volume_id = VolumeId::new("vol_system").unwrap();
@@ -1582,28 +1520,24 @@ fn a_home_directory_that_is_not_canonical_is_unresolved() {
 
 #[test]
 fn exclusions_ignore_unicode_case_and_normalization_and_over_protect() {
-    // Unicode case folding.
     let decision: CleanupDecision = excluded_decision(
         "/Users/tester",
         "~/Документы",
         "/Users/tester/документы/cache",
     );
     assert_eq!(decision.decision, CandidateDecision::Protected);
-    // NFC exclusion, NFD candidate.
     let decision: CleanupDecision = excluded_decision(
         "/Users/tester",
         "~/Ros\u{e9}",
         "/Users/tester/Rose\u{301}/cache",
     );
     assert_eq!(decision.decision, CandidateDecision::Protected);
-    // The documented over-protection: another non-ASCII sibling is covered.
     let decision: CleanupDecision = excluded_decision(
         "/Users/tester",
         "~/Documents",
         "/Users/tester/\u{dc}ber/cache",
     );
     assert_eq!(decision.decision, CandidateDecision::Protected);
-    // ASCII names that differ stay unprotected.
     let decision: CleanupDecision =
         excluded_decision("/Users/tester", "~/Documents", "/Users/tester/Other/cache");
     assert_eq!(decision.decision, CandidateDecision::Eligible);

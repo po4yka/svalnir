@@ -1,5 +1,3 @@
-//! Tests of the checks before an apply: approval, expiry, and revisions.
-
 use super::{
     BUILT_AT, Fixture, LIFETIME, SECOND, clock_at, entry, modes, request, rule, rule_reference,
     trash,
@@ -46,7 +44,6 @@ fn an_approval_is_bound_to_the_plan_identity_the_digest_and_the_mode() {
         Err(ApprovalMismatch::PlanId)
     );
 
-    // The digest of a plan with a different target set.
     let smaller: Plan = trash(&[entry("a", 100)]).plan.unwrap();
     assert_eq!(smaller.plan_id, plan.plan_id);
     let other_digest: PlanApproval = PlanApproval {
@@ -66,8 +63,6 @@ fn an_approval_is_bound_to_the_plan_identity_the_digest_and_the_mode() {
         Err(ApprovalMismatch::Digest)
     );
 
-    // A wrong identity and a wrong digest together: the identity is
-    // compared first, also with a wrong mode.
     let both: PlanApproval = PlanApproval {
         plan_id: PlanId::new("plan_2").unwrap(),
         digest: ContentDigest::of_bytes(b""),
@@ -79,7 +74,6 @@ fn an_approval_is_bound_to_the_plan_identity_the_digest_and_the_mode() {
         );
     }
 
-    // An approval of one mode does not apply a plan of a different mode.
     for mode in [
         PlanMode::Cleanup(CleanupMode::Permanent),
         PlanMode::Cleanup(CleanupMode::Evict),
@@ -120,7 +114,6 @@ fn the_approval_of_each_mode_matches_only_the_plan_of_that_mode() {
             let result = check_approval(plan, &approval_of(plan), PlanMode::Cleanup(mode));
             assert_eq!(result.is_ok(), index == other);
         }
-        // The approval of a different mode has a different digest.
         for (other, other_plan) in plans.iter().enumerate() {
             let result = check_approval(plan, &approval_of(other_plan), TRASH);
             if index != other {
@@ -156,8 +149,6 @@ fn a_plan_is_expired_at_its_expiry_time() {
         Err(ExpiryCause::BeforeCreation)
     );
 
-    // A time of a different boot or clock domain is not comparable, also
-    // when its number is inside the validity.
     let other_boot: EvaluationClock = EvaluationClock {
         boot_id: BootId::new("boot_2").unwrap(),
         ..at(expiry - 1)
@@ -189,9 +180,6 @@ fn grant(name: &str, generation: u64) -> ActionGrantRef {
     }
 }
 
-/// An `evict` plan that binds the policy revision `policy_1`, the grants
-/// `grant_a` generation 3 and `grant_b` generation 1, and the rule
-/// revision `r1`.
 fn evict_plan() -> Plan {
     let fixture: Fixture = Fixture::new();
     let rule: Rule = rule();
@@ -216,9 +204,7 @@ fn the_bound_revisions_of_a_plan_are_its_policy_grants_and_rules() {
         [grant("grant_a", 3), grant("grant_b", 1)]
     );
     assert_eq!(bound.authority.privilege_grant, None);
-    // Two targets of one rule revision bind it one time.
     assert_eq!(bound.rules, [rule_reference("r1")]);
-    // A `trash` plan binds no rule.
     assert_eq!(bound_revisions(&trash_plan()).rules, []);
 }
 
@@ -240,7 +226,6 @@ fn a_change_of_each_bound_revision_stops_the_plan() {
     };
     assert_eq!(check_revisions(&plan, &current), Ok(()));
 
-    // A privilege grant that the plan does not name does not stop it.
     let privilege: PrivilegeGrantRef = PrivilegeGrantRef {
         grant_id: PrivilegeGrantId::new("privilege_1").unwrap(),
         generation: Generation::new(1),
@@ -263,8 +248,6 @@ fn a_change_of_each_bound_revision_stops_the_plan() {
     assert_eq!(change, RevisionChange::PolicyRevision);
     assert_eq!(change.family(), ErrorFamily::Authority);
 
-    // A grant with a later generation, an earlier generation, or no
-    // record: the grant was changed or revoked.
     for changed in [
         vec![grant("grant_a", 4), grant("grant_b", 1)],
         vec![grant("grant_a", 2), grant("grant_b", 1)],
@@ -297,8 +280,6 @@ fn a_change_of_each_bound_revision_stops_the_plan() {
         ))
     );
 
-    // The registry has a different revision of the rule only. No other
-    // revision takes the place of the one in the plan.
     let change: RevisionChange = check_revisions(
         &plan,
         &CurrentRevisions {
@@ -314,7 +295,6 @@ fn a_change_of_each_bound_revision_stops_the_plan() {
         "the rule revision svalnir.expired-temporary r1 is not registered for the mode"
     );
 
-    // A plan that binds no grant and no rule needs none.
     let nothing: CurrentRevisions<'_> = CurrentRevisions {
         policy_revision: &policy,
         action_grants: &[],
@@ -353,7 +333,6 @@ fn the_apply_check_gives_the_first_refusal() {
         check_apply(&plan, &approval, TRASH, &now, &current(&policy)),
         Ok(())
     );
-    // The approval is checked first, then the expiry, then the revisions.
     let refusal: ApplyRefusal =
         check_apply(&plan, &wrong, TRASH, &late, &current(&next_policy)).unwrap_err();
     assert_eq!(refusal, ApplyRefusal::Approval(ApprovalMismatch::Digest));
@@ -368,8 +347,6 @@ fn the_apply_check_gives_the_first_refusal() {
     .unwrap_err();
     assert_eq!(refusal, ApplyRefusal::Approval(ApprovalMismatch::Mode));
     assert_eq!(refusal.family(), ErrorFamily::Authority);
-    // A clock of a different boot is not comparable; the expiry is checked
-    // before the revisions.
     let other_boot: EvaluationClock = EvaluationClock {
         boot_id: BootId::new("boot_2").unwrap(),
         ..clock_at(BUILT_AT + 1)
@@ -394,7 +371,6 @@ fn the_apply_check_gives_the_first_refusal() {
     );
     assert_eq!(refusal.family(), ErrorFamily::Authority);
 
-    // A plan with a longer lifetime is current at the same time.
     let fixture: Fixture = Fixture::new();
     let mut context: PlanContext<'_> = fixture.context();
     context.lifetime = Nanoseconds::new(602 * SECOND);

@@ -1,30 +1,9 @@
-//! The version names of the data of a rule, and their order.
-//!
-//! `docs/CLEANUP_RULES.md` section 12 owns the contract: the device support
-//! folders of Xcode (backlog task `RULE-10`) and the declaration form
-//! "versioned installation" (backlog task `RULE-15`) compare the version
-//! names of directories. The order is a pure function of the text: it reads
-//! no file and runs no tool.
-//!
-//! A version is a release of one to eight numbers separated by `.`, with an
-//! optional pre-release after `-` and an optional build after `+`, as
-//! `1.2.0-beta.1+42`. A leading `v` is accepted. The release numbers compare
-//! as numbers, and a missing number is zero, so `1.2` and `1.2.0` are equal.
-//! A version with a pre-release is lower than the same release with none.
-//! The identifiers of two pre-releases, separated by `.` or `-`, compare one
-//! by one: two numbers as numbers, a number lower than a text, two texts by
-//! their bytes, and a shorter list that is a prefix of the other is lower.
-//! The build is not part of the order.
-
 use std::cmp::Ordering;
 
-/// The largest number of release numbers of one version.
 pub const MAX_RELEASE_PARTS: usize = 8;
 
-/// The largest number of pre-release identifiers of one version.
 pub const MAX_PRE_RELEASE_PARTS: usize = 8;
 
-/// One identifier of a pre-release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PreRelease {
     Number(u64),
@@ -42,7 +21,6 @@ impl PreRelease {
     }
 }
 
-/// A parsed version name.
 #[derive(Debug, Clone)]
 pub struct Version {
     release: Vec<u64>,
@@ -50,7 +28,6 @@ pub struct Version {
 }
 
 impl Version {
-    /// The version of `text`, or `None` when `text` is not a version.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let text: &str = text.strip_prefix('v').unwrap_or(text);
@@ -107,9 +84,6 @@ impl Version {
         })
     }
 
-    /// The version of the first part of `name`, between spaces, that has
-    /// only ASCII digits and `.` and starts with a digit, as `17.0.3` of
-    /// `iPhone15,2 17.0.3 (21A360)`. `None` when no part has that form.
     #[must_use]
     pub fn first_numeric_part(name: &str) -> Option<Self> {
         name.split(' ')
@@ -124,7 +98,6 @@ impl Version {
             .and_then(Self::parse)
     }
 
-    /// Whether the version has a pre-release.
     #[must_use]
     pub fn is_pre_release(&self) -> bool {
         !self.pre_release.is_empty()
@@ -172,29 +145,17 @@ impl PartialEq for Version {
 
 impl Eq for Version {}
 
-/// How a child name of a versioned installation gives its version and its
-/// group. The versions of one group compete for the kept count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionNameForm {
-    /// The whole name is a version, as `26.1.10909125`. One group.
     Whole,
-    /// `PREFIX VERSION SUFFIX` with one of the suffixes, as
-    /// `gradle-8.5-bin`. The suffix is the group.
     Affixed {
-        /// The text before the version.
         prefix: &'static str,
-        /// The texts after the version, one for each group.
         suffixes: &'static [&'static str],
     },
-    /// `PRODUCT VERSION`, where `PRODUCT` has ASCII letters only and the
-    /// version starts at the first digit, as `IntelliJIdea2024.1`. The
-    /// product is the group.
     ProductThenVersion,
 }
 
 impl VersionNameForm {
-    /// The group and the version of the child name `name`, or `None` when
-    /// the name has no version of this form.
     #[must_use]
     pub fn read(self, name: &str) -> Option<(String, Version)> {
         match self {
@@ -211,8 +172,6 @@ impl VersionNameForm {
                 let (product, version) = name.split_at(split);
                 let product_valid: bool =
                     !product.is_empty() && product.bytes().all(|byte| byte.is_ascii_alphabetic());
-                // The versions of this form are releases: a suffix such as
-                // `-backup` is not a pre-release of the product.
                 if !product_valid || version.contains(['-', '+']) {
                     return None;
                 }
@@ -222,68 +181,34 @@ impl VersionNameForm {
     }
 }
 
-/// The declaration form "versioned installation" (`docs/CLEANUP_RULES.md`
-/// section 12, "Superseded versions"): a root whose children are versions,
-/// an optional link that names the active version, and a count of the
-/// newest versions of each group that stay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VersionedInstallation {
-    /// How a child name gives its version and its group.
     pub names: VersionNameForm,
-    /// The number of the newest versions of each group that stay. At least
-    /// one.
     pub keep_newest: usize,
-    /// The link that names the active version, or `None`.
     pub active: Option<ActiveLink>,
 }
 
-/// The symbolic link that names the active version: the path `link`
-/// relative to the directory `up` levels above the root. The active
-/// version is the child of the root that the target of the link is, or is
-/// in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveLink {
-    /// The number of levels above the root.
     pub up: usize,
-    /// The path of the link below that directory.
     pub link: &'static str,
 }
 
-/// What a child of a versioned installation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VersionStanding {
-    /// A version that is not active and not in the kept count: a unit.
     Superseded,
-    /// The active version, or each version when the active version is not
-    /// known.
     Active,
-    /// One of the newest versions of its group that stay.
     Kept,
-    /// The name has no version of the form, so it is not a unit.
     NoVersion,
 }
 
-/// What the active version is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveVersion<'a> {
-    /// The declaration has no link, the link does not exist, or its
-    /// target is outside the root.
     None,
-    /// The child of the root with this name.
     Named(&'a str),
-    /// The link exists, and its target cannot be resolved, or the object
-    /// at the place of the link is not a symbolic link. No version is a
-    /// unit.
     Unknown,
 }
 
-/// The standing of each name of `names`, the children of one root of the
-/// versioned installation `declaration`, in their sequence.
-///
-/// In each group, the versions are sorted from the newest, with the
-/// pre-releases in their place; the first `keep_newest` stay, and so does
-/// the active version. Two names with an equal version are in one place of
-/// the count. A name with no version is never a unit.
 #[must_use]
 pub fn standings(
     declaration: &VersionedInstallation,
@@ -309,7 +234,6 @@ pub fn standings(
                 }
                 _ => {}
             }
-            // The number of distinct newer versions of the same group.
             let mut newer: Vec<&Version> = read
                 .iter()
                 .flatten()
@@ -412,12 +336,10 @@ mod tests {
                 VersionStanding::Active,
             ]
         );
-        // A pre-release that is the newest version is the one kept.
         assert_eq!(
             standings(&declaration, &["2.0.0", "2.1.0-rc.1"], ActiveVersion::None),
             [VersionStanding::Superseded, VersionStanding::Kept]
         );
-        // An active version that is not known keeps each version.
         assert_eq!(
             standings(&declaration, &["1.0", "2.0"], ActiveVersion::Unknown),
             [VersionStanding::Active, VersionStanding::Active]
@@ -484,7 +406,6 @@ mod tests {
                 VersionStanding::NoVersion,
             ]
         );
-        // Two names of one version are one place of the count.
         let whole = VersionedInstallation {
             names: VersionNameForm::Whole,
             keep_newest: 2,

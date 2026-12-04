@@ -1,32 +1,19 @@
-//! Text grammar for durations in configuration values and CLI options.
-//!
-//! A duration is a canonical base-10 integer and one unit, for example `30s`,
-//! `15m`, or `30d`. The grammar has no fractions, signs, spaces, or compound
-//! values.
-
 use std::time::Duration;
 
 use thiserror::Error;
 
-/// The reason a duration text was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DurationParseError {
-    /// The text is empty.
     #[error("the duration is empty; give an integer and a unit, for example `30s`")]
     Empty,
-    /// The text does not start with an integer.
     #[error("the duration `{0}` does not start with an integer")]
     MissingValue(String),
-    /// The integer has a leading zero.
     #[error("the duration `{0}` has an integer with a leading zero")]
     NonCanonical(String),
-    /// The text has no unit.
     #[error("the duration `{0}` has no unit; use `ms`, `s`, `m`, `h`, or `d`")]
     MissingUnit(String),
-    /// The unit is not one of the supported units.
     #[error("the duration `{0}` has an unknown unit; use `ms`, `s`, `m`, `h`, or `d`")]
     UnknownUnit(String),
-    /// The value does not fit the supported range.
     #[error("the duration `{0}` is out of range")]
     OutOfRange(String),
 }
@@ -35,12 +22,6 @@ const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 60 * SECONDS_PER_MINUTE;
 const SECONDS_PER_DAY: u64 = 24 * SECONDS_PER_HOUR;
 
-/// Parses a duration such as `250ms`, `30s`, `15m`, `1h`, or `30d`.
-///
-/// # Errors
-///
-/// Returns a [`DurationParseError`] when the text is empty, has no canonical
-/// integer, has no supported unit, or is out of range.
 pub fn parse_duration(text: &str) -> Result<Duration, DurationParseError> {
     if text.is_empty() {
         return Err(DurationParseError::Empty);

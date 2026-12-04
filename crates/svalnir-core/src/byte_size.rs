@@ -1,33 +1,19 @@
-//! Text grammar for byte sizes in configuration values.
-//!
-//! A size is a canonical base-10 integer and one unit, for example `512B`,
-//! `256MiB`, or `20GiB`. The units are `B`, `KiB`, `MiB`, `GiB`, and `TiB`.
-//! The grammar has no fractions, signs, spaces, or decimal units.
-//! `docs/POLICY_SPEC.md` section 3 owns the grammar.
-
 use thiserror::Error;
 
 use crate::quantity::Bytes;
 
-/// The reason a byte-size text was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ByteSizeParseError {
-    /// The text is empty.
     #[error("the size is empty; give an integer and a unit, for example `20GiB`")]
     Empty,
-    /// The text does not start with an integer.
     #[error("the size `{0}` does not start with an integer")]
     MissingValue(String),
-    /// The integer has a leading zero.
     #[error("the size `{0}` has an integer with a leading zero")]
     NonCanonical(String),
-    /// The text has no unit.
     #[error("the size `{0}` has no unit; use `B`, `KiB`, `MiB`, `GiB`, or `TiB`")]
     MissingUnit(String),
-    /// The unit is not one of the supported units.
     #[error("the size `{0}` has an unknown unit; use `B`, `KiB`, `MiB`, `GiB`, or `TiB`")]
     UnknownUnit(String),
-    /// The value does not fit the supported range.
     #[error("the size `{0}` is out of range")]
     OutOfRange(String),
 }
@@ -37,12 +23,6 @@ const MEBIBYTE: u64 = 1024 * KIBIBYTE;
 const GIBIBYTE: u64 = 1024 * MEBIBYTE;
 const TEBIBYTE: u64 = 1024 * GIBIBYTE;
 
-/// Parses a byte size such as `512B`, `64KiB`, `256MiB`, `20GiB`, or `1TiB`.
-///
-/// # Errors
-///
-/// Returns a [`ByteSizeParseError`] when the text is empty, has no canonical
-/// integer, has no supported unit, or is out of range.
 pub fn parse_byte_size(text: &str) -> Result<Bytes, ByteSizeParseError> {
     if text.is_empty() {
         return Err(ByteSizeParseError::Empty);

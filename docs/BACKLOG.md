@@ -136,8 +136,9 @@ The code work that remains: the 35 P3 tasks of Milestone 4 with no "State" line,
 | `GUI` | Client interface | 9 |
 | `DEV` | Engineering practice and release | 9 |
 | `REL` | First-release decisions and evidence | 14 |
+| `CMT` | Defects that code comments admitted (comment review, `/delete-comment`) | 7 |
 
-Total: 169 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave 154 of them; the owner decisions of 2026-12-02 and the analysis of the remaining work gave 15 more. By priority: 46 P1, 62 P2, 61 P3. By milestone: 58 in Milestone 3, 87 in Milestone 4, 24 after the first release. Only `REL-05` waits for an owner decision, the approval of the budgets; "Open owner steps" lists the other steps of the owner.
+Total: 176 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave 154 of them; the owner decisions of 2026-12-02 and the analysis of the remaining work gave 15 more; the comment review of 2026-12-04 gave 7 more. By priority: 46 P1, 64 P2, 66 P3. By milestone: 58 in Milestone 3, 87 in Milestone 4, 31 after the first release. Only `REL-05` waits for an owner decision, the approval of the budgets; "Open owner steps" lists the other steps of the owner.
 
 ## Recommended first wave
 
@@ -1929,3 +1930,65 @@ P1 · M · M3 · merges 0
 - **Changes**: `svalnir-gui`, `DESIGN.md` when a pattern is missing.
 - **Accept**: C-GUI screenshots of the focus in the two themes; a test for each focus order that the tests of `gpui-kit` can drive. VoiceOver and Increase Contrast on a host stay with the owner.
 - **State**: In code on 2026-12-02, not validated on a host. The review found these gaps, and the change corrects each: the rows of the headroom dial had no accessible label; a segmented control had no group label, no option role or state, and no Home and End; a chart showed no focus ring before an arrow key; the filter toggles of History had no label; a row with a row menu had an implicit focus handle; a control that repeats in rows ("Stop…", "Details", "Cancel", "Acknowledge", "Enable…", "Disable", "Rearm…", "Exclude", "Remove", the plan buttons) did not name its object; the Cancel button of the stop and plan confirmations was not the first stop; the target list of the stop confirmation was not a stop; About had two Close controls; the focus ring was a box shadow, which GPUI draws as a filled shape, so a focused chart or `quiet` button was filled in `brand` (a screenshot of the dial showed it); Tab reached no stop after the focused control went away; and the content did not scroll to a stop below the visible part. `DESIGN.md` sections 4, 9, and 12 record the patterns (`ui::focus`). `tests/keyboard.rs` checks, for the seven screens, Storage after a scan, the first-run view, the four confirmations, and About: a label on each control, a Tab order that reaches each control and that a second window repeats, Shift-Tab in the reverse order, and a visible stop. The menu of the status item is native; a test checks the titles and the order of its commands. Screenshots of the focus are not taken: the session screen was locked, so the client window was never active and showed no reading. The command for each is `scripts/screenshots.sh --fixtures healthy --screens overview --client-args "--tab 4" --suffix tab-dial` (the dial), with `automation` and `--tab 4` (a button), and with `storage` and `--tab 5` (a segmented control), in the four variants of the script (two themes, with and without Reduce Motion). Remaining gaps: the screen and section items of the sidebar are not Tab stops (the `sidebar` component gives them no focus; Command-1 to Command-7, Command-], and Command-[ show a screen); the filter toggles of History, the breadcrumb and "Recent folders" of Storage, and the rows of the headroom dial have no scroll probe. VoiceOver and Increase Contrast on a host stay with the owner.
+
+## CMT: Comment debt
+
+The comment review of 2026-12-04 (`.claude/skills/delete-comment/SKILL.md`) deleted each code comment of `svalnir-core`. A comment that admitted a weak implementation gave one task here. Each **Behavior** line quotes the deleted comment.
+
+### CMT-01 — Reach `LayoutMissing` through `authorize`, or remove it
+
+P3 · S · Later · merges 0
+
+- **Behavior**: The test that requires one case for each `RefusalReason` does not insert a reason by hand. Deleted comment: "no sealed plan gives this reason. It stays for a binding that a later change makes possible." Either a test builds a request with a rule target and no layout and gets `RefusalReason::LayoutMissing` from `authorize`, or the variant is removed because `Plan::seal` makes it unreachable.
+- **Changes**: `svalnir-core` (`grant/authorize.rs`, `grant/tests/authorize.rs`).
+- **Accept**: The reason-table test passes with no `seen.insert` of a reason that no case gives.
+
+### CMT-02 — A stop target with no binding is an error, not an invented reason
+
+P3 · S · Later · merges 0
+
+- **Behavior**: When `binding_of` fails and `target_reasons` gives no reason, `build_stop_plan` returns a `PlanBuildError` for a broken invariant. It does not report `MembershipNotVerified`, which can be false. Deleted comment: "A binding error always gives a reason. This fallback keeps a target with no binding out if a later change breaks that rule."
+- **Changes**: `svalnir-core` (`plan/stop.rs`).
+- **Accept**: A test shows that each `CandidateBindingError` gives at least one omission reason, and a test with an injected empty reason list gets the error.
+
+### CMT-03 — Association kinds of one stop instance
+
+P3 · S · Later · merges 0
+
+- **Behavior**: The stop plan builder compares the association kind of each member of an instance, not only the instance identity. An application member and a managed-job member with one `instance_id` give the result that `docs/ACTION_CONTRACTS.md` section 8 states (change that section first). Deleted comment: "The builder compares the instance identity only: it records the present behavior of the membership check."
+- **Changes**: `docs/ACTION_CONTRACTS.md` section 8, then `svalnir-core` (`plan/stop.rs`).
+- **Accept**: A test with one `Application` member and one `ManagedJob` member of one instance gets the documented result.
+
+### CMT-04 — Code-signing identity in an owner-operation binding
+
+P2 · M · Later · merges 0
+
+- **Behavior**: The plan builder records the code-signing identity of the executable and of the interpreter of an owner operation in the `signature` field of the binding, and the executor compares it again immediately before the suspended start. Deleted comment: "The code-signing identity of the file, when the builder read one. This build reads none, so the value is `None`."
+- **Changes**: `docs/ACTION_CONTRACTS.md` section 3 (the owner-operation binding), then `svalnir-core` (`action/owner.rs`) and `svalnir-agent` (`executor/owner`).
+- **Accept**: A plan of a signed fixture executable has `Some` signature; an executor test refuses the start when the signature changes between the plan and the start.
+- **Safety**: The comparison only adds a refusal; it never permits a start that the present checks refuse.
+
+### CMT-05 — Unicode normalization in the overlap check of a cleanup plan
+
+P2 · S · Later · merges 0
+
+- **Behavior**: The overlap check of `build_cleanup_plan` finds an entry inside a parent whose name has another Unicode normalization form, also when an entry has no object identifiers, so one object never gives two steps. Deleted comment: "An entry with no identifiers, and an entry inside a parent whose name has a different normalization form, is not found: the plan then has two steps for one object, and the second step finds its target absent or changed."
+- **Changes**: `svalnir-core` (`plan/cleanup.rs`, `is_same_or_inside`).
+- **Accept**: A plan of an NFC parent and a child below an NFD spelling of that parent, with no object evidence, has one target and one omission reason.
+
+### CMT-06 — Release defaults and profile templates of the configuration
+
+P3 · S · Later · merges 0
+
+- **Behavior**: `Template::schema_v1` has the release defaults that `docs/POLICY_SPEC.md` section 4 records, and the three profiles have the values that the section gives each one. Deleted comment: "They are provisional: the specification states that the release defaults are not yet decided." and "The three profiles have the same template at this revision".
+- **Changes**: `docs/POLICY_SPEC.md` section 4 (an owner decision), then `svalnir-core` (`config/template.rs`, `TEMPLATE_REVISION`).
+- **Accept**: A test compares each profile template with the values of the specification.
+- **Depends**: An owner decision on the release defaults.
+
+### CMT-07 — Declared termination priority in the memory guard ranking
+
+P3 · S · Later · merges 0
+
+- **Behavior**: The rank key of `plan_intervention` has the declared termination priority that `docs/POLICY_SPEC.md` "Shared incident and ranking" names, from a configuration field; or the specification no longer names it. Deleted comment: "`docs/POLICY_SPEC.md` also names a declared termination priority. The configuration has no field for it, so the key has none."
+- **Changes**: `docs/POLICY_SPEC.md` section 10, then `svalnir-core` (`config/schema.rs`, `policy/memory.rs`).
+- **Accept**: A test with two eligible candidates, one with a declared priority, gets the documented order.

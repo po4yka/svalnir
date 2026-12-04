@@ -31,6 +31,7 @@ The checkout contains the design documents and a Cargo workspace with a Mileston
 | `docs/RESOURCE_MODEL.md`, `docs/INTERFACES.md` | Metrics, configuration, CLI, and IPC contracts |
 | `DESIGN.md` | Visual language of the GPUI client: tokens, surfaces, components, data visualization, and motion |
 | `CONTRIBUTING.md`, `docs/VALIDATION.md` | Development commands, validation families, and release gates |
+| `docs/adr/` | Decisions about the code that no specification owns. The code bans comments (step `comments` of `scripts/check.sh`), so a decision goes here |
 
 These documents are design specifications, not prerequisites for each task and not evidence of implemented behavior. Each specification owns its contract; the "Design specifications" table in `README.md` lists the owners. If two documents disagree, follow the owning specification and correct the other document in the same change. If documentation and code materially disagree, establish the intended behavior and update the affected contract with the implementation.
 
@@ -86,13 +87,14 @@ Keep rendering dependencies out of the headless agent and native APIs behind foc
 
 ## Agent skills
 
-`.claude/skills/` holds imported skills, each pinned to one upstream revision. Each entry in `.agents/skills/` is a symbolic link to the same skill, for Codex and the other agents that read that directory. Do not edit these files.
+`.claude/skills/` holds imported skills, each pinned to one upstream revision, and one skill of this repository. Each entry in `.agents/skills/` is a symbolic link to the same skill, for Codex and the other agents that read that directory. Do not edit the imported skills.
 
 | Source | Revision | Skills |
 | --- | --- | --- |
 | `po4yka/rust-skills` | Tag `v0.5.0` | 27 Rust skills |
 | `longbridge/gpui-kit` | Tag `v0.10.0`, the same as the `gpui-kit` dependency | `gpui-kit`, `gpui-kit-design-guides` |
 | `zed-industries/zed` | Commit `7b5cc722a131` | `gpui-test`, `gpui-bench` |
+| This repository | Not pinned | `delete-comment`: removes code comments and lowers the baseline of the `comments` step of `scripts/check.sh` (the comment ban, `CONTRIBUTING.md#static-checks`) |
 
 The Zed skills refer to the Zed repository layout and to the GPUI revision of that commit. Check each command and API against the pinned `gpui-kit` before you use it.
 

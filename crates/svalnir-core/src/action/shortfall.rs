@@ -1,63 +1,33 @@
-//! The hint of a capacity change that is smaller than the removal
-//! (`docs/ACTION_CONTRACTS.md` section 9, "Capacity shortfall hint").
-//!
-//! The hint is labeled a hint: it changes no result state, no outcome, and
-//! no record, and it is not evidence of a cause.
-
 use serde::Serialize;
 
 use super::outcome::AfterSampleState;
 use crate::quantity::{ByteDelta, Bytes};
 
-/// The statement of the hint.
 pub const SHORTFALL_STATEMENT: &str = "A hint, not a result: the available capacity grew by less than a quarter of the removed bytes. These are likely causes that Svalnir can read; none of them is proven.";
 
-/// What the client knows about the local snapshots of the volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotEvidence {
-    /// The list has this number of snapshots of the volume now.
     Listed(u64),
-    /// The list is not available, or the client did not read it.
     Unknown,
 }
 
-/// One likely cause of a shortfall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum ShortfallCause {
-    /// Local snapshots of the volume exist now and can keep the blocks of
-    /// the removed files.
-    LocalSnapshots {
-        /// The number of snapshots of the list.
-        count: u64,
-    },
-    /// The client does not know whether a local snapshot exists.
+    LocalSnapshots { count: u64 },
     LocalSnapshotsUnknown,
-    /// The after-sample did not settle: the file system can still free
-    /// blocks.
     NotSettled,
-    /// Other processes can write to the volume in the same interval.
     OtherWrites,
 }
 
-/// The hint of an operation whose observed capacity change is smaller than a
-/// quarter of its removed bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CapacityShortfall {
-    /// The bytes that the operation removed, as the client counts them.
     pub removed_bytes: Bytes,
-    /// The observed change of the available capacity.
     pub observed_change: ByteDelta,
-    /// The likely causes, in a stable sequence.
     pub causes: Vec<ShortfallCause>,
-    /// [`SHORTFALL_STATEMENT`].
     pub statement: &'static str,
 }
 
-/// The hint for an operation that removed `removed` bytes and whose
-/// available capacity changed by `change`, or `None`: with no removed
-/// bytes, with a change that is not known, or with a change of at least a
-/// quarter of the removed bytes.
 #[must_use]
 pub fn capacity_shortfall(
     removed: Bytes,
@@ -69,8 +39,6 @@ pub fn capacity_shortfall(
     if removed.get() == 0 {
         return None;
     }
-    // A quarter, rounded up, so that a removal of 1 to 4 bytes needs a
-    // change of at least 1 byte.
     let quarter: i128 = i128::from(removed.get().div_ceil(4));
     if change.get() >= quarter {
         return None;
@@ -115,7 +83,6 @@ mod tests {
     #[test]
     fn the_hint_is_given_only_below_a_quarter_of_the_removed_bytes() {
         let quarter: i128 = i128::from(GIB / 4);
-        // Below the bound, zero, and a negative change: a hint.
         for change in [quarter - 1, 0, -quarter] {
             let given = hint(GIB, Some(change), SnapshotEvidence::Listed(0)).unwrap();
             assert_eq!(given.removed_bytes, Bytes::new(GIB));
@@ -123,14 +90,11 @@ mod tests {
             assert_eq!(given.causes, [ShortfallCause::OtherWrites]);
             assert_eq!(given.statement, SHORTFALL_STATEMENT);
         }
-        // At the bound and above: no hint.
         for change in [quarter, quarter + 1, i128::from(GIB)] {
             assert_eq!(hint(GIB, Some(change), SnapshotEvidence::Listed(0)), None);
         }
-        // No removal, and a change that is not known: no hint.
         assert_eq!(hint(0, Some(-5), SnapshotEvidence::Unknown), None);
         assert_eq!(hint(GIB, None, SnapshotEvidence::Unknown), None);
-        // A small removal rounds the quarter up.
         assert!(hint(3, Some(0), SnapshotEvidence::Listed(0)).is_some());
         assert_eq!(hint(3, Some(1), SnapshotEvidence::Listed(0)), None);
     }

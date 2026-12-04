@@ -1,13 +1,3 @@
-//! The builder of the uninstall plan of one application
-//! (`docs/ACTION_CONTRACTS.md` section 7, "Uninstall plan of one
-//! application"; backlog task `APP-05`).
-//!
-//! The caller read the application inventory, refused each application and
-//! entry that the specification refuses, and bound the targets. This
-//! builder makes the targets and the steps in the given sequence (the
-//! bundle first) and seals the uninstall binding with them. It reads no
-//! file.
-
 use super::context::{
     PlanBatch, PlanBuildError, PlanContext, PlanOutcome, PlanParts, PlanPreview, SizeEstimate,
     TargetPreview,
@@ -21,34 +11,22 @@ use crate::file::LosslessPath;
 use crate::id::{StepId, TargetId};
 use crate::quantity::Nanoseconds;
 
-/// One target of an uninstall plan.
 #[derive(Debug, Clone)]
 pub struct UninstallTarget {
-    /// The identity of the target.
     pub target_id: TargetId,
-    /// The identity of its one step.
     pub step_id: StepId,
-    /// The binding: the entry below the directory that contains it.
     pub binding: FileBinding,
-    /// The measured sizes, for display. A move to the Trash reclaims
-    /// nothing, so the reclaim estimate is `None`.
     pub estimate: SizeEstimate,
 }
 
-/// The inputs of [`build_uninstall_plan`].
 #[derive(Debug, Clone)]
 pub struct UninstallPlanRequest<'a> {
-    /// The sealed evidence of the application.
     pub uninstall: &'a UninstallBinding,
-    /// The targets: the bundle first, then the selected data entries.
     pub targets: Vec<UninstallTarget>,
-    /// The time that the execution can use after admission.
     pub execution_deadline: Nanoseconds,
-    /// The time for which the outcome of one step is observed.
     pub verification_window: Nanoseconds,
 }
 
-/// The absolute path of a file binding: its root path and its entry.
 fn bound_path(binding: &FileBinding) -> Option<LosslessPath> {
     let mut bytes: Vec<u8> = binding.root_path.as_bytes().to_vec();
     bytes.push(b'/');
@@ -56,14 +34,6 @@ fn bound_path(binding: &FileBinding) -> Option<LosslessPath> {
     LosslessPath::from_bytes(bytes).ok()
 }
 
-/// Builds the manual `MoveToTrash` plan of one application, with the
-/// targets in the given sequence and the uninstall binding sealed.
-///
-/// # Errors
-///
-/// Returns a [`PlanBuildError`] when a value of the plan does not agree:
-/// no target, limits that do not agree, or a binding that the check of the
-/// foundation refuses ([`PlanBuildError::Plan`]).
 pub fn build_uninstall_plan(
     context: &PlanContext<'_>,
     request: &UninstallPlanRequest<'_>,

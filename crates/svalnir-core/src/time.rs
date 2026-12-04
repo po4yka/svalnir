@@ -1,11 +1,3 @@
-//! Monotonic and wall-clock timestamps.
-//!
-//! `docs/RESOURCE_MODEL.md` sections 3 and 5 own the time model. The two
-//! timestamps are distinct types. A monotonic timestamp orders measurements
-//! in one clock domain and one boot. A wall-clock timestamp is for display
-//! and history; it does not establish freshness, a sustain period, or a
-//! cooldown.
-
 use std::fmt;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,16 +9,10 @@ use crate::encoding::unsigned_quantity;
 use crate::quantity::Nanoseconds;
 
 unsigned_quantity! {
-    /// Nanoseconds on the monotonic timeline of one clock domain.
-    ///
-    /// Two values are comparable only when their clock domain and boot
-    /// identity are the same. The value is not a process-local `Instant`.
     MonotonicNanos
 }
 
 impl MonotonicNanos {
-    /// The time from `earlier` to this timestamp. Returns `None` when
-    /// `earlier` is later than this timestamp.
     #[must_use]
     pub const fn checked_duration_since(self, earlier: Self) -> Option<Nanoseconds> {
         match self.get().checked_sub(earlier.get()) {
@@ -35,8 +21,6 @@ impl MonotonicNanos {
         }
     }
 
-    /// The timestamp `duration` after this timestamp. Returns `None` on
-    /// overflow.
     #[must_use]
     pub const fn checked_add(self, duration: Nanoseconds) -> Option<Self> {
         match self.get().checked_add(duration.get()) {
@@ -46,33 +30,21 @@ impl MonotonicNanos {
     }
 }
 
-/// The reason a wall-clock timestamp was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum WallTimeError {
-    /// The text is not an RFC 3339 timestamp with the `Z` offset.
     #[error("the timestamp is not an RFC 3339 UTC timestamp such as `2026-11-16T12:00:00.003Z`")]
     Malformed,
-    /// A date or time field has a value that does not exist.
     #[error("the timestamp has a date or time field that is out of range")]
     FieldOutOfRange,
-    /// The time is outside the years 0000 to 9999.
     #[error("the timestamp is outside the years 0000 to 9999")]
     OutOfRange,
 }
 
 const NANOSECONDS_PER_SECOND: u32 = 1_000_000_000;
 const SECONDS_PER_DAY: i64 = 86_400;
-/// `0000-01-01T00:00:00Z`.
 const MIN_UNIX_SECONDS: i64 = -62_167_219_200;
-/// `9999-12-31T23:59:59Z`.
 const MAX_UNIX_SECONDS: i64 = 253_402_300_799;
 
-/// A UTC wall-clock time with nanosecond resolution.
-///
-/// JSON encodes it as an RFC 3339 string with the `Z` offset. The fraction
-/// has zero, three, six, or nine digits: the smallest of these that is exact.
-/// Decoding accepts a fraction of one to nine digits and only the uppercase
-/// `T` and `Z`. A leap second (`:60`) is rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WallTime {
     unix_seconds: i64,
@@ -80,19 +52,11 @@ pub struct WallTime {
 }
 
 impl WallTime {
-    /// `1970-01-01T00:00:00Z`.
     pub const UNIX_EPOCH: Self = Self {
         unix_seconds: 0,
         subsecond_nanoseconds: 0,
     };
 
-    /// Makes a time from seconds since the Unix epoch and a fraction.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WallTimeError::FieldOutOfRange`] when the fraction is one
-    /// second or more, and [`WallTimeError::OutOfRange`] when the time is
-    /// outside the years 0000 to 9999.
     pub const fn from_unix(
         unix_seconds: i64,
         subsecond_nanoseconds: u32,
@@ -109,12 +73,10 @@ impl WallTime {
         })
     }
 
-    /// Whole seconds since the Unix epoch. The value is negative before 1970.
     pub const fn unix_seconds(self) -> i64 {
         self.unix_seconds
     }
 
-    /// The fraction of the second, in nanoseconds.
     pub const fn subsecond_nanoseconds(self) -> u32 {
         self.subsecond_nanoseconds
     }
@@ -137,7 +99,6 @@ impl TryFrom<SystemTime> for WallTime {
                 if before.subsec_nanos() == 0 {
                     Self::from_unix(-whole, 0)
                 } else {
-                    // Round the seconds down and keep a positive fraction.
                     Self::from_unix(-whole - 1, NANOSECONDS_PER_SECOND - before.subsec_nanos())
                 }
             }
@@ -145,8 +106,6 @@ impl TryFrom<SystemTime> for WallTime {
     }
 }
 
-/// Days from 1970-01-01 to the given date of the proleptic Gregorian
-/// calendar. `month` is 1 to 12 and `day` is 1 to 31.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let shifted_year: i64 = if month <= 2 { year - 1 } else { year };
     let era: i64 = shifted_year.div_euclid(400);
@@ -157,7 +116,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The year, month, and day of the given count of days from 1970-01-01.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted: i64 = days + 719_468;
     let era: i64 = shifted.div_euclid(146_097);
@@ -202,7 +160,6 @@ impl fmt::Display for WallTime {
         )?;
         let fraction: u32 = self.subsecond_nanoseconds;
         if fraction == 0 {
-            // No fraction.
         } else if fraction.is_multiple_of(1_000_000) {
             write!(formatter, ".{:03}", fraction / 1_000_000)?;
         } else if fraction.is_multiple_of(1_000) {
@@ -214,7 +171,6 @@ impl fmt::Display for WallTime {
     }
 }
 
-/// Reads `text` as a decimal number of ASCII digits only.
 fn parse_digits(text: &str) -> Result<i64, WallTimeError> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(WallTimeError::Malformed);
@@ -226,7 +182,6 @@ impl FromStr for WallTime {
     type Err = WallTimeError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        // `YYYY-MM-DDTHH:MM:SS`, an optional fraction, and `Z`.
         const SEPARATORS: [(usize, u8); 5] =
             [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
         const DATE_TIME_LENGTH: usize = 19;

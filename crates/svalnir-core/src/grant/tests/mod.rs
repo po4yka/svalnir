@@ -1,8 +1,3 @@
-//! Tests of the activation and grant logic.
-//!
-//! This file has the fixtures. A time in a fixture is in whole seconds on
-//! one monotonic timeline, and the wall clock is at the same second.
-
 mod authorize;
 mod control;
 mod pause;
@@ -42,14 +37,10 @@ use crate::time::{MonotonicNanos, WallTime};
 
 const SECOND: u64 = 1_000_000_000;
 
-/// The user of each record.
 const USER: Uid = Uid::new(501);
 
-/// The layout of each rule of the test registry.
 const LAYOUT: &str = "layout-v1";
 
-/// The configuration of the tests: the two guards are requested, force
-/// quit is permitted, and the critical-memory exception is not.
 const BASE_CONFIG: &str = r#"
 schema_version = 1
 
@@ -111,7 +102,6 @@ cooldown = "10m"
 restart = "never"
 "#;
 
-/// The base configuration with each `(from, to)` text replacement.
 fn config(changes: &[(&str, &str)]) -> ValidatedConfig {
     let mut text: String = BASE_CONFIG.to_owned();
     for (from, to) in changes {
@@ -134,7 +124,6 @@ fn base_config() -> ValidatedConfig {
     config(&[])
 }
 
-/// A registry with a fixed list of rules.
 struct Registry(Vec<Rule>);
 
 impl RuleRegistry for Registry {
@@ -215,8 +204,6 @@ fn rule(id: &str, revision: &str, lifecycle: LifecycleState) -> Rule {
 const TEMPORARY: &str = "svalnir.expired-temporary";
 const DERIVED_DATA: &str = "xcode.inactive-derived-data";
 
-/// The two rules of the base configuration, revision `r1`, each with the
-/// lifecycle state `lifecycle` for the layout of the tests.
 fn registry_with(lifecycle: &LifecycleState) -> Registry {
     Registry(vec![
         rule(TEMPORARY, "r1", lifecycle.clone()),
@@ -224,7 +211,6 @@ fn registry_with(lifecycle: &LifecycleState) -> Registry {
     ])
 }
 
-/// The two rules, validated for automatic eviction.
 fn registry() -> Registry {
     registry_with(&automatic())
 }
@@ -251,7 +237,6 @@ fn clock(seconds: u64) -> EvaluationClock {
     clock_in("boot_1", seconds)
 }
 
-/// The control clock of `clock`, with the wall clock at `wall_seconds`.
 fn control(clock: &EvaluationClock, wall_seconds: u64) -> ControlClock<'_> {
     ControlClock {
         clock,
@@ -267,14 +252,10 @@ fn grant_id(text: &str) -> ActionGrantId {
     ActionGrantId::new(text).unwrap()
 }
 
-/// The digest of a configuration. Two different configurations have
-/// different digests.
 fn digest(config: &ValidatedConfig) -> ContentDigest {
     ContentDigest::of_bytes(format!("{config:?}").as_bytes())
 }
 
-/// A request to activate `config` as `revision`, which expects the
-/// revision in effect of `state`.
 fn activation<'a>(
     state: &AuthorityState,
     config: &'a ValidatedConfig,
@@ -293,12 +274,10 @@ fn activation<'a>(
     }
 }
 
-/// Completes a change with a durable write and no volatile state.
 fn durable<R>(change: Change<R>) -> Acknowledged<R> {
     change.acknowledge(&InstanceInhibition::default(), Persistence::Durable)
 }
 
-/// Activates `config` durably.
 fn activated(
     state: &AuthorityState,
     config: &ValidatedConfig,
@@ -309,8 +288,6 @@ fn activated(
     (acknowledged.state, acknowledged.report)
 }
 
-/// A noninteractive request to enable `policy` with `acceptances`, which
-/// names the revision in effect of `state`.
 fn enable_request(
     state: &AuthorityState,
     policy: PolicyId,
@@ -332,7 +309,6 @@ fn enable_request(
     }
 }
 
-/// An enable request in an instance with no inhibition.
 fn enable(
     state: &AuthorityState,
     request: &EnableRequest,
@@ -340,19 +316,15 @@ fn enable(
     super::enable(state, &InstanceInhibition::default(), request)
 }
 
-/// Enables `policy` durably.
 fn enabled(state: &AuthorityState, policy: PolicyId, acceptances: &[Acceptance]) -> AuthorityState {
     let change = enable(state, &enable_request(state, policy, acceptances)).unwrap();
     durable(change).state
 }
 
-/// A record with `config` in effect as `policy_1` and no grant.
 fn active_state(config: &ValidatedConfig) -> AuthorityState {
     activated(&AuthorityState::new(USER), config, "policy_1").0
 }
 
-/// A record with the base configuration in effect and the two guards
-/// enabled.
 fn enabled_state() -> AuthorityState {
     let state = active_state(&base_config());
     let state = enabled(
@@ -370,8 +342,6 @@ fn grant(state: &AuthorityState, policy: PolicyId) -> &ActionGrant {
 fn grant_ref(state: &AuthorityState, policy: PolicyId) -> ActionGrantRef {
     grant(state, policy).reference()
 }
-
-// Plans.
 
 fn target_id(text: &str) -> TargetId {
     TargetId::new(text).unwrap()
@@ -406,7 +376,6 @@ fn file_binding(rule: Option<RuleRef>) -> FileBinding {
             device: DeviceNumber::new(1),
             inode: InodeNumber::new(2),
         },
-        // A target of a rule has the layout that the rule found.
         layout: rule.as_ref().map(|_| LAYOUT.to_owned()),
         relative_entry: LosslessPath::from_bytes("entry").unwrap(),
         volume_id: VolumeId::new("volume_1").unwrap(),
@@ -437,8 +406,6 @@ fn member(generation: &str, pid: i32) -> ProcessIdentity {
     }
 }
 
-/// The policy revision in effect of `state`, or `policy_0` when there is
-/// none.
 fn bound_revision(state: &AuthorityState) -> PolicyRevisionId {
     state.active.as_ref().map_or_else(
         || revision_id("policy_0"),
@@ -446,8 +413,6 @@ fn bound_revision(state: &AuthorityState) -> PolicyRevisionId {
     )
 }
 
-/// A manual plan of one file step `s1` of `class`, valid from second 100
-/// to second 1000, bound to the revision in effect of `state`.
 fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRef>) -> PlanContent {
     PlanContent {
         schema_version: PLAN_SCHEMA_VERSION,
@@ -490,8 +455,6 @@ fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRe
     }
 }
 
-/// A manual application plan with the force strategy `escalation`: the
-/// steps `graceful` and `force`, as the strategy has them.
 fn application_content(state: &AuthorityState, escalation: Escalation) -> PlanContent {
     use ActionClass::{ForceApplicationExit, RequestApplicationExit};
     let steps = match escalation {
@@ -525,8 +488,6 @@ fn application_content(state: &AuthorityState, escalation: Escalation) -> PlanCo
     }
 }
 
-/// Makes `content` the plan of an automatic trigger of `policy`, bound to
-/// the current grant of the guard.
 fn as_automatic(
     state: &AuthorityState,
     mut content: PlanContent,
@@ -539,14 +500,10 @@ fn as_automatic(
     content
 }
 
-/// The automatic eviction plan of the disk guard, with a target of the
-/// rule `svalnir.expired-temporary` revision `r1`.
 fn eviction_plan(state: &AuthorityState) -> Plan {
     eviction_plan_of_layout(state, LAYOUT)
 }
 
-/// The automatic eviction plan of the disk guard, with a target that the
-/// rule found in `layout`.
 fn eviction_plan_of_layout(state: &AuthorityState, layout: &str) -> Plan {
     let mut content = file_content(
         state,
@@ -564,7 +521,6 @@ fn eviction_plan_of_layout(state: &AuthorityState, layout: &str) -> Plan {
     ))
 }
 
-/// The automatic intervention plan of the memory guard.
 fn intervention_plan(state: &AuthorityState, class: TriggerClass, escalation: Escalation) -> Plan {
     seal(as_automatic(
         state,

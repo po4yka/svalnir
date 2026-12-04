@@ -1,5 +1,3 @@
-//! Table tests of the session attribution with synthetic snapshots.
-
 use std::str::FromStr;
 
 use super::{
@@ -27,7 +25,6 @@ fn key(process: i32, started: u64) -> ProcessKey {
     }
 }
 
-/// A process of the user with no marker.
 fn process(process: i32, parent: i32, started: u64, executable: &str) -> SessionProcess {
     SessionProcess {
         pid: pid(process),
@@ -48,8 +45,6 @@ fn report(processes: Vec<SessionProcess>) -> SessionReport {
     report_with_launchd(processes, Reading::Available(SessionMarkers::default()))
 }
 
-/// The report of `processes` with the reading `launchd` of the environment
-/// of the launchd user domain.
 fn report_with_launchd(
     processes: Vec<SessionProcess>,
     launchd: Reading<SessionMarkers>,
@@ -95,7 +90,6 @@ fn an_open_session_has_its_attached_processes() {
 
 #[test]
 fn a_closed_session_has_its_leftovers() {
-    // The agent and its shell exited, and `launchd` adopted the server.
     let report: SessionReport = report(vec![
         process(90, 1, 500, SHELL),
         marked(process(300, 1, 3_000, SERVER), &WITH_ID),
@@ -119,7 +113,6 @@ fn a_closed_session_has_its_leftovers() {
 
 #[test]
 fn a_detached_process_of_an_open_session_is_not_a_leftover() {
-    // The shell that started the server exited, and the agent is alive.
     let report: SessionReport = report(vec![
         process(100, 50, 1_000, CLAUDE),
         marked(process(300, 1, 3_000, SERVER), &WITH_ID),
@@ -140,7 +133,6 @@ fn a_detached_process_of_an_open_session_is_not_a_leftover() {
 
 #[test]
 fn a_reused_pid_ends_the_chain() {
-    // PID 100 is now a later process than the server: the agent exited.
     let report: SessionReport = report(vec![
         process(100, 50, 9_000, "/usr/bin/vim"),
         marked(process(300, 100, 3_000, SERVER), &["GEMINI_CLI"]),
@@ -156,8 +148,6 @@ fn a_reused_pid_ends_the_chain() {
 
 #[test]
 fn the_process_that_gave_the_marker_is_the_agent() {
-    // An install through an interpreter: the path does not show the agent,
-    // but it is the parent with no marker of a process with the marker.
     let report: SessionReport = report(vec![
         process(100, 50, 1_000, "/opt/homebrew/bin/node"),
         marked(process(200, 100, 2_000, SHELL), &["GEMINI_CLI"]),
@@ -180,7 +170,6 @@ fn an_interpreter_with_no_marker_makes_the_liveness_unknown() {
         report.liveness.get(&AgentKind::GeminiCli),
         Some(&AgentLiveness::Unknown)
     );
-    // An interpreter with the marker is a process that the agent started.
     let report: SessionReport = report_of_marked_node();
     assert!(report.process(&key(300, 3_000)).unwrap().leftover);
 }
@@ -194,7 +183,6 @@ fn report_of_marked_node() -> SessionReport {
 
 #[test]
 fn unknown_readings_never_make_a_leftover() {
-    // The marker reading of a parent is not known.
     let mut parent: SessionProcess = process(200, 1, 2_000, SHELL);
     parent.markers = Reading::Unavailable(UnavailableReason::PermissionDenied);
     let report_a: SessionReport = report(vec![
@@ -206,7 +194,6 @@ fn unknown_readings_never_make_a_leftover() {
     assert!(!server.leftover);
     assert_eq!(report_a.unreadable, 1);
 
-    // A process with no executable evidence can be an agent.
     let mut hidden: SessionProcess = process(400, 1, 500, SHELL);
     hidden.executable = None;
     let report_b: SessionReport =
@@ -217,7 +204,6 @@ fn unknown_readings_never_make_a_leftover() {
         Some(&AgentLiveness::Unknown)
     );
 
-    // A snapshot that is not complete.
     let incomplete: SessionReport = attribute_sessions(&SessionSnapshot {
         principal: Uid::new(USER),
         processes: vec![marked(process(300, 1, 3_000, SERVER), &CHILD)],
@@ -226,7 +212,6 @@ fn unknown_readings_never_make_a_leftover() {
     });
     assert!(!incomplete.process(&key(300, 3_000)).unwrap().leftover);
 
-    // A process with no start time attributes nothing.
     let mut no_start: SessionProcess = marked(process(300, 1, 3_000, SERVER), &CHILD);
     no_start.start_time = None;
     let report_c: SessionReport = report(vec![no_start]);
@@ -250,8 +235,6 @@ fn a_parent_with_no_start_time_makes_the_attribution_unknown() {
 
 #[test]
 fn a_name_never_makes_a_member_and_another_user_is_ignored() {
-    // A process of the agent path with no marker is not a member of a
-    // session; a marked process of another user is not in the report.
     let mut other: SessionProcess = marked(process(500, 1, 3_000, SERVER), &CHILD);
     other.uid = Uid::new(USER + 1);
     let report: SessionReport = report(vec![process(100, 50, 1_000, CLAUDE), other]);
@@ -267,7 +250,6 @@ fn a_name_never_makes_a_member_and_another_user_is_ignored() {
 
 #[test]
 fn a_process_with_two_kinds_is_a_leftover_only_for_both() {
-    // No Claude Code agent is alive, but a Gemini CLI agent is.
     let report: SessionReport = report(vec![
         process(100, 50, 1_000, "/opt/homebrew/bin/gemini"),
         marked(
@@ -315,14 +297,10 @@ fn a_session_identity_has_a_text_form_that_parses_back() {
 
 #[test]
 fn a_marker_in_the_launchd_domain_makes_a_chain_to_launchd_unknown() {
-    // The agent exited, and `launchd` is the parent of the server. With the
-    // marker of the kind in the environment of the launchd user domain,
-    // `launchd` could have given the marker: no process is a leftover.
     let processes = || {
         vec![
             marked(process(300, 1, 3_000, SERVER), &WITH_ID),
             marked(process(301, 300, 3_100, SERVER), &CHILD),
-            // A chain that ends at a parent of another user is not changed.
             marked(process(400, 77, 4_000, SERVER), &CHILD),
         ]
     };
@@ -343,14 +321,12 @@ fn a_marker_in_the_launchd_domain_makes_a_chain_to_launchd_unknown() {
     assert_eq!(other.attribution, SessionAttribution::Detached);
     assert!(other.leftover);
 
-    // A marker of another kind in the domain does not change the chain.
     let other_kind: SessionReport = report_with_launchd(
         processes(),
         Reading::Available(SessionMarkers::from_names(["GEMINI_CLI"])),
     );
     assert!(other_kind.process(&key(300, 3_000)).unwrap().leftover);
 
-    // A reading that is not known is not "no marker".
     let not_known: SessionReport = report_with_launchd(
         processes(),
         Reading::Unavailable(UnavailableReason::Unsupported),

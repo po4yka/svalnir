@@ -1,50 +1,3 @@
-//! The session attribution of the processes of one snapshot: a pure
-//! function.
-//!
-//! Owning specification: `docs/RESOURCE_MODEL.md` section 11, "Coding-agent
-//! sessions". The input is one snapshot of the processes of the user, each
-//! with its parent process ID, its start time, its executable path, and its
-//! marker reading. The output is the sessions, each with its state and its
-//! processes, and for each process with a marker its attribution and
-//! whether it is a leftover.
-//!
-//! # Agent process generations
-//!
-//! A process is an agent process generation of a kind when one of these is
-//! true:
-//!
-//! - Its executable path has a component with a command name of the kind
-//!   ([`AgentEntry::command_names`]).
-//! - It has no marker of the kind, and a live process with a marker of the
-//!   kind is its child: it gave the marker.
-//!
-//! A process whose executable file name is an interpreter of a documented
-//! install of the kind ([`AgentEntry::interpreter_names`]) and that has no
-//! marker of the kind, or whose marker reading or executable is not known,
-//! can be an agent process generation that nothing shows. It makes the
-//! liveness of the kind `unknown`. Each of these rules can only make a
-//! process an agent, so a path can only remove a leftover, never make one.
-//!
-//! # Leftovers
-//!
-//! This build has no session record source, so the state of the session of
-//! one identifier is known only when no agent process generation of the
-//! kind is alive: then each session of the kind is `closed`. A detached
-//! process is thus a leftover exactly when, for each kind of its markers,
-//! the liveness of the kind is known to be "not alive". In each other case
-//! it is not a leftover; an unknown fact never makes a leftover.
-//!
-//! # The environment of the launchd user domain
-//!
-//! `launchd` gives the variables of the environment of the user domain to
-//! each process that it starts. When a marker name of a kind is in that
-//! environment, a process that `launchd` started has the marker with no
-//! coding agent. Thus, when the reading of that environment has the marker
-//! of a kind, or the reading is not known, a parent chain of the kind that
-//! ends at `launchd` (process ID 1) is `unknown`, not detached, and such a
-//! process is never a leftover. A chain that ends for another cause, for
-//! example at a parent of another user, is not changed.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
@@ -56,71 +9,41 @@ use crate::file::LosslessPath;
 use crate::observation::Reading;
 use crate::process::{Pid, ProcessStartTime, Uid};
 
-/// The longest parent chain that the attribution follows. A longer chain is
-/// `unknown`.
 pub const MAX_PARENT_CHAIN: usize = 64;
 
-/// One process of the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionProcess {
-    /// The process ID.
     pub pid: Pid,
-    /// The start time. `None` when it is not known: the process then
-    /// attributes nothing.
     pub start_time: Option<ProcessStartTime>,
-    /// The parent process ID at the time of the snapshot.
     pub parent_pid: Option<Pid>,
-    /// The owner.
     pub uid: Uid,
-    /// The executable path, when it is known.
     pub executable: Option<LosslessPath>,
-    /// The marker reading. An unavailable reading is `unknown`, not "no
-    /// marker".
     pub markers: Reading<SessionMarkers>,
 }
 
-/// One snapshot of the processes of the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSnapshot {
-    /// The user. A process of another user is not a process of a session
-    /// of this user and is ignored.
     pub principal: Uid,
-    /// The processes.
     pub processes: Vec<SessionProcess>,
-    /// The marker names that the environment of the launchd user domain
-    /// has, as a marker reading. An unavailable reading is `unknown`, not
-    /// "no marker": each chain that ends at `launchd` is then `unknown`.
     pub launchd_markers: Reading<SessionMarkers>,
-    /// Each process of the user is in the snapshot. False when the identity
-    /// of a process of the user could not be read: then no kind is known to
-    /// have no live agent, and a parent that is not in the snapshot is not
-    /// known to be outside it.
     pub complete: bool,
 }
 
-/// A process generation: the process ID with the start time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ProcessKey {
-    /// The process ID.
     pub pid: Pid,
-    /// The start time.
     pub start_time: ProcessStartTime,
 }
 
-/// The state of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
-    /// The agent process generation of the session is alive.
     Open,
-    /// A reading established that the agent process generation exited.
     Closed,
-    /// A fact that the state needs is not known.
     Unknown,
 }
 
 impl SessionState {
-    /// The stable text of the state.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",
@@ -130,21 +53,15 @@ impl SessionState {
     }
 }
 
-/// The attribution of a process with a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionAttribution {
-    /// Its parent chain reaches a live agent process generation.
     Attached,
-    /// Its parent chain reaches no live agent process generation, and the
-    /// facts are known.
     Detached,
-    /// A fact is not known.
     Unknown,
 }
 
 impl SessionAttribution {
-    /// The stable text of the attribution.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Attached => "attached",
@@ -154,50 +71,28 @@ impl SessionAttribution {
     }
 }
 
-/// Whether an agent process generation of a kind is alive for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentLiveness {
-    /// An agent process generation of the kind is alive.
     Alive,
-    /// No agent process generation of the kind is alive, and each process
-    /// of the user was classified.
     NotAlive,
-    /// A process can be an agent process generation of the kind, or the
-    /// snapshot is not complete.
     Unknown,
 }
 
-/// The identity of a session in a report.
-///
-/// An open session is its agent process generation. The processes of one
-/// kind that are not attached have no session identifier that this build
-/// reads, so they are one set of the kind: the closed set, with the
-/// leftovers, or the unknown set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SessionId {
-    /// The open session of an agent process generation.
-    Open {
-        /// The kind of the agent.
-        kind: AgentKind,
-        /// The agent process generation.
-        agent: ProcessKey,
-    },
-    /// The closed sessions of a kind: its leftovers.
+    Open { kind: AgentKind, agent: ProcessKey },
     Closed(AgentKind),
-    /// The processes of a kind whose session is not known.
     Unknown(AgentKind),
 }
 
 impl SessionId {
-    /// The kind of the agent.
     pub const fn kind(&self) -> AgentKind {
         match self {
             Self::Open { kind, .. } | Self::Closed(kind) | Self::Unknown(kind) => *kind,
         }
     }
 
-    /// The state of the session.
     pub const fn state(&self) -> SessionState {
         match self {
             Self::Open { .. } => SessionState::Open,
@@ -208,8 +103,6 @@ impl SessionId {
 }
 
 impl fmt::Display for SessionId {
-    /// `ses-KIND-PID-START` for an open session, `ses-KIND-closed`, and
-    /// `ses-KIND-unknown`.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open { kind, agent } => write!(
@@ -225,7 +118,6 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// The text is not a session identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the text is not a session identity")]
 pub struct SessionIdError;
@@ -281,73 +173,46 @@ impl Serialize for SessionId {
     }
 }
 
-/// One session of a report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
-    /// The identity.
     pub id: SessionId,
-    /// The kind of the agent.
     pub kind: AgentKind,
-    /// The state.
     pub state: SessionState,
-    /// The agent process generation of an open session.
     pub agent: Option<ProcessKey>,
-    /// The processes with a marker that the session has, sorted.
     pub processes: Vec<ProcessKey>,
 }
 
-/// One process with a marker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AttributedProcess {
-    /// The process generation.
     pub process: ProcessKey,
-    /// The marker reading of the process.
     pub markers: SessionMarkers,
-    /// The attribution.
     pub attribution: SessionAttribution,
-    /// The agent process generation that the parent chain reaches, for an
-    /// attached process.
     pub agent: Option<ProcessKey>,
-    /// The process is a leftover of a closed session.
     pub leftover: bool,
-    /// The sessions of the process, one for each kind of its markers.
     pub sessions: Vec<SessionId>,
 }
 
-/// The result of an attribution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionReport {
-    /// The sessions: open sessions, then the closed and the unknown sets,
-    /// each in the order of their identity.
     pub sessions: Vec<Session>,
-    /// The processes with a marker, sorted.
     pub processes: Vec<AttributedProcess>,
-    /// The liveness of the agent of each kind of the table.
     pub liveness: BTreeMap<AgentKind, AgentLiveness>,
-    /// The processes of the user whose marker reading or start time is not
-    /// known: they can be processes of a session that the report does not
-    /// show.
     pub unreadable: usize,
-    /// The snapshot had each process of the user
-    /// ([`SessionSnapshot::complete`]).
     pub complete: bool,
 }
 
 impl SessionReport {
-    /// The process `key`, when it has a marker.
     pub fn process(&self, key: &ProcessKey) -> Option<&AttributedProcess> {
         self.processes
             .iter()
             .find(|process| &process.process == key)
     }
 
-    /// The session `id`.
     pub fn session(&self, id: &SessionId) -> Option<&Session> {
         self.sessions.iter().find(|session| &session.id == id)
     }
 }
 
-/// How a process relates to the agent of one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentClass {
     Agent,
@@ -355,8 +220,6 @@ enum AgentClass {
     NotAgent,
 }
 
-/// The marker of `kind` in the reading: `Some(true)` with a marker,
-/// `Some(false)` without, `None` when the reading is not known.
 fn has_marker(process: &SessionProcess, kind: AgentKind) -> Option<bool> {
     match &process.markers {
         Reading::Available(markers) => Some(markers.of(kind).is_some()),
@@ -370,7 +233,6 @@ fn components(path: &LosslessPath) -> impl Iterator<Item = &[u8]> {
         .filter(|component| !component.is_empty())
 }
 
-/// The class of `process` for `kind` from its own evidence.
 fn classify(process: &SessionProcess, kind: AgentKind) -> AgentClass {
     let entry = kind.entry();
     let Some(executable) = &process.executable else {
@@ -397,7 +259,6 @@ fn classify(process: &SessionProcess, kind: AgentKind) -> AgentClass {
     AgentClass::NotAgent
 }
 
-/// The end of the parent chain of one process for one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChainEnd {
     Agent(ProcessKey),
@@ -411,31 +272,22 @@ struct Index<'a> {
     launchd_markers: &'a Reading<SessionMarkers>,
 }
 
-/// One step up the parent chain.
 enum Step<'a> {
-    /// The live parent and its start time.
     Parent(&'a SessionProcess, ProcessStartTime),
-    /// The parent is `launchd`: it started the process, or it adopted the
-    /// process when the parent exited.
     Launchd,
-    /// The chain ends for another cause.
     End,
-    /// The end is not known.
     Unknown,
 }
 
 impl<'a> Index<'a> {
-    /// The live parent of `child`.
     fn parent(&self, child: &SessionProcess, child_start: ProcessStartTime) -> Step<'a> {
         let Some(parent_pid) = child.parent_pid else {
             return Step::End;
         };
-        // `launchd` adopts a process whose parent exited.
         if parent_pid.get() <= 1 {
             return Step::Launchd;
         }
         let Some(parent) = self.by_pid.get(&parent_pid).copied() else {
-            // A process of another user, or a process that exited.
             return if self.complete {
                 Step::End
             } else {
@@ -445,17 +297,12 @@ impl<'a> Index<'a> {
         let Some(parent_start) = parent.start_time else {
             return Step::Unknown;
         };
-        // A parent starts before its child: a later process with the same
-        // process ID is another process, and the parent exited.
         if parent_start > child_start {
             return Step::End;
         }
         Step::Parent(parent, parent_start)
     }
 
-    /// The end of a chain of `kind` at `launchd`: detached only when the
-    /// environment of the launchd user domain is known to have no marker
-    /// of the kind.
     fn launchd_end(&self, kind: AgentKind) -> ChainEnd {
         match self.launchd_markers {
             Reading::Available(markers) if markers.of(kind).is_none() => ChainEnd::Detached,
@@ -463,8 +310,6 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// The end of the parent chain of `process` for `kind`. Each process of
-    /// the chain up to the end has the marker of the kind.
     fn chain(
         &self,
         process: &SessionProcess,
@@ -516,15 +361,12 @@ fn liveness(
     }
 }
 
-/// A process with a marker and a start time, with the end of its parent
-/// chain for each kind of its markers.
 struct Marked<'a> {
     key: ProcessKey,
     markers: &'a SessionMarkers,
     ends: Vec<(AgentKind, ChainEnd)>,
 }
 
-/// The processes with a marker and a start time.
 fn marked_processes<'a>(own: &[&'a SessionProcess], index: &Index<'_>) -> Vec<Marked<'a>> {
     let mut marked: Vec<Marked<'a>> = Vec::new();
     for process in own {
@@ -552,8 +394,6 @@ fn marked_processes<'a>(own: &[&'a SessionProcess], index: &Index<'_>) -> Vec<Ma
     marked
 }
 
-/// The agent process generations: by their path, and the processes that
-/// gave a marker to a process of a chain.
 fn agent_generations(
     own: &[&SessionProcess],
     marked: &[Marked<'_>],
@@ -585,7 +425,6 @@ fn agent_generations(
     agents
 }
 
-/// The attribution of one process with a marker.
 fn attribute_process(
     marked: &Marked<'_>,
     liveness: &BTreeMap<AgentKind, AgentLiveness>,
@@ -627,12 +466,6 @@ fn attribute_process(
     }
 }
 
-/// The session attribution of the processes of `snapshot`.
-///
-/// A process with no start time attributes nothing, and a name, a path, or
-/// a command line never makes a process a member of a session: only the
-/// marker does. See the module documentation for the agent process
-/// generations and the leftovers.
 pub fn attribute_sessions(snapshot: &SessionSnapshot) -> SessionReport {
     let own: Vec<&SessionProcess> = snapshot
         .processes

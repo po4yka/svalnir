@@ -1,14 +1,3 @@
-//! Enablement, disablement, and revocation of the standing authority of a
-//! guard.
-//!
-//! A guard is active only when each of these is true: a policy revision is
-//! in effect, its configuration requests the guard, its profile is not
-//! `observe`, the user enabled the guard, and the action grant of the guard
-//! is in effect, is bound to the revision in effect, and covers each action
-//! class that the configuration can use. Administrative access, Full Disk
-//! Access, and a profile name are not inputs of this module: they grant
-//! nothing (`README.md`, "Protection profiles").
-
 use serde::Serialize;
 use thiserror::Error;
 
@@ -24,23 +13,15 @@ use crate::policy::PolicyId;
 use crate::process::Uid;
 use crate::time::WallTime;
 
-/// One acceptance of a consequence, as a client states it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Acceptance {
-    /// `--accept-permanent-eviction`: permanent eviction of approved
-    /// regenerable data.
     PermanentEviction,
-    /// The acceptance of automatic graceful application exit, with no force
-    /// step.
     ApplicationExit,
-    /// `--accept-force-quit`: automatic application termination that ends
-    /// with a force quit. It includes the graceful request.
     ForceQuit,
 }
 
 impl Acceptance {
-    /// The action classes that the acceptance names.
     pub fn classes(self) -> Vec<ActionClass> {
         match self {
             Self::PermanentEviction => vec![ActionClass::EvictRegenerableData],
@@ -52,7 +33,6 @@ impl Acceptance {
         }
     }
 
-    /// The action classes that a list of acceptances names, each one time.
     pub fn classes_of(acceptances: &[Self]) -> Vec<ActionClass> {
         let mut classes: Vec<ActionClass> = Vec::new();
         for class in acceptances
@@ -67,40 +47,21 @@ impl Acceptance {
     }
 }
 
-/// The standing of a guard: whether it has automatic authority, or the
-/// first reason that it has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GuardStanding {
-    /// The guard has automatic authority for the scope of the revision in
-    /// effect.
     Active,
-    /// No policy revision is in effect.
     NoActiveRevision,
-    /// The running instance inhibits the guard after a restriction that
-    /// was not persisted.
     Inhibited,
-    /// The configuration in effect does not request the guard.
     NotRequested,
-    /// The profile in effect is `observe`, or is not known.
     ObserveProfile,
-    /// The user did not enable the guard, or disabled it.
     Disabled,
-    /// The guard has no action grant.
     NoGrant,
-    /// The action grant was revoked.
     GrantRevoked,
-    /// The action grant is at its expiry or after it.
     GrantExpired,
-    /// The action grant does not cover the revision in effect: the scope
-    /// became wider after the acceptance, or the grant does not have each
-    /// action class that the configuration can use. A new acceptance is
-    /// necessary.
     AcceptanceRequired,
 }
 
-/// Whether `grant` has each action class, force strategy, and rule
-/// revision that `scope` can use for `policy`.
 fn covers_scope(grant: &ActionGrant, scope: &PolicyScope, policy: PolicyId) -> bool {
     scope
         .action_classes(policy)
@@ -116,9 +77,6 @@ fn covers_scope(grant: &ActionGrant, scope: &PolicyScope, policy: PolicyId) -> b
             .all(|rule| grant.rules.contains(rule))
 }
 
-/// The widening differences from the scope that the grant of `guard`
-/// covers to `scope`, for the guard. `None` when the guard has no grant
-/// with a reviewed scope.
 pub(super) fn uncovered(
     guard: &GuardAuthority,
     scope: &PolicyScope,
@@ -136,16 +94,6 @@ pub(super) fn uncovered(
     )
 }
 
-/// The standing of `policy` at `now`.
-///
-/// The grant covers the revision in effect only when it is bound to that
-/// revision and the scope in effect is not wider than the scope that the
-/// acceptance reviewed. The second condition does not depend on the
-/// revision identity, so an identity that is used again gives no authority.
-///
-/// A pause is not part of the standing: it is an orthogonal condition
-/// (`docs/POLICY_SPEC.md` section 8), and [`super::pause_status`] reports
-/// it.
 pub fn guard_standing(
     state: &AuthorityState,
     inhibition: &InstanceInhibition,
@@ -187,94 +135,52 @@ pub fn guard_standing(
     }
 }
 
-/// A request to enable a guard (`policy enable`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnableRequest {
-    /// The authenticated user of the request.
     pub principal: Uid,
-    /// The guard.
     pub policy: PolicyId,
-    /// The action classes that the user accepted. Use
-    /// [`Acceptance::classes_of`] for the flags of a command.
     pub accepted: Vec<ActionClass>,
-    /// The policy revision that the user reviewed. Each request must name
-    /// it: a client that shows the revision in effect to a person gives the
-    /// identity that it showed, and a noninteractive request gives the
-    /// identity that its caller supplied. A request with `None` is refused,
-    /// so a grant is never bound to a revision that nobody saw.
     pub reviewed_revision: Option<PolicyRevisionId>,
-    /// The identity of a new grant. The function uses it only when the
-    /// guard has no grant, or when the generation of its grant cannot
-    /// become larger.
     pub grant_id: ActionGrantId,
-    /// The wall-clock time of the request.
     pub now: WallTime,
 }
 
-/// The reason an enable request was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EnableRefusal {
-    /// The request is from a different user than the record.
     #[error("the request is from a different user than the authority record")]
     WrongPrincipal,
-    /// No policy revision is in effect, so there is no scope to accept.
     #[error("no policy revision is in effect")]
     NoActiveRevision,
-    /// The request did not name the revision that was reviewed.
     #[error("a request must name the reviewed policy revision")]
     ReviewedRevisionRequired,
-    /// The reviewed revision is not the revision in effect. The user must
-    /// review the revision in effect; nothing is overwritten.
     #[error("the reviewed policy revision {reviewed} is not the revision in effect {active}")]
     RevisionConflict {
-        /// The revision that the request names.
         reviewed: PolicyRevisionId,
-        /// The revision in effect.
         active: PolicyRevisionId,
     },
-    /// The profile in effect is `observe`, which permits no automatic
-    /// intervention, or is not known.
     #[error("the profile in effect permits no automatic intervention")]
     ObserveProfile,
-    /// The configuration in effect does not request the guard, so it can
-    /// use no action class.
     #[error("the configuration in effect does not request the guard")]
     GuardNotRequested,
-    /// The accepted action classes are not exactly the classes that the
-    /// configuration of the guard can use.
     #[error("the accepted action classes are not the classes that the guard can use")]
     AcceptanceMismatch {
-        /// The classes that the guard can use and that the request does not
-        /// accept.
         missing: Vec<ActionClass>,
-        /// The classes that the request accepts and that the guard cannot
-        /// use.
         excess: Vec<ActionClass>,
     },
-    /// The identity of the new grant is the identity of a grant of the
-    /// record.
     #[error("the identity of the new action grant is in use")]
     GrantIdInUse,
 }
 
-/// The report of an enabled guard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EnableReport {
-    /// The guard.
     #[serde(serialize_with = "policy_id::serialize")]
     pub policy: PolicyId,
-    /// The grant and its generation.
     pub grant: ActionGrantRef,
-    /// The policy revision that the grant is bound to.
     pub policy_revision: PolicyRevisionId,
-    /// The action classes of the grant.
     pub action_classes: Vec<ActionClass>,
-    /// True when the guard was active with the same grant before the
-    /// request. The grant has no new generation then.
     pub unchanged: bool,
 }
 
-/// Checks the acceptance against the classes that the guard can use.
 fn check_acceptance(
     required: &[ActionClass],
     accepted: &[ActionClass],
@@ -297,7 +203,6 @@ fn check_acceptance(
     }
 }
 
-/// The grant that an acceptance of the scope of `active` gives.
 fn accepted_grant(
     state: &AuthorityState,
     active: &ActiveRevision,
@@ -305,15 +210,11 @@ fn accepted_grant(
     request: &EnableRequest,
 ) -> Result<ActionGrant, EnableRefusal> {
     let policy: PolicyId = request.policy;
-    // The grant keeps its identity and gets a larger generation. When the
-    // generation cannot become larger, a new identity starts again.
     let continued =
         earlier.and_then(|grant| Some((grant.grant_id.clone(), grant.generation.next()?)));
     let (grant_id, generation) = if let Some(continued) = continued {
         continued
     } else {
-        // A new identity is not the identity of a grant of the record: a
-        // plan that names an earlier generation must not match.
         let in_use: bool = state.guards.iter().any(|guard| {
             guard
                 .grant
@@ -341,25 +242,6 @@ fn accepted_grant(
     })
 }
 
-/// Enables a guard with the acceptance of exactly the action classes that
-/// its configuration can use.
-///
-/// The acceptance makes the action grant of the guard, or a larger
-/// generation of it, bound to the policy revision in effect. The grant has
-/// the action classes, the rule revisions, the force strategies, and the
-/// critical-memory exception of that revision, and nothing more. A request
-/// that changes nothing gives no new generation.
-///
-/// When the running instance inhibits the guard after a disable or a
-/// revocation that was not persisted, the request is a new acceptance: the
-/// grant gets a larger generation, so a plan that was prepared before the
-/// restriction does not become valid again.
-///
-/// The change adds authority: when it cannot be persisted, nothing changes.
-///
-/// # Errors
-///
-/// Returns an [`EnableRefusal`] with the first condition that is not true.
 pub fn enable(
     state: &AuthorityState,
     inhibition: &InstanceInhibition,
@@ -391,10 +273,6 @@ pub fn enable(
     }
     check_acceptance(&active.scope.action_classes(policy), &request.accepted)?;
 
-    // An enable is the latest request of the user for this guard, so it
-    // replaces the inhibition of a disable or a revocation that was not
-    // persisted. It does not replace the inhibition of an activation that
-    // was not persisted: only a durable activation changes the scope.
     let on_durable: Settled = Settled {
         clear_guards: [InhibitionCause::Disable, InhibitionCause::Revoke]
             .into_iter()
@@ -447,71 +325,38 @@ pub fn enable(
     ))
 }
 
-/// The reason a disable or a revoke request was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ControlRefusal {
-    /// The request is from a different user than the record.
     #[error("the request is from a different user than the authority record")]
     WrongPrincipal,
-    /// The record has no grant with the identity.
     #[error("the action grant {grant_id} is not in the authority record")]
-    UnknownGrant {
-        /// The identity that the request names.
-        grant_id: ActionGrantId,
-    },
+    UnknownGrant { grant_id: ActionGrantId },
 }
 
-/// A request to disable a guard (`policy disable`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisableRequest {
-    /// The authenticated user of the request.
     pub principal: Uid,
-    /// The guard.
     pub policy: PolicyId,
 }
 
-/// The report of a restriction of one guard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RestrictionReport {
-    /// The guard.
     #[serde(serialize_with = "policy_id::serialize")]
     pub policy: PolicyId,
-    /// The grant of the guard after the request, with its new generation.
-    /// `None` when the guard has no grant.
     pub grant: Option<ActionGrantRef>,
-    /// True when the record already had the content of the request.
     pub unchanged: bool,
 }
 
-/// The larger generation of a restricted grant. A plan that names the
-/// earlier generation then does not match.
 fn restrict(grant: &mut ActionGrant, revoke: bool) {
     if revoke {
         grant.revoked = true;
     }
-    // When the generation cannot become larger, the revocation flag is the
-    // only safe change that remains: a revoked grant covers nothing.
     match grant.generation.next() {
         Some(generation) => grant.generation = generation,
         None => grant.revoked = true,
     }
 }
 
-/// Disables a guard.
-///
-/// The guard does no new dispatch from this moment. Its grant stays in the
-/// record with a larger generation, so a plan that was prepared before the
-/// request does not become valid when the guard is enabled again. A new
-/// enable needs a new acceptance.
-///
-/// The change is a restriction: when it cannot be persisted, the running
-/// instance inhibits the guard, and the acknowledgement is
-/// [`super::AcknowledgementLevel::CurrentInstanceInhibition`].
-///
-/// # Errors
-///
-/// Returns [`ControlRefusal::WrongPrincipal`] when the user is not the user
-/// of the record.
 pub fn disable(
     state: &AuthorityState,
     request: &DisableRequest,
@@ -552,28 +397,12 @@ pub fn disable(
     Ok(Change::new(state, next, report, on_failure, on_durable))
 }
 
-/// A request to revoke an action grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevokeRequest {
-    /// The authenticated user of the request.
     pub principal: Uid,
-    /// The grant.
     pub grant_id: ActionGrantId,
 }
 
-/// Revokes an action grant.
-///
-/// The grant covers nothing from this moment, and it gets a larger
-/// generation. The guard keeps its enabled flag and has the standing
-/// [`GuardStanding::GrantRevoked`] until a new acceptance.
-///
-/// The change is a restriction: when it cannot be persisted, the running
-/// instance inhibits the guard of the grant.
-///
-/// # Errors
-///
-/// Returns a [`ControlRefusal`] when the user is not the user of the
-/// record, or when the record has no grant with the identity.
 pub fn revoke(
     state: &AuthorityState,
     request: &RevokeRequest,
@@ -595,8 +424,6 @@ pub fn revoke(
         .ok_or_else(|| ControlRefusal::UnknownGrant {
             grant_id: request.grant_id.clone(),
         })?;
-    // Each guard with the identity is inhibited, also when the record has
-    // the identity for more than one guard.
     let inhibited: Vec<InhibitedGuard> = state
         .guards
         .iter()
@@ -616,8 +443,6 @@ pub fn revoke(
     };
     let mut next: AuthorityState = state.clone();
     let mut unchanged: bool = true;
-    // Each entry with the identity is revoked, also when the record has an
-    // entry two times.
     for guard in &mut next.guards {
         if let Some(grant) = guard
             .grant

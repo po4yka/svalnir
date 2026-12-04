@@ -1,6 +1,3 @@
-//! Simulation reports, the controller summary, and the policy
-//! descriptions.
-
 use serde_json::{Value, json};
 
 use super::{
@@ -49,7 +46,6 @@ fn cleanup_candidate(id: &str, protection: ProtectionFact) -> CleanupCandidate {
     }
 }
 
-/// Simulates `policy` at `seconds` with the state of the harness.
 fn run(
     harness: &Harness,
     policy: PolicyId,
@@ -123,7 +119,6 @@ fn a_disk_simulation_reports_the_trigger_the_candidates_and_the_first_batch() {
     assert_eq!(report.candidates.len(), 2);
     assert_eq!(report.first_actions.len(), 1);
     assert!(report.first_actions[0].admissible_now());
-    // A simulation reads the state and does not change it.
     assert_eq!(harness.disk, before.disk);
 
     let value: Value = serde_json::to_value(&report).unwrap();
@@ -194,7 +189,6 @@ fn a_memory_simulation_reports_each_trigger_and_the_first_intervention() {
         vec![foreground, app("BuildWorker", 7 * GIB, 0)],
     );
     let report: SimulationReport = memory_report(&harness, 0, &snapshot);
-    // One snapshot with no earlier window cannot qualify a trigger.
     assert_eq!(report.summary, ControllerSummary::Warning);
     assert_eq!(report.triggers.len(), 2);
 
@@ -313,14 +307,12 @@ fn a_simulation_that_skips_each_candidate_is_a_successful_result() {
 #[test]
 fn missing_required_metrics_give_a_degraded_summary() {
     let harness: Harness = Harness::new();
-    // No volume and no pressure observation.
     let disk: SimulationReport = disk_report(&harness, 0, &DiskSnapshot::default());
     assert_eq!(disk.summary, ControllerSummary::Degraded);
     assert_eq!(disk.triggers[0].state(), TriggerState::Blocked);
     let memory: SimulationReport = memory_report(&harness, 0, &MemorySnapshot::default());
     assert_eq!(memory.summary, ControllerSummary::Degraded);
 
-    // An unavailable capacity, with a value field of zero bytes.
     let mut unavailable: DiskSnapshot = disk_snapshot(0, 0);
     unavailable.volumes[0].available.reading =
         Reading::Unavailable(UnavailableReason::PermissionDenied);
@@ -368,7 +360,6 @@ fn a_guard_that_cannot_intervene_gives_a_warning_and_not_acting() {
 fn the_controller_summary_groups_the_incident_states() {
     use ControllerSummary as Summary;
     use TriggerState as State;
-    // (states, intervention permitted, summary)
     let cases: [(&[State], bool, Summary); 16] = [
         (&[], true, Summary::Normal),
         (&[State::Normal], true, Summary::Normal),
@@ -409,7 +400,6 @@ fn a_snapshot_above_its_limits_and_a_bad_label_are_rejected() {
     let harness: Harness = Harness::new();
     let mut memory: MemorySnapshot = memory_snapshot(PressureState::Normal, 0, Vec::new());
     memory.applications = vec![app("Editor", GIB, 0); MAX_APPLICATION_CANDIDATES + 1];
-    // A list above its limit is cut, and the memory guard still runs.
     assert!(
         run(
             &harness,
@@ -420,7 +410,6 @@ fn a_snapshot_above_its_limits_and_a_bad_label_are_rejected() {
         )
         .is_ok()
     );
-    // The disk guard does not read the memory snapshot.
     assert!(
         run(
             &harness,
@@ -460,7 +449,6 @@ fn each_policy_name_and_reason_code_has_its_stable_text() {
             Value::String(reason.as_str().to_owned())
         );
     }
-    // The codes of the table in `docs/POLICY_SPEC.md` section 7.
     let specification: &str = include_str!("../../../../../docs/POLICY_SPEC.md");
     for reason in DecisionReason::ALL {
         let in_table: bool = specification.contains(&format!("`{}`", reason.as_str()));
@@ -533,7 +521,6 @@ fn the_policy_list_and_description_repeat_the_configuration() {
         json!(["/Applications/Keep.app"])
     );
 
-    // The template: each guard is disabled and the profile is `observe`.
     let template = super::config_from("schema_version = 1\n");
     for entry in list_policies(&template) {
         assert!(!entry.enabled);

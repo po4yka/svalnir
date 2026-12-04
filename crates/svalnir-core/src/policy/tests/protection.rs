@@ -1,5 +1,3 @@
-//! Tests of the catalog of hard protections.
-
 use super::super::{
     ControlPlaneProcess, ProtectionContext, ProtectionFact, SESSION_BUNDLE_IDENTIFIERS,
     hard_protection,
@@ -9,8 +7,6 @@ use crate::file::LosslessPath;
 use crate::id::ApplicationInstanceId;
 use crate::process::{AttributionMethod, Pid, ProcessAssociation, ProcessIdentity, Uid};
 
-/// A context in which the control plane is known and has no process of a
-/// fixture.
 fn context(control_plane: &[ControlPlaneProcess]) -> ProtectionContext<'_> {
     ProtectionContext {
         principal: USER,
@@ -18,7 +14,6 @@ fn context(control_plane: &[ControlPlaneProcess]) -> ProtectionContext<'_> {
     }
 }
 
-/// An ordinary application process of the user.
 fn member() -> ProcessIdentity {
     process("Editor", "pg_editor", application_association("Editor"))
 }
@@ -45,12 +40,10 @@ fn an_ordinary_application_of_the_user_is_not_protected() {
         hard_protection(&[member()], &context(&[])),
         ProtectionFact::NotProtected
     );
-    // A tool below `/usr/local/` is not a part of the operating system.
     assert_eq!(
         hard_protection(&[with_path("/usr/local/bin/tool")], &context(&[])),
         ProtectionFact::NotProtected
     );
-    // A directory whose name only starts with `local` is below `/usr/`.
     assert_eq!(
         hard_protection(&[with_path("/usr/localx/bin/tool")], &context(&[])),
         ProtectionFact::Protected
@@ -92,7 +85,6 @@ fn launchd_and_a_system_executable_are_protected() {
         "/bin/zsh",
         "/sbin/launchd",
         "/Library/Apple/usr/libexec/oah/runtime",
-        // The default volume format ignores case.
         "/system/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
         "/USR/bin/true",
     ] {
@@ -124,7 +116,6 @@ fn a_session_application_and_each_svalnir_component_are_protected() {
             "{bundle_identifier}"
         );
     }
-    // A prefix of the text is not a component of Svalnir.
     assert_eq!(
         hard_protection(&[with_bundle("dev.po4yka.svalnirx.tool")], &context(&[])),
         ProtectionFact::NotProtected
@@ -145,7 +136,6 @@ fn a_session_application_and_each_svalnir_component_are_protected() {
 #[test]
 fn an_unverified_bundle_claim_still_protects() {
     let mut claimed: ProcessIdentity = with_bundle("com.apple.dock");
-    // A launchd-job method cannot establish an application membership.
     if let ProcessAssociation::Application { attribution, .. } = &mut claimed.association {
         *attribution = AttributionMethod::LaunchdJob;
     }
@@ -168,8 +158,6 @@ fn the_evaluating_process_and_its_ancestors_are_protected_by_pid_and_start_time(
         ProtectionFact::Protected
     );
 
-    // A new process that got the PID of an ancestor that exited is not the
-    // ancestor.
     let reused = [ControlPlaneProcess {
         pid: terminal.pid,
         start_time: crate::process::ProcessStartTime::new(terminal.start_time.get() + 1),
@@ -182,10 +170,8 @@ fn the_evaluating_process_and_its_ancestors_are_protected_by_pid_and_start_time(
 
 #[test]
 fn missing_evidence_is_unknown_and_not_unprotected() {
-    // No member.
     assert_eq!(hard_protection(&[], &context(&[])), ProtectionFact::Unknown);
 
-    // No executable evidence.
     let mut no_executable: ProcessIdentity = member();
     no_executable.executable = None;
     assert_eq!(
@@ -193,7 +179,6 @@ fn missing_evidence_is_unknown_and_not_unprotected() {
         ProtectionFact::Unknown
     );
 
-    // A path that the catalog cannot classify.
     for path in [
         "/Applications/../System/tool",
         "relative/tool",
@@ -209,7 +194,6 @@ fn missing_evidence_is_unknown_and_not_unprotected() {
         );
     }
 
-    // The control plane is not known.
     let unknown_control_plane = ProtectionContext {
         principal: USER,
         control_plane: None,
@@ -219,7 +203,6 @@ fn missing_evidence_is_unknown_and_not_unprotected() {
         ProtectionFact::Unknown
     );
 
-    // A protected member decides before a member with missing evidence.
     assert_eq!(
         hard_protection(&[no_executable, with_path("/bin/zsh")], &context(&[])),
         ProtectionFact::Protected
@@ -360,7 +343,6 @@ mod explanation {
             unknown(&[member()], &no_control_plane),
             ProtectionUnknownCause::ControlPlaneNotKnown
         );
-        // A protected member decides also when another member is unknown.
         let mut no_executable: ProcessIdentity = member();
         no_executable.executable = None;
         assert_eq!(

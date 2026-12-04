@@ -170,7 +170,7 @@ mod agent {
     use svalnir_agent::journal::{
         CoordinatorRole, JOURNAL_VERSION, JournalOptions, OperationJournal,
     };
-    use svalnir_agent::platform::account::verify_process_home;
+    use svalnir_agent::platform::account::{HomeError, verify_process_home};
     use svalnir_agent::platform::memory::{PressureEvent, PressureSubscription};
     use svalnir_agent::platform::run_loop::{
         StopSignal, request_main_run_loop_stop, run_main_run_loop_until_stop,
@@ -277,13 +277,27 @@ mod agent {
         if private { Ok(()) } else { Err(refused()) }
     }
 
+    /// Whether `launchd` started this process: its parent is `launchd`,
+    /// the process 1. An agent that a person starts in a terminal has a
+    /// different parent.
+    pub(super) fn started_by_launchd() -> bool {
+        // SAFETY: `getppid` has no argument, changes nothing, and does not
+        // fail.
+        unsafe { libc::getppid() == 1 }
+    }
+
     /// The home directory of the user as a canonical path: `HOME`, when
     /// it is the home directory of the account record of the effective
     /// user.
     fn home_directory() -> Result<LosslessPath, StartFailed> {
         let home = verify_process_home().map_err(|error| {
-            StartFailureReason::of_home(&error).map_or(
-                StartFailed::Transient("the account record of the effective user cannot be read"),
+            StartFailureReason::of_home(&error).map_or_else(
+                || {
+                    StartFailed::Transient(match error {
+                        HomeError::NotResolvable(_) => "the home directory cannot be resolved now",
+                        _ => "the account record of the effective user cannot be read",
+                    })
+                },
                 StartFailed::Permanent,
             )
         })?;
@@ -567,10 +581,20 @@ mod agent {
             Ok(DriverStart::Busy {
                 holder: CoordinatorRole::Agent,
             }) => {
-                // An agent has the lock. This is not a failure: `launchd`
-                // does not start a second agent again.
+                // An agent has the lock. Started by `launchd`, the process
+                // ends with a failure, so that `launchd` starts it again
+                // after its throttle interval: the agent that has the lock
+                // can be one in the foreground, and the service would stay
+                // stopped after that agent ends. The `LaunchAgent`
+                // definition does not start the service again after a
+                // status of 0. Started in any other way, it is not a
+                // failure.
                 tracing::info!("an agent runs already; this process changed nothing");
-                return ExitCode::SUCCESS;
+                return if started_by_launchd() {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                };
             }
             Ok(DriverStart::Busy {
                 holder: CoordinatorRole::Client,
@@ -649,8 +673,14 @@ mod agent {
 mod host_tests {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-    use super::agent::{home_path, proposal, state_directory};
+    use super::agent::{home_path, proposal, started_by_launchd, state_directory};
     use svalnir_agent::runtime::start_failure::StartFailureReason;
+
+    #[test]
+    fn a_test_process_is_not_started_by_launchd() {
+        // The test harness is the parent; only `launchd` is the process 1.
+        assert!(!started_by_launchd());
+    }
 
     #[test]
     fn a_home_directory_that_is_not_a_journal_path_is_a_permanent_error() {

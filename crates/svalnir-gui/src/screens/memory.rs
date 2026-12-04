@@ -83,8 +83,8 @@ impl PressureCounts {
     #[must_use]
     pub fn caption(&self) -> String {
         format!(
-            "{} readings of this window: {} normal, {} warning, {} critical, {} unavailable",
-            self.total(),
+            "{} of this window: {} normal, {} warning, {} critical, {} unavailable",
+            super::common::count(self.total(), "reading", "readings"),
             self.normal,
             self.warning,
             self.critical,

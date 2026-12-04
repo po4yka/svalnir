@@ -69,7 +69,8 @@ pub fn agent_capabilities(snapshot: &DiagnosticsSnapshot) -> AgentCapabilities {
         Measured::Value(status) => status,
         Measured::Unavailable(reason) => {
             return AgentCapabilities::Unavailable(format!(
-                "No agent capability summary: {reason}"
+                "No agent capability summary: {}",
+                super::common::clause(reason)
             ));
         }
     };
@@ -1006,7 +1007,7 @@ mod tests {
         let cases: Vec<(Edit, &str)> = vec![
             (
                 |_, _| Measured::Unavailable("No journal exists.".to_owned()),
-                "No journal exists.",
+                ": no journal exists.",
             ),
             (
                 |mut status, now| {

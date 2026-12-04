@@ -120,7 +120,7 @@ fn memory_shows_the_quantities_and_the_processes(cx: &mut TestAppContext) {
         Some("Wired: 4.2 GB")
     );
     let track = label(handle, "memory-pressure-track", cx).expect("track");
-    assert!(track.contains("readings of this window"), "{track}");
+    assert!(track.contains("of this window"), "{track}");
     let first = label(handle, "memory-process-name-412", cx).expect("row");
     assert_eq!(
         first,
@@ -154,7 +154,7 @@ fn memory_shows_the_incident_usage_of_each_generation(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(handle, "memory-usage-inc-fixture-memory-1", cx).as_deref(),
-        Some("Usage of the current generation: 1 application slots used, 1 reserved")
+        Some("Usage of the current generation: 1 application slot used, 1 reserved")
     );
     let first = label(handle, "memory-generation-inc-fixture-memory-1-1", cx).expect("generation");
     assert!(
@@ -366,7 +366,7 @@ fn automation_shows_guards_grants_and_the_pause(cx: &mut TestAppContext) {
     assert!(pause.ends_with("The pause ends in 20 min."), "{pause}");
     assert_eq!(
         label(handle, "automation-usage-inc-fixture-memory-1", cx).as_deref(),
-        Some("Usage of the current generation: 1 application slots used, 1 reserved")
+        Some("Usage of the current generation: 1 application slot used, 1 reserved")
     );
     // An expired pause inhibits nothing, and the agent waits for a newer
     // measurement.
@@ -429,7 +429,7 @@ fn history_shows_each_outcome_with_its_own_state(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(handle, "history-steps-op_fixture_0000", cx).as_deref(),
-        Some("4 steps: 2 Completed, 1 Failed, 1 NoAction")
+        Some("4 steps: 2 completed, 1 failed, 1 no action")
     );
     let (handle, _view) = open(FixtureScenario::Pressure, Screen::History, cx);
     assert_eq!(
@@ -553,7 +553,7 @@ fn the_agent_list_is_unavailable_with_a_reason_when_no_current_summary_exists(
             FixtureScenario::Unavailable,
             "cannot be read in this fixture",
         ),
-        (FixtureScenario::AgentAbsent, "No journal exists"),
+        (FixtureScenario::AgentAbsent, "no journal exists"),
     ] {
         let (handle, _view) = open(scenario, Screen::Diagnostics, cx);
         let reason = label(handle, "diagnostics-agent-summary-none", cx)
@@ -593,7 +593,7 @@ fn history_filters_sorts_and_opens_the_detail_of_one_operation(cx: &mut TestAppC
     click(handle, "history-details-op_fixture_0000", cx);
     assert_eq!(
         label(handle, "history-detail-trigger", cx).as_deref(),
-        Some("Trigger: manual. Started by a coding agent (declares itself \"claude-code\")")
+        Some("Trigger: Manual. Started by a coding agent (declares itself \"claude-code\")")
     );
     assert!(
         label(handle, "history-detail-step-step_fixture_0000_2", cx)

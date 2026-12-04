@@ -231,9 +231,16 @@ fn group_row(
         .map(|member| member.identity.clone())
         .collect();
     let (growth, growth_missing) = group_growth(&group.members, derived);
+    let display_name: Option<String> = match group.kind {
+        GroupKind::Application => group.members.iter().find_map(|member| {
+            bundle_display_name(member.identity.executable.as_ref()?.path.as_utf8()?)
+        }),
+        GroupKind::ManagedJob => None,
+    };
     ApplicationRow {
         instance: group.instance.clone(),
         name: group.name.clone(),
+        display_name,
         kind: group.kind,
         members: group.members.len(),
         footprint: if measured == 0 {
@@ -247,6 +254,28 @@ fn group_row(
         growth,
         growth_missing,
     }
+}
+
+/// The name of the application bundle of an executable path: "Xcode" for
+/// `/Applications/Xcode.app/Contents/MacOS/Xcode`. A helper bundle inside
+/// the application gives the name of the application; an application in an
+/// `Applications` folder of another bundle gives its own name. `None` for a
+/// path with no `.app` directory.
+pub(crate) fn bundle_display_name(executable: &str) -> Option<String> {
+    let mut name: Option<&str> = None;
+    let mut parent: &str = "";
+    for component in executable.split('/') {
+        if let Some(bundle) = component.strip_suffix(".app").filter(|b| !b.is_empty()) {
+            // An application in the `Applications` folder of another bundle
+            // (Simulator in Xcode) is its own application; a helper bundle in
+            // a framework or a `Helpers` folder belongs to the outer one.
+            if name.is_none() || parent == "Applications" {
+                name = Some(bundle);
+            }
+        }
+        parent = component;
+    }
+    name.map(str::to_owned)
 }
 
 /// Makes the rows of a process snapshot. Only a verified membership makes a
@@ -1182,6 +1211,34 @@ pub(super) fn diagnostics(state_directory: Option<&Path>) -> DiagnosticsSnapshot
 mod tests {
     use super::*;
     use crate::test_support::{Child, stop_plan};
+
+    #[test]
+    fn the_bundle_name_is_the_application_that_holds_the_executable() {
+        assert_eq!(
+            bundle_display_name("/Applications/Xcode.app/Contents/MacOS/Xcode").as_deref(),
+            Some("Xcode")
+        );
+        assert_eq!(
+            bundle_display_name(
+                "/Applications/Safari.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"
+            )
+            .as_deref(),
+            Some("Safari")
+        );
+        assert_eq!(bundle_display_name("/usr/bin/ssh-agent"), None);
+        assert_eq!(bundle_display_name("/tmp/.app/x"), None);
+        assert_eq!(
+            bundle_display_name("/x/.app/Foo.app/Contents/MacOS/Foo").as_deref(),
+            Some("Foo")
+        );
+        assert_eq!(
+            bundle_display_name(
+                "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator"
+            )
+            .as_deref(),
+            Some("Simulator")
+        );
+    }
     use svalnir_agent::{
         client,
         controller::{

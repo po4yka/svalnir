@@ -246,6 +246,10 @@ pub(super) fn processes(scenario: FixtureScenario) -> Result<ProcessesSnapshot, 
                 growth_missing: members.len() - changes.len(),
                 instance: format!("fixture-{name}"),
                 name: (*name).to_owned(),
+                // The fixture has no executable path: the last part of the
+                // bundle identifier stands for the bundle name.
+                display_name: (*kind == GroupKind::Application)
+                    .then(|| name.rsplit('.').next().unwrap_or(name).to_owned()),
                 kind: *kind,
                 members: members.len(),
                 footprint: Measured::Value(measured.iter().sum()),

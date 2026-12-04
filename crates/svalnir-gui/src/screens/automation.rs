@@ -549,7 +549,10 @@ pub fn rearm_offer(
     let rows = match &value.rows {
         Measured::Unavailable(reason) => {
             return off(
-                format!("Rearm is off: the controller reading has no rows: {reason}"),
+                format!(
+                    "Rearm is off: the controller reading has no rows: {}",
+                    super::common::clause(reason)
+                ),
                 &[],
             );
         }
@@ -716,11 +719,17 @@ fn disk_cooldowns(
     let rows = match controller {
         Shown::Loading => return vec![skeleton_rows(1)],
         Shown::Failed(reason) => {
-            return note(format!("The pass cooldowns are not shown: {reason}"));
+            return note(format!(
+                "The pass cooldowns are not shown: {}",
+                super::common::clause(reason)
+            ));
         }
         Shown::Data { value, .. } => match &value.rows {
             Measured::Unavailable(reason) => {
-                return note(format!("The pass cooldowns are not shown: {reason}"));
+                return note(format!(
+                    "The pass cooldowns are not shown: {}",
+                    super::common::clause(reason)
+                ));
             }
             Measured::Value(rows) => rows,
         },
@@ -760,7 +769,9 @@ fn guard_card(
         GuardState::Active => ("Active", Tone::Positive),
         GuardState::Inactive => ("Inactive", Tone::Neutral),
     };
-    let header: ShellHeader = ShellHeader::new(IconName::Settings, name)
+    // The title is the guard name as words ("Disk guard"); `name` stays the
+    // identifier of the element ids and of the CLI.
+    let header: ShellHeader = ShellHeader::new(IconName::Settings, super::common::spaced(name))
         .subtitle(guard.detail)
         .aside(
             StatusPill::new(text, tone).id(SharedString::from(format!("automation-guard-{name}"))),
@@ -1075,7 +1086,7 @@ mod tests {
             (Shown::Failed("disk error".to_owned()), "failed: disk error"),
             (
                 data(controller_of(FixtureScenario::AgentAbsent), None),
-                "No journal exists",
+                "no rows: no journal exists",
             ),
             (
                 data(controller_of(FixtureScenario::Pressure), Some("12 min ago")),

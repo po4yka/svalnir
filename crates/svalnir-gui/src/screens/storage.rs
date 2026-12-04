@@ -138,8 +138,6 @@ const HEAD_COLUMNS: u16 = 3;
 /// Opens the folder of a chart item.
 type OpenFn = Rc<dyn Fn(usize, &mut gpui_kit::App)>;
 
-/// The width that the viewport gives to the cards, less than the viewport.
-const CHROME_WIDTH: f32 = 2.0 * 24.0;
 /// The longest path text before the middle is cut.
 const MAX_PATH_CHARS: usize = 56;
 
@@ -2629,9 +2627,9 @@ impl Render for StorageScreen {
         let dark: bool = cx.theme().is_dark();
         let tokens: &Tokens = Tokens::for_dark(dark);
         let mono: SharedString = cx.theme().mono_font_family.clone();
-        let width: f32 =
-            (f32::from(window.viewport_size().width) - self.nav.sidebar_width() - CHROME_WIDTH)
-                .max(0.0);
+        // The charts take the content width of a card: a width without the
+        // card padding made a chart 44 px wider than its panel.
+        let width: f32 = super::common::card_content_width(window, &self.nav);
         let (host, scan, notice, index_notice): (
             Loadable<HostSnapshot>,
             ScanState,

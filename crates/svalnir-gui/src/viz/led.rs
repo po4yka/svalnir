@@ -1070,9 +1070,10 @@ impl RenderOnce for LedChart {
             } else {
                 (foreground, foreground.opacity(0.8))
             };
-            // A label inside a tile sits on a plate in the color of the
-            // panel, so the text does not sit on the cell pattern.
-            let inside: bool = label.place == LabelPlace::Inside && !free;
+            // A label inside a tile or the free region sits on a plate in the
+            // color of the panel, so the text does not sit on the cell pattern
+            // or under a twinkling free point.
+            let inside: bool = label.place == LabelPlace::Inside;
             let text = div()
                 .id(SharedString::from(format!("{}-label-{n}", self.id)))
                 .absolute()

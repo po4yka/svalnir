@@ -130,6 +130,85 @@ pub fn until(time: SystemTime, now: SystemTime) -> Option<String> {
     })
 }
 
+/// "1 process", "3 processes": a count with the singular or the plural noun.
+#[must_use]
+pub fn count(n: impl std::fmt::Display, singular: &str, plural: &str) -> String {
+    // Display covers each integer type of the records.
+    let n: String = n.to_string();
+    let noun: &str = if n == "1" { singular } else { plural };
+    format!("{n} {noun}")
+}
+
+/// The words of a wire name for a person: `RequestApplicationExit` and
+/// `request_application_exit` both give "Request application exit". The
+/// first letter is upper case, the others are lower case. The wire name
+/// stays the identifier; this is its label only.
+#[must_use]
+pub fn spaced(name: &str) -> String {
+    // Split at `_`, `-`, and each case change; a run of capitals is one
+    // word, and its last capital starts the next word when a lower-case
+    // letter follows ("XPCRequest" gives "XPC" and "Request").
+    let chars: Vec<char> = name.chars().collect();
+    let mut words: Vec<String> = vec![String::new()];
+    for (index, &ch) in chars.iter().enumerate() {
+        if ch == '_' || ch == '-' {
+            words.push(String::new());
+            continue;
+        }
+        let previous: Option<char> = index.checked_sub(1).map(|i| chars[i]);
+        let next: Option<char> = chars.get(index + 1).copied();
+        let starts_word: bool = ch.is_uppercase()
+            && previous.is_some_and(|p| {
+                p.is_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_uppercase() && next.is_some_and(char::is_lowercase))
+            });
+        if starts_word {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut() {
+            word.push(ch);
+        }
+    }
+    let words: Vec<String> = words
+        .into_iter()
+        .filter(|word| !word.is_empty())
+        .enumerate()
+        .map(|(index, word)| {
+            let acronym: bool = word.chars().count() > 1 && word.chars().all(|c| !c.is_lowercase());
+            if acronym {
+                word
+            } else if index == 0 {
+                let mut letters = word.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first
+                        .to_uppercase()
+                        .chain(letters.flat_map(char::to_lowercase))
+                        .collect()
+                })
+            } else {
+                word.to_lowercase()
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// A sentence as the clause after a colon: "No journal exists" gives "no
+/// journal exists". A first word in capitals or with a capital second letter
+/// (`HOME`, `FSEvents`) stays as it is.
+#[must_use]
+pub fn clause(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => first
+            .to_lowercase()
+            .chain(sentence.chars().skip(1))
+            .collect(),
+        _ => sentence.to_owned(),
+    }
+}
+
 /// The screen title: one heading for each screen.
 pub fn screen_title(title: &'static str) -> AnyElement {
     div()
@@ -313,6 +392,9 @@ pub fn fact(
         .child(
             div()
                 .min_w_0()
+                // The value lines end at the right edge: a wrapped value of one
+                // row started at a different place from the value of the next.
+                .text_right()
                 .font_family(mono.clone())
                 .text_color(to_hsla(if muted_value {
                     tokens.muted_foreground
@@ -353,6 +435,7 @@ pub fn fact_with_copy(
         .child(crate::ui::copy_value::with_copy(
             div()
                 .min_w_0()
+                .text_right()
                 .font_family(mono.clone())
                 .text_color(to_hsla(tokens.foreground))
                 .child(value.clone()),
@@ -393,6 +476,45 @@ pub fn head(text: &'static str, span: usize, right: bool, tokens: &Tokens) -> Ta
         .text_color(to_hsla(tokens.muted_foreground))
         .child(text);
     if right { cell.text_right() } else { cell }
+}
+
+/// The least width of a table for each unit of its column span. Below it a
+/// column cuts a header word or a short value, and headers overlap.
+// design-lint: allow(the minimum width of a column span unit, not a layout gap)
+pub const TABLE_SPAN_MIN_WIDTH: f32 = 40.0;
+
+/// The width of the content of a full-width card: the viewport less the
+/// sidebar, the padding of the content area, and the padding of the shell
+/// and of the panel of the card.
+pub fn card_content_width(window: &gpui_kit::Window, nav: &crate::shell::nav::NavLayout) -> f32 {
+    let chrome: f32 =
+        2.0 * f32::from(tokens::CONTENT_PADDING + tokens::SHELL_PADDING + tokens::PANEL_PADDING);
+    (f32::from(window.viewport_size().width) - nav.sidebar_width() - chrome).max(0.0)
+}
+
+/// Whether a table with the total column span `span` fits `width` with
+/// [`TABLE_SPAN_MIN_WIDTH`] for each unit. A screen shows fewer columns when
+/// it does not.
+#[must_use]
+pub fn table_fits(width: f32, span: usize) -> bool {
+    #[expect(clippy::cast_precision_loss, reason = "a span is a small count")]
+    let needed: f32 = TABLE_SPAN_MIN_WIDTH * span as f32;
+    width >= needed
+}
+
+/// A table in a frame that scrolls horizontally. The table keeps a width of
+/// [`TABLE_SPAN_MIN_WIDTH`] for each unit of `span`, the sum of its column
+/// spans; in a narrower card the frame scrolls instead of the columns
+/// overlapping.
+pub fn wide_table(id: impl Into<SharedString>, span: usize, table: impl IntoElement) -> AnyElement {
+    #[expect(clippy::cast_precision_loss, reason = "a span is a small count")]
+    let width: f32 = TABLE_SPAN_MIN_WIDTH * span as f32;
+    div()
+        .id(id.into())
+        .w_full()
+        .overflow_x_scroll()
+        .child(div().w_full().min_w(px(width)).child(table))
+        .into_any_element()
 }
 
 /// A data cell of a table. `span` is the relative width of the column.
@@ -450,6 +572,39 @@ pub fn motion_gate(model: &AppModel, reduce_motion: bool, window_active: bool) -
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_wire_name_reads_as_words() {
+        assert_eq!(spaced("RequestApplicationExit"), "Request application exit");
+        assert_eq!(spaced("global_critical_memory"), "Global critical memory");
+        assert_eq!(spaced("NoAction"), "No action");
+        assert_eq!(spaced("disk-guard"), "Disk guard");
+        assert_eq!(spaced("manual"), "Manual");
+        assert_eq!(spaced(""), "");
+        assert_eq!(spaced("XPCRequest"), "XPC request");
+        assert_eq!(spaced("IOError"), "IO error");
+        assert_eq!(spaced("pass2Failed"), "Pass2 failed");
+        assert_eq!(spaced("__"), "");
+    }
+
+    #[test]
+    fn a_clause_after_a_colon_starts_in_lower_case() {
+        assert_eq!(clause("No journal exists."), "no journal exists.");
+        assert_eq!(
+            clause("HOME is not the home directory"),
+            "HOME is not the home directory"
+        );
+        assert_eq!(clause("FSEvents stopped"), "FSEvents stopped");
+        assert_eq!(clause("the record"), "the record");
+        assert_eq!(clause(""), "");
+    }
+
+    #[test]
+    fn a_count_has_the_singular_noun_for_one() {
+        assert_eq!(count(1, "reading", "readings"), "1 reading");
+        assert_eq!(count(0, "reading", "readings"), "0 readings");
+        assert_eq!(count(5, "reading", "readings"), "5 readings");
+    }
 
     #[test]
     fn each_loadable_state_has_its_presentation() {

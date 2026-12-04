@@ -4,9 +4,9 @@
 //! `UnknownOutcome` row has an acknowledgment (`crate::actions`).
 
 use super::common::{
-    CELL_MIN_WIDTH, CardWidth, Shown, ago, body_line, bytes_text, caption, card, cell, fact,
-    fact_with_copy, failed_body, head, inset, mono_text, problem_lines, screen, shown,
-    skeleton_rows, stale_line,
+    CELL_MIN_WIDTH, CardWidth, Shown, ago, body_line, bytes_text, caption, card,
+    card_content_width, cell, fact, fact_with_copy, failed_body, head, inset, mono_text,
+    problem_lines, screen, shown, skeleton_rows, spaced, stale_line, table_fits, wide_table,
 };
 use super::controls::{action_button, slot_status};
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
         store::AppModel,
     },
     screens::overview::phase_pill,
+    shell::nav::NavLayout,
     theme::tokens::{self, Tokens, to_hsla},
     ui::action_button::{ActionButton, ButtonSize, ButtonVariant},
     ui::action_status::action_status_short,
@@ -76,7 +77,7 @@ pub fn steps_text(steps: &[String]) -> String {
     }
     let parts: Vec<String> = counts
         .iter()
-        .map(|(name, count)| format!("{count} {name}"))
+        .map(|(name, count)| format!("{count} {}", spaced(name).to_lowercase()))
         .collect();
     let noun: &str = if steps.len() == 1 { "step" } else { "steps" };
     format!("{} {noun}: {}", steps.len(), parts.join(", "))
@@ -90,7 +91,7 @@ pub fn effects_text(effects: &[(String, usize)]) -> String {
     }
     effects
         .iter()
-        .map(|(name, count)| format!("{count} {name}"))
+        .map(|(name, count)| format!("{count} {}", spaced(name).to_lowercase()))
         .collect::<Vec<String>>()
         .join(", ")
 }
@@ -171,7 +172,7 @@ pub fn operation_label(operation: &OperationDetail, now: SystemTime) -> String {
         "Operation {}, {state}, admitted {}, trigger {}, {}, {}, {}, {}",
         operation.operation_id,
         ago(operation.admitted_at, now),
-        operation.trigger,
+        spaced(&operation.trigger).to_lowercase(),
         origin_text(operation),
         steps_text(&operation.steps),
         effects_text(&operation.effects),
@@ -453,6 +454,8 @@ pub struct HistoryScreen {
     model: Entity<AppModel>,
     activation: u64,
     view: HistoryView,
+    /// The layout of the navigation, for the width of a card.
+    nav: NavLayout,
     /// The index in [`PRUNE_AGES`] of the age of the deletion of the
     /// history.
     prune_age: usize,
@@ -466,8 +469,14 @@ impl HistoryScreen {
             model,
             activation: 1,
             view: HistoryView::default(),
+            nav: NavLayout::default(),
             prune_age: 1,
         }
+    }
+
+    /// Sets the layout of the navigation, which gives the width of a card.
+    pub fn set_nav(&mut self, nav: NavLayout) {
+        self.nav = nav;
     }
 
     /// Opens the detail of the operation `operation` below its row.
@@ -639,6 +648,9 @@ struct TableContext<'a> {
     view: &'a HistoryView,
     now: SystemTime,
     stale: bool,
+    /// The card is too narrow for each column: the Steps and Observed
+    /// change columns are not shown, and the detail row has them.
+    compact: bool,
     mono: &'a SharedString,
     tokens: &'a Tokens,
 }
@@ -675,6 +687,18 @@ fn sort_head(column: SortColumn, span: usize, context: &TableContext<'_>) -> Tab
 /// The sum of the column spans of the table: the span of an expanded row.
 const TABLE_SPAN: usize = 21;
 
+/// The span of the compact table: without the Steps and Observed change
+/// columns.
+const COMPACT_SPAN: usize = TABLE_SPAN - 7;
+
+/// The spans of the Operation, Trigger, Action classes, and State columns.
+/// The State column has 4 units, so that the longest pill ("Unknown
+/// outcome") stays inside it; the compact table also gives the operation ID
+/// with its copy control one more unit.
+const fn column_spans(compact: bool) -> [usize; 4] {
+    if compact { [4, 3, 3, 4] } else { [3, 4, 3, 4] }
+}
+
 /// The button that opens the detail of the operation `id` below its row.
 fn details_button(id: &str, selected: bool, screen: &Entity<HistoryScreen>) -> ActionButton {
     let screen: Entity<HistoryScreen> = screen.clone();
@@ -699,8 +723,37 @@ fn details_button(id: &str, selected: bool, screen: &Entity<HistoryScreen>) -> A
     })
 }
 
+/// The Observed change cell of `operation`: one line for each resource
+/// observation, then the effects.
+fn observed_cell(operation: &OperationDetail, tokens: &Tokens) -> AnyElement {
+    let id: &str = &operation.operation_id;
+    let mut observed = v_flex()
+        .id(SharedString::from(format!("history-observed-{id}")))
+        .test_support()
+        .aria_label(observed_lines(operation).join("; "))
+        .gap(tokens::SPACE_1)
+        .min_w_0()
+        .text_size(tokens::TEXT_CAPTION);
+    for line in observed_lines(operation) {
+        observed = observed.child(div().child(line));
+    }
+    observed
+        .child(
+            div()
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(effects_text(&operation.effects)),
+        )
+        .into_any_element()
+}
+
 /// The row of `operation`, and its expanded detail row when it is selected.
 fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Vec<TableRow> {
+    let span: usize = if context.compact {
+        COMPACT_SPAN
+    } else {
+        TABLE_SPAN
+    };
+    let spans: [usize; 4] = column_spans(context.compact);
     let (entity, model, now, stale, mono, tokens) = (
         context.entity,
         context.model,
@@ -719,26 +772,15 @@ fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Ve
         }
         let state_column: AnyElement = state_cell(operation, pill, entity, model, tokens);
         let origin: String = origin_text(operation);
-        // One class on each line: a class name does not break in a word.
-        let mut classes = v_flex().gap(tokens::SPACE_1).min_w_0();
-        for class in &operation.action_classes {
-            classes = classes.child(mono_text(class.clone(), mono, false, tokens));
-        }
-        let mut observed = v_flex()
-            .id(SharedString::from(format!("history-observed-{id}")))
-            .test_support()
-            .aria_label(observed_lines(operation).join("; "))
+        // One class on each line, as words: the wire name has no break point
+        // and broke inside a word in a narrow column.
+        let mut classes = v_flex()
             .gap(tokens::SPACE_1)
             .min_w_0()
             .text_size(tokens::TEXT_CAPTION);
-        for line in observed_lines(operation) {
-            observed = observed.child(div().child(line));
+        for class in &operation.action_classes {
+            classes = classes.child(div().child(spaced(class)));
         }
-        observed = observed.child(
-            div()
-                .text_color(to_hsla(tokens.muted_foreground))
-                .child(effects_text(&operation.effects)),
-        );
         let selected: bool = context.view.selected.as_deref() == Some(id);
         let details: ActionButton = details_button(id, selected, context.screen);
         let row: TableRow = TableRow::new()
@@ -766,28 +808,35 @@ fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Ve
                         tokens,
                     ))
                     .child(details),
-                3,
+                spans[0],
                 false,
             ))
             .child(cell(
                 two_lines(
-                    mono_text(operation.trigger.clone(), mono, false, tokens),
+                    div()
+                        .text_size(tokens::TEXT_CAPTION)
+                        .child(spaced(&operation.trigger))
+                        .into_any_element(),
                     origin,
                     tokens,
                 ),
-                4,
+                spans[1],
                 false,
             ))
-            .child(cell(classes, 4, false))
-            .child(cell(tick_track(operation, tokens), 3, false))
-            .child(cell(state_column, 3, false))
-            .child(cell(observed, 4, false));
+            .child(cell(classes, spans[2], false))
+            .when(!context.compact, |this| {
+                this.child(cell(tick_track(operation, tokens), 3, false))
+            })
+            .child(cell(state_column, spans[3], false))
+            .when(!context.compact, |this| {
+                this.child(cell(observed_cell(operation, tokens), 4, false))
+            });
         let detail: Option<TableRow> = selected.then(|| {
             TableRow::new()
                 .id(SharedString::from(format!("history-detail-row-{id}")))
                 .child(cell(
                     detail_body(operation, context.screen, model, now, mono, tokens),
-                    TABLE_SPAN,
+                    span,
                     false,
                 ))
         });
@@ -797,10 +846,11 @@ fn operation_rows(operation: &OperationDetail, context: &TableContext<'_>) -> Ve
 
 fn operation_table(rows: &[&OperationDetail], context: &TableContext<'_>) -> AnyElement {
     let tokens: &Tokens = context.tokens;
+    let spans: [usize; 4] = column_spans(context.compact);
     let rows = rows
         .iter()
         .flat_map(|operation| operation_rows(operation, context));
-    Table::new()
+    let table = Table::new()
         .small()
         .accessibility_label(format!(
             "Operations of the journal. {}",
@@ -809,16 +859,25 @@ fn operation_table(rows: &[&OperationDetail], context: &TableContext<'_>) -> Any
         .child(
             TableHeader::new().child(
                 TableRow::new()
-                    .child(sort_head(SortColumn::Admitted, 3, context))
-                    .child(sort_head(SortColumn::Trigger, 4, context))
-                    .child(sort_head(SortColumn::ActionClass, 4, context))
-                    .child(head("Steps", 3, false, tokens))
-                    .child(sort_head(SortColumn::Outcome, 3, context))
-                    .child(head("Observed change", 4, false, tokens)),
+                    .child(sort_head(SortColumn::Admitted, spans[0], context))
+                    .child(sort_head(SortColumn::Trigger, spans[1], context))
+                    .child(sort_head(SortColumn::ActionClass, spans[2], context))
+                    .when(!context.compact, |this| {
+                        this.child(head("Steps", 3, false, tokens))
+                    })
+                    .child(sort_head(SortColumn::Outcome, spans[3], context))
+                    .when(!context.compact, |this| {
+                        this.child(head("Observed change", 4, false, tokens))
+                    }),
             ),
         )
-        .child(TableBody::new().children(rows))
-        .into_any_element()
+        .child(TableBody::new().children(rows));
+    let span: usize = if context.compact {
+        COMPACT_SPAN
+    } else {
+        TABLE_SPAN
+    };
+    wide_table("history-table", span, table)
 }
 
 /// One filter: a label and a group of toggles with "All" and each value of
@@ -920,7 +979,7 @@ fn filter_bar(
         .child(filter_group(
             "trigger",
             "Trigger",
-            triggers,
+            triggers.iter().map(|value| spaced(value)).collect(),
             trigger_index,
             move |view, pick| {
                 view.trigger = pick.and_then(|index| trigger_values.get(index).cloned());
@@ -931,7 +990,7 @@ fn filter_bar(
         .child(filter_group(
             "class",
             "Action class",
-            classes,
+            classes.iter().map(|value| spaced(value)).collect(),
             class_index,
             move |view, pick| {
                 view.class = pick.and_then(|index| class_values.get(index).cloned());
@@ -1003,6 +1062,7 @@ fn operations_card(
     view: &HistoryView,
     model: &AppModel,
     now: SystemTime,
+    compact: bool,
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
@@ -1054,6 +1114,7 @@ fn operations_card(
                         view,
                         now,
                         stale: stale_age.is_some(),
+                        compact,
                         mono,
                         tokens,
                     };
@@ -1277,7 +1338,7 @@ fn detail_summary(
         fact(
             "history-detail-trigger",
             "Trigger",
-            format!("{}. {origin}", operation.trigger),
+            format!("{}. {origin}", spaced(&operation.trigger)),
             mono,
             false,
             tokens,
@@ -1466,10 +1527,11 @@ fn prune_card(
 }
 
 impl Render for HistoryScreen {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let entity: Entity<AppModel> = self.model.clone();
+        let compact: bool = !table_fits(card_content_width(window, &self.nav), TABLE_SPAN);
         let model: &AppModel = self.model.read(cx);
         let now: SystemTime = SystemTime::now();
         let history = shown(&model.history_records, now, |history| history.captured_at);
@@ -1489,6 +1551,7 @@ impl Render for HistoryScreen {
                     &self.view,
                     model,
                     now,
+                    compact,
                     &mono,
                     tokens,
                 ),
@@ -1547,10 +1610,10 @@ mod tests {
     #[test]
     fn steps_have_counts_in_the_order_of_the_first_occurrence() {
         assert_eq!(steps_text(&[]), "No step");
-        assert_eq!(steps_text(&steps(&["Failed"])), "1 step: 1 Failed");
+        assert_eq!(steps_text(&steps(&["Failed"])), "1 step: 1 failed");
         assert_eq!(
             steps_text(&steps(&["Completed", "Failed", "Completed", "NoAction"])),
-            "4 steps: 2 Completed, 1 Failed, 1 NoAction"
+            "4 steps: 2 completed, 1 failed, 1 no action"
         );
     }
 

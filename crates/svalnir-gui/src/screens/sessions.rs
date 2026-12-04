@@ -11,7 +11,7 @@
 
 use super::common::{
     Shown, ago, body_line, bytes_text, caption, card, cell, failed_body, head, inset, mono_text,
-    skeleton_rows, stale_line,
+    skeleton_rows, stale_line, wide_table,
 };
 use super::controls::{open_session_stop, open_state_detail};
 use crate::{
@@ -177,7 +177,7 @@ fn process_table(
                 true,
             ))
     });
-    Table::new()
+    let table = Table::new()
         .small()
         .accessibility_label(format!("Processes of the session {}", card.title()))
         .child(
@@ -190,8 +190,8 @@ fn process_table(
                     .child(head("Footprint", 2, true, tokens)),
             ),
         )
-        .child(TableBody::new().children(rows))
-        .into_any_element()
+        .child(TableBody::new().children(rows));
+    wide_table(format!("session-{index}-processes-table"), 11, table)
 }
 
 /// The control of a card and the state of its last stop.

@@ -94,6 +94,8 @@ impl MainWindow {
         let automation: Entity<AutomationScreen> =
             cx.new(|cx| AutomationScreen::new(model.clone(), cx));
         let history: Entity<HistoryScreen> = cx.new(|cx| HistoryScreen::new(model.clone(), cx));
+        applications.update(cx, |screen, _| screen.set_nav(nav.clone()));
+        history.update(cx, |screen, _| screen.set_nav(nav.clone()));
         let diagnostics: Entity<DiagnosticsScreen> =
             cx.new(|cx| DiagnosticsScreen::new(model.clone(), cx));
         let port = model.read(cx).first_run_port();

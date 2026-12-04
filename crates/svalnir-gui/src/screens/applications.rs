@@ -7,10 +7,11 @@
 
 use super::agent_state::{budgets_card, controller_body, cooldown_facts, growth_text};
 use super::common::{
-    CardWidth, Shown, body_line, bytes_text, caption, card, cell, fact, failed_body, head,
-    mono_text, screen, shown, skeleton_rows, stale_line,
+    CardWidth, Shown, body_line, bytes_text, caption, card, card_content_width, cell, count, fact,
+    failed_body, head, mono_text, screen, shown, skeleton_rows, stale_line, table_fits, wide_table,
 };
 use super::controls::{open_state_detail, open_stop};
+use crate::shell::nav::NavLayout;
 use crate::{
     actions::{ActionState, Slot},
     data::{
@@ -120,11 +121,19 @@ pub fn group_label(row: &ApplicationRow) -> String {
         Some(reason) => format!("{} ({reason})", protection_pill(row.protection).0),
         None => protection_pill(row.protection).0.to_owned(),
     };
+    let name: String = row.display_name.as_ref().map_or_else(
+        || row.name.clone(),
+        |display| format!("{display} ({})", row.name),
+    );
     format!(
-        "{}, {}, {} processes, {footprint}, {growth}, protection: {protection}",
-        row.name,
+        "{name}, {}, {}, {footprint}, {growth}, {}, protection: {protection}",
         row.kind.label(),
-        row.members,
+        count(row.members, "process", "processes"),
+        match row.foreground {
+            Foreground::Foreground => "in the foreground",
+            Foreground::Background => "in the background",
+            Foreground::Unknown => "foreground state not known",
+        },
     )
 }
 
@@ -145,6 +154,8 @@ pub fn group_summary(snapshot: &ProcessesSnapshot) -> String {
 pub struct ApplicationsScreen {
     model: Entity<AppModel>,
     activation: u64,
+    /// The layout state of the window, for the sidebar width.
+    nav: NavLayout,
 }
 
 impl ApplicationsScreen {
@@ -154,7 +165,13 @@ impl ApplicationsScreen {
         Self {
             model,
             activation: 1,
+            nav: NavLayout::default(),
         }
+    }
+
+    /// Shares the layout state of the window: the sidebar width.
+    pub fn set_nav(&mut self, nav: NavLayout) {
+        self.nav = nav;
     }
 
     /// Marks a new activation of the screen: the cards enter again.
@@ -181,6 +198,12 @@ pub const STOP_OPEN: &str =
 /// cells.
 const TABLE_SPAN: usize = 20;
 
+/// The span of the compact group table of a narrow card: without the Kind,
+/// Growth, and Foreground columns (span 7). The label of the row gives the
+/// three, and the protection cell shows the foreground state below the pill. A narrow card cut the headers of all eight
+/// columns into each other.
+const COMPACT_SPAN: usize = TABLE_SPAN - 7;
+
 /// The minimum width of the Stop column. It holds the stop control in its
 /// widest state: in the `loading` state the control has a spinner before
 /// its label, and a narrower column cut the label to "Stop.." at the right
@@ -197,6 +220,7 @@ pub const STOP_COLUMN_MIN_WIDTH: Pixels = px(112.0);
 /// row also says that the stop control is off for that reason. `None` when
 /// the group has no stop state and no open confirmation.
 fn stop_state_row(
+    span: usize,
     row: &ApplicationRow,
     entity: &Entity<AppModel>,
     model: &AppModel,
@@ -225,7 +249,7 @@ fn stop_state_row(
                 "applications-stop-row-{}",
                 row.instance
             )))
-            .child(cell(content, TABLE_SPAN, false)),
+            .child(cell(content, span, false)),
     )
 }
 
@@ -330,7 +354,9 @@ fn stop_cell(
     column.into_any_element()
 }
 
+#[expect(clippy::too_many_lines, reason = "one build of the table")]
 fn group_table(
+    compact: bool,
     snapshot: &ProcessesSnapshot,
     entity: &Entity<AppModel>,
     model: &AppModel,
@@ -338,6 +364,7 @@ fn group_table(
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
+    let span: usize = if compact { COMPACT_SPAN } else { TABLE_SPAN };
     let rows = snapshot.applications.iter().flat_map(|row| {
         let (footprint, partial) = group_footprint(row);
         let (protection, tone) = protection_pill(row.protection);
@@ -359,6 +386,13 @@ fn group_table(
             protection_cell = protection_cell.child(short_caption(
                 SharedString::from(format!("applications-protection-reason-{}", row.instance)),
                 reason,
+                tokens,
+            ));
+        }
+        if compact {
+            protection_cell = protection_cell.child(short_caption(
+                SharedString::from(format!("applications-foreground-{}", row.instance)),
+                foreground_text(row.foreground),
                 tokens,
             ));
         }
@@ -397,46 +431,68 @@ fn group_table(
                     .test_support()
                     .aria_label(group_label(row))
                     .min_w_0()
-                    .child(mono_text(row.name.clone(), mono, false, tokens)),
+                    .when_some(row.display_name.clone(), |this, name| {
+                        this.text_size(tokens::TEXT_BODY).child(name)
+                    })
+                    .child(mono_text(
+                        row.name.clone(),
+                        mono,
+                        row.display_name.is_some(),
+                        tokens,
+                    )),
                 4,
                 false,
             ))
-            .child(cell(row.kind.label(), 2, false))
+            .when(!compact, |this| {
+                this.child(cell(row.kind.label(), 2, false))
+            })
             .child(cell(
                 mono_text(row.members.to_string(), mono, true, tokens),
                 1,
                 true,
             ))
             .child(cell(size, 3, true))
-            .child(cell(change, 3, true))
-            .child(cell(foreground_text(row.foreground), 2, false))
+            .when(!compact, |this| {
+                this.child(cell(change, 3, true)).child(cell(
+                    foreground_text(row.foreground),
+                    2,
+                    false,
+                ))
+            })
             .child(cell(protection_cell, 3, false))
             .child(
                 cell(stop_cell(row, entity, model, tokens), 2, false).min_w(STOP_COLUMN_MIN_WIDTH),
             );
-        std::iter::once(group).chain(stop_state_row(row, entity, model, tokens))
+        std::iter::once(group).chain(stop_state_row(span, row, entity, model, tokens))
     });
-    Table::new()
+    let table = Table::new()
         .small()
         .accessibility_label("Application and job groups by physical footprint")
         .child(
             TableHeader::new().child(
                 TableRow::new()
                     .child(head("Application or job", 4, false, tokens))
-                    .child(head("Kind", 2, false, tokens))
+                    .when(!compact, |this| this.child(head("Kind", 2, false, tokens)))
                     .child(head("Processes", 1, true, tokens))
                     .child(head("Footprint", 3, true, tokens))
-                    .child(head("Growth", 3, true, tokens))
-                    .child(head("Foreground", 2, false, tokens))
+                    .when(!compact, |this| {
+                        this.child(head("Growth", 3, true, tokens)).child(head(
+                            "Foreground",
+                            2,
+                            false,
+                            tokens,
+                        ))
+                    })
                     .child(head("Hard protection", 3, false, tokens))
                     .child(head("Stop", 2, false, tokens).min_w(STOP_COLUMN_MIN_WIDTH)),
             ),
         )
-        .child(TableBody::new().children(rows))
-        .into_any_element()
+        .child(TableBody::new().children(rows));
+    wide_table("applications-table", span, table)
 }
 
 fn groups_card(
+    compact: bool,
     processes: &Shown<ProcessesSnapshot>,
     entity: &Entity<AppModel>,
     model: &AppModel,
@@ -459,6 +515,7 @@ fn groups_card(
                 ));
             } else {
                 body = body.child(group_table(
+                    compact,
                     value,
                     entity,
                     model,
@@ -610,7 +667,8 @@ fn relaunch_card(
 }
 
 impl Render for ApplicationsScreen {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact: bool = !table_fits(card_content_width(window, &self.nav), TABLE_SPAN);
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let entity: Entity<AppModel> = self.model.clone();
@@ -627,7 +685,7 @@ impl Render for ApplicationsScreen {
         let cards: Vec<(CardWidth, AnyElement)> = vec![
             (
                 CardWidth::Full,
-                groups_card(&processes, &entity, model, &mono, tokens),
+                groups_card(compact, &processes, &entity, model, &mono, tokens),
             ),
             (
                 CardWidth::Full,
@@ -657,6 +715,7 @@ mod tests {
         ApplicationRow {
             instance: "i".to_owned(),
             name: "com.example.app".to_owned(),
+            display_name: None,
             kind: GroupKind::Application,
             members: 3,
             footprint,
@@ -717,11 +776,11 @@ mod tests {
     fn the_label_of_a_group_states_partial_and_unavailable() {
         assert_eq!(
             group_label(&row(Measured::Value(2_000_000_000), 1)),
-            "com.example.app, Application, 3 processes, footprint 2.0 GB, partial: 1 of 3 processes have no value, growth +4.0 MB in 5 s, partial: 1 of 3 processes have no value, protection: Unknown (A member has no executable evidence)"
+            "com.example.app, Application, 3 processes, footprint 2.0 GB, partial: 1 of 3 processes have no value, growth +4.0 MB in 5 s, partial: 1 of 3 processes have no value, foreground state not known, protection: Unknown (A member has no executable evidence)"
         );
         assert_eq!(
             group_label(&row(Measured::Unavailable("denied".into()), 3)),
-            "com.example.app, Application, 3 processes, footprint not available: denied, growth +4.0 MB in 5 s, partial: 1 of 3 processes have no value, protection: Unknown (A member has no executable evidence)"
+            "com.example.app, Application, 3 processes, footprint not available: denied, growth +4.0 MB in 5 s, partial: 1 of 3 processes have no value, foreground state not known, protection: Unknown (A member has no executable evidence)"
         );
     }
 }

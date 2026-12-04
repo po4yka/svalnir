@@ -219,6 +219,10 @@ pub struct ApplicationRow {
     pub instance: String,
     /// The bundle identifier or the job label.
     pub name: String,
+    /// The name of the application bundle ("Xcode" for
+    /// `/Applications/Xcode.app/...`), when a member executable is inside
+    /// one. `None` for a managed job and for an executable outside a bundle.
+    pub display_name: Option<String>,
     /// The kind of the group.
     pub kind: GroupKind,
     /// The number of verified member processes.
@@ -1136,6 +1140,7 @@ mod tests {
         let group = |name: &str, footprint: Measured<u64>| ApplicationRow {
             instance: format!("i-{name}"),
             name: name.to_owned(),
+            display_name: None,
             kind: GroupKind::Application,
             members: 1,
             footprint,

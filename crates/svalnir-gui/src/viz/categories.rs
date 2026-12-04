@@ -110,7 +110,7 @@ pub fn provenance_text(view: &CategoryView, now: SystemTime) -> String {
             view.root.display()
         ),
         CategoryOrigin::SavedScan { scan_id } => format!(
-            "Categories of the saved scan {scan_id} of {}, {age}. The files can be different now.{partial}",
+            "Categories of a saved scan of {}, {age} (scan ID {scan_id}). The files can be different now.{partial}",
             view.root.display()
         ),
     }
@@ -185,7 +185,7 @@ mod tests {
         );
         let now: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_mins(2 * 1_440 + 1);
         let text: String = provenance_text(&saved, now);
-        assert!(text.contains("saved scan scan_1"), "{text}");
+        assert!(text.contains("(scan ID scan_1)"), "{text}");
         assert!(text.contains("2 d ago"), "{text}");
         assert!(text.contains("The files can be different now."), "{text}");
         let window = view(fixture_categories(10, 10), CategoryOrigin::ThisWindow);

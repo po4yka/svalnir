@@ -592,7 +592,11 @@ fn the_cell_band_splits_the_used_space_by_category_with_a_legend(cx: &mut TestAp
     let handle = open(FixtureScenario::Healthy, cx);
     let provenance = label(handle, "disk-categories", cx).expect("provenance");
     assert!(
-        provenance.starts_with("Categories of the saved scan scan_fixture_saved of "),
+        provenance.starts_with("Categories of a saved scan of "),
+        "{provenance}"
+    );
+    assert!(
+        provenance.contains("(scan ID scan_fixture_saved)"),
         "{provenance}"
     );
     assert!(provenance.contains("2 d ago"), "{provenance}");

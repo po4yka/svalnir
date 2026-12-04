@@ -4,7 +4,7 @@
 //! and the value of a threshold with its unit.
 
 use super::common::{
-    Shown, ago, caption, card, fact, failed_body, inset, skeleton_rows, stale_line,
+    Shown, ago, caption, card, count, fact, failed_body, inset, skeleton_rows, stale_line,
 };
 use crate::{
     data::{
@@ -185,14 +185,20 @@ pub fn usage_text(usage: UsageRow) -> String {
             reserved_items,
             passes,
         } => format!(
-            "{} and {consumed_items} items used, {} and {reserved_items} items reserved, {passes} passes",
+            "{} and {} used, {} and {} reserved, {}",
             bytes(consumed_bytes),
-            bytes(reserved_bytes)
+            count(consumed_items, "item", "items"),
+            bytes(reserved_bytes),
+            count(reserved_items, "item", "items"),
+            count(passes, "pass", "passes"),
         ),
         UsageRow::Memory {
             consumed_slots,
             reserved_slots,
-        } => format!("{consumed_slots} application slots used, {reserved_slots} reserved"),
+        } => format!(
+            "{} used, {reserved_slots} reserved",
+            count(consumed_slots, "application slot", "application slots")
+        ),
     }
 }
 
@@ -205,8 +211,10 @@ pub fn journal_usage_text(usage: &JournalUsageRow) -> String {
             work_bytes,
             items,
         } => format!(
-            "{slots} application slots, {} and {items} items",
-            bytes(*work_bytes)
+            "{}, {} and {}",
+            count(slots, "application slot", "application slots"),
+            bytes(*work_bytes),
+            count(items, "item", "items"),
         ),
         JournalUsageRow::NoConsumedDispatch => "No consumed dispatch".to_owned(),
         JournalUsageRow::Unreadable(reason) => format!("{UNAVAILABLE_TEXT} ({reason})"),
@@ -567,7 +575,7 @@ mod tests {
                 consumed_slots: 1,
                 reserved_slots: 1
             }),
-            "1 application slots used, 1 reserved"
+            "1 application slot used, 1 reserved"
         );
         assert_eq!(
             journal_usage_text(&JournalUsageRow::NoConsumedDispatch),

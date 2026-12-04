@@ -263,13 +263,15 @@ fn capital(text: &str) -> String {
     })
 }
 
-/// The search roots of the revision in effect, read with no write.
+/// The search roots of the revision in effect, read with no write: the
+/// journal is opened read-only, as each other read of the window opens it.
+/// A read-write open set the settings of the journal and could write its
+/// schema into an empty journal file, with no `HOME` check and no check of
+/// the state directory.
 fn roots_in_effect(state_directory: &Path) -> Vec<String> {
-    use svalnir_agent::journal::JournalOptions;
     use svalnir_agent::observe;
     let path: PathBuf = svalnir_agent::runtime::journal_path(state_directory);
-    let Ok(Some(journal)) = observe::open_existing_journal(&path, &JournalOptions::default())
-    else {
+    let Ok(Some(journal)) = observe::open_existing_journal_read_only(&path) else {
         return Vec::new();
     };
     let Ok(stored) = observe::read_authority(&journal, observe::current_uid()) else {
@@ -495,6 +497,25 @@ fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_roots_in_effect_are_read_with_no_write_to_the_journal() {
+        let state = tempfile::tempdir().unwrap();
+        let journal: PathBuf = svalnir_agent::runtime::journal_path(state.path());
+        // An empty journal file, as an interrupted creation leaves it.
+        std::fs::write(&journal, b"").unwrap();
+        assert_eq!(roots_in_effect(state.path()), Vec::<String>::new());
+        assert_eq!(std::fs::metadata(&journal).unwrap().len(), 0);
+        let names: Vec<std::ffi::OsString> = std::fs::read_dir(state.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![journal.file_name().unwrap().to_owned()]);
+        // No journal: nothing is made.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(roots_in_effect(empty.path()), Vec::<String>::new());
+        assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn a_picked_folder_is_a_plain_path_below_the_home_directory() {

@@ -37,6 +37,8 @@ pub mod raw;
 
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(target_os = "macos")]
+pub(crate) use native::HostPort;
 #[cfg(not(target_os = "macos"))]
 #[path = "unsupported.rs"]
 mod native;

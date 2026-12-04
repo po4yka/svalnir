@@ -10,6 +10,7 @@ use std::mem::{MaybeUninit, size_of};
 use std::ptr;
 
 use super::probe::SourceFinding;
+use crate::platform::memory::HostPort;
 
 /// The `sysctl` name of the memory-pressure level.
 pub(super) const PRESSURE_LEVEL: &CStr = c"kern.memorystatus_vm_pressure_level";
@@ -112,23 +113,22 @@ pub(super) fn swap_usage() -> SourceFinding {
 pub(super) fn vm_statistics() -> SourceFinding {
     let mut statistics = MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count: libc::mach_msg_type_number_t = libc::HOST_VM_INFO64_COUNT;
-    // `libc` has no `mach_port_deallocate`, so one user reference to the
-    // host port stays in this process for each call. The port name is the
-    // same for each call and the reference count saturates, so a repeated
-    // probe does not use more port names.
-    #[expect(
-        deprecated,
-        reason = "libc directs to the mach2 crate, which is not a workspace dependency"
-    )]
-    // SAFETY: The function has no argument and returns a port name.
-    let host = unsafe { libc::mach_host_self() };
-    // SAFETY: `statistics` is valid for writes of `count` words of
-    // `integer_t`, because `count` is `HOST_VM_INFO64_COUNT`, the size of
-    // `vm_statistics64` in those words. `count` is a live value that the
-    // kernel updates. The call reads host statistics and changes no state.
+    // The guard releases the user reference to the host port that
+    // `mach_host_self` adds, when it goes out of scope after the query.
+    let Ok(host) = HostPort::acquire() else {
+        return SourceFinding::Failed {
+            detail: "mach_host_self returned no host port.".to_owned(),
+        };
+    };
+    // SAFETY: `host.name()` is a send right to the host port that lives
+    // until the end of this function. `statistics` is valid for writes of
+    // `count` words of `integer_t`, because `count` is
+    // `HOST_VM_INFO64_COUNT`, the size of `vm_statistics64` in those words.
+    // `count` is a live value that the kernel updates. The call reads host
+    // statistics and changes no state.
     let status = unsafe {
         libc::host_statistics64(
-            host,
+            host.name(),
             libc::HOST_VM_INFO64,
             statistics.as_mut_ptr().cast(),
             &raw mut count,

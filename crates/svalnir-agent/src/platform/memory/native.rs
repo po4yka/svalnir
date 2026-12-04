@@ -161,10 +161,12 @@ pub(super) fn boot_session_uuid() -> Result<String, UnavailableReason> {
 
 /// A send right to the host port. The drop releases the user reference that
 /// `mach_host_self` added.
-struct HostPort(mach_port_t);
+pub(crate) struct HostPort(mach_port_t);
 
 impl HostPort {
-    fn acquire() -> Result<Self, UnavailableReason> {
+    /// A new user reference to the host port. `TransientFailure` when the
+    /// task has no host port.
+    pub(crate) fn acquire() -> Result<Self, UnavailableReason> {
         // SAFETY: the call has no argument and no precondition.
         let port: mach_port_t = unsafe { mach_host_self() };
         if port == 0 {
@@ -172,6 +174,11 @@ impl HostPort {
             return Err(UnavailableReason::TransientFailure);
         }
         Ok(Self(port))
+    }
+
+    /// The port name, valid while `self` lives.
+    pub(crate) fn name(&self) -> mach_port_t {
+        self.0
     }
 }
 

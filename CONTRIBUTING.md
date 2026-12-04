@@ -122,7 +122,7 @@ scripts/check.sh fmt clippy
 | `clippy` | Clippy, warnings are errors | `[workspace.lints]` in `Cargo.toml`, `clippy.toml` |
 | `test` | `cargo test --workspace` | Crate manifests |
 | `doc` | rustdoc, warnings are errors | `[workspace.lints.rustdoc]` in `Cargo.toml` |
-| `deny` | cargo-deny: advisories, licenses, bans, sources | `deny.toml` |
+| `deny` | cargo-deny: advisories, licenses, bans, sources; for `fuzz/Cargo.lock`, advisories, bans, and sources only (`libfuzzer-sys` has the NCSA license, and `fuzz/` is in no artifact) | `deny.toml` |
 | `typos` | typos | `typos.toml` |
 | `links` | lychee, offline: relative links and heading anchors in Markdown | `lychee.toml` |
 | `workflows` | actionlint and zizmor | `.github/workflows/` |

@@ -52,7 +52,7 @@ use crate::platform::process::{
     CollectionContext as ProcessContext, DarwinProcessSource, ProcessCollector, ProcessSnapshot,
     ProcessSource, application_candidates, control_plane_of_this_process, instance_count,
 };
-use crate::platform::sleep::sleep_between;
+use crate::platform::sleep::SleepContinuity;
 use crate::platform::volume::{MountedVolume, collect_capacity, volume_at};
 use crate::protection::ProtectedLocations;
 use crate::rules::{DiscoveryLimits, ReviewedRules, SharedEnvironment, SourceEnvironment};
@@ -111,7 +111,7 @@ pub struct SystemAgentClock {
 /// The cumulative sleep time of the host as the clock read it last.
 struct SleepWatch {
     context: Arc<CollectionContext>,
-    last: Mutex<Reading<Nanoseconds>>,
+    continuity: Mutex<SleepContinuity>,
 }
 
 impl fmt::Debug for SystemAgentClock {
@@ -147,7 +147,7 @@ impl SystemAgentClock {
         Self {
             sleep: Some(SleepWatch {
                 context: Arc::clone(context),
-                last: Mutex::new(context.sleep_time()),
+                continuity: Mutex::new(SleepContinuity::starting_at(&context.sleep_time())),
             }),
             ..Self::new(context)
         }
@@ -191,14 +191,11 @@ impl AgentClock for SystemAgentClock {
             return false;
         };
         let now: Reading<Nanoseconds> = watch.context.sleep_time();
-        let slept: bool = {
-            let mut last = watch.last.lock().unwrap_or_else(PoisonError::into_inner);
-            // A sleep time that is not available gives no evidence that
-            // the host did not sleep.
-            let slept: bool = sleep_between(&last, &now).is_err();
-            *last = now;
-            slept
-        };
+        let slept: bool = watch
+            .continuity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(&now);
         if slept {
             self.mark_discontinuity();
         }
@@ -366,7 +363,7 @@ pub struct SystemCollector {
     principal: Uid,
     selector: Option<VolumeSelector>,
     volumes: KnownVolumes,
-    last_sleep: Reading<Nanoseconds>,
+    sleep: SleepContinuity,
 }
 
 impl fmt::Debug for SystemCollector {
@@ -505,21 +502,20 @@ impl Collector for SystemCollector {
     fn collect(&mut self) -> Sample {
         let mut sample: Sample = Sample::default();
         // A sleep between two collections is a clock discontinuity. A
-        // sleep time that is not available gives no evidence that the
-        // host did not sleep.
+        // sleep time that is not available hides no sleep: the next one
+        // with a value shows it ([`SleepContinuity`]).
         let observed: Option<Observation<Nanoseconds>> = self.context.sleep_time_observation().ok();
         let sleep: Reading<Nanoseconds> = observed.as_ref().map_or(
             Reading::Unavailable(UnavailableReason::NotCollected),
             |observation| observation.reading.clone(),
         );
         sample.sleep_time = observed;
-        if sleep_between(&self.last_sleep, &sleep).is_err() {
-            sample.woke = true;
-            if !sleep.is_available() {
-                sample.degraded.push("sleep_time".to_owned());
-            }
+        if !sleep.is_available() {
+            sample.degraded.push("sleep_time".to_owned());
         }
-        self.last_sleep = sleep;
+        if self.sleep.observe(&sleep) {
+            sample.woke = true;
+        }
         self.collect_volumes(&mut sample);
         self.collect_memory(&mut sample);
         sample
@@ -639,7 +635,7 @@ pub fn system_parts(
         principal,
         selector: VolumeSelector::new(STARTUP_DATA_SELECTOR),
         volumes: Arc::clone(&volumes),
-        last_sleep: context.sleep_time(),
+        sleep: SleepContinuity::starting_at(&context.sleep_time()),
     };
     let driver: DriverParts = DriverParts {
         clock: Arc::clone(&clock) as Arc<dyn AgentClock>,

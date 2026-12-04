@@ -41,7 +41,8 @@ pub use model::{
     AdmittedOwnerStep, OwnerAdmissionRefusal, OwnerExecutorConfig, OwnerFault, OwnerOutcome,
     OwnerStepOutcome, code,
 };
-pub use native::ResponsibilitySymbols;
+#[cfg(test)]
+pub(crate) use native::ResponsibilitySymbols;
 pub use query::{QueryFailure, QueryOutput, ReadQuery, run_read_query};
 pub use verify::{
     ExecutableKind, ExecutableProblem, examine_executable, examine_program, executable_kind,

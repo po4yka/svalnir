@@ -19,14 +19,21 @@ use svalnir_core::file::FileObjectEvidence;
 use svalnir_core::process::ProcessStartTime;
 
 /// The names of the responsibility functions and of their image.
+///
+/// [`Responsibility::resolve`] loads the image and calls the functions with
+/// the signatures of the system functions, so a value that names another
+/// image or function would call code with a wrong signature. The type and
+/// its fields are therefore private to the crate: no public API can choose
+/// the image or a symbol. The crate uses the [`Default`] names, and a test
+/// replaces a name only with the name of a function that is absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResponsibilitySymbols {
+pub(crate) struct ResponsibilitySymbols {
     /// The path of the image that has the two functions.
-    pub image: &'static CStr,
+    pub(crate) image: &'static CStr,
     /// The function that sets the disclaim in the start attributes.
-    pub disclaim: &'static CStr,
+    pub(crate) disclaim: &'static CStr,
     /// The function that gives the responsible process of a process.
-    pub responsible: &'static CStr,
+    pub(crate) responsible: &'static CStr,
 }
 
 impl Default for ResponsibilitySymbols {
@@ -78,7 +85,9 @@ impl Responsibility {
         let disclaim: *mut c_void = symbol(handle, symbols.disclaim)?;
         let responsible: *mut c_void = symbol(handle, symbols.responsible)?;
         // SAFETY: the symbol is the function of the system `int
-        // responsibility_spawnattrs_setdisclaim(posix_spawnattr_t *, int)`.
+        // responsibility_spawnattrs_setdisclaim(posix_spawnattr_t *, int)`:
+        // `ResponsibilitySymbols` is private to the crate, which names only
+        // the system functions (or, in a test, a function that is absent).
         // A function pointer has the size and the representation of a data
         // pointer on the platforms of this crate.
         let disclaim: DisclaimFn =

@@ -103,9 +103,11 @@ pub struct OwnerExecutorConfig {
     /// At most 2 seconds.
     pub stop_grace: Duration,
     /// The names of the responsibility functions (owner decision D1 of
-    /// 2026-11-22). A test names a function that is absent to show that no
-    /// command starts without the disclaim.
-    pub responsibility: ResponsibilitySymbols,
+    /// 2026-11-22). A test of the crate names a function that is absent to
+    /// show that no command starts without the disclaim. The field is
+    /// private to the crate, so no caller outside it can make the executor
+    /// load another image or call another symbol.
+    pub(crate) responsibility: ResponsibilitySymbols,
     /// The longest wait of the worker for the record of the process of the
     /// command in the journal.
     pub record_wait: Duration,

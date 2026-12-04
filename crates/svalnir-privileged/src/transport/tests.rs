@@ -4,10 +4,11 @@ use std::time::Instant;
 
 use super::fake::FakePeer;
 use super::{
-    AGENT_SIGNING_IDENTIFIER, AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer,
-    MACH_SERVICE_NAME, MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
+    AGENT_SIGNING_IDENTIFIER, AuditToken, CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_RUNTIME,
+    CodeVerification, ConnectionCounter, ConnectionPeer, EntitlementValue, MACH_SERVICE_NAME,
+    MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
     MAX_PENALIZED_USERS, MessagePeer, PENALTY_WINDOW, PeerFacts, PeerMismatch, PeerPolicy,
-    PenaltyLimiter, PolicyError, UnverifiedReason, requirement_text,
+    PenaltyLimiter, PolicyError, SigningFacts, UnverifiedReason, check_hardening, requirement_text,
 };
 use svalnir_core::process::Uid;
 
@@ -271,4 +272,86 @@ fn the_words_of_an_audit_token_are_read_in_the_order_of_libbsm() {
     // session number.
     assert_eq!(token.audit_session(), -1);
     assert_eq!(token.pid_version(), 8);
+}
+
+/// The signing facts of a hardened peer with no debugging entitlement.
+fn hardened() -> SigningFacts {
+    SigningFacts {
+        // `CS_VALID | CS_RUNTIME`, as the kernel and the signature report
+        // them for a signed agent.
+        signature_flags: Some(CS_RUNTIME),
+        dynamic_status: Some(0x1 | CS_RUNTIME),
+        get_task_allow: EntitlementValue::Absent,
+    }
+}
+
+#[test]
+fn a_hardened_peer_with_no_debugging_entitlement_passes_the_hardening_check() {
+    assert_eq!(check_hardening(&hardened()), Ok(()));
+    let explicitly_false: SigningFacts = SigningFacts {
+        get_task_allow: EntitlementValue::False,
+        ..hardened()
+    };
+    assert_eq!(check_hardening(&explicitly_false), Ok(()));
+}
+
+#[test]
+fn a_peer_with_no_hardened_runtime_is_not_verified() {
+    for flags in [0, 0x2, 0x2_0002, !CS_RUNTIME] {
+        let facts: SigningFacts = SigningFacts {
+            signature_flags: Some(flags),
+            ..hardened()
+        };
+        assert_eq!(
+            check_hardening(&facts),
+            Err(UnverifiedReason::NotHardened),
+            "{flags:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_that_another_process_can_debug_is_not_verified() {
+    for get_task_allow in [EntitlementValue::True, EntitlementValue::Other] {
+        let facts: SigningFacts = SigningFacts {
+            get_task_allow,
+            ..hardened()
+        };
+        assert_eq!(
+            check_hardening(&facts),
+            Err(UnverifiedReason::Debuggable),
+            "{get_task_allow:?}"
+        );
+    }
+    for status in [CS_GET_TASK_ALLOW, CS_DEBUGGED] {
+        let facts: SigningFacts = SigningFacts {
+            dynamic_status: Some(0x1 | CS_RUNTIME | status),
+            ..hardened()
+        };
+        assert_eq!(
+            check_hardening(&facts),
+            Err(UnverifiedReason::Debuggable),
+            "{status:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_whose_signing_facts_are_not_available_is_not_verified() {
+    for facts in [
+        SigningFacts {
+            signature_flags: None,
+            ..hardened()
+        },
+        SigningFacts {
+            dynamic_status: None,
+            ..hardened()
+        },
+    ] {
+        assert_eq!(
+            check_hardening(&facts),
+            Err(UnverifiedReason::SigningInformationUnavailable),
+            "{facts:?}"
+        );
+    }
 }

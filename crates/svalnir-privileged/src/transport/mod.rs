@@ -15,7 +15,7 @@
 //!
 //! | Fact | Source on macOS | Use |
 //! | --- | --- | --- |
-//! | Code identity | The Security framework checks the code of the process that sent the message against the requirement of the product ([`PeerPolicy`]) | Only a verified peer is a caller. Each other peer is refused before its message is decoded. |
+//! | Code identity | The Security framework checks the code of the process that sent the message against the requirement of the product ([`PeerPolicy`]); the signature must also have the hardened runtime flag and no `com.apple.security.get-task-allow` entitlement, and the process must not be debuggable or debugged | Only a verified peer is a caller. Each other peer is refused before its message is decoded. |
 //! | Effective user | The audit token of the message | The principal of each grant lookup and of each step record. |
 //! | Login session | The audit session identifier of the audit token of the message | Each step is bound to one login session. |
 //!
@@ -317,6 +317,92 @@ pub enum UnverifiedReason {
     /// The platform gave no code object for the peer, or the check failed
     /// with another status. The value is the status of the platform.
     Platform(i32),
+    /// The code satisfies the requirement, and its signature does not
+    /// have the hardened runtime flag.
+    NotHardened,
+    /// The code satisfies the requirement, and another process can get
+    /// its task port: it has the entitlement
+    /// `com.apple.security.get-task-allow`, or the kernel reports it as
+    /// debuggable or debugged.
+    Debuggable,
+    /// The code satisfies the requirement, and the platform gave no
+    /// signing flags or entitlements for it.
+    SigningInformationUnavailable,
+}
+
+/// `CS_RUNTIME` of `kern/cs_blobs.h` (`kSecCodeSignatureRuntime`): the
+/// signature has the hardened runtime.
+pub(crate) const CS_RUNTIME: u32 = 0x0001_0000;
+
+/// `CS_GET_TASK_ALLOW` of `kern/cs_blobs.h`: the kernel permits another
+/// process to get the task port of the process.
+pub(crate) const CS_GET_TASK_ALLOW: u32 = 0x0000_0004;
+
+/// `CS_DEBUGGED` of `kern/cs_blobs.h`: a debugger attached to the process.
+pub(crate) const CS_DEBUGGED: u32 = 0x1000_0000;
+
+/// The entitlement that lets another process of the same user get the
+/// task port of a process, and thus run its code with its identity.
+pub(crate) const GET_TASK_ALLOW_ENTITLEMENT: &str = "com.apple.security.get-task-allow";
+
+/// The value of one entitlement of the signature of a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntitlementValue {
+    /// The signature has no such entitlement, or no entitlements.
+    Absent,
+    /// The entitlement is the boolean `false`.
+    False,
+    /// The entitlement is the boolean `true`.
+    True,
+    /// The entitlement has a value that is not a boolean, or the
+    /// entitlements of the signature are not a dictionary.
+    Other,
+}
+
+/// The signing facts of the code of a peer that satisfies the requirement,
+/// from `SecCodeCopySigningInformation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SigningFacts {
+    /// The flags of the signature (`kSecCodeInfoFlags`). `None` when the
+    /// platform gave no number.
+    pub(crate) signature_flags: Option<u32>,
+    /// The code signing status of the running process
+    /// (`kSecCodeInfoStatus`). `None` when the platform gave no number.
+    pub(crate) dynamic_status: Option<u32>,
+    /// The value of [`GET_TASK_ALLOW_ENTITLEMENT`].
+    pub(crate) get_task_allow: EntitlementValue,
+}
+
+/// Checks the signing facts of a peer whose code satisfies the
+/// requirement of the product.
+///
+/// The signature must have the hardened runtime flag, the entitlement
+/// [`GET_TASK_ALLOW_ENTITLEMENT`] must be absent or `false`, and the
+/// kernel must report the running process as neither debuggable nor
+/// debugged. A fact that the platform did not give is a refusal.
+///
+/// # Errors
+///
+/// Returns the [`UnverifiedReason`] of the first check that fails.
+pub(crate) fn check_hardening(facts: &SigningFacts) -> Result<(), UnverifiedReason> {
+    let (Some(signature_flags), Some(dynamic_status)) =
+        (facts.signature_flags, facts.dynamic_status)
+    else {
+        return Err(UnverifiedReason::SigningInformationUnavailable);
+    };
+    if signature_flags & CS_RUNTIME == 0 {
+        return Err(UnverifiedReason::NotHardened);
+    }
+    match facts.get_task_allow {
+        EntitlementValue::Absent | EntitlementValue::False => {}
+        EntitlementValue::True | EntitlementValue::Other => {
+            return Err(UnverifiedReason::Debuggable);
+        }
+    }
+    if dynamic_status & (CS_GET_TASK_ALLOW | CS_DEBUGGED) != 0 {
+        return Err(UnverifiedReason::Debuggable);
+    }
+    Ok(())
 }
 
 /// The result of the code identity check of one message.

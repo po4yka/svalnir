@@ -191,8 +191,10 @@ fn a_peer_that_does_not_satisfy_the_product_requirement_is_not_verified() {
 }
 
 /// The signing identifier of the test executable, when it has a
-/// signature. The linker gives an ad hoc signature on Apple silicon.
-fn own_signing_identifier() -> Option<String> {
+/// signature, and whether its signature has the hardened runtime flag.
+/// The linker gives an ad hoc signature with no such flag on Apple
+/// silicon.
+fn own_signing_identifier() -> Option<(String, bool)> {
     let executable = std::env::current_exe().ok()?;
     let output = Command::new("/usr/bin/codesign")
         .arg("--display")
@@ -201,21 +203,25 @@ fn own_signing_identifier() -> Option<String> {
         .output()
         .ok()?;
     let text: String = String::from_utf8(output.stderr).ok()?;
+    let hardened: bool = text
+        .lines()
+        .any(|line: &str| line.starts_with("CodeDirectory") && line.contains("runtime"));
     let identifier: &str = text
         .lines()
         .find_map(|line: &str| line.strip_prefix("Identifier="))?;
     let is_plain = identifier
         .bytes()
         .all(|byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
-    is_plain.then(|| identifier.to_owned())
+    is_plain.then(|| (identifier.to_owned(), hardened))
 }
 
 #[test]
 fn the_platform_check_verifies_a_peer_that_satisfies_its_requirement() {
     // The check is not a constant refusal: with a requirement that the
-    // test process satisfies, the platform verifies the same peer. The
-    // requirement of this test is not a requirement of the product.
-    let Some(identifier) = own_signing_identifier() else {
+    // test process satisfies, the platform accepts the code of the same
+    // peer, and the hardening check then decides. The requirement of this
+    // test is not a requirement of the product.
+    let Some((identifier, hardened)) = own_signing_identifier() else {
         // An executable with no signature satisfies no requirement. The
         // refusal of such a peer is the subject of the test before this
         // one.
@@ -249,7 +255,14 @@ fn the_platform_check_verifies_a_peer_that_satisfies_its_requirement() {
     other.connect().call(&frame(b"second"), RESPONSE_KEY);
 
     let seen = recorder.seen.lock().unwrap();
-    assert_eq!(seen[0].0.code(), &CodeVerification::Verified(agent_code()));
+    // An executable with no hardened runtime satisfies the requirement and
+    // is still not verified.
+    let expected: CodeVerification = if hardened {
+        CodeVerification::Verified(agent_code())
+    } else {
+        CodeVerification::Unverified(UnverifiedReason::NotHardened)
+    };
+    assert_eq!(seen[0].0.code(), &expected);
     assert_eq!(
         seen[1].0.code(),
         &CodeVerification::Unverified(UnverifiedReason::RequirementNotSatisfied)

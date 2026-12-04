@@ -3,7 +3,8 @@
 //! Each `unsafe` block of the transport is in this file. The declarations
 //! are those of the macOS SDK headers `xpc/xpc.h`, `xpc/connection.h`,
 //! `xpc/endpoint.h`, `dispatch/queue.h`, `Security/SecCode.h`,
-//! `Security/SecRequirement.h`, and `CoreFoundation/CFString.h`.
+//! `Security/SecRequirement.h`, `CoreFoundation/CFString.h`,
+//! `CoreFoundation/CFDictionary.h`, and `CoreFoundation/CFNumber.h`.
 //!
 //! # Ownership
 //!
@@ -14,6 +15,8 @@
 //!   keeps, and [`Message`] has the lifetime of the call.
 //! - [`Queue`] owns one reference to a dispatch queue.
 //! - [`Requirement`] owns one reference to a `SecRequirementRef`.
+//! - [`CfOwned`] owns one reference to a Core Foundation object. A value
+//!   of a dictionary is borrowed from the dictionary, which outlives it.
 //!
 //! # Threads
 //!
@@ -28,8 +31,10 @@
 //! `SecCodeCreateWithXPCMessage` makes the code object of the process that
 //! sent a message from the audit token of that message, not from a process
 //! identifier. `SecCodeCheckValidity` then validates that code against a
-//! requirement. The transport calls no API that takes a process
-//! identifier.
+//! requirement. `SecCodeCopySigningInformation` of the same code object
+//! gives the flags of the signature, the status of the running code, and
+//! its entitlements, for the hardening check of the transport. The
+//! transport calls no API that takes a process identifier.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -37,6 +42,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
 use block2::{Block, RcBlock};
+
+use crate::transport::{EntitlementValue, GET_TASK_ALLOW_ENTITLEMENT, SigningFacts};
 
 /// A pointer to an XPC object (`xpc_object_t`).
 type XpcObject = *mut c_void;
@@ -58,6 +65,14 @@ const MACH_SERVICE_LISTENER: u64 = 1;
 
 /// `kSecCSDefaultFlags` of `Security/CSCommon.h`.
 const SEC_CS_DEFAULT_FLAGS: u32 = 0;
+
+/// `kSecCSSigningInformation | kSecCSRequirementInformation |
+/// kSecCSDynamicInformation` of `Security/SecCode.h`: the flags of the
+/// signature, the entitlements, and the status of the running code.
+const SEC_CS_SIGNING_FACTS: u32 = (1 << 1) | (1 << 2) | (1 << 3);
+
+/// `kCFNumberSInt64Type` of `CoreFoundation/CFNumber.h`.
+const CF_NUMBER_SINT64_TYPE: isize = 4;
 
 /// `kCFStringEncodingUTF8` of `CoreFoundation/CFString.h`.
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
@@ -141,6 +156,15 @@ unsafe extern "C" {
     fn SecCodeCreateWithXPCMessage(message: XpcObject, flags: u32, target: *mut *mut c_void)
     -> i32;
     fn SecCodeCheckValidity(code: *mut c_void, flags: u32, requirement: *mut c_void) -> i32;
+    fn SecCodeCopySigningInformation(
+        code: *mut c_void,
+        flags: u32,
+        information: *mut *const c_void,
+    ) -> i32;
+
+    static kSecCodeInfoFlags: *const c_void;
+    static kSecCodeInfoStatus: *const c_void;
+    static kSecCodeInfoEntitlementsDict: *const c_void;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -153,6 +177,203 @@ unsafe extern "C" {
         is_external_representation: u8,
     ) -> *const c_void;
     fn CFRelease(object: *const c_void);
+    fn CFGetTypeID(object: *const c_void) -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFDictionaryGetValue(dictionary: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> u8;
+    fn CFBooleanGetValue(boolean: *const c_void) -> u8;
+}
+
+/// One owned reference to a Core Foundation object.
+#[derive(Debug)]
+struct CfOwned(NonNull<c_void>);
+
+impl CfOwned {
+    /// Takes the reference of a function that returned a retained object.
+    /// `None` for a null pointer.
+    fn from_owned(pointer: *const c_void) -> Option<Self> {
+        NonNull::new(pointer.cast_mut()).map(Self)
+    }
+
+    /// A string with the bytes of `text`.
+    fn string(text: &str) -> Option<Self> {
+        let length: isize = isize::try_from(text.len()).ok()?;
+        // SAFETY: `text` is valid for a read of `length` bytes of UTF-8.
+        // A null allocator is the default allocator. The function copies
+        // the bytes and returns a retained string or null.
+        let string: *const c_void = unsafe {
+            CFStringCreateWithBytes(
+                std::ptr::null(),
+                text.as_ptr(),
+                length,
+                CF_STRING_ENCODING_UTF8,
+                0,
+            )
+        };
+        Self::from_owned(string)
+    }
+
+    fn as_ptr(&self) -> *const c_void {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for CfOwned {
+    fn drop(&mut self) {
+        // SAFETY: `self` owns one reference to a live object, and this is
+        // its one release.
+        unsafe { CFRelease(self.as_ptr()) };
+    }
+}
+
+/// Whether `object` is not null and has the type `type_id`.
+///
+/// # Safety
+///
+/// `object` must be null or a live Core Foundation object.
+unsafe fn has_type(object: *const c_void, type_id: usize) -> bool {
+    // SAFETY: the caller states that a pointer that is not null is a live
+    // Core Foundation object.
+    !object.is_null() && unsafe { CFGetTypeID(object) } == type_id
+}
+
+/// The value of `key` in `dictionary`, borrowed from it. Null when the
+/// dictionary has no such key.
+///
+/// # Safety
+///
+/// `dictionary` must be a live `CFDictionaryRef`, and `key` a live
+/// Core Foundation object or null.
+unsafe fn dictionary_value(dictionary: *const c_void, key: *const c_void) -> *const c_void {
+    if key.is_null() {
+        return std::ptr::null();
+    }
+    // SAFETY: the caller states that the dictionary and the key are live.
+    // The function returns a borrowed value or null.
+    unsafe { CFDictionaryGetValue(dictionary, key) }
+}
+
+/// The 32-bit value of the number of `key` in `dictionary`. `None` when
+/// the key has no number or the number does not fit 32 bits.
+///
+/// # Safety
+///
+/// `dictionary` must be a live `CFDictionaryRef`, and `key` a live
+/// Core Foundation object or null.
+unsafe fn dictionary_number(dictionary: *const c_void, key: *const c_void) -> Option<u32> {
+    // SAFETY: the caller states the conditions of `dictionary_value`.
+    let number: *const c_void = unsafe { dictionary_value(dictionary, key) };
+    // SAFETY: the call has no precondition.
+    let number_type: usize = unsafe { CFNumberGetTypeID() };
+    // SAFETY: `number` is null or a value of the live dictionary.
+    if !unsafe { has_type(number, number_type) } {
+        return None;
+    }
+    let mut value: i64 = 0;
+    // SAFETY: `number` is a live `CFNumberRef`, and `value` is valid for a
+    // write of one `SInt64`.
+    let exact: u8 = unsafe {
+        CFNumberGetValue(
+            number,
+            CF_NUMBER_SINT64_TYPE,
+            (&raw mut value).cast::<c_void>(),
+        )
+    };
+    if exact == 0 {
+        return None;
+    }
+    u32::try_from(value).ok()
+}
+
+/// The value of the entitlement `name` in the entitlements of
+/// `information`.
+///
+/// # Safety
+///
+/// `information` must be a live `CFDictionaryRef` of
+/// `SecCodeCopySigningInformation`.
+unsafe fn entitlement(information: *const c_void, name: &str) -> EntitlementValue {
+    // SAFETY: the information is live, and the key is a constant of the
+    // Security framework, which lives for the process.
+    let entitlements: *const c_void =
+        unsafe { dictionary_value(information, kSecCodeInfoEntitlementsDict) };
+    if entitlements.is_null() {
+        return EntitlementValue::Absent;
+    }
+    // SAFETY: the call has no precondition.
+    let dictionary_type: usize = unsafe { CFDictionaryGetTypeID() };
+    // SAFETY: `entitlements` is a value of the live dictionary.
+    if !unsafe { has_type(entitlements, dictionary_type) } {
+        return EntitlementValue::Other;
+    }
+    let Some(key) = CfOwned::string(name) else {
+        return EntitlementValue::Other;
+    };
+    // SAFETY: `entitlements` is a live dictionary, and `key` a live string.
+    let value: *const c_void = unsafe { dictionary_value(entitlements, key.as_ptr()) };
+    if value.is_null() {
+        return EntitlementValue::Absent;
+    }
+    // SAFETY: the call has no precondition.
+    let boolean_type: usize = unsafe { CFBooleanGetTypeID() };
+    // SAFETY: `value` is a value of the live dictionary.
+    if !unsafe { has_type(value, boolean_type) } {
+        return EntitlementValue::Other;
+    }
+    // SAFETY: `value` is a live `CFBooleanRef`.
+    if unsafe { CFBooleanGetValue(value) } == 0 {
+        EntitlementValue::False
+    } else {
+        EntitlementValue::True
+    }
+}
+
+/// The signing facts of the code object `code`. Each fact that the
+/// platform does not give is absent from the result, and the entitlement
+/// is then not a permitted value.
+///
+/// # Safety
+///
+/// `code` must be a live `SecCodeRef`.
+unsafe fn signing_facts(code: *mut c_void) -> SigningFacts {
+    let unavailable: SigningFacts = SigningFacts {
+        signature_flags: None,
+        dynamic_status: None,
+        get_task_allow: EntitlementValue::Other,
+    };
+    let mut information: *const c_void = std::ptr::null();
+    // SAFETY: the caller states that `code` is live, and `information` is
+    // valid for a write of one pointer. The function writes a retained
+    // dictionary or nothing.
+    let status: i32 =
+        unsafe { SecCodeCopySigningInformation(code, SEC_CS_SIGNING_FACTS, &raw mut information) };
+    let Some(information) = CfOwned::from_owned(information) else {
+        return unavailable;
+    };
+    // SAFETY: the call has no precondition.
+    let dictionary_type: usize = unsafe { CFDictionaryGetTypeID() };
+    // SAFETY: `information` is a live object that this function owns.
+    if status != 0 || !unsafe { has_type(information.as_ptr(), dictionary_type) } {
+        return unavailable;
+    }
+    // SAFETY: `information` is a live dictionary, and the key is a
+    // constant of the Security framework, which lives for the process.
+    let signature_flags: Option<u32> =
+        unsafe { dictionary_number(information.as_ptr(), kSecCodeInfoFlags) };
+    // SAFETY: as for `signature_flags`.
+    let dynamic_status: Option<u32> =
+        unsafe { dictionary_number(information.as_ptr(), kSecCodeInfoStatus) };
+    // SAFETY: `information` is the live dictionary of
+    // `SecCodeCopySigningInformation`.
+    let get_task_allow: EntitlementValue =
+        unsafe { entitlement(information.as_ptr(), GET_TASK_ALLOW_ENTITLEMENT) };
+    SigningFacts {
+        signature_flags,
+        dynamic_status,
+        get_task_allow,
+    }
 }
 
 /// One owned reference to an XPC object.
@@ -556,14 +777,15 @@ impl Requirement {
     }
 
     /// Checks that the code of the process that sent `message` is valid
-    /// and satisfies the requirement.
+    /// and satisfies the requirement, and reads the signing facts of that
+    /// same code object.
     ///
     /// # Errors
     ///
     /// Returns the status of the Security framework: `errSecCSReqFailed`
     /// when the code does not satisfy the requirement, `errSecCSUnsigned`
     /// when it has no signature, or another status.
-    pub(super) fn check(&self, message: Message<'_>) -> Result<(), i32> {
+    pub(super) fn check(&self, message: Message<'_>) -> Result<SigningFacts, i32> {
         let mut code: *mut c_void = std::ptr::null_mut();
         // SAFETY: `message` is a live dictionary that a connection
         // received, and `code` is valid for a write of one pointer. On
@@ -585,10 +807,14 @@ impl Requirement {
         } else {
             status
         };
+        let facts: Option<SigningFacts> = (validity == 0).then(|| {
+            // SAFETY: `code` is a live code object until its release below.
+            unsafe { signing_facts(code.as_ptr()) }
+        });
         // SAFETY: `code` is the retained object of this function, and
         // this is its one release.
         unsafe { CFRelease(code.as_ptr()) };
-        if validity == 0 { Ok(()) } else { Err(validity) }
+        facts.ok_or(validity)
     }
 }
 

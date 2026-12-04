@@ -15,7 +15,7 @@
 //!
 //! | Fact | Call |
 //! | --- | --- |
-//! | Code identity | `SecCodeCreateWithXPCMessage` for the message, then `SecCodeCheckValidity` against the requirement of the [`PeerPolicy`] |
+//! | Code identity | `SecCodeCreateWithXPCMessage` for the message, then `SecCodeCheckValidity` against the requirement of the [`PeerPolicy`], then `SecCodeCopySigningInformation` of the same code object: the hardened runtime flag, no `com.apple.security.get-task-allow` entitlement, and a process that the kernel reports as neither debuggable nor debugged |
 //! | Effective user | The audit token of the message (`xpc_dictionary_get_audit_token`) |
 //! | Login session | The audit session identifier of the same audit token |
 //!
@@ -75,7 +75,7 @@ use std::time::Instant;
 use super::{
     AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer, MessagePeer, PeerFacts,
     PeerPolicy, PenaltyLimiter, Reply, RequestHandler, Transport, TransportError, UnverifiedReason,
-    requirement_text,
+    check_hardening, requirement_text,
 };
 use crate::request::{CodeIdentity, MAX_ENCODED_REQUEST_BYTES};
 
@@ -131,7 +131,10 @@ impl Verifier {
                 requirement,
                 ..
             } => match requirement.check(message) {
-                Ok(()) => CodeVerification::Verified(identity.clone()),
+                Ok(facts) => match check_hardening(&facts) {
+                    Ok(()) => CodeVerification::Verified(identity.clone()),
+                    Err(reason) => CodeVerification::Unverified(reason),
+                },
                 Err(sys::ERR_SEC_CS_REQ_FAILED) => {
                     CodeVerification::Unverified(UnverifiedReason::RequirementNotSatisfied)
                 }

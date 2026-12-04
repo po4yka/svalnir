@@ -246,7 +246,7 @@ const MAX_SCANS_DELETED_FOR_ROOM: usize = 64;
 ///
 /// When the size limit of the store refuses the save, the oldest saved
 /// scans are deleted one at a time, at most
-/// [`MAX_SCANS_DELETED_FOR_ROOM`], and the save is tried again: a new scan
+/// `MAX_SCANS_DELETED_FOR_ROOM`, and the save is tried again: a new scan
 /// replaces an older one, and the metric samples stay. With no older scan
 /// left, the record is saved with no index, and a reader of the record
 /// finds no row of its index. Returns whether the index was saved.

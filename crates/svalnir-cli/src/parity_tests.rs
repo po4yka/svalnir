@@ -759,7 +759,7 @@ fn give_application(
                 };
                 identity.association = ProcessAssociation::Application {
                     instance_id: instance.clone(),
-                    bundle_identifier: "dev.po4yka.svalnir.test-app".to_owned(),
+                    bundle_identifier: "com.example.test-app".to_owned(),
                     attribution,
                 };
                 if let (Some(executable), Some(path)) = (identity.executable.as_mut(), path) {

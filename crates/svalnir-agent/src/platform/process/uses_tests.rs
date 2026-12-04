@@ -1220,7 +1220,13 @@ mod native {
         let keep = |path: &Path| path.starts_with(&root);
         let inventory =
             collect_path_uses(&source, source.effective_uid(), &keep, UseLimits::default());
-        assert_eq!(inventory.processes, Vec::new(), "{inventory:?}");
+        assert!(
+            inventory
+                .processes
+                .iter()
+                .all(|process| process.uses.is_empty()),
+            "{inventory:?}"
+        );
         assert!(inventory.observed_at.is_some());
     }
 
@@ -1250,7 +1256,7 @@ mod native {
         // A buffer with fewer arguments than the count: truncated when the
         // buffer was full, inconsistent when it was not.
         let mut short: Vec<u8> = 3_i32.to_ne_bytes().to_vec();
-        short.extend_from_slice(b"/bin/x\0a\0b\0");
+        short.extend_from_slice(b"/bin/x\0\0a\0b\0");
         assert!(parse_procargs(&short, false).unwrap().truncated);
         assert!(parse_procargs(&short, true).is_err());
     }

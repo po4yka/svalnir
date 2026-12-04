@@ -1291,9 +1291,10 @@ pub(super) fn cleanup_content(
     for name in names {
         let binding: FileBinding = tree.binding(name);
         total = total.checked_add(binding.charge).unwrap();
-        let target_id = TargetId::new(format!("{plan}_target_{name}")).unwrap();
+        let key: String = name.replace('/', "_");
+        let target_id = TargetId::new(format!("{plan}_target_{key}")).unwrap();
         content.steps.push(PlannedStep {
-            step_id: StepId::new(format!("{plan}_step_{name}")).unwrap(),
+            step_id: StepId::new(format!("{plan}_step_{key}")).unwrap(),
             action_class: class.clone(),
             target_id: target_id.clone(),
         });

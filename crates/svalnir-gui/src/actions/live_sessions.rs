@@ -184,6 +184,8 @@ pub(super) fn prepare(path: &Path, stop: &SessionStop) -> Result<StopProposal, A
     }
     notes.dedup();
     Ok(StopProposal {
+        membership: client::GroupMembership::Bundle,
+        outside: 0,
         instance: stop.key(),
         name: stop.name(),
         targets,

@@ -720,7 +720,11 @@ fn send_fixture_stop(
         tracing::error!("the fixture has no group that the catalog does not protect");
         return;
     };
-    let proposal = match source.actions().prepare_stop(&group.instance, &group.name) {
+    let proposal = match source.actions().prepare_stop(
+        &group.instance,
+        &group.name,
+        svalnir_agent::client::GroupMembership::Bundle,
+    ) {
         Ok(proposal) => proposal,
         Err(state) => {
             tracing::error!(?state, "the fixture made no stop plan");

@@ -30,7 +30,10 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
-use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
+use svalnir_agent::{
+    client::{GroupMembership, storage::FolderChoice},
+    scan::CancellationToken,
+};
 
 /// How often the model copies the scan progress.
 // design-lint: allow(the interval of the progress copies of a scan, not motion)
@@ -894,22 +897,43 @@ impl AppModel {
         true
     }
 
-    /// Makes new plans in the open stop dialog of the group `instance`.
-    /// Does nothing when no stop dialog of `instance` is open.
+    /// Makes new plans in the open stop dialog of the group `instance`,
+    /// with the membership of the dialog. Does nothing when no stop dialog
+    /// of `instance` is open.
     pub fn renew_stop(&mut self, instance: &str, name: &str, cx: &mut Context<Self>) {
         if let Some(request) = self.actions.renew_stop(instance) {
             self.make_stop_plans(request, instance, name, cx);
         }
     }
 
-    /// Makes the plans of the preparation `request` on a background thread.
+    /// Changes the membership of the open stop dialog of the group
+    /// `instance` and makes its plans again from a new reading of the
+    /// processes, on a background thread. The plans that the dialog showed
+    /// are not kept, so the dialog sends only the plans that it shows. Does
+    /// nothing when no stop dialog of `instance` is open or when the
+    /// membership does not change.
+    pub fn set_stop_membership(
+        &mut self,
+        instance: &str,
+        name: &str,
+        membership: GroupMembership,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(request) = self.actions.set_stop_membership(instance, membership) {
+            self.make_stop_plans(request, instance, name, cx);
+        }
+    }
+
+    /// Makes the plans of the preparation `request` on a background thread,
+    /// with the membership of the open dialog.
     fn make_stop_plans(&self, request: u64, instance: &str, name: &str, cx: &mut Context<Self>) {
         cx.notify();
         let port: Arc<dyn ActionPort> = Arc::clone(&self.port);
         let (instance, name): (String, String) = (instance.to_owned(), name.to_owned());
+        let membership: GroupMembership = self.actions.stop_membership;
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = cx
-                .background_spawn(async move { port.prepare_stop(&instance, &name) })
+                .background_spawn(async move { port.prepare_stop(&instance, &name, membership) })
                 .await;
             if this
                 .update(cx, |model, cx| {

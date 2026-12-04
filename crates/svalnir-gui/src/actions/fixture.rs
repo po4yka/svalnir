@@ -15,7 +15,10 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
-use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
+use svalnir_agent::{
+    client::{GroupMembership, storage::FolderChoice},
+    scan::CancellationToken,
+};
 
 /// The answer of the fixture path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +106,11 @@ const FIXTURE_NOTE: &str = "(Fixture: nothing was written.)";
 /// The helper processes that a fixture stop plan binds after the members
 /// of the process list.
 pub const FIXTURE_HELPERS: i32 = 14;
+
+/// The processes that macOS attributes to each fixture group from outside
+/// its bundle, as a terminal of an editor starts them: a stop binds them
+/// only with [`GroupMembership::Attributed`].
+pub const FIXTURE_OUTSIDE: [&str; 2] = ["node", "java"];
 
 /// A bound process of a fixture plan, with synthetic identity evidence.
 fn fixture_target(pid: i32, name: String, group: &str) -> StopTarget {
@@ -368,6 +376,8 @@ impl ActionPort for FixturePort {
             }
         };
         Ok(StopProposal {
+            membership: GroupMembership::Bundle,
+            outside: 0,
             instance: stop.key(),
             name: stop.name(),
             targets,
@@ -379,7 +389,12 @@ impl ActionPort for FixturePort {
         })
     }
 
-    fn prepare_stop(&self, instance: &str, name: &str) -> Result<StopProposal, ActionState> {
+    fn prepare_stop(
+        &self,
+        instance: &str,
+        name: &str,
+        membership: GroupMembership,
+    ) -> Result<StopProposal, ActionState> {
         if self.script == ActionScript::Unavailable {
             return Err(ActionState::Unavailable(Unavailable::NoAgent));
         }
@@ -417,9 +432,23 @@ impl ActionPort for FixturePort {
                 name,
             ));
         }
+        let mut notes: Vec<String> = Vec::new();
+        for (index, process) in (1..).zip(FIXTURE_OUTSIDE) {
+            let pid: i32 = base + 500 + index;
+            match membership {
+                GroupMembership::Attributed => {
+                    targets.push(fixture_target(pid, process.to_owned(), name));
+                }
+                GroupMembership::Bundle => notes.push(format!(
+                    "PID {pid} ({process}) is not in the plans: macOS attributes it to {name}, and it runs from outside the bundle of the application."
+                )),
+            }
+        }
         Ok(StopProposal {
+            membership,
+            outside: FIXTURE_OUTSIDE.len(),
             scope: crate::actions::StopScope::Group,
-            notes: Vec::new(),
+            notes,
             instance: instance.to_owned(),
             name: name.to_owned(),
             targets,
@@ -523,14 +552,27 @@ mod tests {
             .first()
             .unwrap_or_else(|| panic!("the fixture has no group"));
         let proposal = port
-            .prepare_stop(&group.instance, &group.name)
+            .prepare_stop(&group.instance, &group.name, GroupMembership::Bundle)
             .unwrap_or_else(|state| panic!("{state:?}"));
         assert_ne!(proposal.targets, Vec::new());
         assert!(!proposal.expired(SystemTime::now()));
+        // The default plans leave out the processes outside the bundle and
+        // name each one; the attributed choice binds them.
+        assert_eq!(proposal.outside, FIXTURE_OUTSIDE.len());
+        assert_eq!(proposal.notes.len(), FIXTURE_OUTSIDE.len());
+        let wider = port
+            .prepare_stop(&group.instance, &group.name, GroupMembership::Attributed)
+            .unwrap_or_else(|state| panic!("{state:?}"));
+        assert_eq!(wider.membership, GroupMembership::Attributed);
+        assert_eq!(
+            wider.targets.len(),
+            proposal.targets.len() + FIXTURE_OUTSIDE.len()
+        );
+        assert_eq!(wider.notes.len(), 0);
         let unavailable = FixturePort::new(FixtureScenario::Healthy, ActionScript::Unavailable);
         assert!(
             unavailable
-                .prepare_stop(&group.instance, &group.name)
+                .prepare_stop(&group.instance, &group.name, GroupMembership::Bundle)
                 .is_err()
         );
     }

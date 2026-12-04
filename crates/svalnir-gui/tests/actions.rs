@@ -358,6 +358,84 @@ fn a_stop_shows_the_bound_processes_and_is_done_only_after_the_exit(cx: &mut Tes
     );
 }
 
+/// The plans of the open stop dialog, when they are ready.
+fn open_proposal(
+    view: &Entity<MainWindow>,
+    cx: &mut TestAppContext,
+) -> Option<Arc<svalnir_gui::actions::StopProposal>> {
+    cx.update(
+        |cx| match view.read(cx).model().read(cx).actions.stop.as_ref() {
+            Some((_, svalnir_gui::actions::Proposal::Ready(proposal))) => {
+                Some(Arc::clone(proposal))
+            }
+            _ => None,
+        },
+    )
+}
+
+#[gpui_kit::test]
+fn a_group_stop_binds_the_bundle_until_the_toggle_includes_the_attributed_members(
+    cx: &mut TestAppContext,
+) {
+    use svalnir_agent::client::GroupMembership;
+    use svalnir_gui::actions::fixture::FIXTURE_OUTSIDE;
+
+    let (handle, view) = open(
+        FixtureSource::new(FixtureScenario::Healthy),
+        Screen::Applications,
+        cx,
+    );
+    let (instance, _name) = stoppable_group(&view, cx);
+    click(handle, &format!("applications-stop-{instance}"), cx);
+    // The default plans bind the bundle, and a caption names each process
+    // outside the bundle that they leave out.
+    let narrow = open_proposal(&view, cx).expect("plans");
+    assert_eq!(narrow.membership, GroupMembership::Bundle);
+    let object = label(handle, "confirm-object", cx).expect("object");
+    assert!(object.contains("its bundle helpers only"), "{object}");
+    let note = label(handle, "confirm-note-0", cx).expect("note");
+    assert!(note.contains("outside the bundle"), "{note}");
+    let toggle = label(handle, "confirm-include-attributed", cx).expect("toggle");
+    assert!(
+        toggle.starts_with(&format!(
+            "Include processes started by the app outside its bundle ({})",
+            FIXTURE_OUTSIDE.len()
+        )),
+        "{toggle}"
+    );
+
+    // The toggle makes new plans, which the dialog lists and sends.
+    click(handle, "confirm-include-attributed", cx);
+    let wide = open_proposal(&view, cx).expect("new plans");
+    assert_eq!(wide.membership, GroupMembership::Attributed);
+    assert_eq!(
+        wide.targets.len(),
+        narrow.targets.len() + FIXTURE_OUTSIDE.len()
+    );
+    assert_eq!(label(handle, "confirm-note-0", cx), None);
+    for target in &wide.targets {
+        assert!(
+            label(handle, &format!("confirm-target-{}", target.pid), cx).is_some(),
+            "PID {} is not listed",
+            target.pid
+        );
+    }
+    // The toggle back gives the bundle again.
+    click(handle, "confirm-include-attributed", cx);
+    let back = open_proposal(&view, cx).expect("plans again");
+    assert_eq!(back.membership, GroupMembership::Bundle);
+    assert_eq!(back.targets.len(), narrow.targets.len());
+    // A new dialog starts with the bundle.
+    click(handle, "confirm-include-attributed", cx);
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    click(handle, &format!("applications-stop-{instance}"), cx);
+    let again = open_proposal(&view, cx).expect("plans of a new dialog");
+    assert_eq!(again.membership, GroupMembership::Bundle);
+    assert_eq!(state_of(&view, &Slot::Stop(instance), cx), None);
+}
+
 #[gpui_kit::test]
 fn escape_cancels_the_stop_confirmation(cx: &mut TestAppContext) {
     let (handle, view) = open(

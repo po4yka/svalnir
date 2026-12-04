@@ -550,7 +550,7 @@ fn control_card(tokens: &Tokens) -> AnyElement {
         ),
         (
             "applications-stop-note",
-            "Stop makes a quit plan and a force-quit plan for the verified members of the group and shows the processes that they bind. The agent admits the plan that you confirm; with no agent, nothing is sent. A stop is done only when the agent confirms the exit.",
+            "Stop makes a quit plan and a force-quit plan for the verified members of the group and shows the processes that they bind: for an application, its process and its bundle helpers, unless the confirmation includes the processes that it started outside its bundle. The agent admits the plan that you confirm; with no agent, nothing is sent. A stop is done only when the agent confirms the exit.",
         ),
         (
             "applications-growth-note",

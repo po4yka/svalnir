@@ -34,6 +34,7 @@ use gpui_kit::{
     div, point, px,
 };
 use std::{sync::Arc, time::SystemTime};
+use svalnir_agent::client::GroupMembership;
 use svalnir_core::{action::ActionClass, policy::PolicyId};
 
 /// The height of the list of bound processes in a stop confirmation. A
@@ -375,30 +376,88 @@ fn target_list(
     list.into_any_element()
 }
 
-/// The body of a stop confirmation with ready plans.
-fn stop_body(
-    proposal: &StopProposal,
-    now: SystemTime,
-    scroll: &ScrollHandle,
-    focus: &FocusHandle,
-    mono: &SharedString,
-    tokens: &Tokens,
-) -> AnyElement {
+/// The label of the membership toggle of a stop confirmation of a group:
+/// the processes that macOS attributes to the application from outside its
+/// bundle, with their count in the reading of the plans.
+#[must_use]
+pub fn membership_toggle_label(outside: usize) -> String {
+    format!("Include processes started by the app outside its bundle ({outside})")
+}
+
+/// The object sentence of a stop confirmation of a group, which names the
+/// membership of the plans.
+#[must_use]
+pub fn group_stop_sentence(proposal: &StopProposal) -> String {
     let count: usize = proposal.targets.len();
     let processes: &str = if count == 1 { "process" } else { "processes" };
-    v_flex()
+    let members: &str = match proposal.membership {
+        GroupMembership::Attributed => {
+            "the application, its bundle helpers, and the processes that it started outside its bundle"
+        }
+        GroupMembership::Bundle if proposal.outside > 0 => {
+            "the application and its bundle helpers only"
+        }
+        GroupMembership::Bundle => "the members of the group",
+    };
+    format!(
+        "The plans bind {count} {processes} of {}: {members}, each with the identity evidence below. A process that starts later is not in the plans, and a process whose evidence changed is not signaled.",
+        proposal.name
+    )
+}
+
+/// The body of a stop confirmation with ready plans: the object, the bound
+/// processes, the attributed members that the plans leave out, the toggle
+/// of the membership when the reading has such members, the consequence,
+/// and the expiry.
+fn stop_body(
+    proposal: &StopProposal,
+    model: &Entity<AppModel>,
+    now: SystemTime,
+    (scroll, focus): (&ScrollHandle, &FocusHandle),
+    (mono, tokens): (&SharedString, &Tokens),
+) -> AnyElement {
+    let mut body = v_flex()
         .gap(tokens::SPACE_2)
         .child(body_line(
             "confirm-object",
-            format!(
-                "The plans bind {count} {processes} of {}, each with the identity evidence below. A process that starts later is not in the plans, and a process whose evidence changed is not signaled.",
-                proposal.name
-            ),
+            group_stop_sentence(proposal),
             false,
             tokens,
         ))
-        .child(target_list(proposal, scroll, focus, mono, tokens))
-        .child(body_line(
+        .child(target_list(proposal, scroll, focus, mono, tokens));
+    for (index, note) in proposal.notes.iter().enumerate() {
+        body = body.child(caption(
+            SharedString::from(format!("confirm-note-{index}")),
+            note.clone(),
+            tokens,
+        ));
+    }
+    // The toggle makes new plans from a new reading; the dialog then shows
+    // and sends only those plans.
+    if proposal.outside > 0 {
+        let toggle_model: Entity<AppModel> = model.clone();
+        let (instance, name): (String, String) = (proposal.instance.clone(), proposal.name.clone());
+        let label: String = membership_toggle_label(proposal.outside);
+        body = body.child(
+            Checkbox::new("confirm-include-attributed")
+                .label(label.clone())
+                .accessibility_label(format!(
+                    "{label}. A change makes new plans from a new reading of the processes."
+                ))
+                .checked(proposal.membership == GroupMembership::Attributed)
+                .on_click(move |value, _, cx| {
+                    let membership: GroupMembership = if *value {
+                        GroupMembership::Attributed
+                    } else {
+                        GroupMembership::Bundle
+                    };
+                    toggle_model.update(cx, |model, cx| {
+                        model.set_stop_membership(&instance, &name, membership, cx);
+                    });
+                }),
+        );
+    }
+    body.child(body_line(
             "confirm-consequence",
             "Quit asks each process to exit. Force quit ends each process at once. Unsaved data of the processes can be lost. A stop has no undo.",
             false,
@@ -500,7 +559,13 @@ pub fn open_stop(
                     force: true,
                 };
                 dialog
-                    .child(stop_body(&proposal, now, &scroll, &focus, &mono, tokens))
+                    .child(stop_body(
+                        &proposal,
+                        &model,
+                        now,
+                        (&scroll, &focus),
+                        (&mono, tokens),
+                    ))
                     .footer(footer(vec![
                         cancel_button(Some(model.clone())),
                         confirm_button(
@@ -916,6 +981,56 @@ mod tests {
             text,
             "An eligible incident then proceeds with no further question. The guard can ask an application to quit, and force an application to quit."
         );
+    }
+
+    #[test]
+    fn the_stop_confirmation_of_a_group_names_its_membership() {
+        use crate::actions::StopTarget;
+        let target = |pid: i32| StopTarget {
+            pid,
+            name: format!("p{pid}"),
+            start_time: 1,
+            uid: 501,
+            executable: None,
+            file: None,
+            signature: None,
+        };
+        let mut proposal = StopProposal {
+            instance: "app-1".to_owned(),
+            name: "Editor".to_owned(),
+            targets: vec![target(10), target(11)],
+            expires_at: SystemTime::UNIX_EPOCH,
+            quit: None,
+            force: None,
+            scope: StopScope::Group,
+            notes: Vec::new(),
+            membership: GroupMembership::Bundle,
+            outside: 2,
+        };
+        assert_eq!(
+            membership_toggle_label(proposal.outside),
+            "Include processes started by the app outside its bundle (2)"
+        );
+        assert!(
+            group_stop_sentence(&proposal).starts_with(
+                "The plans bind 2 processes of Editor: the application and its bundle helpers only,"
+            ),
+            "{}",
+            group_stop_sentence(&proposal)
+        );
+        proposal.membership = GroupMembership::Attributed;
+        proposal.targets.extend([target(20), target(21)]);
+        assert!(
+            group_stop_sentence(&proposal).contains(
+                "4 processes of Editor: the application, its bundle helpers, and the processes that it started outside its bundle"
+            ),
+            "{}",
+            group_stop_sentence(&proposal)
+        );
+        // A group with no member outside the bundle, as a managed job.
+        proposal.membership = GroupMembership::Bundle;
+        proposal.outside = 0;
+        assert!(group_stop_sentence(&proposal).contains(": the members of the group,"));
     }
 
     #[test]

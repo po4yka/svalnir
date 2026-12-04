@@ -27,8 +27,8 @@ use std::{
 };
 use svalnir_agent::{
     client::{
-        self, ActiveConfig, ActiveConfigError, AgentPresence, ManualStopError, ManualStopPlan,
-        StateDirectoryError, StopMode, WaitError,
+        self, ActiveConfig, ActiveConfigError, AgentPresence, GroupMembership, ManualStopError,
+        ManualStopPlan, StateDirectoryError, StopMode, WaitError,
         cancel::{self, CancelError, CancelOutcome},
         cleanup::exclusions::{ExclusionRow, exclusion_rows},
         setup::{ActivationError, RevisionProposal, activate_revision},
@@ -626,7 +626,12 @@ impl ActionPort for LivePort {
         result.unwrap_or_else(|state| state)
     }
 
-    fn prepare_stop(&self, instance: &str, name: &str) -> Result<StopProposal, ActionState> {
+    fn prepare_stop(
+        &self,
+        instance: &str,
+        name: &str,
+        membership: GroupMembership,
+    ) -> Result<StopProposal, ActionState> {
         let path: PathBuf = self.gate()?;
         let journal: OperationJournal = match observe::open_existing_journal_read_only(&path) {
             Ok(Some(journal)) => journal,
@@ -658,13 +663,21 @@ impl ActionPort for LivePort {
         // uses, so both clients bind the same processes in the same way.
         let instance_id: ApplicationInstanceId = ApplicationInstanceId::new(instance)
             .map_err(|_| ActionState::refused("group_not_found"))?;
-        let candidate: ApplicationCandidate = client::group_candidate(
-            &snapshot,
-            &protection,
-            &instance_id,
-            client::GroupMembership::Bundle,
-        )
-        .ok_or_else(|| ActionState::refused("group_not_found"))?;
+        let candidate: ApplicationCandidate =
+            client::group_candidate(&snapshot, &protection, &instance_id, membership)
+                .ok_or_else(|| ActionState::refused("group_not_found"))?;
+        // The attributed members outside the bundle, from the same reading:
+        // the count of the toggle of the dialog, and with the default
+        // membership one note for each member that the plans leave out.
+        let outside: Vec<&ProcessRecord> =
+            client::members_outside_bundle(&snapshot, &protection, &instance_id);
+        let notes: Vec<String> = match membership {
+            GroupMembership::Bundle => outside
+                .iter()
+                .map(|record| outside_note(record, name))
+                .collect(),
+            GroupMembership::Attributed => Vec::new(),
+        };
         match candidate.hard_protection {
             ProtectionFact::NotProtected => {}
             ProtectionFact::Protected => return Err(ActionState::refused("target_protected")),
@@ -712,8 +725,10 @@ impl ActionPort for LivePort {
             return Err(ActionState::refused("plan_not_buildable"));
         }
         Ok(StopProposal {
+            membership,
+            outside: outside.len(),
             scope: crate::actions::StopScope::Group,
-            notes: Vec::new(),
+            notes,
             instance: instance.to_owned(),
             name: name.to_owned(),
             targets,
@@ -1141,6 +1156,19 @@ pub(super) fn plan_targets(plan: &Plan, snapshot: &ProcessSnapshot) -> Vec<StopT
         .flatten()
         .map(|process| stop_target(process, snapshot))
         .collect()
+}
+
+/// The note of an attributed member outside the bundle of the application
+/// `name` that the plans of the default membership leave out: its PID and
+/// its name.
+fn outside_note(record: &ProcessRecord, name: &str) -> String {
+    let label: String = record
+        .display_label()
+        .unwrap_or_else(|| "no name".to_owned());
+    format!(
+        "PID {} ({label}) is not in the plans: macOS attributes it to {name}, and it runs from outside the bundle of the application.",
+        record.identity.pid.get()
+    )
 }
 
 /// One bound process as the dialog shows it.
@@ -1685,6 +1713,8 @@ mod tests {
         let mut child: Child = Child::start();
         let plan: Plan = stop_plan(&mut child, "plan-leftovers-1", Duration::ZERO);
         let proposal = Arc::new(StopProposal {
+            membership: GroupMembership::Bundle,
+            outside: 0,
             instance: "leftovers:all".to_owned(),
             name: "all leftovers".to_owned(),
             targets: Vec::new(),
@@ -1984,7 +2014,7 @@ mod tests {
             classes: Vec::new(),
         });
         assert_eq!(state, ActionState::refused("no_active_policy_revision"));
-        let prepared = port.prepare_stop("app-1", "Editor");
+        let prepared = port.prepare_stop("app-1", "Editor", GroupMembership::Bundle);
         assert!(
             matches!(&prepared, Err(ActionState::Refused { code, .. }) if code == "no_active_policy_revision"),
             "{prepared:?}"
@@ -2188,6 +2218,8 @@ mod tests {
         let lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
             .unwrap_or_else(|error| panic!("{error}"));
         let proposal = Arc::new(StopProposal {
+            membership: GroupMembership::Bundle,
+            outside: 0,
             scope: crate::actions::StopScope::Group,
             notes: Vec::new(),
             instance: "test".to_owned(),
@@ -2245,6 +2277,8 @@ mod tests {
         let port = LivePort::new(Some(directory.path().to_owned()));
         // A proposal with no plan cannot be sent.
         let proposal = Arc::new(StopProposal {
+            membership: GroupMembership::Bundle,
+            outside: 0,
             scope: crate::actions::StopScope::Group,
             notes: Vec::new(),
             instance: "app-1".to_owned(),
@@ -2319,6 +2353,8 @@ mod tests {
         let plan = stop_plan(&mut child, "plan-test-stale", Duration::from_secs(600));
         let plan_id = plan.plan_id.clone();
         let proposal = Arc::new(StopProposal {
+            membership: GroupMembership::Bundle,
+            outside: 0,
             scope: crate::actions::StopScope::Group,
             notes: Vec::new(),
             instance: "test".to_owned(),
@@ -2396,6 +2432,8 @@ mod tests {
                 .saturating_sub(plan.validity.created_at.get()),
         );
         let proposal = Arc::new(StopProposal {
+            membership: GroupMembership::Bundle,
+            outside: 0,
             scope: crate::actions::StopScope::Group,
             notes: Vec::new(),
             instance: "test".to_owned(),

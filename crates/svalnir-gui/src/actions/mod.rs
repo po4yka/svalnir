@@ -42,6 +42,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
+use svalnir_agent::client::GroupMembership;
 use svalnir_agent::scan::CancellationToken;
 use svalnir_core::{action::ActionClass, action::Plan, policy::PolicyId};
 
@@ -348,8 +349,18 @@ pub struct StopProposal {
     pub scope: StopScope,
     /// One sentence for each process of the selection that the plans do
     /// not bind, with its reason, and for the leftovers that need a later
-    /// plan.
+    /// plan. For a group with [`GroupMembership::Bundle`], one sentence
+    /// for each attributed member outside the bundle.
     pub notes: Vec<String>,
+    /// The members that the plans of a group bind: the application process
+    /// and its bundle helpers, or also the attributed members outside the
+    /// bundle. [`GroupMembership::Bundle`] for a stop of session processes.
+    pub membership: GroupMembership,
+    /// The number of processes of the reading that macOS attributes to the
+    /// application from outside its bundle: the members that only
+    /// [`GroupMembership::Attributed`] binds. 0 for a managed job and for a
+    /// stop of session processes.
+    pub outside: usize,
 }
 
 impl StopProposal {
@@ -872,12 +883,19 @@ pub trait ActionPort: Send + Sync + Debug {
     fn submit(&self, action: &Action) -> ActionState;
 
     /// Reads the processes of the instance `instance` and makes its quit
-    /// and force-quit plans. Nothing is recorded.
+    /// and force-quit plans with the members of `membership`, as
+    /// `processes stop --group` does with or without
+    /// `--include-attributed`. Nothing is recorded.
     ///
     /// # Errors
     ///
     /// Returns the state of a refusal or of an unavailable agent.
-    fn prepare_stop(&self, instance: &str, name: &str) -> Result<StopProposal, ActionState>;
+    fn prepare_stop(
+        &self,
+        instance: &str,
+        name: &str,
+        membership: GroupMembership,
+    ) -> Result<StopProposal, ActionState>;
 
     /// Makes the two stop plans of a stop of coding-agent session processes
     /// from one process reading and one session report, with the functions
@@ -1049,6 +1067,10 @@ pub struct ActionBook {
     /// work in progress (`SES-09`). Each new stop dialog starts with no
     /// consent.
     pub busy_consent: bool,
+    /// The membership of the plans of the open stop dialog of a group.
+    /// Each new stop dialog starts with [`GroupMembership::Bundle`]; only
+    /// the toggle of the dialog includes the attributed members.
+    pub stop_membership: GroupMembership,
 }
 
 impl ActionBook {
@@ -1089,7 +1111,27 @@ impl ActionBook {
         self.stop_request = self.stop_request.wrapping_add(1);
         self.stop = Some((instance.to_owned(), Proposal::Preparing));
         self.busy_consent = false;
+        self.stop_membership = GroupMembership::Bundle;
         Some(self.stop_request)
+    }
+
+    /// Changes the membership of the open stop dialog of `instance` and
+    /// gives the number of the preparation of its new plans: the plans that
+    /// the dialog showed are not kept, so the plans that the dialog sends
+    /// are the plans that it shows. Gives `None` and changes nothing when
+    /// no stop dialog of `instance` is open, or when its membership is
+    /// already `membership`.
+    pub fn set_stop_membership(
+        &mut self,
+        instance: &str,
+        membership: GroupMembership,
+    ) -> Option<u64> {
+        if self.stop_membership == membership || self.stop_open() != Some(instance) {
+            return None;
+        }
+        let request: u64 = self.renew_stop(instance)?;
+        self.stop_membership = membership;
+        Some(request)
     }
 
     /// Makes new plans in the open stop dialog of `instance`, and gives the
@@ -1325,6 +1367,8 @@ mod tests {
         Arc::new(StopProposal {
             scope: StopScope::Group,
             notes: Vec::new(),
+            membership: GroupMembership::Bundle,
+            outside: 0,
             instance: "app-1".to_owned(),
             name: "Editor".to_owned(),
             targets: vec![StopTarget {
@@ -1579,6 +1623,57 @@ mod tests {
         book.close_stop();
         assert_eq!(book.stop_open(), None);
         assert!(book.open_stop("app-2").is_some());
+    }
+
+    /// A stop of a group binds the bundle of the application by default.
+    /// The toggle of the dialog makes new plans with the attributed
+    /// members, and the plans that the dialog showed before are not kept.
+    #[test]
+    fn the_membership_toggle_makes_new_plans_and_each_dialog_starts_with_the_bundle() {
+        let mut book = ActionBook::default();
+        let first = book.open_stop("app-1").unwrap_or_else(|| panic!("open"));
+        assert_eq!(book.stop_membership, GroupMembership::Bundle);
+        assert!(book.finish_stop(first, Proposal::Ready(proposal(SystemTime::UNIX_EPOCH))));
+        // The same choice, or the dialog of another group, changes nothing.
+        assert_eq!(
+            book.set_stop_membership("app-1", GroupMembership::Bundle),
+            None
+        );
+        assert_eq!(
+            book.set_stop_membership("app-2", GroupMembership::Attributed),
+            None
+        );
+        assert_eq!(book.stop_membership, GroupMembership::Bundle);
+        let wider = book
+            .set_stop_membership("app-1", GroupMembership::Attributed)
+            .unwrap_or_else(|| panic!("toggle"));
+        assert_eq!(book.stop_membership, GroupMembership::Attributed);
+        // The ready plans are gone until the new plans are made, and a late
+        // result of the first preparation is not kept.
+        assert!(matches!(
+            book.stop.as_ref().map(|(_, proposal)| proposal),
+            Some(Proposal::Preparing)
+        ));
+        assert!(!book.finish_stop(first, Proposal::Preparing));
+        // "Make new plans" keeps the choice of the dialog.
+        let renewed = book.renew_stop("app-1").unwrap_or_else(|| panic!("renew"));
+        assert_eq!(book.stop_membership, GroupMembership::Attributed);
+        assert!(!book.finish_stop(wider, Proposal::Preparing));
+        assert!(book.finish_stop(renewed, Proposal::Preparing));
+        // The toggle back makes new plans again.
+        assert!(
+            book.set_stop_membership("app-1", GroupMembership::Bundle)
+                .is_some()
+        );
+        book.set_stop_membership("app-1", GroupMembership::Attributed);
+        // A new dialog starts with the bundle.
+        book.close_stop();
+        assert_eq!(
+            book.set_stop_membership("app-1", GroupMembership::Bundle),
+            None
+        );
+        assert!(book.open_stop("app-1").is_some());
+        assert_eq!(book.stop_membership, GroupMembership::Bundle);
     }
 
     /// D-16 of host run 4: the Applications row said "ended in the state

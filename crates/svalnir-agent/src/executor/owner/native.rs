@@ -357,44 +357,108 @@ const MAX_REGIONS: usize = 4096;
 /// The dynamic loader, which the kernel maps in each new process.
 const DYLD_PATH: &str = "/usr/lib/dyld";
 
-/// The device and the inode of each file-backed executable region of the
-/// process `pid`, in address sequence. `None` when the reading fails.
-pub(super) fn executable_regions(pid: libc::pid_t) -> Option<Vec<(u32, u64)>> {
+/// One reading of the first region of a process at or above an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RegionRead {
+    /// A region: its start, its size, and the device and the inode of its
+    /// file when it is a file-backed executable region.
+    Region {
+        /// The start address of the region.
+        address: u64,
+        /// The size of the region in bytes.
+        size: u64,
+        /// The device and the inode of the file of an executable region.
+        executable_file: Option<(u32, u64)>,
+    },
+    /// No region at or above the address: the end of the map.
+    End,
+    /// The reading failed: the process is gone, the call was refused, or
+    /// the call wrote a partial value.
+    Failed,
+}
+
+/// The device and the inode of each file-backed executable region, in
+/// address sequence, from the readings of `read` from address 0 to the end
+/// of the map.
+///
+/// `None` when a reading fails at any point of the walk, when a region
+/// does not advance the address, or when the map has more than
+/// [`MAX_REGIONS`] regions: a partial list is never a result, so a caller
+/// cannot compare the main text with incomplete data.
+pub(super) fn walk_regions(mut read: impl FnMut(u64) -> RegionRead) -> Option<Vec<(u32, u64)>> {
     let mut address: u64 = 0;
-    let size: c_int = c_int::try_from(size_of::<RegionWithPath>()).ok()?;
     let mut regions: Vec<(u32, u64)> = Vec::new();
     for _ in 0..MAX_REGIONS {
-        let mut info = MaybeUninit::<RegionWithPath>::zeroed();
-        // SAFETY: `info` has room for one `proc_regionwithpathinfo`, whose
-        // size the call gets.
-        let written: c_int = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                PROC_PIDREGIONPATHINFO,
-                address,
-                info.as_mut_ptr().cast(),
+        match read(address) {
+            RegionRead::End => return Some(regions),
+            RegionRead::Failed => return None,
+            RegionRead::Region {
+                address: start,
                 size,
-            )
-        };
-        if written <= 0 {
-            // No region at or above the address: the end of the map. A
-            // process that is gone has no region, which no check accepts.
-            return Some(regions);
+                executable_file,
+            } => {
+                regions.extend(executable_file);
+                let next: u64 = start.checked_add(size)?;
+                if next <= address {
+                    return None;
+                }
+                address = next;
+            }
         }
-        if written != size {
-            return None;
-        }
-        // SAFETY: the call wrote the whole value, and each field is plain
-        // data.
-        let info: RegionWithPath = unsafe { info.assume_init() };
-        let has_path: bool = info.vnode.vip_path[0][0] != 0;
-        if has_path && info.region.protection & VM_PROT_EXECUTE != 0 {
-            let stat = &info.vnode.vip_vi.vi_stat;
-            regions.push((stat.vst_dev, stat.vst_ino));
-        }
-        address = info.region.address.checked_add(info.region.size)?;
     }
     None
+}
+
+/// Reads the first region of the process `pid` at or above `address`.
+fn read_region(pid: libc::pid_t, address: u64) -> RegionRead {
+    let Ok(size) = c_int::try_from(size_of::<RegionWithPath>()) else {
+        return RegionRead::Failed;
+    };
+    let mut info = MaybeUninit::<RegionWithPath>::zeroed();
+    // SAFETY: `info` has room for one `proc_regionwithpathinfo`, whose size
+    // the call gets.
+    let written: c_int = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDREGIONPATHINFO,
+            address,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written <= 0 {
+        // The kernel answers `EINVAL` when no region is at or above the
+        // address: the end of the map. Each other error, for example
+        // `ESRCH` for a process that exited or `EPERM`, is a failed reading.
+        return if io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+            RegionRead::End
+        } else {
+            RegionRead::Failed
+        };
+    }
+    if written != size {
+        return RegionRead::Failed;
+    }
+    // SAFETY: the call wrote the whole value, and each field is plain data.
+    let info: RegionWithPath = unsafe { info.assume_init() };
+    let has_path: bool = info.vnode.vip_path[0][0] != 0;
+    let executable_file: Option<(u32, u64)> =
+        (has_path && info.region.protection & VM_PROT_EXECUTE != 0).then(|| {
+            let stat = &info.vnode.vip_vi.vi_stat;
+            (stat.vst_dev, stat.vst_ino)
+        });
+    RegionRead::Region {
+        address: info.region.address,
+        size: info.region.size,
+        executable_file,
+    }
+}
+
+/// The device and the inode of each file-backed executable region of the
+/// process `pid`, in address sequence. `None` when a reading fails, also
+/// in the middle of the walk ([`walk_regions`]).
+pub(super) fn executable_regions(pid: libc::pid_t) -> Option<Vec<(u32, u64)>> {
+    walk_regions(|address| read_region(pid, address))
 }
 
 /// The device and the inode of a file object, as a region reports them.

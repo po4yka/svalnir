@@ -774,3 +774,67 @@ fn a_child_that_ends_after_the_wait_bound_is_collected_later() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// A region reading of [`native::walk_regions`] for the tests.
+fn region(address: u64, size: u64, file: Option<(u32, u64)>) -> native::RegionRead {
+    native::RegionRead::Region {
+        address,
+        size,
+        executable_file: file,
+    }
+}
+
+#[test]
+fn a_complete_region_walk_gives_the_executable_files_in_sequence() {
+    let readings = [
+        region(0x1000, 0x1000, Some((1, 10))),
+        region(0x2000, 0x1000, None),
+        region(0x8000, 0x1000, Some((1, 20))),
+        native::RegionRead::End,
+    ];
+    let mut calls: Vec<u64> = Vec::new();
+    let regions = native::walk_regions(|address| {
+        calls.push(address);
+        readings[calls.len() - 1]
+    });
+    assert_eq!(regions, Some(vec![(1, 10), (1, 20)]));
+    assert_eq!(calls, vec![0, 0x2000, 0x3000, 0x9000]);
+    // A map with no region gives an empty list, which no main-text check
+    // accepts.
+    assert_eq!(
+        native::walk_regions(|_| native::RegionRead::End),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn a_failure_in_the_middle_of_the_region_walk_is_no_result() {
+    // The main executable is read, and then the process exits or the call
+    // is refused: the partial list is not a result.
+    let readings = [
+        region(0x1000, 0x1000, Some((1, 10))),
+        native::RegionRead::Failed,
+        native::RegionRead::End,
+    ];
+    let mut index: usize = 0;
+    let regions = native::walk_regions(|_| {
+        index += 1;
+        readings[index - 1]
+    });
+    assert_eq!(regions, None);
+    assert_eq!(index, 2);
+    assert_eq!(native::walk_regions(|_| native::RegionRead::Failed), None);
+}
+
+#[test]
+fn a_region_walk_that_does_not_advance_or_does_not_end_is_no_result() {
+    // A region that ends at or before the address of the reading.
+    assert_eq!(native::walk_regions(|_| region(0, 0, Some((1, 10)))), None);
+    // A region whose end overflows the address space.
+    assert_eq!(native::walk_regions(|_| region(u64::MAX, 2, None)), None);
+    // A map with no end in the bound of regions.
+    assert_eq!(
+        native::walk_regions(|address| region(address, 1, None)),
+        None
+    );
+}

@@ -329,3 +329,263 @@ pub(crate) fn boot_session_uuid() -> Option<String> {
 pub(crate) fn boot_session_uuid() -> Option<String> {
     None
 }
+
+/// `ACL_WRITE_DATA` of `sys/acl.h` in the macOS SDK; `ACL_ADD_FILE` for a
+/// directory.
+pub(crate) const ACL_WRITE_DATA: u32 = 1 << 2;
+/// `ACL_DELETE`.
+pub(crate) const ACL_DELETE: u32 = 1 << 4;
+/// `ACL_APPEND_DATA`; `ACL_ADD_SUBDIRECTORY` for a directory.
+pub(crate) const ACL_APPEND_DATA: u32 = 1 << 5;
+/// `ACL_DELETE_CHILD`.
+pub(crate) const ACL_DELETE_CHILD: u32 = 1 << 6;
+/// `ACL_WRITE_ATTRIBUTES`.
+pub(crate) const ACL_WRITE_ATTRIBUTES: u32 = 1 << 8;
+/// `ACL_WRITE_EXTATTRIBUTES`.
+pub(crate) const ACL_WRITE_EXTATTRIBUTES: u32 = 1 << 10;
+/// `ACL_WRITE_SECURITY`.
+pub(crate) const ACL_WRITE_SECURITY: u32 = 1 << 12;
+/// `ACL_CHANGE_OWNER`.
+pub(crate) const ACL_CHANGE_OWNER: u32 = 1 << 13;
+
+/// The kind of one entry of an extended ACL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AclKind {
+    /// `ACL_EXTENDED_ALLOW`.
+    Allow,
+    /// `ACL_EXTENDED_DENY`.
+    Deny,
+    /// Each other tag.
+    Other,
+}
+
+/// The principal of one entry of an extended ACL, from its qualifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AclPrincipal {
+    /// A user.
+    User(u32),
+    /// A group.
+    Group(u32),
+    /// A qualifier that names no user and no group of the platform.
+    Unknown,
+}
+
+/// One entry of an extended ACL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AclEntry {
+    /// The kind of the entry.
+    pub(crate) kind: AclKind,
+    /// The principal of the entry.
+    pub(crate) principal: AclPrincipal,
+    /// The permissions of the entry that this file reads: the `ACL_*`
+    /// bits of this file.
+    pub(crate) permissions: u32,
+}
+
+/// The extended ACL of the open object `descriptor`. An object with no ACL
+/// has no entry.
+///
+/// # Errors
+///
+/// Returns the error of the platform when the ACL or one of its entries
+/// cannot be read, or when the ACL has more entries than the platform
+/// permits.
+#[cfg(target_os = "macos")]
+pub(crate) fn extended_acl(descriptor: BorrowedFd<'_>) -> io::Result<Vec<AclEntry>> {
+    acl::read(descriptor)
+}
+
+/// On a host other than macOS the extended ACL is not read: the helper is
+/// a macOS component, and this build is for the portable checks only.
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature of the macOS function, which can fail"
+)]
+pub(crate) fn extended_acl(_descriptor: BorrowedFd<'_>) -> io::Result<Vec<AclEntry>> {
+    Ok(Vec::new())
+}
+
+/// The ACL calls of `sys/acl.h` and `membership.h` in the macOS SDK.
+///
+/// # Ownership
+///
+/// `acl_get_fd_np` returns an ACL that `Acl` owns and releases with
+/// `acl_free`. An entry and a permission set are borrowed from their ACL.
+/// `acl_get_qualifier` returns a copy of the qualifier that `read_entry`
+/// releases with `acl_free`.
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::io;
+    use std::os::fd::{AsRawFd as _, BorrowedFd};
+    use std::ptr::NonNull;
+
+    use super::{
+        ACL_APPEND_DATA, ACL_CHANGE_OWNER, ACL_DELETE, ACL_DELETE_CHILD, ACL_WRITE_ATTRIBUTES,
+        ACL_WRITE_DATA, ACL_WRITE_EXTATTRIBUTES, ACL_WRITE_SECURITY, AclEntry, AclKind,
+        AclPrincipal,
+    };
+
+    /// `ACL_TYPE_EXTENDED`.
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+    /// `ACL_FIRST_ENTRY`.
+    const ACL_FIRST_ENTRY: libc::c_int = 0;
+    /// `ACL_NEXT_ENTRY`.
+    const ACL_NEXT_ENTRY: libc::c_int = -1;
+    /// `ACL_EXTENDED_ALLOW`.
+    const ACL_EXTENDED_ALLOW: libc::c_int = 1;
+    /// `ACL_EXTENDED_DENY`.
+    const ACL_EXTENDED_DENY: libc::c_int = 2;
+    /// `ACL_MAX_ENTRIES`.
+    const ACL_MAX_ENTRIES: usize = 128;
+    /// `ID_TYPE_UID` of `membership.h`.
+    const ID_TYPE_UID: libc::c_int = 0;
+    /// `ID_TYPE_GID` of `membership.h`.
+    const ID_TYPE_GID: libc::c_int = 1;
+
+    /// The permissions that this file reads. The platform value of each
+    /// permission is its bit.
+    const READ_PERMISSIONS: [u32; 8] = [
+        ACL_WRITE_DATA,
+        ACL_DELETE,
+        ACL_APPEND_DATA,
+        ACL_DELETE_CHILD,
+        ACL_WRITE_ATTRIBUTES,
+        ACL_WRITE_EXTATTRIBUTES,
+        ACL_WRITE_SECURITY,
+        ACL_CHANGE_OWNER,
+    ];
+
+    #[repr(C)]
+    struct Opaque {
+        _private: [u8; 0],
+    }
+
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut Opaque;
+        fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+        fn acl_get_entry(
+            acl: *mut Opaque,
+            entry_id: libc::c_int,
+            entry: *mut *mut Opaque,
+        ) -> libc::c_int;
+        fn acl_get_tag_type(entry: *mut Opaque, tag: *mut libc::c_int) -> libc::c_int;
+        fn acl_get_permset(entry: *mut Opaque, permset: *mut *mut Opaque) -> libc::c_int;
+        fn acl_get_perm_np(permset: *mut Opaque, perm: libc::c_int) -> libc::c_int;
+        fn acl_get_qualifier(entry: *mut Opaque) -> *mut libc::c_void;
+        fn mbr_uuid_to_id(
+            uuid: *const u8,
+            id: *mut libc::uid_t,
+            id_type: *mut libc::c_int,
+        ) -> libc::c_int;
+    }
+
+    /// One owned ACL.
+    struct Acl(NonNull<Opaque>);
+
+    impl Drop for Acl {
+        fn drop(&mut self) {
+            // SAFETY: `self` owns the ACL of `acl_get_fd_np`, and this is
+            // its one release.
+            let _status: libc::c_int = unsafe { acl_free(self.0.as_ptr().cast()) };
+        }
+    }
+
+    pub(super) fn read(descriptor: BorrowedFd<'_>) -> io::Result<Vec<AclEntry>> {
+        // SAFETY: `descriptor` is open for the call. The function returns
+        // an ACL that the caller owns, or null.
+        let acl: *mut Opaque = unsafe { acl_get_fd_np(descriptor.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        let Some(acl) = NonNull::new(acl).map(Acl) else {
+            let error: io::Error = io::Error::last_os_error();
+            // The object has no extended ACL.
+            return if error.raw_os_error() == Some(libc::ENOENT) {
+                Ok(Vec::new())
+            } else {
+                Err(error)
+            };
+        };
+        let mut entries: Vec<AclEntry> = Vec::new();
+        let mut entry_id: libc::c_int = ACL_FIRST_ENTRY;
+        loop {
+            let mut entry: *mut Opaque = std::ptr::null_mut();
+            // SAFETY: `acl` is a live ACL, and `entry` is valid for a write
+            // of one pointer. The entry is borrowed from the ACL.
+            let status: libc::c_int =
+                unsafe { acl_get_entry(acl.0.as_ptr(), entry_id, &raw mut entry) };
+            // The function fails when the ACL has no further entry.
+            let Some(entry) = NonNull::new(entry).filter(|_| status == 0) else {
+                return Ok(entries);
+            };
+            if entries.len() >= ACL_MAX_ENTRIES {
+                return Err(io::Error::from_raw_os_error(libc::E2BIG));
+            }
+            // SAFETY: `entry` is an entry of `acl`, which lives to the end
+            // of this function.
+            entries.push(unsafe { read_entry(entry) }?);
+            entry_id = ACL_NEXT_ENTRY;
+        }
+    }
+
+    /// Reads one entry.
+    ///
+    /// # Safety
+    ///
+    /// `entry` must be an entry of a live ACL.
+    unsafe fn read_entry(entry: NonNull<Opaque>) -> io::Result<AclEntry> {
+        let mut tag: libc::c_int = 0;
+        // SAFETY: the caller states that `entry` is live, and `tag` is
+        // valid for a write.
+        if unsafe { acl_get_tag_type(entry.as_ptr(), &raw mut tag) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let kind: AclKind = match tag {
+            ACL_EXTENDED_ALLOW => AclKind::Allow,
+            ACL_EXTENDED_DENY => AclKind::Deny,
+            _ => AclKind::Other,
+        };
+        let mut permset: *mut Opaque = std::ptr::null_mut();
+        // SAFETY: the caller states that `entry` is live, and `permset` is
+        // valid for a write of one pointer. The set is borrowed from the
+        // entry.
+        let status: libc::c_int = unsafe { acl_get_permset(entry.as_ptr(), &raw mut permset) };
+        if status != 0 || permset.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut permissions: u32 = 0;
+        for permission in READ_PERMISSIONS {
+            let value: libc::c_int =
+                libc::c_int::try_from(permission).map_err(|_| io::Error::other("permission"))?;
+            // SAFETY: `permset` is the live set of the entry.
+            match unsafe { acl_get_perm_np(permset, value) } {
+                0 => {}
+                1 => permissions |= permission,
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
+        // SAFETY: the caller states that `entry` is live. The function
+        // returns a copy of the qualifier, a `guid_t` of 16 bytes, or null.
+        let qualifier: *mut libc::c_void = unsafe { acl_get_qualifier(entry.as_ptr()) };
+        if qualifier.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut id: libc::uid_t = 0;
+        let mut id_type: libc::c_int = -1;
+        // SAFETY: `qualifier` points to the 16 bytes of a `guid_t`, and
+        // `id` and `id_type` are valid for a write.
+        let status: libc::c_int =
+            unsafe { mbr_uuid_to_id(qualifier.cast::<u8>(), &raw mut id, &raw mut id_type) };
+        // SAFETY: `qualifier` is the copy of `acl_get_qualifier`, and this
+        // is its one release.
+        let _freed: libc::c_int = unsafe { acl_free(qualifier) };
+        let principal: AclPrincipal = match (status, id_type) {
+            (0, ID_TYPE_UID) => AclPrincipal::User(id),
+            (0, ID_TYPE_GID) => AclPrincipal::Group(id),
+            _ => AclPrincipal::Unknown,
+        };
+        Ok(AclEntry {
+            kind,
+            principal,
+            permissions,
+        })
+    }
+}

@@ -13,7 +13,11 @@ use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::time::WallTime;
 
 use super::{EvictionExecutor, Execution, Gate};
-use crate::native::{self, Kind, Metadata};
+use crate::native::{
+    self, ACL_APPEND_DATA, ACL_CHANGE_OWNER, ACL_DELETE, ACL_DELETE_CHILD, ACL_WRITE_ATTRIBUTES,
+    ACL_WRITE_DATA, ACL_WRITE_EXTATTRIBUTES, ACL_WRITE_SECURITY, AclEntry, AclKind, AclPrincipal,
+    Kind, Metadata,
+};
 use crate::request::StepCorrelation;
 use crate::response::{Condition, EntryReport, action_error};
 use crate::validation::{ApprovedRoot, BoundedEntry, BoundedEviction, RefusalReason};
@@ -30,6 +34,43 @@ const WRITE_BY_OTHERS: u32 = 0o022;
 
 /// The sticky bit of a directory.
 const STICKY: u32 = 0o1000;
+
+/// The ACL permissions that let a principal add, remove, or replace a name
+/// of a directory, or change its attributes, its ACL, or its owner.
+const ACL_CHANGE: u32 = ACL_WRITE_DATA
+    | ACL_DELETE
+    | ACL_APPEND_DATA
+    | ACL_DELETE_CHILD
+    | ACL_WRITE_ATTRIBUTES
+    | ACL_WRITE_EXTATTRIBUTES
+    | ACL_WRITE_SECURITY
+    | ACL_CHANGE_OWNER;
+
+/// Whether an entry of `acl` lets a principal other than a controlling
+/// user change the object: an entry that is not a deny entry, grants a
+/// permission of [`ACL_CHANGE`], and names a group, an unknown principal,
+/// or a user for which `is_controller` is `false`.
+///
+/// A deny entry takes no right away from a controlling user that the mode
+/// gives, so it is not a reason to refuse. An entry that only children
+/// inherit is also a reason: each child directory on a path is checked
+/// with its own ACL, and a refusal there is not certain.
+pub(crate) fn acl_lets_another_change(
+    acl: &[AclEntry],
+    is_controller: impl Fn(u32) -> bool,
+) -> bool {
+    acl.iter().any(|entry: &AclEntry| {
+        let grants: bool = match entry.kind {
+            AclKind::Deny => false,
+            AclKind::Allow | AclKind::Other => entry.permissions & ACL_CHANGE != 0,
+        };
+        let controller: bool = match entry.principal {
+            AclPrincipal::User(user) => is_controller(user),
+            AclPrincipal::Group(_) | AclPrincipal::Unknown => false,
+        };
+        grants && !controller
+    })
+}
 
 /// The eviction executor of the host filesystem.
 ///
@@ -73,6 +114,15 @@ impl FsEvictor {
             && (metadata.permissions & WRITE_BY_OTHERS == 0 || metadata.permissions & STICKY != 0)
     }
 
+    /// Whether only the helper user and user 0 can change the open
+    /// directory `directory` through its extended ACL. An ACL that cannot
+    /// be read is a refusal.
+    fn has_controlled_acl(self, directory: BorrowedFd<'_>) -> bool {
+        native::extended_acl(directory).is_ok_and(|acl: Vec<AclEntry>| {
+            !acl_lets_another_change(&acl, |user: u32| self.is_controlling_owner(user))
+        })
+    }
+
     /// Opens the approved root from `/`, one name at a time, and checks
     /// each directory of the path and the root.
     fn open_root(self, root: &ApprovedRoot) -> Result<Root, Condition> {
@@ -86,7 +136,9 @@ impl FsEvictor {
             // change.
             let ancestor: Metadata = native::stat_descriptor(directory.as_fd())
                 .map_err(|_| Condition::RootUnavailable)?;
-            if !self.is_controlled_ancestor(&ancestor) {
+            if !self.is_controlled_ancestor(&ancestor)
+                || !self.has_controlled_acl(directory.as_fd())
+            {
                 return Err(Condition::RootNotControlled);
             }
             let name: CString = CString::new(name).map_err(|_| Condition::RootUnavailable)?;
@@ -96,7 +148,7 @@ impl FsEvictor {
         let metadata: Metadata =
             native::stat_descriptor(directory.as_fd()).map_err(|_| Condition::RootUnavailable)?;
         let device: i32 = metadata.device.ok_or(Condition::RootUnavailable)?;
-        if !self.is_controlled_directory(&metadata) {
+        if !self.is_controlled_directory(&metadata) || !self.has_controlled_acl(directory.as_fd()) {
             return Err(Condition::RootNotControlled);
         }
         if native::is_on_local_filesystem(directory.as_fd()) != Some(true) {
@@ -125,7 +177,7 @@ impl FsEvictor {
             if metadata.device != Some(root.device) {
                 return Err(Condition::MountCrossing);
             }
-            if !self.is_controlled_directory(&metadata) {
+            if !self.is_controlled_directory(&metadata) || !self.has_controlled_acl(next.as_fd()) {
                 return Err(Condition::PathNotControlled);
             }
             directory = next;

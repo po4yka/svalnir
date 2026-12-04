@@ -14,7 +14,12 @@ use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{PrivilegeGrantId, RootId};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
+use super::fs::acl_lets_another_change;
 use super::{EvictionExecutor as _, Execution, FsEvictor};
+use crate::native::{
+    ACL_APPEND_DATA, ACL_CHANGE_OWNER, ACL_DELETE, ACL_DELETE_CHILD, ACL_WRITE_ATTRIBUTES,
+    ACL_WRITE_DATA, ACL_WRITE_EXTATTRIBUTES, ACL_WRITE_SECURITY, AclEntry, AclKind, AclPrincipal,
+};
 use crate::request::{EntryTarget, LoginSessionId};
 use crate::response::EntryReport;
 use crate::testing::{
@@ -428,4 +433,102 @@ fn a_root_below_a_directory_that_another_user_can_write_to_is_refused() {
     let reports: Vec<EntryReport> = run(&eviction(&fixture, vec![fixture.entry("a.tmp")]));
     assert_eq!(reports[0].effect, TargetEffect::Removed);
     fs::set_permissions(above, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// `ACL_READ_DATA`, `ACL_EXECUTE`, `ACL_READ_ATTRIBUTES`,
+/// `ACL_READ_EXTATTRIBUTES`, and `ACL_READ_SECURITY` of `sys/acl.h`: no
+/// right to change a directory.
+const ACL_READ_ONLY: u32 = (1 << 1) | (1 << 3) | (1 << 7) | (1 << 9) | (1 << 11);
+
+const HELPER: u32 = 0;
+const OTHER_USER: u32 = 502;
+
+fn acl_entry(kind: AclKind, principal: AclPrincipal, permissions: u32) -> AclEntry {
+    AclEntry {
+        kind,
+        principal,
+        permissions,
+    }
+}
+
+fn is_helper(user: u32) -> bool {
+    user == HELPER
+}
+
+#[test]
+fn an_acl_that_grants_a_change_to_another_principal_is_refused() {
+    for permission in [
+        ACL_WRITE_DATA,
+        ACL_DELETE,
+        ACL_APPEND_DATA,
+        ACL_DELETE_CHILD,
+        ACL_WRITE_ATTRIBUTES,
+        ACL_WRITE_EXTATTRIBUTES,
+        ACL_WRITE_SECURITY,
+        ACL_CHANGE_OWNER,
+    ] {
+        for principal in [
+            AclPrincipal::User(OTHER_USER),
+            AclPrincipal::Group(20),
+            AclPrincipal::Group(0),
+            AclPrincipal::Unknown,
+        ] {
+            for kind in [AclKind::Allow, AclKind::Other] {
+                let acl: [AclEntry; 1] = [acl_entry(kind, principal, permission)];
+                assert!(
+                    acl_lets_another_change(&acl, is_helper),
+                    "{kind:?} {principal:?} {permission:#x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_acl_with_no_change_for_another_principal_is_permitted() {
+    assert!(!acl_lets_another_change(&[], is_helper));
+    let acl: [AclEntry; 4] = [
+        // The helper user can change the directory.
+        acl_entry(AclKind::Allow, AclPrincipal::User(HELPER), ACL_DELETE_CHILD),
+        // Another user can only read it.
+        acl_entry(
+            AclKind::Allow,
+            AclPrincipal::User(OTHER_USER),
+            ACL_READ_ONLY,
+        ),
+        // A deny entry takes rights away.
+        acl_entry(AclKind::Deny, AclPrincipal::Group(12), ACL_DELETE),
+        acl_entry(AclKind::Deny, AclPrincipal::Unknown, ACL_WRITE_DATA),
+    ];
+    assert!(!acl_lets_another_change(&acl, is_helper));
+}
+
+#[test]
+fn one_entry_that_grants_a_change_refuses_the_acl() {
+    let acl: [AclEntry; 3] = [
+        acl_entry(
+            AclKind::Deny,
+            AclPrincipal::User(OTHER_USER),
+            ACL_DELETE_CHILD,
+        ),
+        acl_entry(AclKind::Allow, AclPrincipal::User(HELPER), ACL_DELETE_CHILD),
+        // A deny entry of another permission does not take this one away.
+        acl_entry(
+            AclKind::Allow,
+            AclPrincipal::User(OTHER_USER),
+            ACL_APPEND_DATA,
+        ),
+    ];
+    assert!(acl_lets_another_change(&acl, is_helper));
+}
+
+#[test]
+fn a_directory_with_no_extended_acl_is_permitted() {
+    // A temporary directory that the test made has no extended ACL, so
+    // the read gives no entry and is not a refusal.
+    let directory = tempfile::tempdir().unwrap();
+    let handle = fs::File::open(directory.path()).unwrap();
+    let acl: Vec<AclEntry> =
+        crate::native::extended_acl(std::os::fd::AsFd::as_fd(&handle)).unwrap();
+    assert!(!acl_lets_another_change(&acl, |_| true));
 }

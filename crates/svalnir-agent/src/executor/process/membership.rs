@@ -18,6 +18,14 @@
 //! and a child inherits it. A helper whose application process exited
 //! keeps it, so the helper is still a member of the instance that it was
 //! planned with; the identity check tells a replaced generation apart.
+//!
+//! An automatic plan binds only the registered process and the helpers
+//! whose executable is inside the application bundle
+//! ([`crate::platform::process::application_candidates`]). The identity
+//! check compares the executable path and file of the member with the
+//! plan before each call, so a bound helper that runs a different
+//! executable, inside or outside the bundle, gets no call; the membership
+//! check needs no second bundle test.
 
 use svalnir_core::process::{AttributionMethod, ProcessAssociation, ProcessIdentity};
 

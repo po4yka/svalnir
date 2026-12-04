@@ -14,7 +14,7 @@
 //! | [`ProcessCollector`] | Identity, metrics, and attribution of a snapshot |
 //! | [`footprint_growth`], [`cpu_usage`], [`derive_between`] | Pure functions over injected samples |
 //! | [`rank_processes`] | The order for `processes top` |
-//! | [`application_candidates`], [`control_plane`] | The instances of a snapshot as candidates of a memory-guard evaluation, with their hard protection |
+//! | [`application_candidates`], [`attributed_application_candidates`], [`control_plane`] | The instances of a snapshot as candidates of an automatic memory-guard evaluation (registered process and bundle helpers) or of a manual stop (each attributed process), with their hard protection |
 //! | [`collect_path_uses`] | The paths that the processes of the user use now (open files, mapped files, working directory, executable, arguments), in a scope; for the use check of a file rule |
 //! | [`ProcessCollector::collect_context`] | The working directory and the listening TCP ports of one process generation, on request, for a person; not a policy input |
 //! | [`ProcessCollector::collect_session_markers`], [`read_session_markers`] | The coding-agent session markers of one process generation, on request: the names of the environment strings only, never a value |
@@ -95,8 +95,8 @@ mod unlinked_tests;
 mod uses_tests;
 
 pub use candidates::{
-    MAX_CONTROL_PLANE_ANCESTORS, application_candidates, control_plane,
-    control_plane_of_this_process, instance_count,
+    MAX_CONTROL_PLANE_ANCESTORS, application_candidates, attributed_application_candidates,
+    control_plane, control_plane_of_this_process, instance_count,
 };
 pub use command_line::{CommandLine, MAX_COMMAND_LINE_BYTES};
 pub use context::{

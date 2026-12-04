@@ -65,7 +65,7 @@ use crate::journal::{
 };
 use crate::observe::{self, CoordinatorPresence, StoredAuthority};
 use crate::platform::memory::{ClockError, CollectionContext};
-use crate::platform::process::{ProcessRecord, ProcessSnapshot, application_candidates};
+use crate::platform::process::{ProcessRecord, ProcessSnapshot, attributed_application_candidates};
 
 /// Which process holds the coordinator lock of a journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -540,9 +540,13 @@ pub fn candidate_instance(candidate: &ApplicationCandidate) -> Option<&Applicati
 }
 
 /// The candidate of the application or managed-job instance `instance` in
-/// `snapshot`, from [`application_candidates`]: only the processes with a
-/// verified membership in the instance are its members, never the
-/// processes that have the same name.
+/// `snapshot`, from [`attributed_application_candidates`]: only the
+/// processes with a verified membership in the instance are its members,
+/// never the processes that have the same name. A manual stop binds each
+/// attributed process, also one outside the bundle of the application,
+/// and its confirmation lists each one; an automatic plan binds only the
+/// registered process and its bundle helpers
+/// ([`crate::platform::process::application_candidates`]).
 ///
 /// `None` when the snapshot has no verified member of the instance, or
 /// when the instance has no candidate because no membership identity or
@@ -553,7 +557,7 @@ pub fn group_candidate(
     protection: &ProtectionContext<'_>,
     instance: &ApplicationInstanceId,
 ) -> Option<ApplicationCandidate> {
-    application_candidates(snapshot, protection)
+    attributed_application_candidates(snapshot, protection)
         .into_iter()
         .find(|candidate| candidate_instance(candidate) == Some(instance))
 }

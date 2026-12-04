@@ -978,6 +978,35 @@ fn text_image(pid: Pid) -> Result<RawVnode, QueryFailure> {
     Err(QueryFailure::Unsupported)
 }
 
+/// The alignment of the end of the executable path in the strings area of
+/// a process. XNU (`exec_extract_strings` in `bsd/kern/kern_exec.c`) pads
+/// the path, with its NUL, with NUL bytes to the pointer size of the new
+/// image, 8 on each macOS 27 process, counted from the start of the path.
+const PROCARGS_PATH_ALIGNMENT: usize = 8;
+
+/// The position of the first argument in `rest`, the strings area after the
+/// count: the end of the padding of the path, whose NUL is at `after_path`.
+///
+/// The padding has a known length. Skipping each NUL after the path, as
+/// `ps` does, also skipped an empty first argument, and an argument list
+/// that starts with empty arguments was then read from a later start: its
+/// last values were environment strings. A byte that is not a NUL in the
+/// padding is not the layout of this kernel, and is
+/// [`QueryFailure::Inconsistent`]. The area can end in the padding.
+fn end_of_path_padding(rest: &[u8], after_path: usize) -> Result<usize, QueryFailure> {
+    let end: usize = after_path
+        .checked_add(1)
+        .and_then(|length| length.checked_next_multiple_of(PROCARGS_PATH_ALIGNMENT))
+        .ok_or(QueryFailure::Overflow)?;
+    let padding: &[u8] = rest
+        .get(after_path.min(rest.len())..end.min(rest.len()))
+        .unwrap_or_default();
+    if padding.iter().any(|byte| *byte != 0) {
+        return Err(QueryFailure::Inconsistent);
+    }
+    Ok(end.min(rest.len()))
+}
+
 /// The arguments in a `KERN_PROCARGS2` buffer: an `int` count, the
 /// executable path, NUL padding, and the count of NUL-terminated arguments.
 /// The environment after the arguments is not read. `complete` is false
@@ -995,10 +1024,7 @@ pub(super) fn parse_procargs(buffer: &[u8], complete: bool) -> Result<RawArgumen
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(rest.len());
-    let mut position: usize = after_path;
-    while rest.get(position) == Some(&0) {
-        position += 1;
-    }
+    let mut position: usize = end_of_path_padding(rest, after_path)?;
     let mut values: Vec<Vec<u8>> = Vec::with_capacity(count.min(4096));
     while values.len() < count {
         let Some(tail) = rest.get(position..).filter(|tail| !tail.is_empty()) else {
@@ -1043,7 +1069,14 @@ fn mapped_file_paths(pid: Pid, max_regions: usize) -> Result<RawPaths, QueryFail
 
 fn arguments(pid: Pid, max_bytes: usize) -> Result<RawArguments, QueryFailure> {
     let mut name: [c_int; 3] = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.get()];
-    let mut buffer: Vec<u8> = vec![0; max_bytes.max(8)];
+    // A buffer one byte larger than the largest argument area is never
+    // full, so the bound of the caller cuts the buffer only when it is
+    // lower than `kern.argmax`.
+    let size: usize = argument_area_size()
+        .map_or(max_bytes, |area| area.min(max_bytes))
+        .saturating_add(1)
+        .max(8);
+    let mut buffer: Vec<u8> = vec![0; size];
     let mut length: libc::size_t = buffer.len();
     // SAFETY: `name` is a live array of 3 integers. `buffer` is a live,
     // writable allocation and `length` holds its size, so the kernel writes
@@ -1062,8 +1095,14 @@ fn arguments(pid: Pid, max_bytes: usize) -> Result<RawArguments, QueryFailure> {
         return Err(last_failure());
     }
     let written: &[u8] = buffer.get(..length).ok_or(QueryFailure::Inconsistent)?;
-    // A full buffer can be the start of a longer argument area.
-    parse_procargs(written, length < buffer.len())
+    // XNU (`sysctl_procargsx`) gives the end of the argument area, not its
+    // start, when the buffer is smaller than the area: the count is then
+    // followed by environment and Apple strings, not by the path and the
+    // arguments. A full buffer can be such an end, so it is not read.
+    if length >= buffer.len() {
+        return Err(QueryFailure::Inconsistent);
+    }
+    parse_procargs(written, true)
 }
 
 /// The size of the largest argument area of a process (`kern.argmax`).
@@ -1123,13 +1162,11 @@ pub(super) fn parse_procargs_environment(
         usize::try_from(i32::from_ne_bytes(count)).map_err(|_| QueryFailure::Inconsistent)?;
     let rest: &[u8] = buffer.get(4..).unwrap_or_default();
     // The executable path, then the padding.
-    let mut position: usize = rest
+    let after_path: usize = rest
         .iter()
         .position(|byte| *byte == 0)
         .ok_or(QueryFailure::Inconsistent)?;
-    while rest.get(position) == Some(&0) {
-        position += 1;
-    }
+    let mut position: usize = end_of_path_padding(rest, after_path)?;
     // The arguments: each is read past and dropped.
     for _ in 0..count {
         let tail: &[u8] = rest.get(position..).unwrap_or_default();

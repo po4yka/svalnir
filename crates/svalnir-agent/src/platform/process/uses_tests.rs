@@ -1149,10 +1149,26 @@ mod native {
     #[test]
     fn procargs_parsing_stops_at_the_count_and_reads_no_environment() {
         let mut buffer: Vec<u8> = 2_i32.to_ne_bytes().to_vec();
-        buffer.extend_from_slice(b"/bin/x\0\0\0\0a\0b\0SECRET=1\0");
+        // The path and its NUL take 7 bytes, padded to 8.
+        buffer.extend_from_slice(b"/bin/x\0\0a\0b\0SECRET=1\0");
         let parsed = parse_procargs(&buffer, true).unwrap();
         assert_eq!(parsed.values, vec![b"a".to_vec(), b"b".to_vec()]);
         assert!(!parsed.truncated);
+        // Empty first arguments are arguments, not padding: no
+        // environment string is read as an argument.
+        let mut empty: Vec<u8> = 3_i32.to_ne_bytes().to_vec();
+        empty.extend_from_slice(b"/bin/x\0\0\0\0b\0SECRET=1\0");
+        let parsed = parse_procargs(&empty, true).unwrap();
+        assert_eq!(parsed.values, vec![Vec::new(), Vec::new(), b"b".to_vec()]);
+        // A path of 7 bytes has its NUL at the boundary and no padding.
+        let mut aligned: Vec<u8> = 1_i32.to_ne_bytes().to_vec();
+        aligned.extend_from_slice(b"/bin/xy\0\0SECRET=1\0");
+        let parsed = parse_procargs(&aligned, true).unwrap();
+        assert_eq!(parsed.values, vec![Vec::<u8>::new()]);
+        // A byte in the padding is not the layout of the kernel.
+        let mut odd: Vec<u8> = 1_i32.to_ne_bytes().to_vec();
+        odd.extend_from_slice(b"/bin\0a\0\0\0b\0");
+        assert!(parse_procargs(&odd, true).is_err());
         // A buffer with fewer arguments than the count: truncated when the
         // buffer was full, inconsistent when it was not.
         let mut short: Vec<u8> = 3_i32.to_ne_bytes().to_vec();

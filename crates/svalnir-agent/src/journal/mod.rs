@@ -180,7 +180,9 @@ pub use self::owner_process::{
     DescendantChange, MAX_OWNER_DESCENDANTS, OwnerProcess, ProcessRecord,
 };
 pub use self::record::{AgentRecord, MAX_AGENT_RECORD_BYTES, StoredAgentRecord};
-pub use self::recovery::{ConsumedDispatch, RecoveryPosition, RecoveryRecord, StepRecovery};
+pub use self::recovery::{
+    ConsumedDispatch, RecoveryPosition, RecoveryRecord, StepRecovery, UnreadableOperation,
+};
 pub use self::request::{
     ClaimedRequest, Enqueued, MAX_OPEN_CONTROL_REQUESTS, MAX_OPEN_REQUESTS, QueuedRequest,
     REQUEST_NOT_DECODABLE, RequestBody, RequestCompletion, RequestStatus,

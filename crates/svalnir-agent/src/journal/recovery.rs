@@ -6,7 +6,7 @@
 //! dispatch, and no function of this module changes a record.
 
 use rusqlite::params;
-use svalnir_core::action::{Operation, RequestEnvelope, Step, StepState};
+use svalnir_core::action::{Operation, RequestEnvelope, Step, StepState, TargetBinding};
 use svalnir_core::id::{ExecutorEpochId, IncidentId, OperationId, StepId};
 
 use super::error::OperationJournalError;
@@ -61,6 +61,31 @@ pub struct RecoveryRecord {
     pub unsettled_steps: Vec<StepRecovery>,
 }
 
+/// An operation that is not settled and whose record this build cannot
+/// read: a record of a form that the build does not recognize, or one that
+/// does not pass the check of its type. Reconciliation writes no result for
+/// it, and its leases stay held (`docs/ACTION_CONTRACTS.md` section 12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableOperation {
+    /// The identity of the operation, when its column can be read.
+    pub operation_id: Option<OperationId>,
+    /// The targets of the step intents that can be read: the targets that
+    /// a call of the operation can have changed. Empty when no intent can
+    /// be read.
+    pub targets: Vec<TargetBinding>,
+}
+
+/// Whether an error is about the content of one record, and not about the
+/// storage: the other records can still be read.
+fn is_record_error(error: &OperationJournalError) -> bool {
+    matches!(
+        error,
+        OperationJournalError::Decode { .. }
+            | OperationJournalError::PlanVersion { .. }
+            | OperationJournalError::InvalidRow { .. }
+    )
+}
+
 /// One consumed dispatch of an incident.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumedDispatch {
@@ -113,6 +138,62 @@ fn reconcilable_rows(
     Ok(sequence)
 }
 
+/// Reads the recovery record of the operation `seq`.
+fn recovery_record(
+    transaction: &rusqlite::Connection,
+    seq: i64,
+) -> Result<RecoveryRecord, OperationJournalError> {
+    let operation: Operation = row::load_operation(transaction, seq)?;
+    let stop_fence: bool = row::find_operation(transaction, operation.operation_id())?
+        .ok_or(OperationJournalError::row("operation", "operation_id"))?
+        .stop_fence;
+    let intents = row::load_intents(transaction, seq)?;
+    if intents.len() != operation.steps().len() {
+        return Err(OperationJournalError::row("step", "position"));
+    }
+    let mut unsettled_steps: Vec<StepRecovery> = Vec::new();
+    for (step, (step_id, intent, dispatch_consumed)) in operation.steps().iter().zip(intents) {
+        if step.step_id() != &step_id {
+            return Err(OperationJournalError::row("step", "step_id"));
+        }
+        if step.progress().state().is_settled() {
+            continue;
+        }
+        unsettled_steps.push(StepRecovery {
+            step: step.clone(),
+            intent,
+            dispatch_consumed,
+            position: position_of(step, dispatch_consumed),
+        });
+    }
+    Ok(RecoveryRecord {
+        operation,
+        stop_fence,
+        unsettled_steps,
+    })
+}
+
+/// The targets of the step intents of the operation `seq` that can be
+/// read. An intent that cannot be read is left out.
+fn step_targets(
+    transaction: &rusqlite::Connection,
+    seq: i64,
+) -> Result<Vec<TargetBinding>, OperationJournalError> {
+    let mut statement =
+        transaction.prepare_cached("SELECT intent FROM step WHERE operation_seq = ?1")?;
+    let mut rows = statement.query([seq])?;
+    let mut targets: Vec<TargetBinding> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let Ok(Some(text)) = row.get::<_, Option<String>>(0) else {
+            continue;
+        };
+        if let Ok(intent) = decode::<RequestEnvelope>("step", &text) {
+            targets.push(intent.target.binding.clone());
+        }
+    }
+    Ok(targets)
+}
+
 impl OperationJournal {
     /// Reads the operations that are not settled and not acknowledged,
     /// the oldest first, to a maximum of `limit`, each with its stop fence
@@ -121,9 +202,10 @@ impl OperationJournal {
     ///
     /// # Errors
     ///
-    /// Returns a storage error, which includes
-    /// [`OperationJournalError::Decode`] for a record that is not
-    /// consistent. The function returns no part of the list on an error.
+    /// Returns a storage error. A record that cannot be read is not in the
+    /// list: [`OperationJournal::unreadable_operations`] gives it, so that
+    /// one such record does not stop the reconciliation of the others. The
+    /// function returns no part of the list on an error.
     /// The list always starts at the oldest operation: give a limit that
     /// is not smaller than [`OperationJournal::unsettled_operation_count`].
     pub fn recovery_records(
@@ -133,38 +215,53 @@ impl OperationJournal {
         let transaction = self.read_transaction()?;
         let mut records: Vec<RecoveryRecord> = Vec::new();
         for seq in reconcilable_rows(&transaction, limit)? {
-            let operation: Operation = row::load_operation(&transaction, seq)?;
-            let stop_fence: bool = row::find_operation(&transaction, operation.operation_id())?
-                .ok_or(OperationJournalError::row("operation", "operation_id"))?
-                .stop_fence;
-            let intents = row::load_intents(&transaction, seq)?;
-            if intents.len() != operation.steps().len() {
-                return Err(OperationJournalError::row("step", "position"));
+            match recovery_record(&transaction, seq) {
+                Ok(record) => records.push(record),
+                // [`OperationJournal::unreadable_operations`] gives it.
+                Err(error) if is_record_error(&error) => {}
+                Err(error) => return Err(error),
             }
-            let mut unsettled_steps: Vec<StepRecovery> = Vec::new();
-            for (step, (step_id, intent, dispatch_consumed)) in
-                operation.steps().iter().zip(intents)
-            {
-                if step.step_id() != &step_id {
-                    return Err(OperationJournalError::row("step", "step_id"));
-                }
-                if step.progress().state().is_settled() {
-                    continue;
-                }
-                unsettled_steps.push(StepRecovery {
-                    step: step.clone(),
-                    intent,
-                    dispatch_consumed,
-                    position: position_of(step, dispatch_consumed),
-                });
-            }
-            records.push(RecoveryRecord {
-                operation,
-                stop_fence,
-                unsettled_steps,
-            });
         }
         Ok(records)
+    }
+
+    /// Reads the operations of the same list as
+    /// [`OperationJournal::recovery_records`] whose record cannot be read,
+    /// each with the targets of its step intents that can be read. The two
+    /// lists together have each operation of the list once.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error. The function returns no part of the list
+    /// on an error.
+    pub fn unreadable_operations(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<UnreadableOperation>, OperationJournalError> {
+        let transaction = self.read_transaction()?;
+        let mut unreadable: Vec<UnreadableOperation> = Vec::new();
+        for seq in reconcilable_rows(&transaction, limit)? {
+            match recovery_record(&transaction, seq) {
+                Ok(_) => {}
+                Err(error) if is_record_error(&error) => {
+                    let operation_id: Option<OperationId> = transaction
+                        .query_row(
+                            "SELECT operation_id FROM operation WHERE seq = ?1",
+                            [seq],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .ok()
+                        .and_then(|text| OperationId::new(text).ok());
+                    let targets: Vec<TargetBinding> = step_targets(&transaction, seq)?;
+                    unreadable.push(UnreadableOperation {
+                        operation_id,
+                        targets,
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(unreadable)
     }
 
     /// The number of operations that are not settled and not

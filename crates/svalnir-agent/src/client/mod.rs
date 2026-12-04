@@ -37,6 +37,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use svalnir_core::action::{ClientName, ClientRole, Principal};
 use svalnir_core::authority::AuthorityBinding;
 use svalnir_core::config::{ValidatedConfig, parse_and_validate};
@@ -65,7 +66,9 @@ use crate::journal::{
 };
 use crate::observe::{self, CoordinatorPresence, StoredAuthority};
 use crate::platform::memory::{ClockError, CollectionContext};
-use crate::platform::process::{ProcessRecord, ProcessSnapshot, attributed_application_candidates};
+use crate::platform::process::{
+    ProcessRecord, ProcessSnapshot, application_candidates, attributed_application_candidates,
+};
 
 /// Which process holds the coordinator lock of a journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,27 +542,114 @@ pub fn candidate_instance(candidate: &ApplicationCandidate) -> Option<&Applicati
     }
 }
 
-/// The candidate of the application or managed-job instance `instance` in
-/// `snapshot`, from [`attributed_application_candidates`]: only the
-/// processes with a verified membership in the instance are its members,
-/// never the processes that have the same name. A manual stop binds each
-/// attributed process, also one outside the bundle of the application,
-/// and its confirmation lists each one; an automatic plan binds only the
-/// registered process and its bundle helpers
-/// ([`crate::platform::process::application_candidates`]).
+/// Which verified members of an application instance a manual stop of
+/// the group binds.
 ///
-/// `None` when the snapshot has no verified member of the instance, or
-/// when the instance has no candidate because no membership identity or
-/// footprint observation can be made for it.
+/// The default is [`GroupMembership::Bundle`], the membership of an
+/// automatic plan. A managed-job instance has the same members with each
+/// choice: its membership is the job label, not descent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupMembership {
+    /// The registered process of the application and the attributed
+    /// processes whose executable is inside its bundle
+    /// ([`application_candidates`]).
+    #[default]
+    Bundle,
+    /// Also each process that the system attributes to the application
+    /// through its responsible process from outside the bundle, for
+    /// example a build daemon, a development server, or a coding agent that
+    /// a terminal of the application started, also when it was reparented
+    /// to `launchd` ([`attributed_application_candidates`]). Only an
+    /// explicit choice of the user selects it.
+    Attributed,
+}
+
+impl GroupMembership {
+    /// The text of the choice in a record and in structured output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundle => "bundle",
+            Self::Attributed => "attributed",
+        }
+    }
+}
+
+/// The candidate of the application or managed-job instance `instance` in
+/// `snapshot` with the members of `membership`: only the processes with a
+/// verified membership in the instance are its members, never the
+/// processes that have the same name. With [`GroupMembership::Bundle`]
+/// the candidate binds the members of an automatic plan
+/// ([`application_candidates`]); with [`GroupMembership::Attributed`] it
+/// also binds each attributed process outside the bundle
+/// ([`attributed_application_candidates`]). The confirmation of a manual
+/// stop lists each bound process, and with the default choice it names
+/// the members that [`members_outside_bundle`] gives.
+///
+/// `None` when the snapshot has no verified member of the instance for the
+/// choice, for example an application whose registered process is not in
+/// the snapshot with [`GroupMembership::Bundle`], or when the instance has
+/// no candidate because no membership identity or footprint observation
+/// can be made for it.
 #[must_use]
 pub fn group_candidate(
     snapshot: &ProcessSnapshot,
     protection: &ProtectionContext<'_>,
     instance: &ApplicationInstanceId,
+    membership: GroupMembership,
 ) -> Option<ApplicationCandidate> {
-    attributed_application_candidates(snapshot, protection)
+    let candidates: Vec<ApplicationCandidate> = match membership {
+        GroupMembership::Bundle => application_candidates(snapshot, protection),
+        GroupMembership::Attributed => attributed_application_candidates(snapshot, protection),
+    };
+    candidates
         .into_iter()
         .find(|candidate| candidate_instance(candidate) == Some(instance))
+}
+
+/// The verified members of the application instance `instance` in
+/// `snapshot` that a stop with [`GroupMembership::Attributed`] binds and a
+/// stop with [`GroupMembership::Bundle`] does not: the attributed
+/// processes outside the bundle of the application, in the order of their
+/// process ID. Empty for a managed-job instance and for an instance with
+/// no candidate.
+#[must_use]
+pub fn members_outside_bundle<'a>(
+    snapshot: &'a ProcessSnapshot,
+    protection: &ProtectionContext<'_>,
+    instance: &ApplicationInstanceId,
+) -> Vec<&'a ProcessRecord> {
+    let Some(attributed) =
+        group_candidate(snapshot, protection, instance, GroupMembership::Attributed)
+    else {
+        return Vec::new();
+    };
+    let key = |pid, start_time| ProcessKey { pid, start_time };
+    let bound: Vec<ProcessKey> =
+        group_candidate(snapshot, protection, instance, GroupMembership::Bundle).map_or_else(
+            Vec::new,
+            |candidate| {
+                candidate
+                    .processes
+                    .iter()
+                    .map(|process| key(process.pid, process.start_time))
+                    .collect()
+            },
+        );
+    let mut outside: Vec<&ProcessRecord> = attributed
+        .processes
+        .iter()
+        .filter(|process| !bound.contains(&key(process.pid, process.start_time)))
+        .filter_map(|process| {
+            snapshot.records.iter().find(|record| {
+                record.identity.pid == process.pid
+                    && record.identity.start_time == process.start_time
+            })
+        })
+        .collect();
+    outside.sort_by_key(|record| record.identity.pid);
+    outside
 }
 
 /// The inputs of the plan of a manual stop.
@@ -1342,5 +1432,83 @@ mod tests {
             write_authority(&mut journal, &earlier_read, unchanged, WallTime::UNIX_EPOCH)
                 .unwrap_or_else(|error| panic!("{error}"));
         assert!(!written);
+    }
+
+    fn group_pids(candidate: &ApplicationCandidate) -> Vec<i32> {
+        let mut pids: Vec<i32> = candidate
+            .processes
+            .iter()
+            .map(|process| process.pid.get())
+            .collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    /// The inventory of an IDE: its registered process (200), a helper app
+    /// (201) and an XPC service (202) in its bundle, a build daemon that a
+    /// terminal of the IDE started (210), and a development server that
+    /// was reparented to `launchd` (211).
+    #[test]
+    fn a_group_stop_binds_the_bundle_by_default_and_the_attributed_members_by_choice() {
+        let snapshot: ProcessSnapshot = crate::platform::process::fake::ide_snapshot();
+        let protection = ProtectionContext {
+            principal: svalnir_core::process::Uid::new(501),
+            control_plane: Some(&[]),
+        };
+        let wide = attributed_application_candidates(&snapshot, &protection);
+        let [only] = wide.as_slice() else {
+            panic!("the inventory has one instance");
+        };
+        let instance: ApplicationInstanceId = candidate_instance(only)
+            .unwrap_or_else(|| panic!("no instance"))
+            .clone();
+        assert_eq!(GroupMembership::default(), GroupMembership::Bundle);
+
+        let bundle = group_candidate(&snapshot, &protection, &instance, GroupMembership::Bundle)
+            .unwrap_or_else(|| panic!("no bundle candidate"));
+        assert_eq!(group_pids(&bundle), vec![200, 201, 202]);
+        let attributed = group_candidate(
+            &snapshot,
+            &protection,
+            &instance,
+            GroupMembership::Attributed,
+        )
+        .unwrap_or_else(|| panic!("no attributed candidate"));
+        assert_eq!(group_pids(&attributed), vec![200, 201, 202, 210, 211]);
+        // The two choices are two different memberships.
+        assert_ne!(bundle.membership_snapshot, attributed.membership_snapshot);
+        // The default choice binds the members of an automatic plan.
+        let automatic = application_candidates(&snapshot, &protection);
+        assert_eq!(automatic.len(), 1);
+        assert_eq!(automatic[0].membership_snapshot, bundle.membership_snapshot);
+
+        // The members that the default choice leaves out: the terminal
+        // child and the reparented server, with their names.
+        let outside: Vec<(i32, Option<String>)> =
+            members_outside_bundle(&snapshot, &protection, &instance)
+                .into_iter()
+                .map(|record| (record.identity.pid.get(), record.display_label()))
+                .collect();
+        assert_eq!(
+            outside,
+            vec![
+                (210, Some("java".to_owned())),
+                (211, Some("node".to_owned())),
+            ]
+        );
+
+        // An instance that the snapshot does not have has no candidate and
+        // no member outside the bundle.
+        let other: ApplicationInstanceId =
+            ApplicationInstanceId::new("app-999-1").unwrap_or_else(|error| panic!("{error}"));
+        for membership in [GroupMembership::Bundle, GroupMembership::Attributed] {
+            assert!(group_candidate(&snapshot, &protection, &other, membership).is_none());
+        }
+        assert_eq!(
+            members_outside_bundle(&snapshot, &protection, &other).len(),
+            0
+        );
+        assert_eq!(GroupMembership::Bundle.as_str(), "bundle");
+        assert_eq!(GroupMembership::Attributed.as_str(), "attributed");
     }
 }

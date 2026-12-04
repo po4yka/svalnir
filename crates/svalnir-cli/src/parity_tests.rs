@@ -27,6 +27,7 @@ use svalnir_core::action::{
     ActionError, ActionStage, ClientRole, DispatchState, ErrorCode, ErrorFamily, Journal as _,
     StopFence, TargetBinding,
 };
+use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{ApplicationInstanceId, OperationId, PlanId, RequestId};
 use svalnir_core::process::{AttributionMethod, Pid, ProcessAssociation, ProcessStartTime};
 
@@ -709,4 +710,229 @@ fn a_cancel_of_a_completed_operation_sends_nothing_also_with_an_agent() {
         .to_owned();
     assert_eq!(request_status(&journal, &request), None);
     drop(lock);
+}
+
+/// The bundle of the test application of [`give_application`].
+const APP_CONTENTS: &str = "/Applications/Svalnir Test.app/Contents";
+
+/// Gives three children of the test an application membership in the
+/// instance `instance` in each process reading of `processes stop`: `main`
+/// is the registered process of the application, with its executable in
+/// the bundle; `helper` is a helper in the bundle; and `outside` is a
+/// process that the system attributes to the application although its
+/// executable is outside the bundle, as a build daemon that a terminal of
+/// the application started. The readings have executable paths that are
+/// not those of the children, so the executor would refuse each signal:
+/// the tests of this membership never approve a plan.
+fn give_application(
+    environment: &mut Environment,
+    instance: &str,
+    main: Pid,
+    helper: Pid,
+    outside: Pid,
+) {
+    let source = DarwinProcessSource::new();
+    let generation = |pid: Pid| (pid, source.process_info(pid).unwrap().start_time);
+    let (main, helper, outside) = (generation(main), generation(helper), generation(outside));
+    let instance: ApplicationInstanceId = ApplicationInstanceId::new(instance).unwrap();
+    environment.seams.test.process_reading = Some(ProcessReading(Arc::new(
+        move |snapshot: &mut ProcessSnapshot| {
+            for record in &mut snapshot.records {
+                let identity = &mut record.identity;
+                let key: (Pid, ProcessStartTime) = (identity.pid, identity.start_time);
+                let (attribution, path): (AttributionMethod, Option<String>) = if key == main {
+                    (
+                        AttributionMethod::LaunchServices,
+                        Some(format!("{APP_CONTENTS}/MacOS/test")),
+                    )
+                } else if key == helper {
+                    (
+                        AttributionMethod::ResponsibleProcess,
+                        Some(format!(
+                            "{APP_CONTENTS}/Frameworks/Helper.app/Contents/MacOS/Helper"
+                        )),
+                    )
+                } else if key == outside {
+                    (AttributionMethod::ResponsibleProcess, None)
+                } else {
+                    continue;
+                };
+                identity.association = ProcessAssociation::Application {
+                    instance_id: instance.clone(),
+                    bundle_identifier: "dev.po4yka.svalnir.test-app".to_owned(),
+                    attribution,
+                };
+                if let (Some(executable), Some(path)) = (identity.executable.as_mut(), path) {
+                    executable.path = LosslessPath::from_bytes(path).unwrap();
+                }
+            }
+        },
+    )));
+}
+
+/// The PIDs of the members of the one application target of a plan.
+fn bound_members(environment: &Environment, plan: &str) -> Vec<i32> {
+    let journal = crate::commands::session::open_journal(environment)
+        .ok()
+        .unwrap();
+    let plan = journal.plan(&PlanId::new(plan).unwrap()).unwrap().unwrap();
+    let [bound] = plan.targets.as_slice() else {
+        panic!("a stop plan has one target");
+    };
+    let TargetBinding::Application(binding) = &bound.binding else {
+        panic!("the group is not an application target");
+    };
+    let mut pids: Vec<i32> = binding
+        .members
+        .iter()
+        .map(|member| member.pid.get())
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// Declines each question of the next requests.
+fn decline(environment: &mut Environment) {
+    environment.seams.test.answers =
+        Some(Arc::new(Mutex::new(std::collections::VecDeque::from([
+            "no".to_owned(),
+            "no".to_owned(),
+            "no".to_owned(),
+        ]))));
+}
+
+#[test]
+fn a_group_stop_binds_the_bundle_by_default_and_names_the_attributed_members_it_leaves_out() {
+    let mut world: World = world_for_stop();
+    let mut main: ChildGuard = spawn_child(false);
+    let mut helper: ChildGuard = spawn_child(false);
+    let mut outside: ChildGuard = spawn_child(false);
+    let instance: String = format!("app-test-{}", main.pid().get());
+    give_application(
+        &mut world.environment,
+        &instance,
+        main.pid(),
+        helper.pid(),
+        outside.pid(),
+    );
+    decline(&mut world.environment);
+    let mut expected_bundle: Vec<i32> = vec![main.pid().get(), helper.pid().get()];
+    expected_bundle.sort_unstable();
+
+    // The default membership binds the application process and its bundle
+    // helper. The question and a warning name the member outside the
+    // bundle with its PID.
+    let first = stop_group(&world.environment, &instance, &["--grace", "10s"]);
+    assert_eq!(first.error_code(), "approval_declined", "{}", first.stdout);
+    let envelope = first.envelope();
+    let plan: String = envelope["error"]["plan_id"].as_str().unwrap().to_owned();
+    assert_eq!(bound_members(&world.environment, &plan), expected_bundle);
+    let named = format!("PID {}", outside.pid().get());
+    let warnings: Vec<&serde_json::Value> = envelope["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|warning| warning["code"] == "attributed_member_not_in_plan")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{envelope}");
+    let message: &str = warnings[0]["message"].as_str().unwrap();
+    assert!(message.starts_with(&named), "{message}");
+    assert!(message.contains("--include-attributed"), "{message}");
+    assert!(first.stderr.contains("Not in the plan"), "{}", first.stderr);
+    assert!(first.stderr.contains(&named), "{}", first.stderr);
+
+    // The stop record keeps the choice. The same request finds the same
+    // plan.
+    let key = crate::commands::plan_store::StopKey::Group(
+        ApplicationInstanceId::new(instance.as_str()).unwrap(),
+    );
+    let record = crate::commands::plan_store::load_stop(&world.environment, &key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.membership,
+        Some(svalnir_agent::client::GroupMembership::Bundle)
+    );
+    let again = stop_group(&world.environment, &instance, &["--grace", "10s"]);
+    assert_eq!(again.error_code(), "approval_declined", "{}", again.stdout);
+    assert_eq!(again.envelope()["error"]["plan_id"], plan.as_str());
+
+    // A request with the other choice is a different request. The earlier
+    // plan is not settled, so it makes no second plan.
+    let wider = stop_group(
+        &world.environment,
+        &instance,
+        &["--grace", "10s", "--include-attributed"],
+    );
+    assert_eq!(wider.error_code(), "stop_plan_exists", "{}", wider.stdout);
+    assert_eq!(wider.envelope()["error"]["plan_id"], plan.as_str());
+    assert!(
+        wider.envelope()["error"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field == "include_attributed"),
+        "{}",
+        wider.stdout
+    );
+    assert!(!main.has_exited());
+    assert!(!helper.has_exited());
+    assert!(!outside.has_exited());
+}
+
+#[test]
+fn a_group_stop_with_the_attributed_members_binds_each_one_and_names_none() {
+    let mut world: World = world_for_stop();
+    let mut main: ChildGuard = spawn_child(false);
+    let mut helper: ChildGuard = spawn_child(false);
+    let mut outside: ChildGuard = spawn_child(false);
+    let instance: String = format!("app-test-{}", main.pid().get());
+    give_application(
+        &mut world.environment,
+        &instance,
+        main.pid(),
+        helper.pid(),
+        outside.pid(),
+    );
+    decline(&mut world.environment);
+    let stop = stop_group(
+        &world.environment,
+        &instance,
+        &["--grace", "10s", "--include-attributed"],
+    );
+    assert_eq!(stop.error_code(), "approval_declined", "{}", stop.stdout);
+    let envelope = stop.envelope();
+    let plan: String = envelope["error"]["plan_id"].as_str().unwrap().to_owned();
+    let mut expected: Vec<i32> = vec![main.pid().get(), helper.pid().get(), outside.pid().get()];
+    expected.sort_unstable();
+    assert_eq!(bound_members(&world.environment, &plan), expected);
+    assert!(
+        !envelope["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == "attributed_member_not_in_plan"),
+        "{envelope}"
+    );
+    assert!(
+        stop.stderr.contains("outside its bundle"),
+        "{}",
+        stop.stderr
+    );
+    let key = crate::commands::plan_store::StopKey::Group(
+        ApplicationInstanceId::new(instance.as_str()).unwrap(),
+    );
+    let record = crate::commands::plan_store::load_stop(&world.environment, &key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.membership,
+        Some(svalnir_agent::client::GroupMembership::Attributed)
+    );
+    // The default request after it is a different request.
+    let narrow = stop_group(&world.environment, &instance, &["--grace", "10s"]);
+    assert_eq!(narrow.error_code(), "stop_plan_exists", "{}", narrow.stdout);
+    assert!(!main.has_exited());
+    assert!(!helper.has_exited());
+    assert!(!outside.has_exited());
 }

@@ -658,9 +658,13 @@ impl ActionPort for LivePort {
         // uses, so both clients bind the same processes in the same way.
         let instance_id: ApplicationInstanceId = ApplicationInstanceId::new(instance)
             .map_err(|_| ActionState::refused("group_not_found"))?;
-        let candidate: ApplicationCandidate =
-            client::group_candidate(&snapshot, &protection, &instance_id)
-                .ok_or_else(|| ActionState::refused("group_not_found"))?;
+        let candidate: ApplicationCandidate = client::group_candidate(
+            &snapshot,
+            &protection,
+            &instance_id,
+            client::GroupMembership::Bundle,
+        )
+        .ok_or_else(|| ActionState::refused("group_not_found"))?;
         match candidate.hard_protection {
             ProtectionFact::NotProtected => {}
             ProtectionFact::Protected => return Err(ActionState::refused("target_protected")),

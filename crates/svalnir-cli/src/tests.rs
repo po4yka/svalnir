@@ -197,6 +197,19 @@ const EMPTY_STATE_COMMANDS: &[(&[&str], u8, Option<&str>)] = &[
         2,
         Some("invalid_group"),
     ),
+    // `--include-attributed` is an option of `--group` only.
+    (
+        &[
+            "processes",
+            "stop",
+            "--target",
+            "pg-1-1",
+            "--include-attributed",
+            "--yes",
+        ],
+        2,
+        Some("invalid_arguments"),
+    ),
     (&["agent", "status"], 0, None),
     (&["agent", "uninstall"], 3, Some("approval_required")),
     (

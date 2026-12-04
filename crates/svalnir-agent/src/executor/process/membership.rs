@@ -19,13 +19,17 @@
 //! keeps it, so the helper is still a member of the instance that it was
 //! planned with; the identity check tells a replaced generation apart.
 //!
-//! An automatic plan binds only the registered process and the helpers
-//! whose executable is inside the application bundle
-//! ([`crate::platform::process::application_candidates`]). The identity
-//! check compares the executable path and file of the member with the
-//! plan before each call, so a bound helper that runs a different
-//! executable, inside or outside the bundle, gets no call; the membership
-//! check needs no second bundle test.
+//! An automatic plan, and a manual stop of a group with the default
+//! [`crate::client::GroupMembership::Bundle`], binds only the registered
+//! process and the helpers whose executable is inside the application
+//! bundle ([`crate::platform::process::application_candidates`]). A
+//! manual stop with [`crate::client::GroupMembership::Attributed`] also
+//! binds the attributed processes outside the bundle; each of them is a
+//! listed helper with the same check. The identity check compares the
+//! executable path and file of the member with the plan before each call,
+//! so a bound helper that runs a different executable, inside or outside
+//! the bundle, gets no call; the membership check needs no second bundle
+//! test, and the plan, not this check, holds the choice.
 
 use svalnir_core::process::{AttributionMethod, ProcessAssociation, ProcessIdentity};
 

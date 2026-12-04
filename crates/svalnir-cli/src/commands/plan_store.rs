@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+use svalnir_agent::client::GroupMembership;
 use svalnir_core::digest::ContentDigest;
 use svalnir_core::file::{FileObjectEvidence, LosslessPath};
 use svalnir_core::id::{
@@ -72,6 +73,10 @@ pub(crate) struct PlanDocument {
     pub(crate) scan_id: Option<ScanId>,
     /// The process or the group of a stop plan.
     pub(crate) stop_target: Option<StopKey>,
+    /// The membership choice of the stop plan of a group
+    /// (`--include-attributed`). `None` for another plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) group_membership: Option<GroupMembership>,
     /// The operation of the plan, after its admission.
     pub(crate) operation_id: Option<OperationId>,
     /// The measurements of the operation, when this client executed it.
@@ -88,6 +93,7 @@ impl PlanDocument {
             roots: Vec::new(),
             scan_id: None,
             stop_target: None,
+            group_membership: None,
             operation_id: None,
             measurements: None,
         }
@@ -139,6 +145,14 @@ pub(crate) struct StopRecord {
     pub(crate) grace: Option<Nanoseconds>,
     /// The time in which the exit is observed after a request.
     pub(crate) verification_window: Nanoseconds,
+    /// The membership choice of a stop of a group: the bundle of the
+    /// application, or also its attributed processes outside the bundle
+    /// (`--include-attributed`). `None` for another subject, and for a
+    /// record of a group that an earlier build wrote, which then matches
+    /// no new request: a request with a different choice is a different
+    /// request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) membership: Option<GroupMembership>,
 }
 
 impl StopRecord {
@@ -156,7 +170,14 @@ impl StopRecord {
             kind,
             grace,
             verification_window,
+            membership: None,
         }
+    }
+
+    /// The record with the membership choice of a stop of a group.
+    pub(crate) fn with_membership(mut self, membership: Option<GroupMembership>) -> Self {
+        self.membership = membership;
+        self
     }
 }
 
@@ -490,5 +511,48 @@ mod tests {
         let (environment, _directory) = environment();
         let _process = lock_stop(&environment, &process, Duration::from_secs(1)).unwrap();
         lock_stop(&environment, &group, Duration::from_millis(100)).unwrap();
+    }
+
+    #[test]
+    fn the_stop_record_of_a_group_keeps_its_membership_choice() {
+        use svalnir_agent::client::GroupMembership;
+        use svalnir_core::id::PlanId;
+        use svalnir_core::plan::StopKind;
+        use svalnir_core::quantity::Nanoseconds;
+
+        use super::{StopRecord, load_stop, save_stop};
+
+        let (environment, _directory) = environment();
+        let group = StopKey::Group(ApplicationInstanceId::new("app-4242-1").unwrap());
+        let record = |membership: Option<GroupMembership>| {
+            StopRecord::new(
+                group.clone(),
+                PlanId::new("plan-1").unwrap(),
+                StopKind::Graceful,
+                Some(Nanoseconds::new(10_000_000_000)),
+                Nanoseconds::new(5_000_000_000),
+            )
+            .with_membership(membership)
+        };
+        for membership in [GroupMembership::Bundle, GroupMembership::Attributed] {
+            let written: StopRecord = record(Some(membership));
+            save_stop(&environment, &written).unwrap();
+            let read: StopRecord = load_stop(&environment, &group).unwrap().unwrap();
+            assert_eq!(read, written);
+            assert_ne!(
+                read,
+                record(Some(match membership {
+                    GroupMembership::Bundle => GroupMembership::Attributed,
+                    GroupMembership::Attributed => GroupMembership::Bundle,
+                }))
+            );
+        }
+        // A record with no choice, as an earlier build wrote it, reads with
+        // none, so it matches no request with a choice.
+        let mut text: serde_json::Value = serde_json::to_value(record(None)).unwrap();
+        assert!(text.get("membership").is_none());
+        text["membership"] = serde_json::Value::String("attributed".to_owned());
+        let parsed: StopRecord = serde_json::from_value(text).unwrap();
+        assert_eq!(parsed.membership, Some(GroupMembership::Attributed));
     }
 }

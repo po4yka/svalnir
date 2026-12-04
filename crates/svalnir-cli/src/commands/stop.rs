@@ -11,19 +11,28 @@
 //! directly after it checks the identity evidence again.
 //!
 //! `--group` names one application or managed-job instance. The plan has
-//! each process with a verified membership in that instance, as the stop of
-//! the GPUI client has: both clients get the candidate from
+//! the processes with a verified membership in that instance, as the stop
+//! of the GPUI client has: both clients get the candidate from
 //! [`svalnir_agent::client::group_candidate`] and build the plan with
-//! [`svalnir_agent::client::build_manual_stop`]. The command never selects
-//! the processes of an application by name. The executor checks the
-//! identity of each member again before its signal.
+//! [`svalnir_agent::client::build_manual_stop`]. For an application, the
+//! plan binds by default the application process and its bundle helpers,
+//! the membership of an automatic plan; `--include-attributed` also binds
+//! each process that macOS attributes to the application from outside its
+//! bundle. With no option, the question and a warning
+//! `attributed_member_not_in_plan` name each such process that the plan
+//! leaves out. The command never selects the processes of an application
+//! by name. The executor checks the identity of each member again before
+//! its signal.
 //!
 //! The command keeps its plan identity in a stop record of the process
 //! generation or of the group. A repeated request, for example after a lost
 //! response, finds that plan and its operation and makes no second plan.
 //! After the operation of a group is settled, a repeated group request
 //! makes a new plan from a new reading, because the members of an instance
-//! can change; a member of the earlier plan that exited is not in it.
+//! can change; a member of the earlier plan that exited is not in it. The
+//! stop record of a group keeps its membership choice: a request with the
+//! other choice is a different request, which makes a new plan only after
+//! the operation of the earlier plan is settled.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -35,8 +44,8 @@ use svalnir_agent::client::session_end::{
     select_session_end,
 };
 use svalnir_agent::client::{
-    self, AttributedLeftover, LeftoverSelection, LeftoverSelectionError, LeftoverSelectionResult,
-    LeftoverStopPlan, ManualStopError, ManualStopPlan, SelectedLeftover,
+    self, AttributedLeftover, GroupMembership, LeftoverSelection, LeftoverSelectionError,
+    LeftoverSelectionResult, LeftoverStopPlan, ManualStopError, ManualStopPlan, SelectedLeftover,
 };
 use svalnir_agent::journal::OperationJournal;
 use svalnir_agent::platform::process::{
@@ -190,23 +199,86 @@ fn selection_of(selection: &str) -> Result<LeftoverSelection, ErrorBody> {
 }
 
 /// The refusal of a group that the reading has no candidate for.
-fn group_not_found() -> ErrorBody {
+/// `outside` is the number of attributed members outside the bundle that
+/// the request did not include.
+fn group_not_found(outside: usize) -> ErrorBody {
+    let hint: String = if outside == 0 {
+        String::new()
+    } else {
+        format!(
+            "; the reading has {outside} processes that macOS attributes to the application from outside its bundle, which only `--include-attributed` binds"
+        )
+    };
     ErrorBody::new(
         "group_not_found",
         ErrorFamily::Evidence,
         ErrorStage::Collection,
-        "the snapshot of this invocation has no process with a verified membership in this instance, or the membership or the footprint of the instance cannot be read: the application exited, the ID is of an earlier launch, or the instance is of another user; the command made no change",
+        format!("the snapshot of this invocation has no process with a verified membership in this instance, or the membership or the footprint of the instance cannot be read: the application exited, the ID is of an earlier launch, or the instance is of another user{hint}; the command made no change"),
     )
-    .with_fields(&["group"])
+    .with_fields(if outside == 0 {
+        &["group"]
+    } else {
+        &["group", "include_attributed"]
+    })
     .with_next_action(NextAction::RefreshObservation)
 }
 
-/// The strategy and the durations of the request.
+/// The membership choice of a request: the choice of `--include-attributed`
+/// for `--group`, and `None` for another subject.
+fn membership_of(arguments: &ProcessesStopArgs) -> Option<GroupMembership> {
+    arguments.subject.group.as_ref().map(|_| {
+        if arguments.include_attributed {
+            GroupMembership::Attributed
+        } else {
+            GroupMembership::Bundle
+        }
+    })
+}
+
+/// One text for each attributed member of the group of `key` that the
+/// default membership leaves out: its process ID and its name. Empty for a
+/// request with `--include-attributed` and for another subject.
+fn outside_lines(
+    key: &StopKey,
+    membership: Option<GroupMembership>,
+    snapshot: &ProcessSnapshot,
+    control_plane: Option<&[ControlPlaneProcess]>,
+) -> Vec<String> {
+    let StopKey::Group(instance) = key else {
+        return Vec::new();
+    };
+    if membership != Some(GroupMembership::Bundle) {
+        return Vec::new();
+    }
+    let protection = ProtectionContext {
+        principal: session::current_uid(),
+        control_plane,
+    };
+    client::members_outside_bundle(snapshot, &protection, instance)
+        .into_iter()
+        .map(|record| {
+            let label: String = record
+                .display_label()
+                .map_or_else(String::new, |label| {
+                    format!(" ({})", crate::text::escape(&label))
+                });
+            format!(
+                "PID {}{label}: attributed to the application from outside its bundle; `--include-attributed` binds it",
+                record.identity.pid.get()
+            )
+        })
+        .collect()
+}
+
+/// The strategy, the durations, and the membership choice of the request.
 struct Shape {
     mode: StopMode,
     grace: Nanoseconds,
     strategy: StopStrategy,
     limits: StopLimits,
+    /// The membership choice of a stop of a group; `None` for another
+    /// subject.
+    membership: Option<GroupMembership>,
 }
 
 fn shape(arguments: &ProcessesStopArgs) -> Result<Shape, ErrorBody> {
@@ -237,6 +309,7 @@ fn shape(arguments: &ProcessesStopArgs) -> Result<Shape, ErrorBody> {
         grace,
         strategy,
         limits,
+        membership: membership_of(arguments),
     })
 }
 
@@ -272,11 +345,13 @@ fn process_candidate(
 }
 
 /// The candidate of the request: the one process of `--target`, or the
-/// verified members of the instance of `--group`.
+/// verified members of the instance of `--group` with the membership
+/// choice of the request.
 fn candidate_of(
     key: &StopKey,
     snapshot: &ProcessSnapshot,
     control_plane: Option<&[ControlPlaneProcess]>,
+    membership: Option<GroupMembership>,
 ) -> Result<ApplicationCandidate, ErrorBody> {
     match key {
         StopKey::Process(target) => {
@@ -288,7 +363,10 @@ fn candidate_of(
                 principal: session::current_uid(),
                 control_plane,
             };
-            client::group_candidate(snapshot, &protection, instance).ok_or_else(group_not_found)
+            let membership: GroupMembership = membership.unwrap_or_default();
+            client::group_candidate(snapshot, &protection, instance, membership).ok_or_else(|| {
+                group_not_found(outside_lines(key, Some(membership), snapshot, control_plane).len())
+            })
         }
         // The leftovers and the end of a session have plans of their own
         // (`new_leftover_plan`, `new_session_end_plan`).
@@ -336,7 +414,10 @@ fn earlier_plan(
             }),
         )
         .with_plan(record.plan_id.as_str())
-        .with_fields(&["force", "force_after_timeout", "grace"])
+        .with_fields(match target {
+            StopKey::Group(_) => &["force", "force_after_timeout", "grace", "include_attributed"],
+            _ => &["force", "force_after_timeout", "grace"],
+        })
         .with_next_action(NextAction::QueryOperation);
         if let Some(operation) = &operation {
             error = error.with_operation(operation.operation_id().as_str());
@@ -373,22 +454,30 @@ fn earlier_plan(
     {
         return Ok(None);
     }
+    // The membership choice of a group is part of the request: a plan of
+    // the bundle does not answer a request that includes the attributed
+    // members, and the converse.
     let same_request: bool = record.kind == requested.strategy.kind()
         && record.grace == requested.strategy.grace()
-        && record.verification_window == requested.limits.verification_window;
+        && record.verification_window == requested.limits.verification_window
+        && record.membership == requested.membership;
     if !same_request {
         // A settled operation is complete. A request with a different
-        // strategy after it is a new decision of the user, for example a
-        // force quit after a graceful request that the process ignored.
+        // strategy or membership after it is a new decision of the user, for
+        // example a force quit after a graceful request that the process
+        // ignored.
         if operation
             .as_ref()
             .is_some_and(|operation| operation.state().is_settled())
         {
             return Ok(None);
         }
-        return Err(blocked(
-            " with a different strategy, and its operation is not settled",
-        ));
+        return Err(blocked(match target {
+            StopKey::Group(_) => {
+                " with a different strategy or membership choice, and its operation is not settled"
+            }
+            _ => " with a different strategy, and its operation is not settled",
+        }));
     }
     Ok(Some(stored))
 }
@@ -508,6 +597,7 @@ fn record_plan(
         .map_err(|error| journal_error(&error))?;
     let mut document = PlanDocument::new(plan_id.clone(), plan.digest().clone(), outcome);
     document.stop_target = Some(key.clone());
+    document.group_membership = requested.membership;
     plan_store::save_plan(environment, &document)?;
     // The stop record is the last write: a request that stops before it
     // leaves a plan that no later request applies.
@@ -519,7 +609,8 @@ fn record_plan(
             requested.strategy.kind(),
             requested.strategy.grace(),
             requested.limits.verification_window,
-        ),
+        )
+        .with_membership(requested.membership),
     )?;
     plan_store::prune(environment);
     Ok(StoredPlan {
@@ -856,7 +947,12 @@ fn plan_of(
             inputs.now,
         );
     }
-    let candidate: ApplicationCandidate = candidate_of(key, inputs.snapshot, inputs.control_plane)?;
+    let candidate: ApplicationCandidate = candidate_of(
+        key,
+        inputs.snapshot,
+        inputs.control_plane,
+        inputs.requested.membership,
+    )?;
     new_plan(
         journal,
         environment,
@@ -1085,11 +1181,26 @@ fn summary_of(
             "This request sends {} to process {target}. Unsaved data of the process can be lost.",
             kind_text(requested.strategy.kind())
         ),
-        StopKey::Group(instance) => crate::text::put_line!(
-            summary,
-            "This request sends {} to each process of the list above, the verified members of instance {instance}. Unsaved data of these processes can be lost.",
-            kind_text(requested.strategy.kind())
-        ),
+        StopKey::Group(instance) => {
+            crate::text::put_line!(
+                summary,
+                "This request sends {} to each process of the list above, the verified members of instance {instance}{}. Unsaved data of these processes can be lost.",
+                kind_text(requested.strategy.kind()),
+                match requested.membership {
+                    Some(GroupMembership::Attributed) => {
+                        ", also the processes that macOS attributes to the application from outside its bundle"
+                    }
+                    _ => "",
+                }
+            );
+            if !not_bound.is_empty() {
+                crate::text::put_line!(
+                    summary,
+                    "Not in the plan, with no signal: {}.",
+                    not_bound.join("; ")
+                );
+            }
+        }
         StopKey::EndSession(id) => {
             crate::text::put_line!(
                 summary,
@@ -1163,6 +1274,22 @@ fn bound_processes(plan: &Plan) -> Vec<ProcessKey> {
             _ => None,
         })
         .collect()
+}
+
+/// A leftover, or an attributed member of a group outside the bundle, that
+/// no plan binds is also a warning, so that a request with `--yes` or JSON
+/// output names it.
+fn warn_not_bound(key: &StopKey, not_bound: &[String], invocation: &mut Invocation<'_>) {
+    let code: &'static str = match key {
+        StopKey::Group(_) => "attributed_member_not_in_plan",
+        _ => "leftover_not_in_plan",
+    };
+    for line in not_bound {
+        invocation.warnings.push(Warning {
+            code: code.into(),
+            message: line.clone(),
+        });
+    }
 }
 
 /// The warning of a grace period that `--force` does not use.
@@ -1246,7 +1373,15 @@ pub(crate) fn stop(
     // an earlier request binds the processes of its own reading, so a
     // process that it binds is not named.
     let bound: Vec<ProcessKey> = bound_processes(&stored.plan);
-    let (not_bound, status) = unbound_and_status(selected.as_ref(), ended.as_ref(), &bound);
+    let (mut not_bound, status) = unbound_and_status(selected.as_ref(), ended.as_ref(), &bound);
+    // The attributed members of a group outside the bundle of the
+    // application that the default membership leaves out.
+    not_bound.extend(outside_lines(
+        &key,
+        requested.membership,
+        &snapshot,
+        control_plane.as_deref(),
+    ));
     let authority = session::read_authority(&journal)?.state;
     drop(journal);
     // The plan and its stop record exist: a later request finds them.
@@ -1260,14 +1395,7 @@ pub(crate) fn stop(
         &not_bound,
         status.as_deref(),
     )?;
-    // A leftover that no plan binds is also a warning, so that a request
-    // with `--yes` or JSON output names it.
-    for line in &not_bound {
-        invocation.warnings.push(Warning {
-            code: "leftover_not_in_plan".into(),
-            message: line.clone(),
-        });
-    }
+    warn_not_bound(&key, &not_bound, invocation);
     apply::run(
         ApplyFlow {
             plan,

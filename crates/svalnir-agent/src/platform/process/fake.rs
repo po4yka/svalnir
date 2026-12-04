@@ -317,3 +317,49 @@ impl ProcessSource for FakeSource {
         ))
     }
 }
+
+/// The main executable of the application of [`ide_snapshot`].
+pub(crate) const IDE: &str = "/Applications/IDE.app/Contents/MacOS/ide";
+
+/// An IDE (PID 200) with a helper app of a framework (PID 201), an XPC
+/// service that `launchd` started (PID 202), a build daemon that a
+/// terminal of the IDE started (PID 210, child of the helper), and a
+/// development server that was reparented to `launchd` (PID 211). The
+/// system names the IDE as responsible for each of them.
+pub(crate) fn ide_snapshot() -> super::inventory::ProcessSnapshot {
+    const MIB: u64 = 1 << 20;
+    let mut helper = info(201, 51);
+    helper.parent_pid = Some(pid(200));
+    let mut daemon = info(210, 60);
+    daemon.parent_pid = Some(pid(201));
+    FakeSource::new()
+        .with_process(info(200, 50), IDE, usage(2_048 * MIB, MIB))
+        .with_process(
+            helper,
+            "/Applications/IDE.app/Contents/Frameworks/IDE Helper.app/Contents/MacOS/IDE Helper",
+            usage(512 * MIB, MIB),
+        )
+        .with_process(
+            info(202, 52),
+            "/Applications/IDE.app/Contents/XPCServices/index.xpc/Contents/MacOS/index",
+            usage(256 * MIB, MIB),
+        )
+        .with_process(
+            daemon,
+            "/Users/me/.sdkman/candidates/java/current/bin/java",
+            usage(4_096 * MIB, MIB),
+        )
+        .with_process(
+            info(211, 61),
+            "/opt/homebrew/bin/node",
+            usage(1_024 * MIB, MIB),
+        )
+        .with_application(application(200, "com.example.ide", false))
+        .with_responsible(201, 200)
+        .with_responsible(202, 200)
+        .with_responsible(210, 200)
+        .with_responsible(211, 200)
+        .collector()
+        .collect()
+        .unwrap()
+}

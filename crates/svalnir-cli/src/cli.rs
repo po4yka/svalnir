@@ -799,9 +799,11 @@ pub struct StopSubject {
     #[arg(long, value_name = "TARGET_ID")]
     pub target: Option<String>,
     /// Identifier of an application or managed-job instance, from the
-    /// `Instance` field of `svalnir processes show`. The plan binds each
-    /// process with a verified membership in the instance, and no process
-    /// only because it has the same name.
+    /// `Instance` field of `svalnir processes show`. The plan binds the
+    /// processes with a verified membership in the instance (for an
+    /// application, its process and its bundle helpers unless
+    /// `--include-attributed` is given), and no process only because it has
+    /// the same name.
     #[arg(long, value_name = "INSTANCE_ID")]
     pub group: Option<String>,
     /// Identifier of a closed set of coding-agent sessions, the
@@ -820,6 +822,10 @@ pub struct StopSubject {
 }
 
 #[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent command-line flag for each field"
+)]
 pub struct ProcessesStopArgs {
     #[command(flatten)]
     pub subject: StopSubject,
@@ -836,6 +842,14 @@ pub struct ProcessesStopArgs {
     /// `idle`. Its work in progress is lost.
     #[arg(long, requires = "end_session")]
     pub allow_busy: bool,
+    /// With `--group` of an application: also bind each process that
+    /// macOS attributes to the application from outside its bundle, for
+    /// example a build daemon, a development server, or a coding agent that
+    /// a terminal of the application started. With no option the plan
+    /// binds the application process and its bundle helpers only, and the
+    /// question names each attributed process that it leaves out.
+    #[arg(long, requires = "group")]
+    pub include_attributed: bool,
     #[command(flatten)]
     pub apply: ApplyOptions,
 }

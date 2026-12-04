@@ -14,7 +14,7 @@
 //! | [`ProcessCollector`] | Identity, metrics, and attribution of a snapshot |
 //! | [`footprint_growth`], [`cpu_usage`], [`derive_between`] | Pure functions over injected samples |
 //! | [`rank_processes`] | The order for `processes top` |
-//! | [`application_candidates`], [`attributed_application_candidates`], [`control_plane`] | The instances of a snapshot as candidates of an automatic memory-guard evaluation (registered process and bundle helpers) or of a manual stop (each attributed process), with their hard protection |
+//! | [`application_candidates`], [`attributed_application_candidates`], [`control_plane`] | The instances of a snapshot as candidates of an automatic memory-guard evaluation and of the default manual stop (registered process and bundle helpers) or of a manual stop with the explicit attributed choice (each attributed process), with their hard protection |
 //! | [`collect_path_uses`] | The paths that the processes of the user use now (open files, mapped files, working directory, executable, arguments), in a scope; for the use check of a file rule |
 //! | [`ProcessCollector::collect_context`] | The working directory and the listening TCP ports of one process generation, on request, for a person; not a policy input |
 //! | [`ProcessCollector::collect_session_markers`], [`read_session_markers`] | The coding-agent session markers of one process generation, on request: the names of the environment strings only, never a value |
@@ -74,7 +74,7 @@ mod context_smoke_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(target_os = "macos")]
 mod job_fixture;

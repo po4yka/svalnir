@@ -187,10 +187,11 @@ fn foreground_status(members: &[&ProcessRecord]) -> ForegroundStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MemberScope {
     /// The registered process of an application and its bundle helpers
-    /// only, for an automatic plan.
+    /// only, for an automatic plan and the default manual stop of a group.
     Bundle,
     /// Each process with a verified membership in the instance, for a
-    /// manual stop that lists each bound process in its confirmation.
+    /// manual stop whose user chose the attributed members explicitly and
+    /// whose confirmation lists each bound process.
     Attributed,
 }
 
@@ -341,13 +342,15 @@ pub fn application_candidates(
 }
 
 /// The application and job instances of a process snapshot with each
-/// verified member, for a manual stop that lists each bound process in its
-/// confirmation.
+/// verified member, for a manual stop with the explicit choice
+/// [`crate::client::GroupMembership::Attributed`], whose confirmation lists
+/// each bound process.
 ///
 /// Unlike [`application_candidates`], an application candidate also binds
 /// each process that the system attributes to the application through its
 /// responsible process, inside or outside the bundle. Do not use these
-/// candidates for an automatic plan.
+/// candidates for an automatic plan or for a manual stop with the default
+/// choice.
 pub fn attributed_application_candidates(
     snapshot: &ProcessSnapshot,
     protection: &ProtectionContext<'_>,
@@ -592,45 +595,7 @@ mod tests {
         assert_eq!(chain[0].pid, pid(1_000));
     }
 
-    const IDE: &str = "/Applications/IDE.app/Contents/MacOS/ide";
-
-    /// An IDE (PID 200) with a helper app of a framework (PID 201), an XPC
-    /// service that `launchd` started (PID 202), a build daemon that a
-    /// terminal of the IDE started (PID 210, child of the helper), and a
-    /// development server that was reparented to `launchd` (PID 211). The
-    /// system names the IDE as responsible for each of them.
-    fn ide_snapshot() -> ProcessSnapshot {
-        let mut helper = info(201, 51);
-        helper.parent_pid = Some(pid(200));
-        let mut daemon = info(210, 60);
-        daemon.parent_pid = Some(pid(201));
-        FakeSource::new()
-            .with_process(info(200, 50), IDE, usage(2_048 * MIB, MIB))
-            .with_process(
-                helper,
-                "/Applications/IDE.app/Contents/Frameworks/IDE Helper.app/Contents/MacOS/IDE Helper",
-                usage(512 * MIB, MIB),
-            )
-            .with_process(
-                info(202, 52),
-                "/Applications/IDE.app/Contents/XPCServices/index.xpc/Contents/MacOS/index",
-                usage(256 * MIB, MIB),
-            )
-            .with_process(
-                daemon,
-                "/Users/me/.sdkman/candidates/java/current/bin/java",
-                usage(4_096 * MIB, MIB),
-            )
-            .with_process(info(211, 61), "/opt/homebrew/bin/node", usage(1_024 * MIB, MIB))
-            .with_application(application(200, "com.example.ide", false))
-            .with_responsible(201, 200)
-            .with_responsible(202, 200)
-            .with_responsible(210, 200)
-            .with_responsible(211, 200)
-            .collector()
-            .collect()
-            .unwrap()
-    }
+    use super::super::fake::{IDE, ide_snapshot};
 
     fn member_pids(candidate: &svalnir_core::policy::ApplicationCandidate) -> Vec<i32> {
         let mut pids: Vec<i32> = candidate

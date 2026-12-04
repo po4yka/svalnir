@@ -116,6 +116,8 @@ pub use model::{
 pub use native::DirectoryListing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use native::MaterializationOff;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use native::materialization_policy_of_this_thread;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use walk::file_sharing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

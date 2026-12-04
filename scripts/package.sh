@@ -3,6 +3,7 @@
 #
 # Usage: scripts/package.sh [TAG]
 #        scripts/package.sh --sign-artifacts DIR [TAG]
+#        scripts/package.sh --self-test
 # If TAG is given, it must be "v" followed by the workspace version in
 # Cargo.toml, for example v0.1.0.
 #
@@ -13,7 +14,15 @@
 # SVALNIR_SIGNING says (it replaces the ad-hoc signature), notarizes when
 # SVALNIR_NOTARIZE=1, and writes the archives, the checksums, and the check
 # into dist/ as a build does. It runs no cargo command and no build script,
-# and it takes the version from the names of the archives.
+# and it takes the version from the names of the archives. Before it signs,
+# the extracted tree must have exactly the entries of the layout contract,
+# each a regular file or a directory. The check of the result runs with
+# --no-run: the job that holds the signing identity starts no executable of
+# the build job, which ran dependency build scripts. A job with no secret
+# runs the full check of the signed artifacts.
+#
+# --self-test checks the layout check of --sign-artifacts with synthetic
+# trees, on any host, and changes no file of the checkout.
 #
 # The workspace version must be MAJOR.MINOR.PATCH. Pre-release versions are
 # not supported, because CFBundleVersion accepts integers only.
@@ -189,6 +198,72 @@ artifact_version() {
     printf '%s\n' "${name%-"$TARGET"}"
 }
 
+# Make the tree of the layout contract of VERSION in DIRECTORY, with empty
+# files: make_layout_tree VERSION DIRECTORY.
+make_layout_tree() {
+    local entry entries
+    entries="$({
+        archive_entries "$1"
+        app_entries
+    } | LC_ALL=C sort)"
+    while IFS= read -r entry; do
+        if grep -Fq -- "$entry/" <<<"$entries"; then
+            mkdir -p "$2/$entry"
+        else
+            mkdir -p "$(dirname "$2/$entry")"
+            : >"$2/$entry"
+        fi
+    done <<<"$entries"
+}
+
+# The self-test of the check that --sign-artifacts runs before it signs.
+self_test() {
+    local work tree name
+    work="$(mktemp -d "${TMPDIR:-/tmp}/svalnir-package-test.XXXXXX")"
+    # shellcheck disable=SC2064 # the path is fixed now
+    trap "rm -rf '$work'" EXIT
+    name="$(artifact_name 1.2.3)"
+    tree="$work/good"
+    make_layout_tree 1.2.3 "$tree"
+    check_extracted_entries 1.2.3 "$tree" || fail "self-test: the tree of the contract was refused"
+    # An extra library in the bundle.
+    tree="$work/extra-app"
+    make_layout_tree 1.2.3 "$tree"
+    : >"$tree/Svalnir.app/Contents/MacOS/payload.dylib"
+    if check_extracted_entries 1.2.3 "$tree" 2>/dev/null; then
+        fail "self-test: an extra file in the bundle was accepted"
+    fi
+    # An extra executable in the binaries archive.
+    tree="$work/extra-bin"
+    make_layout_tree 1.2.3 "$tree"
+    : >"$tree/$name/bin/payload"
+    if check_extracted_entries 1.2.3 "$tree" 2>/dev/null; then
+        fail "self-test: an extra file in the binaries archive was accepted"
+    fi
+    # A missing executable.
+    tree="$work/missing"
+    make_layout_tree 1.2.3 "$tree"
+    rm "$tree/$name/bin/svalnir"
+    if check_extracted_entries 1.2.3 "$tree" 2>/dev/null; then
+        fail "self-test: a missing executable was accepted"
+    fi
+    # A symbolic link in place of an executable.
+    tree="$work/link"
+    make_layout_tree 1.2.3 "$tree"
+    rm "$tree/Svalnir.app/Contents/MacOS/svalnir"
+    ln -s /bin/sh "$tree/Svalnir.app/Contents/MacOS/svalnir"
+    if check_extracted_entries 1.2.3 "$tree" 2>/dev/null; then
+        fail "self-test: a symbolic link was accepted"
+    fi
+    echo "package.sh self-test passed" >&2
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    [ "$#" -eq 1 ] || fail "usage: scripts/package.sh --self-test"
+    self_test
+    exit 0
+fi
+
 [ "$(uname -s)" = "Darwin" ] || fail "packaging needs macOS"
 
 SIGN_ARTIFACTS=""
@@ -272,7 +347,9 @@ if [ -n "$SIGN_ARTIFACTS" ]; then
     echo "==> extract and sign ($SIGNING)" >&2
     tar -xzf "$SIGN_ARTIFACTS/$NAME.tar.gz" -C "$STAGE"
     (cd "$STAGE" && unzip -q "$SIGN_ARTIFACTS/$NAME-app.zip")
-    [ -d "$ARCHIVE_ROOT/bin" ] && [ -d "$APP/Contents/MacOS" ] ||
+    # The exact entries of the contract, before any signature: a file that
+    # the build job added gets no Developer ID signature and no ticket.
+    check_extracted_entries "$version" "$STAGE" ||
         fail "the archives of $SIGN_ARTIFACTS do not have the layout of scripts/package-layout.sh"
     normalize "$STAGE"
     sign_stage
@@ -380,6 +457,11 @@ rm -rf "$STAGE"
 (cd "$DIST" && shasum -a 256 -- "$NAME.tar.gz" "$NAME-app.zip" >SHA256SUMS)
 
 echo "==> check" >&2
-SVALNIR_SIGNING="$SIGNING" SVALNIR_NOTARIZE="$NOTARIZE" scripts/check-artifacts.sh "$DIST"
+# With --sign-artifacts, this process can use the signing identity and the
+# notary credentials, so the check starts no executable of the build job.
+check_options=()
+[ -z "$SIGN_ARTIFACTS" ] || check_options=(--no-run)
+SVALNIR_SIGNING="$SIGNING" SVALNIR_NOTARIZE="$NOTARIZE" \
+    scripts/check-artifacts.sh ${check_options[@]+"${check_options[@]}"} "$DIST"
 
 ls -1 "$DIST"

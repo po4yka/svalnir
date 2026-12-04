@@ -86,3 +86,30 @@ app_entries() {
         echo "Svalnir.app/Contents/_CodeSignature/CodeResources"
     } | LC_ALL=C sort
 }
+
+# Check the tree that the two archives of a version give when they are
+# extracted into one directory: check_extracted_entries VERSION DIRECTORY.
+# The entries must be exactly the entries of archive_entries and of
+# app_entries (the archives of the build job, which are not stapled), and
+# each entry must be a regular file or a directory. Print the difference
+# and return 1 otherwise. scripts/package.sh --sign-artifacts runs this
+# check before it signs, so that no file outside the contract gets a
+# Developer ID signature or a notarization.
+check_extracted_entries() {
+    local expected actual special
+    expected="$({
+        archive_entries "$1"
+        app_entries
+    } | LC_ALL=C sort)"
+    actual="$(cd "$2" && find . -mindepth 1 | sed 's:^\./::' | LC_ALL=C sort)"
+    if [ "$expected" != "$actual" ]; then
+        echo "error: the extracted archives differ from the layout contract (< contract, > archives):" >&2
+        diff <(echo "$expected") <(echo "$actual") >&2 || true
+        return 1
+    fi
+    special="$(cd "$2" && find . -mindepth 1 ! -type f ! -type d | head -n 3)"
+    if [ -n "$special" ]; then
+        echo "error: the extracted archives have an entry that is not a regular file or a directory: $special" >&2
+        return 1
+    fi
+}

@@ -11,7 +11,8 @@
 #   typos      spelling in code and documents
 #   links      relative links and heading anchors in Markdown (offline)
 #   workflows  actionlint and zizmor on GitHub Actions workflows
-#   shell      shellcheck on shell scripts
+#   shell      shellcheck on shell scripts, and the self-test of the layout
+#              check that scripts/package.sh runs before it signs
 #   design     design-token lint of the GPUI client (scripts/design-lint.sh)
 #   pins       agent skills: gpui-kit skill revision and the .agents/skills links
 #   evidence   tracked evidence of host runs: size limit and home paths
@@ -106,6 +107,7 @@ run_step() {
     shell)
         require shellcheck
         repo_files '*.sh' | xargs -0 -r shellcheck --
+        scripts/package.sh --self-test
         ;;
     design)
         require perl

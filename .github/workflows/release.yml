@@ -129,7 +129,10 @@ jobs:
     # protection rules (required reviewers, the tags v*) are set in the
     # settings of the repository. This job runs no build script: it signs the
     # executables that the build job made (scripts/package.sh
-    # --sign-artifacts).
+    # --sign-artifacts). The script checks the exact entries of the archives
+    # before it signs, and it starts no executable of the build job while the
+    # keychain is open: the job check-signed, which has no secret, runs the
+    # executables of the signed artifacts.
     environment: developer-id
     permissions:
       contents: read
@@ -199,6 +202,10 @@ jobs:
           SVALNIR_NOTARIZE: "1"
           SVALNIR_NOTARY_PROFILE: svalnir-notary
         run: scripts/package.sh --sign-artifacts adhoc "$REF_NAME"
+      # Before any later step: no step after the signature has the identity.
+      - name: Delete the temporary keychain
+        if: always() && steps.certificate.outputs.present == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.certificate.outputs.present == 'true'
         with:
@@ -209,14 +216,42 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
-      - name: Delete the temporary keychain
-        if: always() && steps.certificate.outputs.present == 'true'
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+  check-signed:
+    name: Check the signed artifacts
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: sign
+    runs-on: xcode-27
+    timeout-minutes: 20
+    # No environment and no secret: this job runs the executables of the
+    # signed artifacts (scripts/check-artifacts.sh without --no-run), which
+    # the job sign does not do while it holds the signing identity.
+    permissions:
+      contents: read
+    steps:
+      - name: Skip without a signature
+        if: needs.sign.outputs.signed != 'true'
+        run: echo "The job sign had no certificate; the build job checked the ad-hoc artifacts."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.sign.outputs.signed == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.sign.outputs.signed == 'true'
+        with:
+          name: release-dist-signed
+          path: dist
+      - name: Check the signed artifacts and run their executables
+        if: needs.sign.outputs.signed == 'true'
+        env:
+          SVALNIR_SIGNING: developer-id
+          SVALNIR_NOTARIZE: "1"
+        run: scripts/check-artifacts.sh dist
 
   attest:
     name: Attest build provenance
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: sign
+    needs: [sign, check-signed]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -242,7 +277,7 @@ jobs:
   publish:
     name: Create draft release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [sign, attest]
+    needs: [sign, check-signed, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

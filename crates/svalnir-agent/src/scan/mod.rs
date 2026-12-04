@@ -75,6 +75,8 @@ mod index;
 mod model;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native;
+
+pub(crate) use self::native::utility_disk_io_for_this_thread;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod private;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -365,6 +365,33 @@ unsafe extern "C" {
     fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
 }
 
+/// `IOPOL_TYPE_DISK` of `<sys/resource.h>`.
+#[cfg(target_os = "macos")]
+const IOPOL_TYPE_DISK: libc::c_int = 0;
+/// `IOPOL_UTILITY` of `<sys/resource.h>`.
+#[cfg(target_os = "macos")]
+const IOPOL_UTILITY: libc::c_int = 4;
+
+/// Sets the disk I/O of the calling thread to the utility tier, for the
+/// whole life of the thread: a long background walk of the agent, for
+/// example a rule discovery, then gives way to the I/O of the applications
+/// of the user. The agent itself runs with the `Standard` process type, so
+/// that it is not throttled as a whole while it responds to pressure.
+/// Returns `false` when the system refused the change; the walk then runs
+/// at the default tier.
+#[cfg(target_os = "macos")]
+pub(crate) fn utility_disk_io_for_this_thread() -> bool {
+    // SAFETY: the call takes integers only and changes the policy of the
+    // calling thread. It returns 0 on success.
+    unsafe { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_UTILITY) == 0 }
+}
+
+/// This system has no such policy.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const fn utility_disk_io_for_this_thread() -> bool {
+    false
+}
+
 /// Sets the calling thread to not materialize dataless objects, and puts
 /// the earlier policy back in `Drop`.
 ///

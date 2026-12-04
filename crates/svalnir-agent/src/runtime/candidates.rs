@@ -287,6 +287,9 @@ impl RuleCandidateSource {
         let spawned = std::thread::Builder::new()
             .name("svalnir-rule-discovery".to_owned())
             .spawn(move || {
+                // The walk gives way to the I/O of the applications; the
+                // agent process is not throttled as a whole.
+                let _utility: bool = crate::scan::utility_disk_io_for_this_thread();
                 registry.discover_for_eviction(
                     &EvictionRequest {
                         host: &host,

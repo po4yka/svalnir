@@ -54,6 +54,15 @@ pub mod code {
     /// The mount table cannot be read, or it has no mount for the path or
     /// the device of the approved root.
     pub const ROOT_LOCALITY_UNKNOWN: &str = "root_locality_unknown";
+    /// The filesystem of the approved root is not APFS or HFS Plus, so its
+    /// inode numbers can be given again to new files (exFAT, FAT, NTFS, or
+    /// a FUSE filesystem). The device and inode identity of the plan does
+    /// not show that the object at its name is the object that the plan
+    /// measured.
+    pub const VOLUME_IDENTITY_UNSUPPORTED: &str = "volume_identity_unsupported";
+    /// The mount table has no mount with the device of the approved root,
+    /// so the type of its filesystem is not known.
+    pub const VOLUME_IDENTITY_UNKNOWN: &str = "volume_identity_unknown";
     /// The device or the inode of the approved root changed, or a
     /// component of its path is a symbolic link or is not a directory.
     pub const ROOT_IDENTITY_CHANGED: &str = "root_identity_changed";

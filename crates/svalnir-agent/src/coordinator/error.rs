@@ -70,6 +70,17 @@ pub mod code {
     /// target: a location of the user or of the control plane is not
     /// known, or the entry did not resolve.
     pub const TARGET_PROTECTION_UNKNOWN: &str = "target_protection_unknown";
+    /// At admission: a file target is on a filesystem whose type is not
+    /// APFS or HFS Plus (for example exFAT, FAT, NTFS, or a FUSE
+    /// filesystem). Such a filesystem can give the inode number of a
+    /// removed file to a new file, so the device and inode identity of the
+    /// plan does not show that the object at its name is the planned
+    /// object. The filesystem executor makes the same check before each
+    /// step.
+    pub const VOLUME_IDENTITY_UNSUPPORTED: &str = "volume_identity_unsupported";
+    /// At admission: the mount table has no mount with the device of a
+    /// file target, so the type of its filesystem is not known.
+    pub const VOLUME_IDENTITY_UNKNOWN: &str = "volume_identity_unknown";
     /// The producer of the data of an eviction target is active at the
     /// fresh check before the step. The target is skipped with no call.
     pub const PRODUCER_ACTIVE: &str = "producer_active";

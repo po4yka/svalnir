@@ -19,7 +19,7 @@ use svalnir_core::file::{DeviceNumber, FileObjectEvidence};
 use super::errors::{Cause, code, read_cause};
 use super::model::{AnchoredRoot, ApprovedRoots, path_components};
 use super::native::{self, Kind, Metadata};
-use crate::platform::volume::{Locality, MountTable, MountTableSource};
+use crate::platform::volume::{FileIdentity, Locality, MountTable, MountTableSource};
 
 /// A point of the execution at which a test can change the filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +230,8 @@ fn contains_home(root: &[CString], relative: &[CString], home: &[CString]) -> bo
     length <= home.len() && target.zip(home).all(|(left, right)| left == right)
 }
 
-/// Checks that the approved root is on a local filesystem, before any call
-/// that uses its path.
+/// Checks that the approved root is on a local filesystem whose file
+/// identity is stable, before any call that uses its path.
 ///
 /// The mount table is read with `MNT_NOWAIT`, and the two queries compare
 /// the text of the root path and the device of the root object of the plan
@@ -240,19 +240,43 @@ fn contains_home(root: &[CString], relative: &[CString], home: &[CString]) -> bo
 /// automount starts. The open of the root then compares the identity of
 /// the root with the plan, so the device of the open root is the device
 /// that the table reported.
+///
+/// The same reading of the table then gives the type of the filesystem of
+/// the root device. The executor compares only the device and the inode
+/// of a target, and each entry of a target is on the device of the root,
+/// so a filesystem that can give the inode number of a removed file to a
+/// new file (a type other than APFS and HFS Plus) is refused with
+/// `volume_identity_unsupported` before each step.
 fn check_root_locality(root: &AnchoredRoot, injection: &Injection) -> Result<(), Refusal> {
     let path: &Path = Path::new(OsStr::from_bytes(root.root.path.as_bytes()));
-    let locality: Locality = injection
-        .mount_table()
-        .map_or(Locality::Unknown, |table| match table.path_locality(path) {
-            Locality::Local => table.device_locality(root.root.object.device),
-            other => other,
-        });
-    match locality {
-        Locality::Local => Ok(()),
-        Locality::NotLocal => Err(Refusal::skipped(Cause::eligibility(code::ROOT_NOT_LOCAL))),
-        Locality::Unknown => Err(Refusal::skipped(Cause::evidence(
+    let device: DeviceNumber = root.root.object.device;
+    let Some(table) = injection.mount_table() else {
+        return Err(Refusal::skipped(Cause::evidence(
             code::ROOT_LOCALITY_UNKNOWN,
+        )));
+    };
+    let locality: Locality = match table.path_locality(path) {
+        Locality::Local => table.device_locality(device),
+        other => other,
+    };
+    match locality {
+        Locality::Local => {}
+        Locality::NotLocal => {
+            return Err(Refusal::skipped(Cause::eligibility(code::ROOT_NOT_LOCAL)));
+        }
+        Locality::Unknown => {
+            return Err(Refusal::skipped(Cause::evidence(
+                code::ROOT_LOCALITY_UNKNOWN,
+            )));
+        }
+    }
+    match table.device_identity(device) {
+        FileIdentity::Stable => Ok(()),
+        FileIdentity::NotStable => Err(Refusal::skipped(Cause::eligibility(
+            code::VOLUME_IDENTITY_UNSUPPORTED,
+        ))),
+        FileIdentity::Unknown => Err(Refusal::skipped(Cause::evidence(
+            code::VOLUME_IDENTITY_UNKNOWN,
         ))),
     }
 }

@@ -42,7 +42,7 @@ use crate::journal::{
     ClaimedRequest, CoordinationStart, CoordinatorLock, CoordinatorLockError, CoordinatorRole,
     OperationJournalError, RequestBody, RequestCompletion, VolatileRecord,
 };
-use crate::platform::volume::{Locality, MountTable};
+use crate::platform::volume::{FileIdentity, Locality, MountTable};
 use crate::protection::ProtectedLocations;
 
 /// The largest number of admitted operations that wait for the active
@@ -981,6 +981,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             )));
         };
         self.check_file_protection(plan, &mounts)?;
+        check_file_identity(plan, &mounts)?;
         self.check_user_protections(plan, Some(&mounts))
     }
 
@@ -2190,6 +2191,45 @@ impl<J: CoordinatorJournal> Coordinator<J> {
 /// Whether a call of an operation was, or possibly was, submitted.
 pub(super) fn possibly_submitted(operation: &Operation) -> bool {
     !matches!(operation.dispatch(), DispatchState::NotSubmitted)
+}
+
+/// The type of the filesystem of each file target of the plan, from the
+/// one reading of the mount table of the plan (`docs/ACTION_CONTRACTS.md`
+/// section 7).
+///
+/// The filesystem executor compares only the device and the inode of a
+/// target with the plan. A filesystem whose type is not APFS or HFS Plus
+/// can give the inode number of a removed file to a new file, for example
+/// after a safe save, so the identity of the plan would not show that the
+/// object at the name is the object that the plan measured. A file target
+/// on such a filesystem refuses the plan with
+/// `volume_identity_unsupported`, and a device that the table does not
+/// have refuses it with `volume_identity_unknown`. The scope root of an
+/// owner operation is not a target of a removal call, so it has no such
+/// check.
+fn check_file_identity(plan: &Plan, mounts: &MountTable) -> Result<(), Box<ActionError>> {
+    for target in &plan.targets {
+        let TargetBinding::File(file) = &target.binding else {
+            continue;
+        };
+        let devices =
+            std::iter::once(file.root_object.device).chain(file.object.map(|object| object.device));
+        for device in devices {
+            let refusal: Option<(&str, ErrorFamily)> = match mounts.device_identity(device) {
+                FileIdentity::Stable => None,
+                FileIdentity::NotStable => {
+                    Some((code::VOLUME_IDENTITY_UNSUPPORTED, ErrorFamily::Eligibility))
+                }
+                FileIdentity::Unknown => {
+                    Some((code::VOLUME_IDENTITY_UNKNOWN, ErrorFamily::Evidence))
+                }
+            };
+            if let Some((code, family)) = refusal {
+                return Err(Box::new(admission_error(code, family, &plan.plan_id)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `[protections].excluded_paths` covers the entry at `root` and

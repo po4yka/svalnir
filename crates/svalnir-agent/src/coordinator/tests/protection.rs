@@ -136,6 +136,54 @@ fn an_unreadable_mount_table_refuses_a_plan_with_a_file_target() {
     assert_eq!(bench.intents(), 0);
 }
 
+/// A filesystem that can give the inode number of a removed file to a new
+/// file (exFAT, FAT, a FUSE filesystem) makes the device and inode identity
+/// of a plan no evidence, so a file target is refused at admission. APFS
+/// and HFS Plus are admitted. The executor tests cover the eviction class
+/// before each step.
+#[test]
+fn a_file_target_on_a_filesystem_with_no_stable_identity_is_refused_at_admission() {
+    let mut bench = Bench::new();
+    let file = bench.tree.file("a");
+    bench.authority.records().locations = locations(&bench, "state");
+    let mut serial: u32 = 0;
+    for filesystem_type in [&b"exfat"[..], b"msdos", b"ntfs", b"macfuse"] {
+        bench.authority.records().mount_type = Some(filesystem_type);
+        for class in [ActionClass::DeleteSelectedFiles, ActionClass::MoveToTrash] {
+            serial += 1;
+            let plan_id: String = format!("plan_{serial}");
+            let plan = cleanup_plan(&plan_id, &bench.tree, &class, &["a"], bench.clock.now());
+            bench.store(&plan);
+            let mut coordinator = bench.start();
+            let error = refusal(&mut coordinator, stored_request(&plan));
+            assert_eq!(error.code.as_str(), code::VOLUME_IDENTITY_UNSUPPORTED);
+            assert_eq!(error.family, ErrorFamily::Eligibility);
+            assert!(coordinator.shutdown().is_ok());
+        }
+    }
+    assert!(file.exists());
+    assert_eq!(bench.intents(), 0);
+    for filesystem_type in [&b"hfs"[..], b"apfs"] {
+        bench.authority.records().mount_type = Some(filesystem_type);
+        let file = bench.tree.file("b");
+        serial += 1;
+        let plan_id: String = format!("plan_{serial}");
+        let plan = cleanup_plan(
+            &plan_id,
+            &bench.tree,
+            &ActionClass::DeleteSelectedFiles,
+            &["b"],
+            bench.clock.now(),
+        );
+        bench.store(&plan);
+        let mut coordinator = bench.start();
+        let operation_id = admitted(&mut coordinator, stored_request(&plan));
+        super::support::run(&mut coordinator, &bench.clock, &operation_id);
+        assert!(!file.exists());
+        assert!(coordinator.shutdown().is_ok());
+    }
+}
+
 #[test]
 fn a_target_that_is_absent_at_admission_does_not_refuse_the_plan() {
     let mut bench = Bench::new();

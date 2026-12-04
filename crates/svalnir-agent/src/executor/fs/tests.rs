@@ -2496,6 +2496,105 @@ fn a_root_on_a_filesystem_that_is_not_local_gets_no_call() {
     fixture.assert_outside_unchanged();
 }
 
+/// The table of the host, with each mount of the type `filesystem_type`.
+/// No test mounts a volume.
+fn each_mount_of_type(filesystem_type: &[u8]) -> Result<MountTable, UnavailableReason> {
+    let mounts: Vec<RawMount> = MountTable::read()?
+        .mounts()
+        .iter()
+        .cloned()
+        .map(|mut raw| {
+            raw.filesystem_type = filesystem_type.to_vec();
+            raw
+        })
+        .collect();
+    Ok(MountTable::from_mounts(mounts))
+}
+
+fn exfat_mounts() -> Result<MountTable, UnavailableReason> {
+    each_mount_of_type(b"exfat")
+}
+
+fn msdos_mounts() -> Result<MountTable, UnavailableReason> {
+    each_mount_of_type(b"msdos")
+}
+
+fn fuse_mounts() -> Result<MountTable, UnavailableReason> {
+    each_mount_of_type(b"macfuse")
+}
+
+fn apfs_mounts() -> Result<MountTable, UnavailableReason> {
+    each_mount_of_type(b"apfs")
+}
+
+fn hfs_mounts() -> Result<MountTable, UnavailableReason> {
+    each_mount_of_type(b"hfs")
+}
+
+/// A filesystem that can give the inode number of a removed file to a new
+/// file makes the device and inode identity of the plan no evidence: a
+/// safe save can put a new file with the planned identity at the name.
+/// Each file action class is refused before its call.
+#[test]
+fn a_root_on_a_filesystem_with_no_stable_file_identity_gets_no_call() {
+    let fixture = Fixture::new();
+    let file: PathBuf = fixture.root.join("data.bin");
+    fs::write(&file, b"data").unwrap();
+    for class in [
+        ActionClass::EvictRegenerableData,
+        ActionClass::DeleteSelectedFiles,
+        ActionClass::MoveToTrash,
+    ] {
+        let envelope = fixture.envelope(class.clone(), "data.bin");
+        let sources: [MountTableSource; 3] = [exfat_mounts, msdos_mounts, fuse_mounts];
+        for source in sources {
+            let injection = Injection {
+                mounts: Some(source),
+                ..Injection::default()
+            };
+            let outcome = run(
+                &fixture.executor_with(injection),
+                &fixture.roots(),
+                &envelope,
+            );
+            assert_skipped(
+                &outcome,
+                &ErrorFamily::Eligibility,
+                code::VOLUME_IDENTITY_UNSUPPORTED,
+            );
+            assert!(file.exists());
+        }
+    }
+    // HFS Plus keeps the identity of a file.
+    let injection = Injection {
+        mounts: Some(hfs_mounts),
+        ..Injection::default()
+    };
+    let envelope = fixture.envelope(ActionClass::DeleteSelectedFiles, "data.bin");
+    let outcome = run(
+        &fixture.executor_with(injection),
+        &fixture.roots(),
+        &envelope,
+    );
+    assert_eq!(outcome.result.effect, TargetEffect::Removed);
+    assert!(!file.exists());
+    // So does APFS.
+    fs::write(&file, b"data").unwrap();
+    let envelope = fixture.envelope(ActionClass::EvictRegenerableData, "data.bin");
+    let injection = Injection {
+        mounts: Some(apfs_mounts),
+        ..Injection::default()
+    };
+    let outcome = run(
+        &fixture.executor_with(injection),
+        &fixture.roots(),
+        &envelope,
+    );
+    assert_eq!(outcome.result.effect, TargetEffect::Removed);
+    assert!(!file.exists());
+    fixture.assert_outside_unchanged();
+}
+
 #[test]
 fn a_principal_that_is_not_the_effective_user_is_refused() {
     let fixture = Fixture::new();

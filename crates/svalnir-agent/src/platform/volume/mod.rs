@@ -48,7 +48,7 @@ pub use identity::{
     VolumeUuidLookup, apfs_device_name, mounted_volume, reject_ambiguous_containers,
     reject_duplicate_volume_uuids,
 };
-pub use locality::{Locality, MountTable, MountTableSource};
+pub use locality::{FileIdentity, Locality, MountTable, MountTableSource};
 pub use pool::{CapacityGrouping, CapacityPool, CapacityPoolMembers, group_by_capacity_pool};
 pub use raw::{RawApfsContainer, RawFoundationCapacity, RawMount};
 

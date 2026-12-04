@@ -17,6 +17,13 @@
 //! uses the path, and [`MountTable::device_locality`] for the device of
 //! each object that it measured.
 //!
+//! [`MountTable::device_identity`] also tells whether the filesystem of a
+//! device keeps the device and inode identity of a file for the life of
+//! the file. A file action compares only the device and the inode of its
+//! target, so a filesystem that can give the inode number of a removed
+//! file to a new file, for example after a safe save (exFAT, FAT,
+//! `msdos`, NTFS, or a FUSE filesystem), is not eligible for one.
+//!
 //! Owning specifications: `docs/CLEANUP_RULES.md` section 4 and
 //! `docs/ACTION_CONTRACTS.md` section 7.
 
@@ -39,6 +46,29 @@ const DATA_VOLUME: &[u8] = b"/System/Volumes/Data";
 /// The filesystem type of the automounter. A lookup below one of its
 /// mounts can start a mount of a remote filesystem.
 const AUTOFS: &[u8] = b"autofs";
+
+/// The filesystem types whose device and inode identity a file action
+/// trusts: APFS and HFS Plus (`hfs`). Each of them gives a new file the
+/// next number of a counter of the volume (the object identity of APFS,
+/// the catalog node identity of HFS Plus), not the number of a removed
+/// file; HFS Plus uses a number again only after its 32-bit counter
+/// wraps. Each other type, for example `exfat`, `msdos`,
+/// `ntfs`, `ufsd_NTFS`, `macfuse`, or `fusefs`, can give the number of a
+/// removed file to a new file, so the identity of a plan does not show
+/// that the object at its name is the object that the plan measured.
+const STABLE_IDENTITY_FILESYSTEMS: [&[u8]; 2] = [b"apfs", b"hfs"];
+
+/// Whether the device and inode identity of a file on a filesystem names
+/// one object for the life of that object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileIdentity {
+    /// Each mount with the device is APFS (`apfs`) or HFS Plus (`hfs`).
+    Stable,
+    /// A mount with the device has another type.
+    NotStable,
+    /// No mount of the table has the device.
+    Unknown,
+}
 
 /// Whether a filesystem is stored on this host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +130,24 @@ impl MountTable {
             Some(true) => Locality::Local,
             Some(false) => Locality::NotLocal,
             None => Locality::Unknown,
+        }
+    }
+
+    /// Whether the filesystem whose identity has the first word `device`
+    /// keeps the device and inode identity of a file for the life of the
+    /// file, from the type name of each mount with that device. The query
+    /// makes no call on the filesystem.
+    pub fn device_identity(&self, device: DeviceNumber) -> FileIdentity {
+        let mut found: Option<bool> = None;
+        for raw in self.mounts.iter().filter(|raw| raw.fsid[0] == device.get()) {
+            let stable: bool =
+                STABLE_IDENTITY_FILESYSTEMS.contains(&raw.filesystem_type.as_slice());
+            found = Some(found.unwrap_or(true) && stable);
+        }
+        match found {
+            Some(true) => FileIdentity::Stable,
+            Some(false) => FileIdentity::NotStable,
+            None => FileIdentity::Unknown,
         }
     }
 
@@ -192,7 +240,7 @@ mod tests {
 
     use svalnir_core::file::DeviceNumber;
 
-    use super::{Locality, MountTable};
+    use super::{FileIdentity, Locality, MountTable};
     use crate::platform::volume::raw::{MOUNT_FLAG_LOCAL, RawMount};
 
     fn mount(point: &str, filesystem_type: &str, device: i32, flags: u32) -> RawMount {
@@ -288,6 +336,30 @@ mod tests {
         assert_eq!(locality(99), Locality::Unknown);
     }
 
+    #[test]
+    fn only_apfs_and_hfs_keep_the_identity_of_a_file() {
+        let table = MountTable::from_mounts(vec![
+            mount("/", "apfs", 1, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/Old", "hfs", 2, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/Card", "exfat", 3, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/Stick", "msdos", 4, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/Windows", "ntfs", 5, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/Fuse", "macfuse", 6, MOUNT_FLAG_LOCAL),
+            // Two mounts with one device: each must keep the identity.
+            mount("/Volumes/Both", "apfs", 7, MOUNT_FLAG_LOCAL),
+            mount("/Volumes/Both", "exfat", 7, MOUNT_FLAG_LOCAL),
+            // The comparison is exact: a type is not folded.
+            mount("/Volumes/Upper", "APFS", 8, MOUNT_FLAG_LOCAL),
+        ]);
+        let identity = |device: i32| table.device_identity(DeviceNumber::new(device));
+        assert_eq!(identity(1), FileIdentity::Stable);
+        assert_eq!(identity(2), FileIdentity::Stable);
+        for device in 3..=8 {
+            assert_eq!(identity(device), FileIdentity::NotStable, "{device}");
+        }
+        assert_eq!(identity(99), FileIdentity::Unknown);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_host_table_reports_the_temporary_directory_of_the_test_as_local() {
@@ -299,6 +371,10 @@ mod tests {
         assert_eq!(
             table.device_locality(DeviceNumber::new(device)),
             Locality::Local
+        );
+        assert_eq!(
+            table.device_identity(DeviceNumber::new(device)),
+            FileIdentity::Stable
         );
     }
 }

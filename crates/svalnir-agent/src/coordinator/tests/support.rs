@@ -280,6 +280,10 @@ pub(super) struct Records {
     pub(super) use_checks: Arc<Mutex<Vec<PathBuf>>>,
     /// Whether the mount table can be read.
     pub(super) mounts_readable: bool,
+    /// The filesystem type that the mount table gives each mount in place
+    /// of its own type, for example `exfat`. `None` keeps the table of the
+    /// host. No test mounts a volume.
+    pub(super) mount_type: Option<&'static [u8]>,
     /// Whether the check of a worktree step has a trusted Git executable.
     pub(super) worktree_git: bool,
 }
@@ -349,6 +353,7 @@ impl TestAuthority {
             unit_use: crate::rules::in_use::UnitUse::NotInUse,
             use_checks: Arc::default(),
             mounts_readable: true,
+            mount_type: None,
             worktree_git: true,
         })))
     }
@@ -490,11 +495,24 @@ impl AuthoritySource for TestAuthority {
     }
 
     fn mount_table(&self) -> Option<crate::platform::volume::MountTable> {
-        if self.records().mounts_readable {
-            crate::platform::volume::MountTable::read().ok()
-        } else {
-            None
+        let records = self.records();
+        if !records.mounts_readable {
+            return None;
         }
+        let table = crate::platform::volume::MountTable::read().ok()?;
+        let Some(filesystem_type) = records.mount_type else {
+            return Some(table);
+        };
+        let mounts = table
+            .mounts()
+            .iter()
+            .cloned()
+            .map(|mut raw| {
+                raw.filesystem_type = filesystem_type.to_vec();
+                raw
+            })
+            .collect();
+        Some(crate::platform::volume::MountTable::from_mounts(mounts))
     }
 
     fn protections(&self) -> Option<svalnir_core::config::Protections> {

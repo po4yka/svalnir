@@ -47,6 +47,54 @@ pub(crate) enum ProgramProblem {
     /// service that starts at each login must not start a file that a
     /// different user can replace.
     NotTrusted,
+    /// The executable is in a read-only copy that App Translocation of
+    /// macOS made at a random path. The system removes the copy, so a
+    /// service definition must not name it.
+    Translocated,
+    /// The executable has the quarantine attribute with no approval of the
+    /// user. Gatekeeper refuses to start such a file with no notarization,
+    /// and the service manager shows no dialog, so the agent would not
+    /// start.
+    Quarantined,
+}
+
+/// Whether the listing of `launchctl print-disabled` has `label` disabled.
+/// A line has the form `"LABEL" => disabled` (or `=> true` in earlier
+/// releases of macOS). A label that the listing does not name is enabled.
+pub(crate) fn disabled_in_listing(text: &str, label: &str) -> bool {
+    let quoted: String = format!("\"{label}\"");
+    text.lines().any(|line| {
+        line.trim()
+            .strip_prefix(quoted.as_str())
+            .and_then(|rest| rest.trim().strip_prefix("=>"))
+            .is_some_and(|value| matches!(value.trim(), "disabled" | "true"))
+    })
+}
+
+/// The run state in the listing of `launchctl print` of one service: the
+/// first line `state = ...` of the service. `None` when the listing has no
+/// such line.
+pub(crate) fn run_state_in_listing(text: &str) -> Option<ServiceRun> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("state = "))
+        .map(|state| {
+            if state.trim() == "running" {
+                ServiceRun::Running
+            } else {
+                ServiceRun::NotRunning
+            }
+        })
+}
+
+/// The run state of a service that the service manager reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServiceRun {
+    /// The service manager does not have the service.
+    Absent,
+    /// The service is loaded and a process of it runs.
+    Running,
+    /// The service is loaded and no process of it runs.
+    NotRunning,
 }
 
 /// Finds the `svalnir-agent` executable beside `own`, the executable of
@@ -78,6 +126,9 @@ pub(crate) fn examined_agent_program(own: &Path, uid: u32) -> Result<PathBuf, Pr
     let program: PathBuf = beside
         .canonicalize()
         .map_err(|_| ProgramProblem::NotFound)?;
+    if svalnir_agent::client::link::is_translocated(&program) {
+        return Err(ProgramProblem::Translocated);
+    }
     let file = program
         .symlink_metadata()
         .map_err(|_| ProgramProblem::NotFound)?;
@@ -105,10 +156,12 @@ pub(crate) fn examined_agent_program(own: &Path, uid: u32) -> Result<PathBuf, Pr
             })
         })
     };
-    if trusted(&file) && trusted(&directory) && ancestors_trusted() {
-        Ok(program)
-    } else {
+    if !(trusted(&file) && trusted(&directory) && ancestors_trusted()) {
         Err(ProgramProblem::NotTrusted)
+    } else if svalnir_agent::client::link::quarantine_blocks(&program) {
+        Err(ProgramProblem::Quarantined)
+    } else {
+        Ok(program)
     }
 }
 
@@ -160,6 +213,22 @@ pub(crate) trait ServiceHost: Debug + Send + Sync {
     fn is_loaded(&self, uid: u32, label: &str) -> Result<bool, ServiceFailure>;
     /// Waits for `interval` between two queries of the service manager.
     fn pause(&self, interval: std::time::Duration);
+    /// Whether the service manager has the service `label` of the session
+    /// of the user disabled (`launchctl disable`, or the switch of the
+    /// item in Login Items of System Settings), in which case a load is
+    /// refused and the service does not start at login. `None` when the
+    /// answer is not known. The default has no answer.
+    fn is_disabled(&self, uid: u32, label: &str) -> Option<bool> {
+        let _ = (uid, label);
+        None
+    }
+    /// Whether a process of the loaded service `label` of the session of
+    /// the user runs now. `None` when the answer is not known. The default
+    /// has no answer.
+    fn run_state(&self, uid: u32, label: &str) -> Option<ServiceRun> {
+        let _ = (uid, label);
+        None
+    }
     /// The process IDs of the GPUI client (`svalnir-gui`) of the user
     /// `uid` that run now: the processes of the menu bar item. The query
     /// signals nothing. The default has no answer.
@@ -218,6 +287,21 @@ impl SystemServiceHost {
             .stderr(std::process::Stdio::null())
             .status()
             .map_err(|error| format!("the service manager did not start: {}", error.kind()))
+    }
+
+    /// Runs the tool and keeps its standard output, at most 1 MiB of it.
+    fn launchctl_output(arguments: &[&std::ffi::OsStr]) -> Option<(Option<i32>, String)> {
+        let output = std::process::Command::new(LAUNCHCTL)
+            .args(arguments)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let bytes: &[u8] = output.stdout.get(..1 << 20).unwrap_or(&output.stdout);
+        Some((
+            output.status.code(),
+            String::from_utf8_lossy(bytes).into_owned(),
+        ))
     }
 }
 
@@ -300,10 +384,17 @@ impl ServiceHost for SystemServiceHost {
         } else {
             Err(ServiceFailure {
                 step: "load",
-                detail: format!(
-                    "the service manager refused the definition (status {})",
-                    status.code().unwrap_or(-1)
-                ),
+                detail: match status.code() {
+                    // Status 5 ("input/output error") is the answer for a
+                    // service that is disabled, also by the switch of the
+                    // item in Login Items. No run on a host confirmed that
+                    // it is the only cause.
+                    Some(5) => "the service manager refused the definition (status 5): the service is possibly off in System Settings, General, Login Items & Extensions, or disabled with `launchctl disable`".to_owned(),
+                    code => format!(
+                        "the service manager refused the definition (status {})",
+                        code.unwrap_or(-1)
+                    ),
+                },
             })
         }
     }
@@ -359,6 +450,22 @@ impl ServiceHost for SystemServiceHost {
 
     fn pause(&self, interval: std::time::Duration) {
         std::thread::sleep(interval);
+    }
+
+    fn is_disabled(&self, uid: u32, label: &str) -> Option<bool> {
+        let domain: String = format!("gui/{uid}");
+        let (status, text) = Self::launchctl_output(&["print-disabled".as_ref(), domain.as_ref()])?;
+        (status == Some(0)).then(|| disabled_in_listing(&text, label))
+    }
+
+    fn run_state(&self, uid: u32, label: &str) -> Option<ServiceRun> {
+        let target: String = format!("gui/{uid}/{label}");
+        let (status, text) = Self::launchctl_output(&["print".as_ref(), target.as_ref()])?;
+        match status {
+            Some(0) => run_state_in_listing(&text),
+            Some(3 | 113) => Some(ServiceRun::Absent),
+            _ => None,
+        }
     }
 
     fn client_processes(&self, uid: u32) -> Result<Vec<u32>, ServiceFailure> {
@@ -1131,8 +1238,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Confirmation, ProgramProblem, RefusingServiceHost, Seams, ServiceHost as _,
-        examined_agent_program, interpret,
+        Confirmation, ProgramProblem, RefusingServiceHost, Seams, ServiceHost as _, ServiceRun,
+        disabled_in_listing, examined_agent_program, interpret, run_state_in_listing,
     };
 
     fn set_mode(path: &Path, mode: u32) {
@@ -1227,6 +1334,72 @@ mod tests {
             examined_agent_program(&own, uid),
             Err(ProgramProblem::NotFound)
         );
+    }
+
+    #[test]
+    fn the_listings_of_the_service_manager_are_read() {
+        let disabled = "disabled services = {\n\t\"com.apple.x\" => enabled\n\t\"dev.po4yka.svalnir.agent\" => disabled\n}\n";
+        assert!(disabled_in_listing(disabled, "dev.po4yka.svalnir.agent"));
+        assert!(!disabled_in_listing(disabled, "com.apple.x"));
+        assert!(!disabled_in_listing(disabled, "dev.po4yka.svalnir"));
+        assert!(disabled_in_listing(
+            "\t\"dev.po4yka.svalnir.agent\" => true\n",
+            "dev.po4yka.svalnir.agent"
+        ));
+        let running = "gui/501/dev.po4yka.svalnir.agent = {\n\tactive count = 1\n\tstate = running\n\tpid = 812\n}\n";
+        assert_eq!(run_state_in_listing(running), Some(ServiceRun::Running));
+        let stopped = "gui/501/dev.po4yka.svalnir.agent = {\n\tstate = not running\n\tlast exit code = 78: EX_CONFIG\n}\n";
+        assert_eq!(run_state_in_listing(stopped), Some(ServiceRun::NotRunning));
+        assert_eq!(run_state_in_listing("no state\n"), None);
+    }
+
+    #[test]
+    fn a_translocated_agent_program_is_refused() {
+        let directory = crate::test_support::TempDirectory::new();
+        let (own, _) = programs(
+            &directory
+                .path()
+                .join("AppTranslocation/0A1B/d/Svalnir.app/Contents/MacOS"),
+        );
+        let uid: u32 = uid_of(&own);
+        assert_eq!(
+            examined_agent_program(&own, uid),
+            Err(ProgramProblem::Translocated)
+        );
+    }
+
+    /// An agent program with the quarantine attribute and no approval of
+    /// the user is refused; an approved one is accepted.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_quarantined_agent_program_is_refused() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let directory = crate::test_support::TempDirectory::new();
+        let (own, agent) = programs(&directory.path().join("bin"));
+        let uid: u32 = uid_of(&own);
+        let name = std::ffi::CString::new(agent.as_os_str().as_bytes()).expect("name");
+        let set = |value: &[u8]| {
+            // SAFETY: the strings are NUL-terminated and outlive the call;
+            // `value` is readable for its length.
+            let status: i32 = unsafe {
+                libc::setxattr(
+                    name.as_ptr(),
+                    c"com.apple.quarantine".as_ptr(),
+                    value.as_ptr().cast(),
+                    value.len(),
+                    0,
+                    libc::XATTR_NOFOLLOW,
+                )
+            };
+            assert_eq!(status, 0);
+        };
+        set(b"0081;675a1b2c;Safari;");
+        assert_eq!(
+            examined_agent_program(&own, uid),
+            Err(ProgramProblem::Quarantined)
+        );
+        set(b"00c1;675a1b2c;Safari;");
+        assert!(examined_agent_program(&own, uid).is_ok());
     }
 
     #[test]

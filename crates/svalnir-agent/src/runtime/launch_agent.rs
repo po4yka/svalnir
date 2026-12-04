@@ -62,6 +62,14 @@ pub struct LaunchAgentDefinition {
     /// at its size limit ([`super::log_file`]), so a line before that open,
     /// for example the refusal of `HOME`, also goes to this file.
     pub log: PathBuf,
+    /// The bundle identifier of the application that the agent is part of,
+    /// when the agent executable is in an application bundle: the key
+    /// `AssociatedBundleIdentifiers`, with which Login Items of System
+    /// Settings names the application for the item. The system uses it
+    /// only for a bundle whose signature has the team identifier of the
+    /// definition's program; an ad-hoc signature has none, so the item
+    /// then shows the name of the executable.
+    pub associated_bundle_identifier: Option<String>,
 }
 
 /// The reason a definition was not rendered.
@@ -70,8 +78,9 @@ pub enum LaunchAgentError {
     /// A path is not absolute.
     #[error("a path of the definition is not absolute")]
     RelativePath,
-    /// A path is not UTF-8 text, or has a control character. A property
-    /// list in the XML form cannot have it.
+    /// A path is not UTF-8 text, or has a control character, or a bundle
+    /// identifier has a character other than an ASCII letter, a digit, `.`,
+    /// and `-`. A property list in the XML form cannot have it.
     #[error("a path of the definition is not text that a property list can have")]
     PathText,
 }
@@ -154,6 +163,18 @@ pub fn render_for(
         arguments.push(xml_text(config)?);
     }
     let log: String = xml_text(&definition.log)?;
+    let associated: Option<&str> = match definition.associated_bundle_identifier.as_deref() {
+        Some(identifier)
+            if !identifier.is_empty()
+                && identifier
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')) =>
+        {
+            Some(identifier)
+        }
+        Some(_) => return Err(LaunchAgentError::PathText),
+        None => None,
+    };
     let mut text: String = String::new();
     let mut line = |parts: &[&str]| {
         for part in parts {
@@ -170,6 +191,12 @@ pub fn render_for(
     line(&["<dict>"]);
     line(&["\t<key>Label</key>"]);
     line(&["\t<string>", profile.launch_agent_label(), "</string>"]);
+    if let Some(identifier) = associated {
+        line(&["\t<key>AssociatedBundleIdentifiers</key>"]);
+        line(&["\t<array>"]);
+        line(&["\t\t<string>", identifier, "</string>"]);
+        line(&["\t</array>"]);
+    }
     line(&["\t<key>ProgramArguments</key>"]);
     line(&["\t<array>"]);
     for argument in &arguments {
@@ -234,6 +261,7 @@ mod tests {
                 std::path::Path::new("/Users/example"),
                 BuildProfile::Release,
             ),
+            associated_bundle_identifier: None,
         }
     }
 
@@ -356,6 +384,23 @@ mod tests {
         let mut control: LaunchAgentDefinition = definition();
         control.log = PathBuf::from("/tmp/a\nb.log");
         assert_eq!(render(&control), Err(LaunchAgentError::PathText));
+    }
+
+    #[test]
+    fn the_bundle_identifier_of_the_application_is_associated_when_given() {
+        let text: String = render(&definition()).unwrap();
+        assert!(!text.contains("AssociatedBundleIdentifiers"));
+        let mut bundled: LaunchAgentDefinition = definition();
+        bundled.associated_bundle_identifier = Some("dev.po4yka.svalnir".to_owned());
+        let text: String = render(&bundled).unwrap();
+        assert!(text.contains(concat!(
+            "\t<key>AssociatedBundleIdentifiers</key>\n",
+            "\t<array>\n",
+            "\t\t<string>dev.po4yka.svalnir</string>\n",
+            "\t</array>\n",
+        )));
+        bundled.associated_bundle_identifier = Some("a<b".to_owned());
+        assert_eq!(render(&bundled), Err(LaunchAgentError::PathText));
     }
 
     #[test]

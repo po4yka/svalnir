@@ -24,7 +24,7 @@ use svalnir_agent::runtime::launch_agent::{LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_
 use crate::environment::Environment;
 use crate::output::ExitStatus;
 use crate::run_in;
-use crate::seams::{ProgramProblem, ServiceFailure, ServiceHost};
+use crate::seams::{ProgramProblem, ServiceFailure, ServiceHost, ServiceRun};
 use crate::test_support::{TempDirectory, environment};
 
 const CHILD_VARIABLE: &str = "SVALNIR_TEST_CLI_CHILD";
@@ -1388,6 +1388,11 @@ struct RecordingHost {
     late_removal: Option<u32>,
     /// The queries since the last unload.
     queries: Mutex<u32>,
+    /// The answer of [`ServiceHost::is_disabled`].
+    disabled: Option<bool>,
+    /// The answers of [`ServiceHost::run_state`], in order; the last one
+    /// repeats.
+    runs: Mutex<Vec<ServiceRun>>,
 }
 
 impl Default for RecordingHost {
@@ -1400,6 +1405,8 @@ impl Default for RecordingHost {
             fail_log_directory: false,
             late_removal: Some(0),
             queries: Mutex::new(0),
+            disabled: None,
+            runs: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1463,6 +1470,19 @@ impl ServiceHost for RecordingHost {
 
     fn pause(&self, _interval: Duration) {
         self.calls.lock().unwrap().push("pause".to_owned());
+    }
+
+    fn is_disabled(&self, _uid: u32, _label: &str) -> Option<bool> {
+        self.disabled
+    }
+
+    fn run_state(&self, _uid: u32, _label: &str) -> Option<ServiceRun> {
+        let mut runs = self.runs.lock().unwrap();
+        if runs.len() > 1 {
+            Some(runs.remove(0))
+        } else {
+            runs.first().copied()
+        }
     }
 }
 
@@ -1892,6 +1912,80 @@ fn a_reinstall_waits_until_the_service_manager_removed_the_service() {
             "load"
         ]
     );
+}
+
+/// An executable in a copy of App Translocation and an executable in
+/// quarantine are refused before each host effect.
+#[test]
+fn an_install_refuses_a_translocated_or_quarantined_program() {
+    for (problem, code) in [
+        (ProgramProblem::Translocated, "agent_program_translocated"),
+        (ProgramProblem::Quarantined, "agent_program_quarantined"),
+    ] {
+        let (world, host) = world_with_host(RecordingHost {
+            problem,
+            ..RecordingHost::default()
+        });
+        let refused = json(&world.environment, &["agent", "install", "--yes"]);
+        assert_eq!(refused.status, ExitStatus::Unavailable);
+        assert_eq!(refused.error_code(), code);
+        assert!(host.calls.lock().unwrap().is_empty());
+    }
+}
+
+/// A service that the service manager has disabled is refused before each
+/// host effect: a load would be refused, and the agent would not start at
+/// login.
+#[test]
+fn an_install_refuses_a_disabled_service() {
+    let (world, host) = world_with_host(RecordingHost {
+        program: Some(PathBuf::from("/opt/svalnir/bin/svalnir-agent")),
+        disabled: Some(true),
+        ..RecordingHost::default()
+    });
+    let refused = json(&world.environment, &["agent", "install", "--yes"]);
+    assert_eq!(refused.status, ExitStatus::Unavailable);
+    assert_eq!(refused.error_code(), "service_disabled");
+    assert!(host.calls.lock().unwrap().is_empty());
+}
+
+/// The result reports what the service manager shows after the load, not
+/// only that the load request succeeded.
+#[test]
+fn an_install_reports_the_run_state_after_the_load() {
+    let install = |runs: Vec<ServiceRun>| {
+        let (world, host) = world_with_host(RecordingHost {
+            program: Some(PathBuf::from("/opt/svalnir/bin/svalnir-agent")),
+            disabled: Some(false),
+            runs: Mutex::new(runs),
+            ..RecordingHost::default()
+        });
+        let output = json(&world.environment, &["agent", "install", "--yes"]);
+        let pauses: usize = host
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "pause")
+            .count();
+        (output, pauses)
+    };
+    let (running, pauses) = install(vec![ServiceRun::NotRunning, ServiceRun::Running]);
+    assert_eq!(running.status, ExitStatus::Success, "{}", running.stdout);
+    assert_eq!(running.result()["service_manager"], "running");
+    assert!(running.result()["warning"].is_null());
+    assert_eq!(pauses, 1);
+
+    let (stopped, pauses) = install(vec![ServiceRun::NotRunning]);
+    assert_eq!(stopped.status, ExitStatus::Success, "{}", stopped.stdout);
+    assert_eq!(stopped.result()["service_manager"], "loaded_not_running");
+    assert!(stopped.result()["warning"].is_string());
+    // The wait has a bound of 20 queries.
+    assert_eq!(pauses, 19);
+
+    let (absent, _) = install(vec![ServiceRun::Absent]);
+    assert_eq!(absent.status, ExitStatus::Unavailable);
+    assert_eq!(absent.error_code(), "service_not_loaded");
 }
 
 /// A service that the service manager keeps is not loaded again: the

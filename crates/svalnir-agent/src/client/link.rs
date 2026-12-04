@@ -69,6 +69,10 @@ pub enum LinkError {
     ExecutableNotFound,
     /// A different user can change the executable or its directory.
     ExecutableNotTrusted,
+    /// The executable runs from a read-only copy that App Translocation of
+    /// macOS made at a random path ([`is_translocated`]). The copy is gone
+    /// at the next start of the application, so a link to it breaks.
+    ExecutableTranslocated,
     /// The directory of the link cannot be made, or it is not a directory
     /// of this user.
     DirectoryUnavailable(String),
@@ -87,6 +91,7 @@ impl LinkError {
         match self {
             Self::ExecutableNotFound => "cli_executable_not_found",
             Self::ExecutableNotTrusted => "cli_executable_not_trusted",
+            Self::ExecutableTranslocated => "cli_executable_translocated",
             Self::DirectoryUnavailable(_) => "link_directory_unavailable",
             Self::Occupied(_) => "link_path_occupied",
             Self::NotMadeBySvalnir(_) => "link_not_made_by_svalnir",
@@ -103,6 +108,9 @@ impl fmt::Display for LinkError {
             ),
             Self::ExecutableNotTrusted => formatter.write_str(
                 "a different user can change the `svalnir` executable or its directory, so a link to it is not made; nothing changed",
+            ),
+            Self::ExecutableTranslocated => formatter.write_str(
+                "the `svalnir` executable runs from a temporary copy that macOS made because the application was opened from its download location (App Translocation); move Svalnir.app to the Applications folder with the Finder and run the command again; nothing changed",
             ),
             Self::DirectoryUnavailable(reason) => {
                 write!(formatter, "{reason}; nothing changed")
@@ -149,7 +157,8 @@ pub enum RemovedLink {
 ///
 /// # Errors
 ///
-/// Returns [`LinkError::ExecutableNotFound`] or
+/// Returns [`LinkError::ExecutableNotFound`],
+/// [`LinkError::ExecutableTranslocated`], or
 /// [`LinkError::ExecutableNotTrusted`].
 pub fn cli_executable(own: &Path, uid: u32) -> Result<PathBuf, LinkError> {
     use std::os::unix::fs::MetadataExt as _;
@@ -170,6 +179,9 @@ pub fn cli_executable(own: &Path, uid: u32) -> Result<PathBuf, LinkError> {
     if !file.is_file() || file.mode() & EXECUTE_BY_OWNER == 0 {
         return Err(LinkError::ExecutableNotFound);
     }
+    if is_translocated(&program) {
+        return Err(LinkError::ExecutableTranslocated);
+    }
     let parent = program
         .parent()
         .ok_or(LinkError::ExecutableNotFound)?
@@ -182,6 +194,82 @@ pub fn cli_executable(own: &Path, uid: u32) -> Result<PathBuf, LinkError> {
         Ok(program)
     } else {
         Err(LinkError::ExecutableNotTrusted)
+    }
+}
+
+/// The name of the directory in which App Translocation of macOS places
+/// the read-only copy of an application that the user opened from the
+/// location where it arrived with the quarantine attribute, for example
+/// `/private/var/folders/.../AppTranslocation/UUID/d/Svalnir.app`.
+const APP_TRANSLOCATION: &str = "AppTranslocation";
+
+/// Whether `path`, with no symbolic link, is in a copy that App
+/// Translocation made. Such a copy has a new random path at each start of
+/// the application, and the system removes it, so a service definition or
+/// a link must not name it.
+#[must_use]
+pub fn is_translocated(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == OsStr::new(APP_TRANSLOCATION))
+}
+
+/// The name of the extended attribute of the quarantine of macOS.
+#[cfg(target_os = "macos")]
+const QUARANTINE_ATTRIBUTE: &std::ffi::CStr = c"com.apple.quarantine";
+
+/// The flag of the quarantine attribute that records the approval of the
+/// user (`kLSQuarantineFlagUserApproved`, `0x0040`).
+const QUARANTINE_USER_APPROVED: u32 = 0x0040;
+
+/// Whether the quarantine attribute `value` (`FLAGS;TIME;AGENT;ID`, with
+/// the flags in hexadecimal) lacks the approval of the user. A value that
+/// cannot be read counts as not approved.
+#[must_use]
+pub fn quarantine_value_blocks(value: &[u8]) -> bool {
+    let flags: Option<u32> = value
+        .split(|byte| *byte == b';')
+        .next()
+        .and_then(|flags| std::str::from_utf8(flags).ok())
+        .and_then(|flags| u32::from_str_radix(flags, 16).ok());
+    flags.is_none_or(|flags| flags & QUARANTINE_USER_APPROVED == 0)
+}
+
+/// Whether the file `path` has the quarantine attribute with no approval
+/// of the user. Gatekeeper refuses to start such an executable that has no
+/// notarization, and a process of the service manager shows no dialog, so
+/// the service would not start. An attribute that cannot be read counts as
+/// absent: the check refuses only a quarantine that it read.
+#[must_use]
+pub fn quarantine_blocks(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut value = [0_u8; 256];
+        // SAFETY: `name` and the attribute name are NUL-terminated strings
+        // that outlive the call; `value` is a writable buffer of the given
+        // length. `XATTR_NOFOLLOW` reads the attribute of the path itself.
+        let length: isize = unsafe {
+            libc::getxattr(
+                name.as_ptr(),
+                QUARANTINE_ATTRIBUTE.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                libc::XATTR_NOFOLLOW,
+            )
+        };
+        let Ok(length) = usize::try_from(length) else {
+            return false;
+        };
+        value.get(..length).is_some_and(quarantine_value_blocks)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -420,6 +508,66 @@ mod tests {
             cli_executable(&fixture.home.join("svalnir-gui"), fixture.uid),
             Err(LinkError::ExecutableNotFound)
         );
+    }
+
+    #[test]
+    fn a_translocated_executable_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let base: PathBuf = root.path().canonicalize().unwrap();
+        let macos: PathBuf = base.join("AppTranslocation/0A1B/d/Svalnir.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::set_permissions(&macos, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program: PathBuf = macos.join("svalnir");
+        std::fs::write(&program, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let uid: u32 = program.metadata().unwrap().uid();
+        assert_eq!(
+            cli_executable(&program, uid),
+            Err(LinkError::ExecutableTranslocated)
+        );
+        assert!(is_translocated(Path::new(
+            "/private/var/folders/x/T/AppTranslocation/0A1B/d/Svalnir.app/Contents/MacOS/svalnir"
+        )));
+        assert!(!is_translocated(Path::new(
+            "/Applications/Svalnir.app/Contents/MacOS/svalnir"
+        )));
+    }
+
+    #[test]
+    fn a_quarantine_with_no_approval_blocks_and_an_approved_one_does_not() {
+        assert!(quarantine_value_blocks(b"0083;675a1b2c;Safari;UUID"));
+        assert!(!quarantine_value_blocks(b"00c3;675a1b2c;Safari;UUID"));
+        assert!(quarantine_value_blocks(b"not-hex"));
+        assert!(quarantine_value_blocks(b""));
+        // A file with no attribute is not blocked.
+        let root = tempfile::tempdir().unwrap();
+        let file: PathBuf = root.path().join("svalnir-agent");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!quarantine_blocks(&file));
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let name = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+            let set = |value: &[u8]| {
+                // SAFETY: the strings are NUL-terminated and outlive the
+                // call; `value` is readable for its length.
+                let status: i32 = unsafe {
+                    libc::setxattr(
+                        name.as_ptr(),
+                        QUARANTINE_ATTRIBUTE.as_ptr(),
+                        value.as_ptr().cast(),
+                        value.len(),
+                        0,
+                        libc::XATTR_NOFOLLOW,
+                    )
+                };
+                assert_eq!(status, 0);
+            };
+            set(b"0081;675a1b2c;Safari;");
+            assert!(quarantine_blocks(&file));
+            set(b"00c1;675a1b2c;Safari;");
+            assert!(!quarantine_blocks(&file));
+        }
     }
 
     #[test]

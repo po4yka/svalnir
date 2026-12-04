@@ -20,6 +20,7 @@ use svalnir_agent::runtime::launch_agent::{
 };
 use svalnir_agent::runtime::{AgentStatus, LifecycleRecord};
 use svalnir_core::file::LosslessPath;
+use svalnir_core::policy::CONTROL_PLANE_BUNDLE_IDENTIFIER;
 use svalnir_core::time::WallTime;
 
 use super::authority::AuthorityView;
@@ -30,7 +31,7 @@ use crate::cli::AgentServiceArgs;
 use crate::environment::Environment;
 use crate::host::Host;
 use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind, NextAction};
-use crate::seams::{Confirmation, ProgramProblem, ServiceFailure, ServiceHost};
+use crate::seams::{Confirmation, ProgramProblem, ServiceFailure, ServiceHost, ServiceRun};
 use crate::text::{escape, json_tree, put_line};
 
 /// The directory of the per-user service definitions, below the home
@@ -422,6 +423,46 @@ fn wait_until_unloaded(host: &dyn ServiceHost, uid: u32) -> Result<(), ErrorBody
     ))
 }
 
+/// The largest number of run-state queries after a load. With the interval,
+/// the command waits for no more than 2 s.
+const RUN_QUERY_LIMIT: u32 = 20;
+
+/// Waits until a process of the loaded service runs, for a bounded time.
+/// The service manager starts the agent after the load returns, and an
+/// agent that the system refuses to start, or that exits at its start, is
+/// loaded with no process. `None` when the run state is not known.
+fn wait_until_running(host: &dyn ServiceHost, uid: u32) -> Option<ServiceRun> {
+    let mut state: Option<ServiceRun> = None;
+    for query in 0..RUN_QUERY_LIMIT {
+        if query > 0 {
+            host.pause(UNLOAD_QUERY_INTERVAL);
+        }
+        state = host.run_state(uid, LAUNCH_AGENT_LABEL);
+        match state {
+            Some(ServiceRun::NotRunning) => {}
+            _ => return state,
+        }
+    }
+    state
+}
+
+/// The value of `service_manager` and the warning of `agent install` after
+/// a load that the service manager accepted.
+fn run_state_after_load(
+    host: &dyn ServiceHost,
+    uid: u32,
+) -> Result<(&'static str, Option<&'static str>), ErrorBody> {
+    match wait_until_running(host, uid) {
+        None => Ok(("loaded", None)),
+        Some(ServiceRun::Running) => Ok(("running", None)),
+        Some(ServiceRun::NotRunning) => Ok(("loaded_not_running", Some(NOT_RUNNING_WARNING))),
+        Some(ServiceRun::Absent) => Err(service_error(
+            "service_not_loaded",
+            "the service manager accepted the definition and then did not have the service; it is possibly off in System Settings, General, Login Items & Extensions; the definition file is written; run `svalnir agent install` again when the cause is removed, or remove the definition with `svalnir agent uninstall`",
+        )),
+    }
+}
+
 /// The result of `agent install` and `agent uninstall`.
 #[derive(Debug, Clone, Serialize)]
 struct ServiceChangeView {
@@ -442,10 +483,16 @@ struct ServiceChangeView {
     /// enabled, on which the agent acts. `None` when the record cannot be
     /// read, and for `agent uninstall`.
     standing_guards: Option<Vec<&'static str>>,
-    /// Whether the service manager took the request.
+    /// What the service manager reports after the request: `running`,
+    /// `loaded_not_running`, `loaded` when the run state is not known, or
+    /// `unloaded`.
     service_manager: &'static str,
+    /// A problem that the command found after the change, when one exists.
+    warning: Option<&'static str>,
     note: &'static str,
 }
+
+const NOT_RUNNING_WARNING: &str = "The service is loaded and its agent does not run: it exited at its start, or the system refused to start it. `svalnir agent status` and `svalnir doctor` show a start-failure record; with no record, see the log of the agent.";
 
 const INSTALL_NOTE: &str = "The agent starts in observation mode: it measures, serves requests of this client, and makes no automatic intervention. This command enabled no guard and made no grant. Enable a guard with `svalnir config apply` and `svalnir policy enable`.";
 
@@ -504,6 +551,9 @@ impl ServiceChangeView {
                 guards.join(", ")
             );
         }
+        if let Some(warning) = self.warning {
+            put_line!(out, "\nWarning: {warning}");
+        }
         put_line!(out, "\n{}", self.note);
         out
     }
@@ -532,6 +582,42 @@ fn agent_log(environment: &Environment) -> Result<(PathBuf, PathBuf), ErrorBody>
     Ok((log, directory))
 }
 
+/// The examined agent executable, when the service of this user can start
+/// it: a file of [`ServiceHost::agent_program`], and a service that the
+/// service manager has not disabled. Each refusal is before each host
+/// effect.
+fn installable_program(host: &dyn ServiceHost, uid: u32) -> Result<PathBuf, ErrorBody> {
+    // The location of the agent executable has no packaging contract yet:
+    // this build accepts only an executable beside this one.
+    let program: PathBuf = host.agent_program().map_err(|problem| match problem {
+        ProgramProblem::NotFound => service_error(
+            "agent_program_not_found",
+            "the `svalnir-agent` executable is not beside the `svalnir` executable; this build has no other install location for it; the command made no change",
+        ),
+        ProgramProblem::NotTrusted => service_error(
+            "agent_program_not_trusted",
+            "a different user can change the `svalnir-agent` executable or its directory: the owner is not this user or the superuser, or the group or each user has write permission; a service must not start such a file at each login; the command made no change",
+        ),
+        ProgramProblem::Translocated => service_error(
+            "agent_program_translocated",
+            "the `svalnir-agent` executable is in a temporary copy that macOS made because the application was opened from its download location (App Translocation); the system removes the copy, so a service must not name it; move Svalnir.app to the Applications folder with the Finder and run the command again; the command made no change",
+        ),
+        ProgramProblem::Quarantined => service_error(
+            "agent_program_quarantined",
+            "the `svalnir-agent` executable has the quarantine attribute of a download and no approval of the user; Gatekeeper refuses to start it at login with no dialog, so the agent would not run; open Svalnir.app once and approve it in System Settings, Privacy & Security, then run the command again; the command made no change",
+        ),
+    })?;
+    if host.is_disabled(uid, LAUNCH_AGENT_LABEL) == Some(true) {
+        return Err(service_error(
+            "service_disabled",
+            format!(
+                "the service manager has the service {LAUNCH_AGENT_LABEL} disabled, so it refuses a load and does not start the agent at login; turn the item on in System Settings, General, Login Items & Extensions, or run `launchctl enable gui/{uid}/{LAUNCH_AGENT_LABEL}`, then run the command again; the command made no change"
+            ),
+        ));
+    }
+    Ok(program)
+}
+
 pub(crate) fn install(
     arguments: &AgentServiceArgs,
     invocation: &mut Invocation<'_>,
@@ -545,18 +631,8 @@ pub(crate) fn install(
             "the home directory of the user is not known, so the service definition has no path; the command made no change",
         )
     })?;
-    // The location of the agent executable has no packaging contract yet:
-    // this build accepts only an executable beside this one.
-    let program: PathBuf = host.agent_program().map_err(|problem| match problem {
-        ProgramProblem::NotFound => service_error(
-            "agent_program_not_found",
-            "the `svalnir-agent` executable is not beside the `svalnir` executable; this build has no other install location for it; the command made no change",
-        ),
-        ProgramProblem::NotTrusted => service_error(
-            "agent_program_not_trusted",
-            "a different user can change the `svalnir-agent` executable or its directory: the owner is not this user or the superuser, or the group or each user has write permission; a service must not start such a file at each login; the command made no change",
-        ),
-    })?;
+    let uid: u32 = session::current_uid().get();
+    let program: PathBuf = installable_program(host.as_ref(), uid)?;
     let state_directory: PathBuf = environment.state_directory()?;
     let (log, log_directory): (PathBuf, PathBuf) = agent_log(environment)?;
     let text: String = render(&LaunchAgentDefinition {
@@ -564,6 +640,8 @@ pub(crate) fn install(
         state_directory: state_directory.clone(),
         config: None,
         log: log.clone(),
+        associated_bundle_identifier: svalnir_agent::client::link::in_application_bundle(&program)
+            .then(|| CONTROL_PLANE_BUNDLE_IDENTIFIER.to_owned()),
     })
     .map_err(|_| {
         service_error(
@@ -609,7 +687,6 @@ pub(crate) fn install(
         )
     })?;
     environment.create_state_directory()?;
-    let uid: u32 = session::current_uid().get();
     // The new definition is in place before an earlier registration is
     // unloaded, so a failed write leaves the earlier service as it was.
     host.write_definition(&definition, &text)
@@ -624,9 +701,10 @@ pub(crate) fn install(
     host.load(uid, &definition).map_err(|error| {
         failure(
             &error,
-            "the definition file is written, and the service manager did not load it; it loads at the next login, or remove it with `svalnir agent uninstall`",
+            "the definition file is written, and the service manager did not load it; the agent does not run now, and while the service is disabled it does not start at login either; run `svalnir agent install` again when the cause is removed, or remove the definition with `svalnir agent uninstall`",
         )
     })?;
+    let (service_manager, warning) = run_state_after_load(host.as_ref(), uid)?;
     let view = ServiceChangeView {
         command: "agent install",
         label: LAUNCH_AGENT_LABEL,
@@ -637,7 +715,8 @@ pub(crate) fn install(
         mode: Some(mode),
         guards_enabled: Vec::new(),
         standing_guards: standing,
-        service_manager: "loaded",
+        service_manager,
+        warning,
         note,
     };
     invocation.emit(Kind::Report, &view, ServiceChangeView::render)?;
@@ -688,6 +767,7 @@ pub(crate) fn uninstall(
         guards_enabled: Vec::new(),
         standing_guards: None,
         service_manager: "unloaded",
+        warning: None,
         note: UNINSTALL_NOTE,
     };
     invocation.emit(Kind::Report, &view, ServiceChangeView::render)?;

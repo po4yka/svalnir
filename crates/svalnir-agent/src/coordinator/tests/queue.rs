@@ -1,14 +1,18 @@
 //! The request queue service: a client writes a request, the coordinator
 //! executes it, and the client reads the result.
 
+use std::fs;
+use std::path::PathBuf;
+
 use svalnir_core::action::{ActionClass, ErrorFamily, Journal as _, OperationState, StopFence};
 use svalnir_core::id::{OperationId, RequestId};
 
 use super::super::code;
 use super::support::{
-    Bench, admitted, approval, cleanup_plan, open_journal, queued, run, stored_request,
+    Bench, Tree, admitted, approval, cleanup_plan, open_journal, queued, run, stored_request,
 };
 use crate::journal::{RequestBody, RequestCompletion, RequestStatus};
+use crate::protection::ProtectedLocations;
 
 fn completion(bench: &Bench, request: &str) -> RequestCompletion {
     let status = open_journal(&bench.tree.database)
@@ -230,4 +234,106 @@ fn a_request_delivered_again_after_a_restart_answers_with_the_earlier_operation(
         .recent_operations(10)
         .unwrap();
     assert_eq!(operations.len(), 1);
+}
+
+/// A manual plan of the file `Library/Mail/message` below the root of the
+/// tree, with the root as the home directory of the coordinator: the
+/// target is in a location that macOS guards.
+fn guarded_mail_plan(bench: &Bench) -> (svalnir_core::action::Plan, PathBuf) {
+    let mail: PathBuf = bench.tree.root.join("Library").join("Mail");
+    fs::create_dir_all(&mail).unwrap();
+    let file: PathBuf = mail.join("message");
+    fs::write(&file, b"mail").unwrap();
+    bench.authority.records().locations = ProtectedLocations::from_resolved(
+        Some(bench.tree.root.clone()),
+        Some(PathBuf::from("/svalnir-test-no-state")),
+    );
+    let plan = cleanup_plan(
+        "plan_1",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["Library/Mail/message"],
+        bench.clock.now(),
+    );
+    (plan, file)
+}
+
+#[test]
+fn a_queued_plan_with_a_target_in_a_guarded_location_is_refused() {
+    // A different process wrote the plan and the request. It is not known
+    // to have Full Disk Access, so the coordinator does not open a guarded
+    // location for it (`docs/THREAT_MODEL.md` section 1).
+    let mut bench = Bench::new();
+    let (plan, file) = guarded_mail_plan(&bench);
+    bench.store(&plan);
+    let body = RequestBody::Apply {
+        approval: approval(&plan),
+    };
+    let mut client = open_journal(&bench.tree.database);
+    client
+        .enqueue_request(&queued("request_1", body, bench.clock.now()))
+        .unwrap();
+    let mut coordinator = bench.start();
+    assert!(coordinator.serve_queue());
+    let RequestCompletion::Rejected { error } = completion(&bench, "request_1") else {
+        panic!("the apply was not rejected");
+    };
+    assert_eq!(error.code.as_str(), crate::rules::ACCESS_NOT_GRANTED);
+    assert_eq!(error.family, ErrorFamily::Eligibility);
+    assert!(file.exists());
+    assert_eq!(client.unsettled_operation_count().unwrap(), 0);
+}
+
+#[test]
+fn a_guarded_target_is_refused_for_the_queue_also_with_a_different_case_of_the_home_directory() {
+    // The plan names the guarded location with a different case of the
+    // home directory, so the text of the target does not have the home
+    // directory as its prefix. The identity of the location still matches
+    // on a volume that ignores case; on one that does not, the spelling
+    // names a different directory and the test has nothing to show.
+    let mut bench = Bench::new();
+    let (_, file) = guarded_mail_plan(&bench);
+    let upper: PathBuf = bench.tree.base().join("ROOT");
+    if !upper.join("Library").join("Mail").exists() {
+        return;
+    }
+    let mut tree = Tree::at(bench.tree.base());
+    tree.root = upper;
+    let plan = cleanup_plan(
+        "plan_2",
+        &tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["Library/Mail/message"],
+        bench.clock.now(),
+    );
+    bench.store(&plan);
+    open_journal(&bench.tree.database)
+        .enqueue_request(&queued(
+            "request_1",
+            RequestBody::Apply {
+                approval: approval(&plan),
+            },
+            bench.clock.now(),
+        ))
+        .unwrap();
+    let mut coordinator = bench.start();
+    assert!(coordinator.serve_queue());
+    let RequestCompletion::Rejected { error } = completion(&bench, "request_1") else {
+        panic!("the apply was not rejected");
+    };
+    assert_eq!(error.code.as_str(), crate::rules::ACCESS_NOT_GRANTED);
+    assert!(file.exists());
+}
+
+#[test]
+fn a_plan_with_a_guarded_target_that_the_client_applies_in_its_own_process_is_admitted() {
+    // A client that is the coordinator acts with the privacy limits of its
+    // own process, so the check of the queue does not apply.
+    let mut bench = Bench::new();
+    let (plan, file) = guarded_mail_plan(&bench);
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let operation_id = admitted(&mut coordinator, stored_request(&plan));
+    run(&mut coordinator, &bench.clock, &operation_id);
+    assert!(!file.exists());
 }

@@ -1304,3 +1304,32 @@ fn an_unknown_process_or_an_incomplete_inventory_gives_no_candidate() {
         );
     }
 }
+
+#[test]
+fn a_guarded_location_is_found_by_text_and_by_identity() {
+    let temp: TempDir = tempfile::tempdir().unwrap();
+    let base: PathBuf = fs::canonicalize(temp.path()).unwrap();
+    let home: PathBuf = base.join("home");
+    let library: PathBuf = home.join("Pictures").join("Trip.photoslibrary");
+    fs::create_dir_all(library.join("originals")).unwrap();
+    fs::create_dir_all(home.join("Pictures").join("plain")).unwrap();
+    fs::create_dir_all(home.join("Projects")).unwrap();
+    let guarded =
+        |path: &std::path::Path| super::eviction::in_guarded_location(path, &home).unwrap();
+    // The text of the path is below a guarded location.
+    assert!(guarded(&home.join("Library").join("Mail").join("message")));
+    assert!(guarded(&library.join("originals")));
+    assert!(!guarded(&home.join("Pictures").join("plain")));
+    assert!(!guarded(&home.join("Projects")));
+    // A path outside the home directory is not guarded by its text. A
+    // different spelling of the photo library is guarded by the identity of
+    // its parent, which a volume that ignores case gives for `PICTURES`.
+    let upper: PathBuf = base
+        .join("HOME")
+        .join("PICTURES")
+        .join("Trip.PhotosLibrary");
+    if upper.exists() {
+        assert!(guarded(&upper.join("originals")));
+    }
+    assert!(!guarded(&base.join("elsewhere")));
+}

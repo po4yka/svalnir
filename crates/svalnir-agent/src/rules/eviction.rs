@@ -126,6 +126,79 @@ pub(crate) fn access_refused(path: &Path, home: Option<&Path>, access: FullDiskA
         })
 }
 
+/// Whether the path `path` is in a location that macOS guards below `home`
+/// for a process with no Full Disk Access, compared by the text of the path
+/// and by the identity of each directory above it.
+///
+/// [`access_refused`] compares the text of the path with the text of the
+/// home directory. A path with a different spelling of the same directory
+/// (a different case on a volume that ignores case, or the firmlink form
+/// below `/System/Volumes/Data`) does not have the home directory as its
+/// prefix. This function also compares the device and the inode of each
+/// directory above the path with the guarded locations that exist below
+/// `home`, so a different spelling of a guarded location is still guarded.
+/// A name below `Pictures` that is not ASCII is treated as a photo library.
+///
+/// # Errors
+///
+/// The error of a metadata read of a guarded location or of a directory
+/// above the path that failed for a reason other than its absence. The
+/// caller treats it as guarded.
+pub(crate) fn in_guarded_location(path: &Path, home: &Path) -> std::io::Result<bool> {
+    if access_refused(path, Some(home), FullDiskAccess::NotGranted) {
+        return Ok(true);
+    }
+    let mut fixed: Vec<(u64, u64)> = Vec::new();
+    let mut wildcards: Vec<((u64, u64), &[u8])> = Vec::new();
+    for location in svalnir_core::rule::GUARDED_HOME_LOCATIONS {
+        match location.rsplit_once('/') {
+            Some((parent, last)) if last.starts_with('*') => {
+                if let Some(identity) = directory_identity(&home.join(parent))? {
+                    wildcards.push((identity, &last.as_bytes()[1..]));
+                }
+            }
+            _ => {
+                if let Some(identity) = directory_identity(&home.join(location))? {
+                    fixed.push(identity);
+                }
+            }
+        }
+    }
+    for ancestor in path.ancestors() {
+        let Some(identity) = directory_identity(ancestor)? else {
+            continue;
+        };
+        if fixed.contains(&identity) {
+            return Ok(true);
+        }
+        let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) else {
+            continue;
+        };
+        let name: &[u8] = name.as_encoded_bytes();
+        for (parent_identity, extension) in &wildcards {
+            let matches: bool = !name.is_ascii()
+                || (name.len() > extension.len()
+                    && name
+                        .get(name.len() - extension.len()..)
+                        .is_some_and(|tail| tail.eq_ignore_ascii_case(extension)));
+            if matches && directory_identity(parent)? == Some(*parent_identity) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The device and the inode of the object at `path`, with no symbolic link
+/// followed. `None` when the object does not exist.
+fn directory_identity(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The directory that the absolute default roots of a clear rule are
 /// below. A test build has a directory that does not exist, so that no
 /// test of a client discovers a root of the host outside its fixture home

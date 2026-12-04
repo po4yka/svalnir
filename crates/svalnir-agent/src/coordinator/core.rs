@@ -141,6 +141,16 @@ pub struct ApplyRequest {
     pub incident: Option<IncidentAllowance>,
 }
 
+/// The process that made an apply request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Requester {
+    /// The process of the coordinator: a client that applies its plan in
+    /// its own process, or the controller of the agent.
+    ThisProcess,
+    /// A different process, through the request queue of the journal.
+    Queue,
+}
+
 /// The result of an apply request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyOutcome {
@@ -704,6 +714,11 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// refused for a condition that can change (a lease, a budget, a
     /// cooldown) can be applied again before its expiry.
     pub fn apply(&mut self, request: ApplyRequest) -> ApplyOutcome {
+        self.apply_from(request, Requester::ThisProcess)
+    }
+
+    /// [`Coordinator::apply`] for a request of `requester`.
+    fn apply_from(&mut self, request: ApplyRequest, requester: Requester) -> ApplyOutcome {
         let plan_id: PlanId = request.approval.plan_id.clone();
         let Some(time) = self.clock.now() else {
             return refused(admission_error(
@@ -761,7 +776,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 }
             },
         };
-        match self.check_request(&plan, &request, &time) {
+        match self.check_request(&plan, &request, requester, &time) {
             Ok(None) => {}
             Ok(Some(existing)) => return existing,
             Err(error) => return refused(*error),
@@ -779,6 +794,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         &mut self,
         plan: &Plan,
         request: &ApplyRequest,
+        requester: Requester,
         time: &TimeReading,
     ) -> Result<Option<ApplyOutcome>, Box<ActionError>> {
         let plan_id: &PlanId = &plan.plan_id;
@@ -875,8 +891,56 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             time,
         )?;
         self.check_protections(plan)?;
+        if requester == Requester::Queue {
+            self.check_requester_access(plan)?;
+        }
         self.check_owner_bindings(plan, time)?;
         Ok(None)
+    }
+
+    /// The locations that macOS guards, for each file target of a plan
+    /// that a different process requested through the queue of the
+    /// journal (`docs/THREAT_MODEL.md` section 1).
+    ///
+    /// The process that wrote the request is not known to have Full Disk
+    /// Access. This process can have it, so a plan that this process
+    /// executes for a request of the queue would open a location that the
+    /// requesting process cannot open. A file target or the scope root of
+    /// an owner operation in a location of
+    /// [`svalnir_core::rule::GUARDED_HOME_LOCATIONS`] refuses the plan with
+    /// `access_not_granted`, whatever the Full Disk Access of this process.
+    /// A target whose location cannot be read refuses it too. A request
+    /// that a client applies in its own process has the privacy limits of
+    /// that process, and an automatic plan has the roots of the
+    /// configuration of the agent: neither has this check.
+    fn check_requester_access(&self, plan: &Plan) -> Result<(), Box<ActionError>> {
+        let refuse = || {
+            Box::new(admission_error(
+                crate::rules::ACCESS_NOT_GRANTED,
+                ErrorFamily::Eligibility,
+                &plan.plan_id,
+            ))
+        };
+        let locations: ProtectedLocations = self.authority.protected_locations();
+        for target in &plan.targets {
+            let path: std::path::PathBuf = match &target.binding {
+                TargetBinding::File(file) => file
+                    .root_path
+                    .to_path_buf()
+                    .join(file.relative_entry.to_path_buf()),
+                TargetBinding::OwnerOperation(owner) => owner.root_path.to_path_buf(),
+                TargetBinding::Application(_) | TargetBinding::Process(_) => continue,
+            };
+            // With no home directory, the catalog of protected file
+            // locations refused the plan before this check.
+            let Some(home) = locations.home_directory() else {
+                return Err(refuse());
+            };
+            if crate::rules::in_guarded_location(&path, home).unwrap_or(true) {
+                return Err(refuse());
+            }
+        }
+        Ok(())
     }
 
     /// The protections of each target at admission: the catalog of hard
@@ -1850,12 +1914,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let request_id = claimed.request.request_id.clone();
         let completion: RequestCompletion = match claimed.request.body.clone() {
             RequestBody::Apply { approval } => {
-                let outcome: ApplyOutcome = self.apply(ApplyRequest {
-                    approval,
-                    principal: claimed.request.principal.clone(),
-                    plan: None,
-                    incident: None,
-                });
+                let outcome: ApplyOutcome = self.apply_from(
+                    ApplyRequest {
+                        approval,
+                        principal: claimed.request.principal.clone(),
+                        plan: None,
+                        incident: None,
+                    },
+                    Requester::Queue,
+                );
                 match outcome {
                     ApplyOutcome::Admitted { operation_id } => {
                         RequestCompletion::Operation { operation_id }

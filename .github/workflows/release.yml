@@ -273,6 +273,7 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/SHA256SUMS
 
   publish:
     name: Create draft release

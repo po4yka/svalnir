@@ -7,7 +7,8 @@
 #   clippy     Clippy on all targets, warnings are errors
 #   test       workspace tests
 #   doc        rustdoc, warnings are errors
-#   deny       cargo-deny: advisories, licenses, bans, sources
+#   deny       cargo-deny: advisories, licenses, bans, sources; and for the
+#              lockfile of fuzz/: advisories, bans, sources
 #   typos      spelling in code and documents
 #   links      relative links and heading anchors in Markdown (offline)
 #   workflows  actionlint and zizmor on GitHub Actions workflows
@@ -89,6 +90,13 @@ run_step() {
     deny)
         require cargo-deny
         cargo deny --locked check
+        # fuzz/ is its own workspace with its own Cargo.lock, so the check
+        # of the root workspace does not read it. It uses the same deny.toml.
+        # Its licenses are not checked: libfuzzer-sys declares NCSA, which
+        # the license list does not allow, and fuzz/ is in no artifact. The
+        # ignored advisory of gpui-kit does not occur in its graph.
+        cargo deny --manifest-path fuzz/Cargo.toml --locked check \
+            --allow advisory-not-detected advisories bans sources
         ;;
     typos)
         require typos

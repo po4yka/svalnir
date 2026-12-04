@@ -240,7 +240,13 @@ fn a_request_delivered_again_after_a_restart_answers_with_the_earlier_operation(
 /// tree, with the root as the home directory of the coordinator: the
 /// target is in a location that macOS guards.
 fn guarded_mail_plan(bench: &Bench) -> (svalnir_core::action::Plan, PathBuf) {
-    let mail: PathBuf = bench.tree.root.join("Library").join("Mail");
+    guarded_plan(bench, "Library/Mail")
+}
+
+/// A plan with the target `DIRECTORY/message` below the home directory of
+/// the authority, which is the root of the tree.
+fn guarded_plan(bench: &Bench, directory: &str) -> (svalnir_core::action::Plan, PathBuf) {
+    let mail: PathBuf = bench.tree.root.join(directory);
     fs::create_dir_all(&mail).unwrap();
     let file: PathBuf = mail.join("message");
     fs::write(&file, b"mail").unwrap();
@@ -252,10 +258,36 @@ fn guarded_mail_plan(bench: &Bench) -> (svalnir_core::action::Plan, PathBuf) {
         "plan_1",
         &bench.tree,
         &ActionClass::DeleteSelectedFiles,
-        &["Library/Mail/message"],
+        &[format!("{directory}/message").as_str()],
         bench.clock.now(),
     );
     (plan, file)
+}
+
+#[test]
+fn a_queued_plan_with_a_target_in_a_consent_folder_is_refused() {
+    // Desktop, Documents, and Downloads need the consent of the user or
+    // Full Disk Access, which the agent can have and the writer of the
+    // request is not known to have (owner decision of 2026-12-04).
+    for folder in ["Downloads", "Documents", "Desktop"] {
+        let mut bench = Bench::new();
+        let (plan, file) = guarded_plan(&bench, folder);
+        bench.store(&plan);
+        let body = RequestBody::Apply {
+            approval: approval(&plan),
+        };
+        let mut client = open_journal(&bench.tree.database);
+        client
+            .enqueue_request(&queued("request_1", body, bench.clock.now()))
+            .unwrap();
+        let mut coordinator = bench.start();
+        assert!(coordinator.serve_queue());
+        let RequestCompletion::Rejected { error } = completion(&bench, "request_1") else {
+            panic!("the apply of a target in {folder} was not rejected");
+        };
+        assert_eq!(error.code.as_str(), crate::rules::ACCESS_NOT_GRANTED);
+        assert!(file.exists());
+    }
 }
 
 #[test]

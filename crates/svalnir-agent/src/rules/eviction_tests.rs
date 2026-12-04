@@ -1314,7 +1314,8 @@ fn a_guarded_location_is_found_by_text_and_by_identity() {
     let library: PathBuf = home.join("Pictures").join("Trip.photoslibrary");
     fs::create_dir_all(library.join("originals")).unwrap();
     fs::create_dir_all(home.join("Pictures").join("plain")).unwrap();
-    fs::create_dir_all(home.join("Projects")).unwrap();
+    fs::create_dir_all(home.join("Projects").join("Downloads")).unwrap();
+    fs::create_dir_all(home.join("Downloads")).unwrap();
     let guarded =
         |path: &std::path::Path| super::eviction::in_guarded_location(path, &home).unwrap();
     // The text of the path is below a guarded location.
@@ -1322,6 +1323,13 @@ fn a_guarded_location_is_found_by_text_and_by_identity() {
     assert!(guarded(&library.join("originals")));
     assert!(!guarded(&home.join("Pictures").join("plain")));
     assert!(!guarded(&home.join("Projects")));
+    // The consent folders, by their text and in a different case.
+    for folder in ["Desktop", "Documents", "Downloads"] {
+        assert!(guarded(&home.join(folder)));
+        assert!(guarded(&home.join(folder).join("report.pdf")));
+        assert!(guarded(&home.join(folder.to_ascii_lowercase()).join("a")));
+    }
+    assert!(!guarded(&home.join("Projects").join("Downloads")));
     // A path outside the home directory is not guarded by its text. A
     // different spelling of the photo library is guarded by the identity of
     // its parent, which a volume that ignores case gives for `PICTURES`.
@@ -1333,4 +1341,10 @@ fn a_guarded_location_is_found_by_text_and_by_identity() {
         assert!(guarded(&upper.join("originals")));
     }
     assert!(!guarded(&base.join("elsewhere")));
+    // A different spelling of the home directory is guarded by the identity
+    // of the folder, which a volume that ignores case gives for `HOME`.
+    let downloads: PathBuf = base.join("HOME").join("Downloads");
+    if downloads.exists() {
+        assert!(guarded(&downloads.join("file")));
+    }
 }

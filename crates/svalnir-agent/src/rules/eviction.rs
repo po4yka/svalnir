@@ -126,6 +126,14 @@ pub(crate) fn access_refused(path: &Path, home: Option<&Path>, access: FullDiskA
         })
 }
 
+/// The folders of the home directory that macOS opens to a process only
+/// with the consent of the user or with Full Disk Access, and that
+/// [`svalnir_core::rule::GUARDED_HOME_LOCATIONS`] does not have, because a
+/// scan opens them as `[scan].guarded_folders` chooses
+/// (`docs/RESOURCE_MODEL.md` section 8). A plan of the request queue with
+/// a target in one of them is refused ([`in_guarded_location`]).
+pub(crate) const CONSENT_FOLDERS: [&str; 3] = ["Desktop", "Documents", "Downloads"];
+
 /// Whether the path `path` is in a location that macOS guards below `home`
 /// for a process with no Full Disk Access, compared by the text of the path
 /// and by the identity of each directory above it.
@@ -139,6 +147,10 @@ pub(crate) fn access_refused(path: &Path, home: Option<&Path>, access: FullDiskA
 /// `home`, so a different spelling of a guarded location is still guarded.
 /// A name below `Pictures` that is not ASCII is treated as a photo library.
 ///
+/// The folders of [`CONSENT_FOLDERS`] are guarded too: macOS asks the user
+/// for each of them, and Full Disk Access opens them (owner decision of
+/// 2026-12-04).
+///
 /// # Errors
 ///
 /// The error of a metadata read of a guarded location or of a directory
@@ -148,7 +160,22 @@ pub(crate) fn in_guarded_location(path: &Path, home: &Path) -> std::io::Result<b
     if access_refused(path, Some(home), FullDiskAccess::NotGranted) {
         return Ok(true);
     }
+    if let Ok(relative) = path.strip_prefix(home)
+        && let Some(std::path::Component::Normal(first)) = relative.components().next()
+        && CONSENT_FOLDERS.iter().any(|folder| {
+            first
+                .as_encoded_bytes()
+                .eq_ignore_ascii_case(folder.as_bytes())
+        })
+    {
+        return Ok(true);
+    }
     let mut fixed: Vec<(u64, u64)> = Vec::new();
+    for folder in CONSENT_FOLDERS {
+        if let Some(identity) = directory_identity(&home.join(folder))? {
+            fixed.push(identity);
+        }
+    }
     let mut wildcards: Vec<((u64, u64), &[u8])> = Vec::new();
     for location in svalnir_core::rule::GUARDED_HOME_LOCATIONS {
         match location.rsplit_once('/') {

@@ -2,7 +2,7 @@
 
 Date: 2026-11-30. Svalnir revision at that date: `cb994a8`.
 
-This document is one backlog of proposed tasks, with the owner decisions of 2026-11-30. It merges the task sets of local feature analyses, which are untracked research notes and are not necessary to read this document. Each task is written in Svalnir terms only.
+This document is one backlog of proposed tasks, with the owner decisions of 2026-11-30. It merges the task sets of local feature analyses, which are untracked research notes and are not necessary to read this document. Each task is written in Svalnir terms only: no title, ID, or text of a task names a project that an analysis examined. Only the untracked notes record the source of a task.
 
 This document is not a specification. A task is a proposal: nothing here is implemented, and nothing here is evidence for a validation family. Where this document differs from a specification, the specification applies until the task that changes it is done. [ROADMAP.md](../ROADMAP.md) owns the milestones.
 
@@ -98,6 +98,22 @@ The owner answered the open points of the analysis of the remaining work. Each d
 - Milestone 4: the code of its P2 tasks starts now, beside the release work, which comes first. Each new rule stays `proposed`.
 - `REL-11` to `REL-14` (fuzzing, the crash-boundary matrix, the upgrade tests, and the keyboard and labels of the client) come from the analysis of the remaining work. They have no owner decision of their own.
 
+## Open owner steps
+
+Date: 2026-12-04, revision `366bc84`. The code of each Milestone 3 task and of each P1 and P2 task of Milestone 4 is on `main`. No task is validated on a host. The steps below need the owner: a session can prepare a step, but only the owner starts it. The "State" line of each task has the detail.
+
+1. Approve the performance budgets (`REL-05`). Before the approval, measure each timing figure again on a host with no other load, and measure the frame time of the window, which has no measurement. The proposal is [val-15-budget-proposal.md](validation/val-15-budget-proposal.md). After the approval, [VALIDATION.md section 10](VALIDATION.md#10-performance-evidence) gets the limits.
+2. Run the promotion of `xcode.inactive-derived-data` (`REL-01`): `scripts/xcode-promotion-run.sh` in the account of the owner, with the procedure of [VALIDATION.md section 13](VALIDATION.md#13-rule-promotion-record-and-host-procedure). Record the run in [`docs/evidence/`](evidence/README.md) (`REL-03`). No session starts this run.
+3. Get the Developer ID. Then give its certificates to the environment `developer-id` of the release workflow, and run the job `sign` on a test tag (`REL-06`). The notarization, the host check of the urgent dialog of an installed signed agent, and the Homebrew cask (`DEV-07`, after the first release) need the signature.
+4. Do the host checks on the Mac of the owner, with fixtures only, and record each in [VALIDATION.md section 14](VALIDATION.md#14-host-validation-records):
+   - The menu bar item in the dark menu bar, with Increase Contrast, and with VoiceOver (cases `R4-10b` and `R5-4g`).
+   - VoiceOver and Increase Contrast in the window (`REL-14`, case `R4-11b`).
+   - The FSEvents invalidation of the candidate catalog.
+   - A host run of the code after host run 5: the `REL` tasks and the Milestone 4 tasks. Defect D-21 (an urgent dialog that closed before its timeout) has no cause in the code, so this run examines it again.
+5. Complete the first-release acceptance of [VALIDATION.md section 9](VALIDATION.md#9-release-gates-and-traceability): the installed workflow with standing policies, and the evidence for the gates G-01 to G-09 (G-04 is `excluded`). Each gate stays unverified until these runs have records.
+
+The code work that remains: the 35 P3 tasks of Milestone 4 with no "State" line, and the 24 tasks after the first release.
+
 ## Areas
 
 | Prefix | Area | Tasks |
@@ -121,7 +137,7 @@ The owner answered the open points of the analysis of the remaining work. Each d
 | `DEV` | Engineering practice and release | 9 |
 | `REL` | First-release decisions and evidence | 14 |
 
-Total: 169 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave 154 of them; the owner decisions of 2026-12-02 and the analysis of the remaining work gave 15 more. By priority: 46 P1, 62 P2, 61 P3. By milestone: 58 in Milestone 3, 87 in Milestone 4, 24 after the first release. No task waits for an owner decision.
+Total: 169 active tasks (6 more are withdrawn). 233 tasks of the analyses and the owner decisions of 2026-11-30 gave 154 of them; the owner decisions of 2026-12-02 and the analysis of the remaining work gave 15 more. By priority: 46 P1, 62 P2, 61 P3. By milestone: 58 in Milestone 3, 87 in Milestone 4, 24 after the first release. Only `REL-05` waits for an owner decision, the approval of the budgets; "Open owner steps" lists the other steps of the owner.
 
 ## Recommended first wave
 

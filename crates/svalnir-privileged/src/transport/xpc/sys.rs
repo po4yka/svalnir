@@ -40,6 +40,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+use std::time::Duration;
 
 use block2::{Block, RcBlock};
 
@@ -62,6 +63,9 @@ struct AuditTokenWords {
 
 /// `XPC_CONNECTION_MACH_SERVICE_LISTENER` of `xpc/connection.h`.
 const MACH_SERVICE_LISTENER: u64 = 1;
+
+/// `DISPATCH_TIME_NOW` of `dispatch/time.h`.
+const DISPATCH_TIME_NOW: u64 = 0;
 
 /// `kSecCSDefaultFlags` of `Security/CSCommon.h`.
 const SEC_CS_DEFAULT_FLAGS: u32 = 0;
@@ -130,6 +134,8 @@ unsafe extern "C" {
     );
 
     fn dispatch_queue_create(label: *const c_char, attributes: *const c_void) -> *mut c_void;
+    fn dispatch_time(when: u64, delta: i64) -> u64;
+    fn dispatch_after(when: u64, queue: *mut c_void, block: &Block<dyn Fn()>);
     fn dispatch_release(object: *mut c_void);
 }
 
@@ -451,6 +457,25 @@ impl Queue {
         // queue.
         let queue: *mut c_void = unsafe { dispatch_queue_create(label.as_ptr(), std::ptr::null()) };
         NonNull::new(queue).map(Self)
+    }
+
+    /// Runs `work` on the queue after `delay`. A delay over the range of
+    /// the platform is its longest delay. A panic of `work` is caught.
+    pub(super) fn after<F>(&self, delay: Duration, work: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let nanoseconds: i64 = i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX);
+        let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
+            let _caught: Result<(), Box<dyn std::any::Any + Send>> =
+                catch_unwind(AssertUnwindSafe(&work));
+        });
+        // SAFETY: the call has no precondition: it computes a time.
+        let when: u64 = unsafe { dispatch_time(DISPATCH_TIME_NOW, nanoseconds) };
+        // SAFETY: the queue is live, and `block` is a live block with the
+        // signature of `dispatch_block_t`. libdispatch copies the block and
+        // retains the queue until the block ran.
+        unsafe { dispatch_after(when, self.0.as_ptr(), &block) };
     }
 }
 

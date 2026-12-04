@@ -69,6 +69,49 @@ pub const MAX_PEER_CONNECTIONS: usize = 32;
 /// has one caller for each user: the agent of that user.
 pub const MAX_PEER_CONNECTIONS_PER_USER: usize = 2;
 
+/// The longest time for which a transport keeps a peer connection with
+/// no complete request: from the connection, or from the last request
+/// that the handler did not penalize. The transport then cancels the
+/// connection, and its slot of [`MAX_PEER_CONNECTIONS_PER_USER`] and
+/// [`MAX_PEER_CONNECTIONS`] is free again.
+///
+/// A process that opens connections and sends nothing after its first
+/// message thus holds the slots of its user for this time only. The agent
+/// connects again for its next request.
+pub const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The idle time of one peer connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IdleClock {
+    since: Instant,
+    timeout: Duration,
+}
+
+impl IdleClock {
+    /// The clock of a connection that opened at `now`.
+    pub(crate) const fn new(now: Instant, timeout: Duration) -> Self {
+        Self {
+            since: now,
+            timeout,
+        }
+    }
+
+    /// Records a complete request of the connection at `now`.
+    pub(crate) fn complete_request(&mut self, now: Instant) {
+        self.since = self.since.max(now);
+    }
+
+    /// The time that remains at `now` before the connection is idle for
+    /// the timeout. `None` when no time remains: the transport cancels the
+    /// connection.
+    pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
+        let idle: Duration = now.saturating_duration_since(self.since);
+        self.timeout
+            .checked_sub(idle)
+            .filter(|remaining: &Duration| !remaining.is_zero())
+    }
+}
+
 /// The count of the live peer connections, for each user of the platform.
 ///
 /// The limit for one user stops a process that opens connections and

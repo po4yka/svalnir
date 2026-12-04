@@ -1,12 +1,12 @@
 //! Tests of the transport interface.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::fake::FakePeer;
 use super::{
     AGENT_SIGNING_IDENTIFIER, AuditToken, CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_RUNTIME,
-    CodeVerification, ConnectionCounter, ConnectionPeer, EntitlementValue, MACH_SERVICE_NAME,
-    MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
+    CodeVerification, ConnectionCounter, ConnectionPeer, EntitlementValue, IdleClock,
+    MACH_SERVICE_NAME, MAX_PEER_CONNECTIONS, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES,
     MAX_PENALIZED_USERS, MessagePeer, PENALTY_WINDOW, PeerFacts, PeerMismatch, PeerPolicy,
     PenaltyLimiter, PolicyError, SigningFacts, UnverifiedReason, check_hardening, requirement_text,
 };
@@ -354,4 +354,39 @@ fn a_peer_whose_signing_facts_are_not_available_is_not_verified() {
             "{facts:?}"
         );
     }
+}
+
+#[test]
+fn a_connection_with_no_complete_request_is_idle_after_the_timeout() {
+    let start: Instant = Instant::now();
+    let timeout: Duration = Duration::from_secs(30);
+    let clock: IdleClock = IdleClock::new(start, timeout);
+
+    assert_eq!(clock.remaining(start), Some(timeout));
+    assert_eq!(
+        clock.remaining(start + Duration::from_secs(10)),
+        Some(Duration::from_secs(20))
+    );
+    assert_eq!(clock.remaining(start + timeout), None);
+    assert_eq!(clock.remaining(start + timeout * 2), None);
+}
+
+#[test]
+fn a_complete_request_starts_the_idle_time_again() {
+    let start: Instant = Instant::now();
+    let timeout: Duration = Duration::from_secs(30);
+    let mut clock: IdleClock = IdleClock::new(start, timeout);
+
+    clock.complete_request(start + Duration::from_secs(25));
+    assert_eq!(
+        clock.remaining(start + timeout),
+        Some(Duration::from_secs(25))
+    );
+    // An earlier time does not move the start back.
+    clock.complete_request(start);
+    assert_eq!(
+        clock.remaining(start + timeout),
+        Some(Duration::from_secs(25))
+    );
+    assert_eq!(clock.remaining(start + Duration::from_secs(55)), None);
 }

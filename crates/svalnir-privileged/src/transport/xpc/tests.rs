@@ -21,8 +21,8 @@ use crate::request::MAX_ENCODED_REQUEST_BYTES;
 use crate::response::{HelperResponse, decode_response};
 use crate::testing::{Harness, agent_code, encode, rejection_of, request};
 use crate::transport::{
-    CodeVerification, MAX_PENALIZED_MESSAGES, PeerFacts, PeerPolicy, Reply, RequestHandler,
-    TransportError, UnverifiedReason,
+    CodeVerification, MAX_PEER_CONNECTIONS_PER_USER, MAX_PENALIZED_MESSAGES, PEER_IDLE_TIMEOUT,
+    PeerFacts, PeerPolicy, Reply, RequestHandler, TransportError, UnverifiedReason,
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,8 +33,15 @@ impl XpcTransport {
         Self {
             endpoint: Endpoint::Anonymous,
             policy,
+            idle_timeout: PEER_IDLE_TIMEOUT,
             requirement_override: None,
         }
+    }
+
+    /// Uses `timeout` as the idle timeout of a peer connection.
+    fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
+        self
     }
 
     /// Uses `text` as the requirement in place of the text of the policy.
@@ -373,4 +380,44 @@ fn a_listener_that_the_platform_invalidates_ends_the_transport_with_an_error() {
             service: "anonymous".to_owned()
         })
     );
+}
+
+#[test]
+fn a_connection_with_no_complete_request_is_closed_after_the_idle_timeout() {
+    let recorder: Arc<Recorder> = Arc::new(Recorder::default());
+    let served: Served = Served::start(
+        XpcTransport::anonymous(PeerPolicy::RefuseAll)
+            .with_idle_timeout(Duration::from_millis(200)),
+        Arc::clone(&recorder) as Arc<dyn RequestHandler>,
+    );
+
+    // Each connection of the user sends one message that is not a request
+    // frame, and then nothing. The client keeps each connection open.
+    let idle: Vec<Connection> = (0..MAX_PEER_CONNECTIONS_PER_USER)
+        .map(|_| {
+            let client: Connection = served.connect();
+            assert_eq!(
+                client.call(&Dictionary::empty().unwrap(), RESPONSE_KEY),
+                Answer::Dictionary(Some(b"not a frame".to_vec()))
+            );
+            client
+        })
+        .collect();
+    // The user has each of its connections.
+    assert_eq!(
+        served
+            .connect()
+            .call(&frame(b"over the limit"), RESPONSE_KEY),
+        Answer::Error
+    );
+
+    // After the timeout the transport closed the idle connections, and a
+    // new connection of the user is handled.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        served.connect().call(&frame(b"after"), RESPONSE_KEY),
+        Answer::Dictionary(Some(b"handled".to_vec()))
+    );
+    drop(idle);
+    served.stop().unwrap_err();
 }

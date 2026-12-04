@@ -41,7 +41,10 @@
 //! # Limits
 //!
 //! The transport has one serial queue: the helper handles one message at a
-//! time. It keeps at most
+//! time. It cancels a peer connection with no complete request for
+//! [`PEER_IDLE_TIMEOUT`], from the connection or
+//! from its last request that the handler did not penalize: a timer on the
+//! same queue checks the idle time of the connection. It keeps at most
 //! [`MAX_PEER_CONNECTIONS_PER_USER`](super::MAX_PEER_CONNECTIONS_PER_USER)
 //! live peer connections of one user and
 //! [`MAX_PEER_CONNECTIONS`](super::MAX_PEER_CONNECTIONS) in all, and cancels
@@ -70,12 +73,12 @@ mod tests;
 use std::ffi::{CStr, CString};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{
-    AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer, MessagePeer, PeerFacts,
-    PeerPolicy, PenaltyLimiter, Reply, RequestHandler, Transport, TransportError, UnverifiedReason,
-    check_hardening, requirement_text,
+    AuditToken, CodeVerification, ConnectionCounter, ConnectionPeer, IdleClock, MessagePeer,
+    PEER_IDLE_TIMEOUT, PeerFacts, PeerPolicy, PenaltyLimiter, Reply, RequestHandler, Transport,
+    TransportError, UnverifiedReason, check_hardening, requirement_text,
 };
 use crate::request::{CodeIdentity, MAX_ENCODED_REQUEST_BYTES};
 
@@ -162,6 +165,9 @@ enum Endpoint {
 pub struct XpcTransport {
     endpoint: Endpoint,
     policy: PeerPolicy,
+    /// The longest time for which a peer connection is kept with no
+    /// complete request. [`PEER_IDLE_TIMEOUT`] outside the tests.
+    idle_timeout: Duration,
     /// A requirement text that replaces the text of the policy, for the
     /// tests of this module.
     #[cfg(test)]
@@ -179,6 +185,7 @@ impl XpcTransport {
         Self {
             endpoint: Endpoint::MachService(service.to_owned()),
             policy,
+            idle_timeout: PEER_IDLE_TIMEOUT,
             #[cfg(test)]
             requirement_override: None,
         }
@@ -228,10 +235,19 @@ impl XpcTransport {
         let live: Arc<Mutex<ConnectionCounter>> = Arc::default();
         let limiter: Arc<Mutex<PenaltyLimiter>> = Arc::default();
         let peer_queue: Arc<sys::Queue> = Arc::clone(&queue);
+        let idle_timeout: Duration = self.idle_timeout;
         listener.set_event_handler(&sys::handler_block(
             move |event: sys::Event<'_>| match event {
                 sys::Event::Peer(peer) => {
-                    accept(&peer, &handler, &verifier, &peer_queue, &live, &limiter);
+                    let shared: Shared = Shared {
+                        handler: Arc::clone(&handler),
+                        verifier: Arc::clone(&verifier),
+                        queue: Arc::clone(&peer_queue),
+                        live: Arc::clone(&live),
+                        limiter: Arc::clone(&limiter),
+                        idle_timeout,
+                    };
+                    accept(&peer, shared);
                 }
                 sys::Event::Invalid => report_invalid(&invalid),
                 sys::Event::Message(_) | sys::Event::Other => {}
@@ -258,15 +274,57 @@ fn report_invalid(invalid: &SyncSender<()>) {
     let _sent: Result<(), std::sync::mpsc::TrySendError<()>> = invalid.try_send(());
 }
 
-/// Starts the handling of one new peer connection.
-fn accept(
-    peer: &sys::Connection,
-    handler: &Arc<dyn RequestHandler>,
-    verifier: &Arc<Verifier>,
-    queue: &sys::Queue,
-    live: &Arc<Mutex<ConnectionCounter>>,
-    limiter: &Arc<Mutex<PenaltyLimiter>>,
+/// What each peer connection of a transport shares.
+struct Shared {
+    handler: Arc<dyn RequestHandler>,
+    verifier: Arc<Verifier>,
+    queue: Arc<sys::Queue>,
+    live: Arc<Mutex<ConnectionCounter>>,
+    limiter: Arc<Mutex<PenaltyLimiter>>,
+    idle_timeout: Duration,
+}
+
+/// Checks the idle time of a connection after `delay`: it cancels the
+/// connection when it has had no complete request for its timeout, and
+/// otherwise checks again when the timeout can end. The check ends when
+/// the connection is invalid.
+fn watch_idle(
+    queue: &Arc<sys::Queue>,
+    connection: &Arc<Mutex<Option<sys::Connection>>>,
+    idle: &Arc<Mutex<IdleClock>>,
+    delay: Duration,
 ) {
+    let next_queue: Arc<sys::Queue> = Arc::clone(queue);
+    let connection: Arc<Mutex<Option<sys::Connection>>> = Arc::clone(connection);
+    let idle: Arc<Mutex<IdleClock>> = Arc::clone(idle);
+    queue.after(delay, move || {
+        // Also after a panic of a handler: the connection still ends.
+        let live = connection.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(live) = live.as_ref() else {
+            return;
+        };
+        // A poisoned clock cannot measure, so the connection ends.
+        match idle
+            .lock()
+            .ok()
+            .and_then(|idle| idle.remaining(Instant::now()))
+        {
+            Some(remaining) => watch_idle(&next_queue, &connection, &idle, remaining),
+            None => live.cancel(),
+        }
+    });
+}
+
+/// Starts the handling of one new peer connection.
+fn accept(peer: &sys::Connection, shared: Shared) {
+    let Shared {
+        handler,
+        verifier,
+        queue,
+        live,
+        limiter,
+        idle_timeout,
+    } = shared;
     // The platform recorded the values for the connection. The facts of
     // each message come from the audit token of that message, which must
     // agree with them.
@@ -276,20 +334,21 @@ fn accept(
     let bound: Mutex<ConnectionPeer> = Mutex::new(recorded);
     // A counter that cannot count admits no connection.
     let counted: bool = live.lock().is_ok_and(|mut live| live.open(effective_uid));
-    // The handler has a reference to its own connection, to reply and to
-    // cancel. The invalid event removes it, so the two do not keep each
-    // other.
-    let connection: Mutex<Option<sys::Connection>> = Mutex::new(Some(peer.clone()));
-    let handler: Arc<dyn RequestHandler> = Arc::clone(handler);
-    let verifier: Arc<Verifier> = Arc::clone(verifier);
-    let live: Arc<Mutex<ConnectionCounter>> = Arc::clone(live);
-    let limiter: Arc<Mutex<PenaltyLimiter>> = Arc::clone(limiter);
+    // The handler and the idle timer have a reference to the connection,
+    // to reply and to cancel. The invalid event removes it, so the
+    // connection and its handler do not keep each other, and the timer
+    // ends.
+    let connection: Arc<Mutex<Option<sys::Connection>>> = Arc::new(Mutex::new(Some(peer.clone())));
+    let idle: Arc<Mutex<IdleClock>> =
+        Arc::new(Mutex::new(IdleClock::new(Instant::now(), idle_timeout)));
+    let handler_connection: Arc<Mutex<Option<sys::Connection>>> = Arc::clone(&connection);
+    let handler_idle: Arc<Mutex<IdleClock>> = Arc::clone(&idle);
 
-    peer.set_target_queue(queue);
+    peer.set_target_queue(&queue);
     peer.set_event_handler(&sys::handler_block(
         move |event: sys::Event<'_>| match event {
             sys::Event::Message(message) => {
-                let Ok(connection) = connection.lock() else {
+                let Ok(connection) = handler_connection.lock() else {
                     return;
                 };
                 let Some(connection) = connection.as_ref() else {
@@ -334,10 +393,12 @@ fn accept(
                     answer.set_data(RESPONSE_KEY, &reply.payload);
                     connection.send(&answer);
                 }
-                if reply.penalized
-                    && let Ok(mut limiter) = limiter.lock()
-                {
-                    limiter.penalize(effective_uid, now);
+                if reply.penalized {
+                    if let Ok(mut limiter) = limiter.lock() {
+                        limiter.penalize(effective_uid, now);
+                    }
+                } else if let Ok(mut idle) = handler_idle.lock() {
+                    idle.complete_request(Instant::now());
                 }
             }
             sys::Event::Invalid => {
@@ -346,13 +407,17 @@ fn accept(
                 }
                 // Also after a panic of this handler: the connection and
                 // its handler must not keep each other.
-                *connection.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                *handler_connection
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
             }
             sys::Event::Peer(_) | sys::Event::Other => {}
         },
     ));
     peer.resume();
-    if !counted {
+    if counted {
+        watch_idle(&queue, &connection, &idle, idle_timeout);
+    } else {
         peer.cancel();
     }
 }

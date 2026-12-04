@@ -2,26 +2,30 @@
   "fill-specializations": [
     {
       "value": {
-        "solid": "srgb:0.843137,0.882353,0.866667,1.000000"
+        "solid": "srgb:0.96863,0.96863,0.97255,1.00000"
       }
     },
     {
       "appearance": "dark",
       "value": {
-        "solid": "srgb:0.172549,0.243137,0.282353,1.000000"
+        "solid": "srgb:0.04706,0.04706,0.04706,1.00000"
       }
     }
   ],
   "groups": [
     {
-      "name": "Slotted gate",
+      "name": "Swell",
       "layers": [
         {
-          "name": "Top and heel \u00b7 mono",
-          "image-name": "Mono-32-Top-and-heel.svg",
-          "glass": false,
+          "name": "Crest · mono",
+          "image-name": "Mono-23-Crest.svg",
+          "glass": true,
           "opacity-specializations": [
             {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
               "value": 0
             },
             {
@@ -31,11 +35,33 @@
           ]
         },
         {
-          "name": "Top and heel",
-          "image-name": "32-Top-and-heel.svg",
-          "glass": false,
+          "name": "Crest · light",
+          "image-name": "Light-23-Crest.svg",
+          "glass": true,
           "opacity-specializations": [
             {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0
+            },
+            {
+              "appearance": "tinted",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "name": "Crest · dark",
+          "image-name": "23-Crest.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
               "value": 1
             },
             {
@@ -45,11 +71,15 @@
           ]
         },
         {
-          "name": "Gate cutout \u00b7 mono",
-          "image-name": "Mono-31-Gate-cutout.svg",
-          "glass": false,
+          "name": "Swell lit · mono",
+          "image-name": "Mono-22-Swell-lit.svg",
+          "glass": true,
           "opacity-specializations": [
             {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
               "value": 0
             },
             {
@@ -59,11 +89,87 @@
           ]
         },
         {
-          "name": "Gate cutout",
-          "image-name": "31-Gate-cutout.svg",
-          "glass": false,
+          "name": "Swell lit · light",
+          "image-name": "Light-22-Swell-lit.svg",
+          "glass": true,
           "opacity-specializations": [
             {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0
+            },
+            {
+              "appearance": "tinted",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "name": "Swell lit · dark",
+          "image-name": "22-Swell-lit.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
+              "value": 1
+            },
+            {
+              "appearance": "tinted",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "name": "Swell dim · mono",
+          "image-name": "Mono-21-Swell-dim.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
+              "value": 0
+            },
+            {
+              "appearance": "tinted",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "name": "Swell dim · light",
+          "image-name": "Light-21-Swell-dim.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0
+            },
+            {
+              "appearance": "tinted",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "name": "Swell dim · dark",
+          "image-name": "21-Swell-dim.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
               "value": 1
             },
             {
@@ -75,93 +181,27 @@
       ],
       "lighting": "combined",
       "shadow": {
-        "kind": "neutral",
-        "opacity": 0.16
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0.0
-      }
-    },
-    {
-      "name": "Water in section",
-      "layers": [
-        {
-          "name": "Lee basin \u00b7 mono",
-          "image-name": "Mono-22-Lee-basin.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "name": "Lee basin",
-          "image-name": "22-Lee-basin.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 1
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
-            }
-          ]
-        },
-        {
-          "name": "Incoming swell \u00b7 mono",
-          "image-name": "Mono-21-Incoming-swell.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "name": "Incoming swell",
-          "image-name": "21-Incoming-swell.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 1
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
-            }
-          ]
-        }
-      ],
-      "lighting": "combined",
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.08
+        "kind": "none",
+        "opacity": 0
       },
       "translucency": {
         "enabled": true,
-        "value": 0.13
+        "value": 0.2
       }
     },
     {
-      "name": "Instrument bed",
+      "name": "Lattice",
       "layers": [
         {
-          "name": "Machined tray \u00b7 mono",
-          "image-name": "Mono-11-Machined-tray.svg",
+          "name": "Lattice · mono",
+          "image-name": "Mono-11-Lattice.svg",
           "glass": false,
           "opacity-specializations": [
             {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
               "value": 0
             },
             {
@@ -171,11 +211,15 @@
           ]
         },
         {
-          "name": "Machined tray",
-          "image-name": "11-Machined-tray.svg",
+          "name": "Lattice",
+          "image-name": "11-Lattice.svg",
           "glass": false,
           "opacity-specializations": [
             {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
               "value": 1
             },
             {
@@ -187,8 +231,8 @@
       ],
       "lighting": "combined",
       "shadow": {
-        "kind": "neutral",
-        "opacity": 0.14
+        "kind": "none",
+        "opacity": 0
       },
       "translucency": {
         "enabled": false,

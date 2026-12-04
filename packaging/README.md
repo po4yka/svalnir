@@ -58,7 +58,7 @@ The rules of the contract:
 
 ## App icon
 
-[AppIcon.icon](macos/AppIcon.icon) is the editable Icon Composer document for the B02 breakwater. [OpenVector](https://github.com/Microck/openvector) 0.1.7 traced the brass gate and its slot. The color and monochrome SVG layers use the same outline. The bundle uses the name `AppIcon` for both `CFBundleIconName` (the layered icon in `Assets.car`) and `CFBundleIconFile` (the `.icns` file for older systems).
+[AppIcon.icon](macos/AppIcon.icon) is the editable Icon Composer document for the swell icon: a 6 by 6 lattice of cells on a 1024 px canvas, written by hand as SVG rectangles. The light, dark, and monochrome SVG layers use the same cells. The bundle uses the name `AppIcon` for both `CFBundleIconName` (the layered icon in `Assets.car`) and `CFBundleIconFile` (the `.icns` file for older systems).
 
 After you edit the icon, regenerate both files in `packaging/macos/icon-resources` from the repository root. Use Xcode 27.2 with the macOS SDK:
 

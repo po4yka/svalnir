@@ -601,7 +601,7 @@ fn a_group_that_was_given_again_is_not_the_family_after_its_leader_exits() {
     let member_pid: libc::pid_t = libc::pid_t::try_from(member.id()).unwrap();
     leader.kill().unwrap();
     leader.wait().unwrap();
-    assert_eq!(native::group_members(group), vec![member_pid]);
+    assert_eq!(native::group_members(group), Some(vec![member_pid]));
     let process = OwnerProcess {
         pid: group,
         started,
@@ -837,4 +837,49 @@ fn a_region_walk_that_does_not_advance_or_does_not_end_is_no_result() {
         native::walk_regions(|address| region(address, 1, None)),
         None
     );
+}
+
+#[test]
+fn a_listing_with_room_to_spare_is_complete() {
+    let mut sizes: Vec<usize> = Vec::new();
+    let listed = native::list_complete(4, 64, |buffer| {
+        sizes.push(buffer.len());
+        buffer[..3].copy_from_slice(&[10, 0, 12]);
+        3
+    });
+    // The process ID 0 is not a process of the user.
+    assert_eq!(listed, Some(vec![10, 12]));
+    assert_eq!(sizes, vec![4]);
+}
+
+#[test]
+fn a_full_listing_is_read_again_with_a_larger_buffer() {
+    // The host has 9 processes. A buffer of 4 and one of 8 are full, so
+    // they can hide a process; the buffer of 16 has room to spare.
+    let host: Vec<libc::pid_t> = (100..109).collect();
+    let mut sizes: Vec<usize> = Vec::new();
+    let listed = native::list_complete(4, 64, |buffer| {
+        sizes.push(buffer.len());
+        let count: usize = host.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&host[..count]);
+        libc::c_int::try_from(count).unwrap()
+    });
+    assert_eq!(listed, Some(host.clone()));
+    assert_eq!(sizes, vec![4, 8, 16]);
+}
+
+#[test]
+fn a_listing_that_stays_full_or_fails_is_not_complete() {
+    // Each buffer up to the largest one is full: the listing can be
+    // truncated, so it is no result, not a partial list.
+    let mut sizes: Vec<usize> = Vec::new();
+    let listed = native::list_complete(4, 16, |buffer| {
+        sizes.push(buffer.len());
+        buffer.fill(7);
+        libc::c_int::try_from(buffer.len()).unwrap()
+    });
+    assert_eq!(listed, None);
+    assert_eq!(sizes, vec![4, 8, 16]);
+    // A call that fails is no result, not an empty list.
+    assert_eq!(native::list_complete(4, 16, |_| -1), None);
 }

@@ -54,14 +54,17 @@ const LAUNCH_PROCESS: libc::pid_t = 1;
 /// leader can then exit, so a member whose parent lives outside the group
 /// (for example a job of a shell of the user) is not a process of the
 /// command and gets no signal.
-fn group_of_record(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime)> {
+///
+/// `None` when the listing of the group is not complete: then a member can
+/// be hidden.
+fn group_of_record(process: &OwnerProcess) -> Option<Vec<(libc::pid_t, ProcessStartTime)>> {
     let leader: Option<ProcessStartTime> = native::start_time(process.group);
     let command_leads: bool = process.group == process.pid && leader == Some(process.started);
     if leader.is_some() && !command_leads {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let members: Vec<(libc::pid_t, ProcessStartTime, libc::pid_t)> =
-        native::group_members(process.group)
+        native::group_members(process.group)?
             .into_iter()
             .filter_map(|member| {
                 let (started, parent) = native::start_time_and_parent(member)?;
@@ -69,10 +72,12 @@ fn group_of_record(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime
             })
             .collect();
     if command_leads {
-        return members
-            .into_iter()
-            .map(|(member, started, _)| (member, started))
-            .collect();
+        return Some(
+            members
+                .into_iter()
+                .map(|(member, started, _)| (member, started))
+                .collect(),
+        );
     }
     // The orphans, and each member below an orphan: a member is added when
     // its parent is the launch process, a member that is already in, or a
@@ -96,17 +101,22 @@ fn group_of_record(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime
             break;
         }
     }
-    members
-        .into_iter()
-        .filter(|(member, _, _)| counted.contains(member))
-        .map(|(member, started, _)| (member, started))
-        .collect()
+    Some(
+        members
+            .into_iter()
+            .filter(|(member, _, _)| counted.contains(member))
+            .map(|(member, started, _)| (member, started))
+            .collect(),
+    )
 }
 
 /// The live processes of the recorded command `process`: the command, the
 /// members of its process group while the group is the group of the
 /// record, and each recorded descendant, each with its start time.
-fn live(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime)> {
+///
+/// The flag is false when the listing of the group was not complete: then
+/// the list can miss a process of the command.
+fn live(process: &OwnerProcess) -> (Vec<(libc::pid_t, ProcessStartTime)>, bool) {
     let mut found: Vec<(libc::pid_t, ProcessStartTime)> = Vec::new();
     let mut add = |pid: libc::pid_t, started: ProcessStartTime| {
         if !found.contains(&(pid, started)) {
@@ -116,7 +126,9 @@ fn live(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime)> {
     if native::lives(process.pid, process.started) {
         add(process.pid, process.started);
     }
-    for (member, started) in group_of_record(process) {
+    let group: Option<Vec<(libc::pid_t, ProcessStartTime)>> = group_of_record(process);
+    let complete: bool = group.is_some();
+    for (member, started) in group.unwrap_or_default() {
         add(member, started);
     }
     for descendant in &process.descendants {
@@ -124,14 +136,16 @@ fn live(process: &OwnerProcess) -> Vec<(libc::pid_t, ProcessStartTime)> {
             add(descendant.pid, descendant.started);
         }
     }
-    found
+    (found, complete)
 }
 
 /// Whether a process of the recorded command `process` lives, or can
 /// live: a truncated record counts as live until the system started again
-/// after the command.
+/// after the command, and a listing of the group that is not complete
+/// counts as live.
 pub fn process_lives(process: &OwnerProcess) -> bool {
-    !live(process).is_empty() || (process.truncated && !booted_after(process))
+    let (found, complete) = live(process);
+    !found.is_empty() || !complete || (process.truncated && !booted_after(process))
 }
 
 /// Whether the system started after the start of the command `process`.
@@ -155,9 +169,10 @@ fn signal_each(targets: &[(libc::pid_t, ProcessStartTime)], signal: libc::c_int)
 /// command), `SIGTERM` to each other one, a wait of at most `grace`, a new
 /// reading, and `SIGKILL` to each process that is left. Returns whether a
 /// process of the command lives after the stop, as [`process_lives`]
-/// reads it: a truncated record keeps it true.
+/// reads it: a truncated record or a listing that is not complete keeps it
+/// true.
 pub fn stop_recorded(process: &OwnerProcess, grace: Duration) -> bool {
-    let targets = live(process);
+    let (targets, _) = live(process);
     if targets.is_empty() {
         return process_lives(process);
     }
@@ -168,15 +183,15 @@ pub fn stop_recorded(process: &OwnerProcess, grace: Duration) -> bool {
     signal_each(&running, libc::SIGTERM);
     let until: Instant = Instant::now() + grace;
     while Instant::now() < until {
-        if live(process).is_empty() {
+        if live(process).0.is_empty() {
             return process_lives(process);
         }
         thread::sleep(POLL);
     }
-    signal_each(&live(process), libc::SIGKILL);
+    signal_each(&live(process).0, libc::SIGKILL);
     let until: Instant = Instant::now() + grace;
     while Instant::now() < until {
-        if live(process).is_empty() {
+        if live(process).0.is_empty() {
             return process_lives(process);
         }
         thread::sleep(POLL);

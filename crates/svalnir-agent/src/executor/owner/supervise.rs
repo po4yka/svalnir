@@ -182,7 +182,9 @@ pub(super) struct Family {
     /// goes when a new one needs its room.
     tracked: BTreeMap<libc::pid_t, ProcessStartTime>,
     limit: usize,
-    /// True after a live descendant found no room in the set.
+    /// True after a live descendant found no room in the set, or after a
+    /// listing of the processes was not complete: the worker then cannot
+    /// know each process of the command.
     truncated: bool,
     /// The process IDs of the last listing of the host, so that a
     /// responsibility reading examines only the processes that are new.
@@ -315,7 +317,12 @@ impl Family {
                 .map(|(pid, _)| *pid),
         );
         while let Some(parent) = queue.pop() {
-            for child in native::children(parent) {
+            // A listing that is not complete can hide a descendant.
+            let Some(children) = native::children(parent) else {
+                self.truncated = true;
+                continue;
+            };
+            for child in children {
                 if let Some(started) = native::start_time(child)
                     && self.add(child, started)
                 {
@@ -335,7 +342,14 @@ impl Family {
     /// processes that the last listing of the host did not have. Returns
     /// whether a process was new.
     fn track_responsible(&mut self) -> bool {
-        let listed: BTreeSet<libc::pid_t> = native::all_processes().into_iter().collect();
+        // A listing that is not complete can hide a process: the set is
+        // then truncated, and the last listing stays, so that the next
+        // complete one examines each process that is new since then.
+        let Some(listed) = native::all_processes() else {
+            self.truncated = true;
+            return false;
+        };
+        let listed: BTreeSet<libc::pid_t> = listed.into_iter().collect();
         let new: Vec<libc::pid_t> = listed.difference(&self.listed).copied().collect();
         self.listed = listed;
         let mut grew: bool = false;
@@ -365,13 +379,19 @@ impl Family {
     }
 
     /// The live processes of the user for which the leader is responsible:
-    /// a full reading of the host.
-    fn responsible_survivors(&self) -> Vec<(libc::pid_t, ProcessStartTime)> {
-        self.responsible(native::all_processes())
+    /// a full reading of the host. A listing that is not complete
+    /// truncates the set.
+    fn responsible_survivors(&mut self) -> Vec<(libc::pid_t, ProcessStartTime)> {
+        if let Some(listed) = native::all_processes() {
+            self.responsible(listed)
+        } else {
+            self.truncated = true;
+            Vec::new()
+        }
     }
 
     /// The live tracked descendants and the responsible survivors.
-    fn survivors(&self) -> Vec<(libc::pid_t, ProcessStartTime)> {
+    fn survivors(&mut self) -> Vec<(libc::pid_t, ProcessStartTime)> {
         let mut survivors: Vec<(libc::pid_t, ProcessStartTime)> = self
             .tracked
             .iter()
@@ -531,6 +551,11 @@ pub(super) fn run(
                 let (out, out_end) = stdout.finish(readers_until);
                 let (err, err_end) = stderr.finish(readers_until);
                 let left: bool = family.group_has_process() || !family.survivors().is_empty();
+                // A listing of the survivors that was not complete truncates
+                // the set; the journal records that change too.
+                if let Some(change) = family.change() {
+                    report(&change);
+                }
                 if left {
                     family.stop(limits.stop_grace, true);
                 }

@@ -520,11 +520,16 @@ pub(super) fn is_stopped(pid: libc::pid_t) -> bool {
     bsd_info(pid).is_some_and(|info| info.pbi_status == SSTOP)
 }
 
-/// The members of the process group `group`.
-pub(super) fn group_members(group: libc::pid_t) -> Vec<libc::pid_t> {
-    list(4096, |buffer, bytes| {
-        // SAFETY: `buffer` has room for `bytes` bytes.
-        unsafe { libc::proc_listpgrppids(group, buffer, bytes) }
+/// The members of the process group `group`. `None` when the listing is
+/// not complete ([`list_complete`]).
+pub(super) fn group_members(group: libc::pid_t) -> Option<Vec<libc::pid_t>> {
+    list_complete(4096, MAX_PROCESSES, |buffer| {
+        let Ok(bytes) = c_int::try_from(size_of_val(buffer)) else {
+            return -1;
+        };
+        // SAFETY: `buffer` is valid for writes of `bytes` bytes, and the
+        // call writes at most that many.
+        unsafe { libc::proc_listpgrppids(group, buffer.as_mut_ptr().cast(), bytes) }
     })
 }
 
@@ -577,35 +582,64 @@ pub(super) fn boot_time() -> Option<ProcessStartTime> {
     )
 }
 
-/// The process IDs of a list call with a buffer for `capacity` IDs.
-fn list(capacity: usize, call: impl Fn(*mut c_void, c_int) -> c_int) -> Vec<libc::pid_t> {
-    let mut buffer: Vec<libc::pid_t> = vec![0; capacity];
-    let Ok(bytes) = c_int::try_from(capacity * size_of::<libc::pid_t>()) else {
-        return Vec::new();
-    };
-    let count: c_int = call(buffer.as_mut_ptr().cast(), bytes);
-    let count: usize = usize::try_from(count).unwrap_or(0).min(capacity);
-    buffer.truncate(count);
-    buffer.retain(|pid| *pid > 0);
-    buffer
+/// The process IDs of a list call, read until the buffer has room to
+/// spare.
+///
+/// `call` fills the buffer that it gets and returns the number of process
+/// IDs that it wrote, or a negative value when it failed. The system writes
+/// as many IDs as fit, so a full buffer can hide more processes: the
+/// function then reads again with a buffer twice as large, from `initial`
+/// up to `max` IDs. Returns `None` when a call fails or when a buffer of
+/// `max` IDs is still full: a listing that can be truncated is never a
+/// complete result, so a caller cannot conclude from it that no process is
+/// left.
+pub(super) fn list_complete(
+    initial: usize,
+    max: usize,
+    mut call: impl FnMut(&mut [libc::pid_t]) -> c_int,
+) -> Option<Vec<libc::pid_t>> {
+    let mut capacity: usize = initial.clamp(1, max.max(1));
+    loop {
+        let mut buffer: Vec<libc::pid_t> = vec![0; capacity];
+        let count: usize = usize::try_from(call(&mut buffer)).ok()?;
+        if count < capacity {
+            buffer.truncate(count);
+            buffer.retain(|pid| *pid > 0);
+            return Some(buffer);
+        }
+        if capacity >= max {
+            return None;
+        }
+        capacity = capacity.saturating_mul(2).min(max);
+    }
 }
 
 /// The largest number of processes that one reading of the table gives.
-const MAX_PROCESSES: usize = 16_384;
+const MAX_PROCESSES: usize = 65_536;
 
-/// The children of the process `pid`.
-pub(super) fn children(pid: libc::pid_t) -> Vec<libc::pid_t> {
-    list(1024, |buffer, bytes| {
-        // SAFETY: `buffer` has room for `bytes` bytes.
-        unsafe { libc::proc_listchildpids(pid, buffer, bytes) }
+/// The children of the process `pid`. `None` when the listing is not
+/// complete ([`list_complete`]).
+pub(super) fn children(pid: libc::pid_t) -> Option<Vec<libc::pid_t>> {
+    list_complete(1024, MAX_PROCESSES, |buffer| {
+        let Ok(bytes) = c_int::try_from(size_of_val(buffer)) else {
+            return -1;
+        };
+        // SAFETY: `buffer` is valid for writes of `bytes` bytes, and the
+        // call writes at most that many.
+        unsafe { libc::proc_listchildpids(pid, buffer.as_mut_ptr().cast(), bytes) }
     })
 }
 
-/// Each process of the host.
-pub(super) fn all_processes() -> Vec<libc::pid_t> {
-    list(MAX_PROCESSES, |buffer, bytes| {
-        // SAFETY: `buffer` has room for `bytes` bytes.
-        unsafe { libc::proc_listallpids(buffer, bytes) }
+/// Each process of the host. `None` when the listing is not complete
+/// ([`list_complete`]).
+pub(super) fn all_processes() -> Option<Vec<libc::pid_t>> {
+    list_complete(16_384, MAX_PROCESSES, |buffer| {
+        let Ok(bytes) = c_int::try_from(size_of_val(buffer)) else {
+            return -1;
+        };
+        // SAFETY: `buffer` is valid for writes of `bytes` bytes, and the
+        // call writes at most that many.
+        unsafe { libc::proc_listallpids(buffer.as_mut_ptr().cast(), bytes) }
     })
 }
 

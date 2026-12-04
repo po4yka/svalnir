@@ -144,6 +144,15 @@ impl RenderOnce for MonoTag {
             .text_size(tokens::TEXT_OVERLINE)
             .text_color(to_hsla(tokens.muted_foreground))
             .whitespace_nowrap()
+            .max_w_full()
+            .overflow_hidden()
+            .text_ellipsis()
+            .tooltip({
+                let tip: SharedString = self.text.clone();
+                move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                }
+            })
             .child(self.text)
     }
 }

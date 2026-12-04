@@ -135,6 +135,12 @@ impl RenderOnce for RingCenter {
             .id(caption_id)
             .test_support()
             .aria_label(self.caption.clone())
+            .tooltip({
+                let tip: SharedString = self.caption.clone();
+                move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                }
+            })
             .max_w(px(self.inner_diameter - INNER_MARGIN))
             .overflow_hidden()
             .text_size(px(CAPTION_SIZE))

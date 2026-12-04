@@ -519,7 +519,7 @@
 10 crates/svalnir-gui/tests/shell.rs
 25 crates/svalnir-gui/tests/status_item.rs
 41 crates/svalnir-gui/tests/storage.rs
-11 crates/svalnir-gui/tests/storage_index.rs
+10 crates/svalnir-gui/tests/storage_index.rs
 1 crates/svalnir-gui/tests/theme.rs
 82 crates/svalnir-privileged/src/executor/fs.rs
 55 crates/svalnir-privileged/src/executor/mod.rs

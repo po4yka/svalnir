@@ -231,11 +231,12 @@ fn other_opens_in_the_tiles_layout_and_closes_again(cx: &mut TestAppContext) {
     assert!(label(&mut scanned, "storage-close-other").is_some());
     screen.update(&mut scanned.vcx, StorageScreen::close_other);
     assert!(!screen.read_with(&scanned.vcx, |screen, _| screen.other_open()));
-    // Another layout has no open "Other".
     screen.update(&mut scanned.vcx, |screen, cx| {
         screen.set_layout(StorageLayout::Ring, cx);
     });
-    click(&mut scanned, "storage-legend-row-7-button");
+    scanned.vcx.run_until_parked();
+    assert!(label(&mut scanned, "storage-legend-row-7").is_some());
+    assert!(label(&mut scanned, "storage-legend-row-7-button").is_none());
     assert!(!screen.read_with(&scanned.vcx, |screen, _| screen.other_open()));
 }
 

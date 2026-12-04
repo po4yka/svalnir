@@ -34,6 +34,28 @@ use gpui_kit::{
 use std::time::{Duration, SystemTime};
 use svalnir_core::policy::PolicyId;
 
+#[must_use]
+pub fn guard_pill(
+    standing: GuardState,
+    paused: bool,
+    detail: &'static str,
+) -> (&'static str, Tone, &'static str) {
+    match (standing, paused) {
+        (GuardState::Active, false) => ("Active", Tone::Positive, detail),
+        (GuardState::Active, true) => (
+            "Paused",
+            Tone::Warning,
+            "Automation is paused: the guard starts no new action until the pause ends.",
+        ),
+        (GuardState::Inactive, _) => ("Inactive", Tone::Neutral, detail),
+    }
+}
+
+#[must_use]
+pub const fn is_paused(pause: Option<&PauseRow>) -> bool {
+    matches!(pause, Some(PauseRow::Paused { .. }))
+}
+
 /// The pill text, the tone, and the sentence of the pause at `now`, as the
 /// agent decided it at `read_at`. `None` means that the authority record
 /// was not read: the state is not known, which is not "not paused".
@@ -164,7 +186,7 @@ pub const fn coding_agents_note(row: CodingAgentsRow) -> Option<&'static str> {
 pub const fn coding_agents_text(row: CodingAgentsRow) -> (&'static str, bool) {
     match row {
         CodingAgentsRow::Permitted => ("Permitted", false),
-        CodingAgentsRow::PermittedWithNoRevision => ("Permitted (template value)", false),
+        CodingAgentsRow::PermittedWithNoRevision => ("Permitted (default)", false),
         CodingAgentsRow::Refused => ("Refused", false),
         CodingAgentsRow::NotKnown => ("Not read", true),
     }
@@ -260,8 +282,8 @@ fn state_card(
     mono: &SharedString,
     tokens: &Tokens,
 ) -> AnyElement {
-    let mut header: ShellHeader = ShellHeader::new(IconName::Settings2, "Automation")
-        .subtitle("Authority record of the journal");
+    let mut header: ShellHeader = ShellHeader::new(IconName::Settings2, "Pause and revision")
+        .subtitle("What the guards may do now");
     let body: AnyElement = match automation {
         Shown::Loading => skeleton_rows(4),
         Shown::Failed(reason) => failed_body("automation-value", reason, tokens),
@@ -540,7 +562,7 @@ pub fn rearm_offer(
         Shown::Loading => return RearmOffer::Loading,
         Shown::Failed(reason) => {
             return off(
-                format!("Rearm is off: the controller reading failed: {reason}"),
+                format!("Rearm is off: the state of the guards could not be read: {reason}"),
                 &[],
             );
         }
@@ -550,7 +572,7 @@ pub fn rearm_offer(
         Measured::Unavailable(reason) => {
             return off(
                 format!(
-                    "Rearm is off: the controller reading has no rows: {}",
+                    "Rearm is off: the state of the guards has no record: {}",
                     super::common::clause(reason)
                 ),
                 &[],
@@ -630,7 +652,7 @@ fn rearm_rows(
                 .map(|(id, generation)| {
                     let usage: AnyElement = caption(
                         SharedString::from(format!("automation-incident-usage-{id}")),
-                        "The usage is not shown: the controller reading is not current.",
+                        "The usage is not shown: the state of the guards is not current.",
                         tokens,
                     );
                     incident_row(
@@ -757,6 +779,8 @@ fn guard_card(
     guard: &GuardDetail,
     revision: Option<&RevisionRow>,
     controller: &Shown<ControllerSnapshot>,
+    paused: bool,
+    journal_present: bool,
     entity: &Entity<AppModel>,
     model: &AppModel,
     now: SystemTime,
@@ -765,14 +789,11 @@ fn guard_card(
     tokens: &Tokens,
 ) -> AnyElement {
     let name: &str = guard.name;
-    let (text, tone) = match guard.standing {
-        GuardState::Active => ("Active", Tone::Positive),
-        GuardState::Inactive => ("Inactive", Tone::Neutral),
-    };
+    let (text, tone, detail) = guard_pill(guard.standing, paused, guard.detail);
     // The title is the guard name as words ("Disk guard"); `name` stays the
     // identifier of the element ids and of the CLI.
     let header: ShellHeader = ShellHeader::new(IconName::Settings, super::common::spaced(name))
-        .subtitle(guard.detail)
+        .subtitle(detail)
         .aside(
             StatusPill::new(text, tone).id(SharedString::from(format!("automation-guard-{name}"))),
         );
@@ -795,11 +816,19 @@ fn guard_card(
             tokens,
         ))
         .child(guard_controls(guard, revision, entity, model, tokens));
-    body = body.children(rearm_rows(
-        guard, controller, entity, model, now, mono, tokens,
-    ));
-    if guard.policy == PolicyId::DiskGuard {
-        body = body.children(disk_cooldowns(controller, stale, mono, tokens));
+    if journal_present {
+        body = body.children(rearm_rows(
+            guard, controller, entity, model, now, mono, tokens,
+        ));
+        if guard.policy == PolicyId::DiskGuard {
+            body = body.children(disk_cooldowns(controller, stale, mono, tokens));
+        }
+    } else {
+        body = body.child(caption(
+            SharedString::from(format!("automation-rearm-off-{name}")),
+            "Rearm is off: with no journal, the guard has no incident and no cooldown.",
+            tokens,
+        ));
     }
     body = match &guard.grant {
         Some(grant) => body.child(grant_block(guard, grant, now, stale, mono, tokens)),
@@ -852,6 +881,8 @@ impl Render for AutomationScreen {
                         guard,
                         value.revision.as_ref(),
                         &controller,
+                        is_paused(value.pause.as_ref()),
+                        value.journal_present,
                         &entity,
                         model,
                         now,
@@ -954,7 +985,7 @@ mod tests {
         );
         assert_eq!(
             coding_agents_text(CodingAgentsRow::PermittedWithNoRevision),
-            ("Permitted (template value)", false)
+            ("Permitted (default)", false)
         );
         assert_eq!(
             coding_agents_text(CodingAgentsRow::Refused),
@@ -1083,10 +1114,13 @@ mod tests {
             ..controller_of(FixtureScenario::Pressure)
         };
         let cases: Vec<(Shown<ControllerSnapshot>, &str)> = vec![
-            (Shown::Failed("disk error".to_owned()), "failed: disk error"),
+            (
+                Shown::Failed("disk error".to_owned()),
+                "could not be read: disk error",
+            ),
             (
                 data(controller_of(FixtureScenario::AgentAbsent), None),
-                "no rows: no journal exists",
+                "has no record: no journal exists",
             ),
             (
                 data(controller_of(FixtureScenario::Pressure), Some("12 min ago")),

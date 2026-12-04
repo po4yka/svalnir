@@ -1873,23 +1873,31 @@ impl RenderOnce for DialKey {
             .items_center()
             .text_size(tokens::TEXT_OVERLINE)
             .text_color(colors.muted);
-        let marks: [(&str, Hsla); 3] = [
-            ("Used", lit_color(colors.disk)),
-            ("Reclaimable", colors.disk.opacity(0.28)),
-            ("Empty", colors.empty),
+        let marks: [(&str, Hsla, Option<Hsla>); 3] = [
+            ("Used", lit_color(colors.disk), None),
+            (
+                "Reclaimable",
+                colors.disk.opacity(0.28),
+                Some(colors.disk.opacity(0.7)),
+            ),
+            ("Empty", colors.empty, Some(colors.muted)),
         ];
-        for (text, color) in marks {
+        for (text, color, outline) in marks {
             row = row.child(
                 h_flex()
                     .gap(tokens::SPACE_1)
                     .items_center()
-                    .child(
-                        div()
+                    .child({
+                        let dot = div()
                             .size(px(DOT_PX))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(color),
-                    )
+                            .bg(color);
+                        match outline {
+                            Some(outline) => dot.border_1().border_color(outline),
+                            None => dot,
+                        }
+                    })
                     .child(text),
             );
         }

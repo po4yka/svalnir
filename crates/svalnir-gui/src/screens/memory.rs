@@ -193,6 +193,13 @@ fn history_track(history: &[HostSample], tokens: &Tokens) -> AnyElement {
         .gap(tokens::SPACE_2)
         .child(track)
         .child(caption("memory-pressure-caption", label, tokens))
+        .when(history.len() < 2, |this| {
+            this.child(caption(
+                "memory-pressure-filling",
+                "The track fills while this window is open: each new reading adds one mark at the right.",
+                tokens,
+            ))
+        })
         .into_any_element()
 }
 

@@ -1690,6 +1690,7 @@ impl RenderOnce for SessionChart {
                     .left(px(left))
                     .top(px(layout.label_band - 2.0 * LABEL_LINE - 2.0))
                     .w(px(place.width))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .items_center()

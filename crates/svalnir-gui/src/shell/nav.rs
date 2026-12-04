@@ -295,6 +295,29 @@ pub fn scroll_offset_for(
         .min(0.0)
 }
 
+#[must_use]
+pub fn current_section(
+    tops: &[(Section, Option<f32>)],
+    line: f32,
+    at_end: bool,
+    chosen: Option<Section>,
+    view_bottom: f32,
+) -> Option<Section> {
+    if at_end
+        && let Some(chosen) = chosen
+        && tops
+            .iter()
+            .any(|&(section, top)| section == chosen && top.is_some_and(|top| top < view_bottom))
+    {
+        return Some(chosen);
+    }
+    tops.iter()
+        .rev()
+        .find(|(_, top)| top.is_some_and(|top| top <= line + 1.0))
+        .or_else(|| tops.first())
+        .map(|&(section, _)| section)
+}
+
 #[derive(Debug, Default)]
 struct NavLayoutState {
     tops: HashMap<Section, Pixels>,
@@ -526,6 +549,36 @@ mod tests {
             item_accessible_label(Screen::Storage, Some("Scan in progress")),
             "Show Storage, Scan in progress"
         );
+    }
+
+    #[test]
+    fn the_current_section_is_the_last_card_above_the_line() {
+        let tops = [
+            (Section::Headroom, Some(-400.0)),
+            (Section::ThisSession, Some(40.0)),
+            (Section::Policies, Some(600.0)),
+        ];
+        assert_eq!(
+            current_section(&tops, 100.0, false, None, 800.0),
+            Some(Section::ThisSession)
+        );
+        let above = [
+            (Section::Headroom, Some(300.0)),
+            (Section::Policies, Some(900.0)),
+        ];
+        assert_eq!(
+            current_section(&above, 100.0, false, None, 800.0),
+            Some(Section::Headroom)
+        );
+        assert_eq!(
+            current_section(&tops, 100.0, true, Some(Section::Policies), 800.0),
+            Some(Section::Policies)
+        );
+        assert_eq!(
+            current_section(&tops, 100.0, true, Some(Section::Policies), 500.0),
+            Some(Section::ThisSession)
+        );
+        assert_eq!(current_section(&[], 100.0, false, None, 800.0), None);
     }
 
     #[test]

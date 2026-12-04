@@ -5,10 +5,10 @@ use crate::{
     ui::row_actions::{ExcludeHandler, fixed, path_keys, path_menu, path_menu_with_exclude},
 };
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    AnyElement, App, Hsla, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
     TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName,
+        ActiveTheme as _, Icon, IconName,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
@@ -148,15 +148,26 @@ impl RenderOnce for Legend {
                 let on_hover = self.on_hover.clone();
                 let exclude: Option<ExcludeHandler> = self.exclude.clone();
                 let button_id: SharedString = format!("{row_id}-button").into();
-                let name_button = Button::new(button_id.clone())
-                    .ghost()
-                    .label(row.name.clone())
-                    .disabled(!row.activatable)
-                    .on_click(move |_, window, cx| {
-                        if let Some(select) = &on_select {
-                            select(index, window, cx);
-                        }
-                    });
+                let name_button: AnyElement = if row.activatable {
+                    Button::new(button_id.clone())
+                        .ghost()
+                        .label(row.name.clone())
+                        .on_click(move |_, window, cx| {
+                            if let Some(select) = &on_select {
+                                select(index, window, cx);
+                            }
+                        })
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .h_8()
+                        .px_2p5()
+                        .items_center()
+                        .text_size(tokens::TEXT_BODY)
+                        .text_color(to_hsla(tokens.foreground))
+                        .child(row.name.clone())
+                        .into_any_element()
+                };
                 let mut label: String = format!("{}: {}", row.name, row.size);
                 if let Some(density) = &row.density {
                     label = format!("{label}, {density}");

@@ -2,8 +2,9 @@
 
 use super::nav::{
     self, CloseWindow, KEY_CONTEXT, NavGroup, NavLayout, NextScreen, PreviousScreen, Refresh,
-    Screen, Section, SelectScreen, ToggleSidebar, choice_after_resize, item_accessible_label,
-    item_label, next_screen, previous_screen, scroll_offset_for, sidebar_narrow,
+    Screen, Section, SelectScreen, ToggleSidebar, choice_after_resize, current_section,
+    item_accessible_label, item_label, next_screen, previous_screen, scroll_offset_for,
+    sidebar_narrow,
 };
 use crate::{
     data::{
@@ -65,6 +66,7 @@ pub struct MainWindow {
     nav: NavLayout,
     /// A section scroll that waits for the card tops, with the frames left.
     pending_scroll: Option<(Section, u8)>,
+    chosen_section: Option<Section>,
     /// The scroll offset of each screen that is not shown, in points.
     offsets: [f32; 7],
     /// The focus scope of the content, not a focus stop: the window reveals
@@ -180,6 +182,7 @@ impl MainWindow {
             scroll: ScrollHandle::new(),
             nav,
             pending_scroll: None,
+            chosen_section: None,
             offsets: [0.0; 7],
             content_focus: cx.focus_handle(),
             revealer: Revealer::default(),
@@ -221,6 +224,7 @@ impl MainWindow {
     ) {
         self.select(section.screen(), cx);
         self.pending_scroll = Some((section, SCROLL_TRIES));
+        self.chosen_section = Some(section);
         cx.notify();
     }
 
@@ -274,6 +278,24 @@ impl MainWindow {
         );
         self.scroll.set_offset(point(offset.x, px(y)));
         true
+    }
+
+    fn current_section(&self, screen: Screen) -> Option<Section> {
+        let tops: Vec<(Section, Option<f32>)> = screen
+            .sections()
+            .iter()
+            .map(|&section| (section, self.nav.top(section).map(f32::from)))
+            .collect();
+        let bounds = self.scroll.bounds();
+        let max: f32 = f32::from(self.scroll.max_offset().y);
+        let at_end: bool = max > 0.0 && -f32::from(self.scroll.offset().y) >= max - 1.0;
+        current_section(
+            &tops,
+            f32::from(bounds.origin.y) + f32::from(tokens::CONTENT_PADDING),
+            at_end,
+            self.chosen_section,
+            f32::from(bounds.origin.y + bounds.size.height),
+        )
     }
 
     /// The status line: source, agent state, and the age of the data.
@@ -429,6 +451,9 @@ impl MainWindow {
             {
                 self.pending_scroll = None;
             }
+            self.chosen_section = self
+                .chosen_section
+                .filter(|section| section.screen() == screen);
             self.active = screen;
             match screen {
                 Screen::Overview => self.overview.update(cx, OverviewScreen::activate),
@@ -496,11 +521,15 @@ impl MainWindow {
             item = item.suffix(move |_, _| mark.element(id, &text));
         }
         if !screen.sections().is_empty() {
+            let current: Option<Section> = (self.active == screen)
+                .then(|| self.current_section(screen))
+                .flatten();
             item = item
                 .default_open(self.active == screen)
                 .click_to_open(true)
                 .children(screen.sections().iter().map(|&section| {
                     SidebarMenuItem::new(section.title())
+                        .active(current == Some(section))
                         .accessibility_label(format!(
                             "Show {} in {}",
                             section.title(),

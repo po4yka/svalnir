@@ -935,7 +935,7 @@ fn guard_led(active: bool, glow: bool, tokens: &Tokens) -> AnyElement {
 
 fn policies_card(
     service: &Loadable<ServiceSnapshot>,
-    mono: &SharedString,
+    paused: bool,
     glow: bool,
     tokens: &Tokens,
 ) -> AnyElement {
@@ -950,10 +950,9 @@ fn policies_card(
             });
             let mut body = v_flex().gap(tokens::SPACE_3);
             for row in &snapshot.guards {
-                let (text, tone) = match row.standing {
-                    GuardState::Active => ("Active", Tone::Positive),
-                    GuardState::Inactive => ("Inactive", Tone::Neutral),
-                };
+                let (text, tone, detail) =
+                    super::automation::guard_pill(row.standing, paused, row.detail);
+                let acting: bool = row.standing == GuardState::Active && !paused;
                 body = body.child(
                     v_flex()
                         .gap(tokens::SPACE_1)
@@ -961,13 +960,13 @@ fn policies_card(
                             h_flex()
                                 .gap(tokens::SPACE_2)
                                 .items_center()
-                                .child(guard_led(row.standing == GuardState::Active, glow, tokens))
-                                .child(div().font_family(mono.clone()).child(row.name))
+                                .child(guard_led(acting, glow, tokens))
+                                .child(div().child(super::common::spaced(row.name)))
                                 .child(
                                     StatusPill::new(text, tone).id(format!("guard-{}", row.name)),
                                 ),
                         )
-                        .child(caption("guard-detail", row.detail, tokens)),
+                        .child(caption("guard-detail", detail, tokens)),
                 );
             }
             if !snapshot
@@ -1048,7 +1047,7 @@ fn intervention_card(
                         )
                         .child(caption(
                             "operation-trigger",
-                            format!("Trigger: {}", operation.trigger),
+                            format!("Trigger: {}", super::common::spaced(&operation.trigger)),
                             tokens,
                         )),
                     tokens,
@@ -1087,6 +1086,10 @@ impl Render for OverviewScreen {
         let estimate: Option<Estimate> = runway::estimate(&history);
         let agent: Loadable<AgentSnapshot> = model.agent.clone();
         let service: Loadable<ServiceSnapshot> = model.service.clone();
+        let paused: bool = model
+            .automation
+            .value()
+            .is_some_and(|automation| super::automation::is_paused(automation.pause.as_ref()));
         let trash: Option<(String, String)> = model.trash.value().and_then(|trash| trash.stat());
         self.last_render = Instant::now();
         let gate: motion::Gate =
@@ -1231,7 +1234,7 @@ impl Render for OverviewScreen {
                 },
             ),
             agent_card(&agent, glow_on, tokens),
-            policies_card(&service, &mono, glow_on, tokens),
+            policies_card(&service, paused, glow_on, tokens),
             intervention_card(&service, &mono, tokens),
         ];
         let reduce: bool = cx.reduce_motion();

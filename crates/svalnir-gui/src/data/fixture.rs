@@ -614,6 +614,9 @@ impl DataSource for FixtureSource {
     fn agent(&self) -> AgentSnapshot {
         let state: AgentState = match self.scenario {
             FixtureScenario::AgentAbsent => AgentState::NoJournal,
+            FixtureScenario::Unavailable => {
+                AgentState::Unknown("The status record cannot be read in this fixture.".to_owned())
+            }
             _ => AgentState::Reporting {
                 since: SystemTime::now(),
             },

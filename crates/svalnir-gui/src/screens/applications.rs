@@ -337,7 +337,7 @@ fn stop_cell(
                 "Stop…",
             )
             .accessible_label(format!("Stop {}…", row.name))
-            .variant(ButtonVariant::Quiet)
+            .variant(ButtonVariant::Secondary)
             .loading(busy)
             .disabled(open.is_some())
             .on_click(move |_, window, cx| {

@@ -422,6 +422,15 @@ impl FsExecutor {
         step: AdmittedStep<'_>,
         signal: &dyn StopSignal,
     ) -> StepOutcome {
+        // The thread materializes no dataless object while the step runs: a
+        // call that needs the content of a cloud placeholder fails with
+        // `EDEADLK` (`dataless_object`) and starts no download. The
+        // measurement refuses a dataless object, and this closes the
+        // interval between the measurement and each later call, for example
+        // the read of a directory that became dataless, which downloaded
+        // its content and used disk space in a disk incident. The scanner
+        // does the same on its threads.
+        let _materialization = crate::scan::MaterializationOff::for_this_thread();
         seal(&step, self.draft_of(roots, &step, signal))
     }
 

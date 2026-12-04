@@ -471,7 +471,7 @@ impl Drop for MaterializationOff {
 
 /// The dataless-materialization policy of the calling thread, for a test.
 #[cfg(all(test, target_os = "macos"))]
-pub(super) fn materialization_policy_of_this_thread() -> libc::c_int {
+pub(crate) fn materialization_policy_of_this_thread() -> libc::c_int {
     // SAFETY: the call takes integers only and reads the policy of the
     // calling thread.
     unsafe {

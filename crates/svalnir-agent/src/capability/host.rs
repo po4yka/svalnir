@@ -823,6 +823,7 @@ mod tests {
             state_directory: PathBuf::from("/Users/example/state"),
             config: None,
             log: crate::runtime::launch_agent::agent_log_path(Path::new("/Users/example")),
+            associated_bundle_identifier: None,
         })
         .unwrap();
         let label: &str = text

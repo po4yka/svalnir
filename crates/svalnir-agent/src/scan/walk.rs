@@ -456,6 +456,10 @@ struct Walker<'a> {
     above_root: AboveRoot,
     /// The consent gate of the request.
     consent: Option<ConsentGate>,
+    /// The root as given and with each symbolic link resolved, when the two
+    /// differ: the gate compares the resolved path, so that a symbolic
+    /// link in the root path does not hide a gated area.
+    consent_root: Option<(Vec<u8>, Vec<u8>)>,
     /// The bounded directory index, when the request asks for one.
     index: Option<IndexBuilder>,
     /// The deferred folders of the request, with no `/` at the end.
@@ -474,6 +478,22 @@ struct Walker<'a> {
 }
 
 impl Walker<'_> {
+    /// The path of the current entry for the consent gate: the path with
+    /// the resolved root in place of the root, when the two differ.
+    fn consent_path(&self) -> std::borrow::Cow<'_, [u8]> {
+        match &self.consent_root {
+            Some((root, resolved)) => match self.path.strip_prefix(root.as_slice()) {
+                Some(rest) => {
+                    let mut path: Vec<u8> = resolved.clone();
+                    path.extend_from_slice(rest);
+                    std::borrow::Cow::Owned(path)
+                }
+                None => std::borrow::Cow::Borrowed(&self.path),
+            },
+            None => std::borrow::Cow::Borrowed(&self.path),
+        }
+    }
+
     /// Opens the walk at the root: places the root, adds its object to the
     /// totals, and makes it the current directory.
     fn push_root(&mut self, stream: Listing, metadata: &RawMetadata, object: FileObjectEvidence) {
@@ -1044,15 +1064,17 @@ impl Walker<'_> {
         }
         // A closed gate is checked first: the scan does not open a gated
         // area, so macOS shows no prompt.
+        let gate_path: std::borrow::Cow<'_, [u8]> = self.consent_path();
         let closed: Option<GuardedArea> = self
             .consent
             .as_ref()
-            .and_then(|gate| gate.closed_area(&self.path));
+            .and_then(|gate| gate.closed_area(&gate_path));
         // A guarded folder that the choice leaves out is not opened either.
         let left_out: Option<GuardedArea> = self
             .consent
             .as_ref()
-            .and_then(|gate| gate.left_out_area(&self.path));
+            .and_then(|gate| gate.left_out_area(&gate_path));
+        drop(gate_path);
         let gated: Option<GuardedArea> = closed.or(left_out);
         let opened: Result<Listing, (RegionCause, Option<io::Error>)> = if closed.is_some() {
             Err((RegionCause::ConsentRequired, None))
@@ -1863,11 +1885,13 @@ struct OpenRoot {
 
 fn open_root(request: &ScanRequest, listing: DirectoryListing) -> Result<OpenRoot, ScanError> {
     // A root in a closed gated area is not opened, so macOS shows no prompt.
-    if let Some(area) = request
-        .consent
-        .as_ref()
-        .and_then(|gate| gate.closed_area_containing(request.root.as_bytes()))
-    {
+    if let Some(area) = request.consent.as_ref().and_then(|gate| {
+        gate.closed_area_containing(request.root.as_bytes())
+            .or_else(|| {
+                ConsentGate::resolved_root(request.root.as_bytes())
+                    .and_then(|resolved| gate.closed_area_containing(&resolved))
+            })
+    }) {
         return Err(ScanError::RootConsentRequired { area });
     }
     let root: CString = CString::new(request.root.as_bytes())
@@ -2065,6 +2089,10 @@ pub(super) fn scan_listing_with(
         recognized: 0,
         above_root: AboveRoot::default(),
         consent: request.consent.clone(),
+        consent_root: request.consent.as_ref().and_then(|_| {
+            ConsentGate::resolved_root(request.root.as_bytes())
+                .map(|resolved| (request.root.as_bytes().to_vec(), resolved))
+        }),
         index: IndexBuilder::new(request.limits.max_indexed_directories),
         deferred_folders: request
             .deferred

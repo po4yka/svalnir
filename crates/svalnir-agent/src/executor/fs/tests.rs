@@ -891,6 +891,38 @@ fn a_trash_backend_that_finds_no_entry_is_checked_against_the_open_directory() {
     fixture.assert_outside_unchanged();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_step_runs_with_no_materialization_of_dataless_objects() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    use crate::scan::materialization_policy_of_this_thread;
+
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("a.txt"), b"a").unwrap();
+    let envelope = fixture.envelope(ActionClass::DeleteSelectedFiles, "a.txt");
+    let seen = Arc::new(AtomicI32::new(-1));
+    let recorded = Arc::clone(&seen);
+    let hook = once(
+        move |_path: &[u8]| {
+            recorded.store(materialization_policy_of_this_thread(), Ordering::SeqCst);
+        },
+        Checkpoint::Revalidated,
+    );
+    let before: libc::c_int = materialization_policy_of_this_thread();
+    let trash = FakeTrash::new(&fixture.trash, TrashMode::Move);
+    let executor = FsExecutor::new(&fixture.config(), Box::new(trash))
+        .unwrap()
+        .with_injection(checkpoint_injection(hook));
+    let outcome = run(&executor, &fixture.roots(), &envelope);
+    assert_eq!(outcome.result.effect, TargetEffect::Removed);
+    // 1 is `IOPOL_MATERIALIZE_DATALESS_FILES_OFF`.
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    // The policy of the thread is put back after the step.
+    assert_eq!(materialization_policy_of_this_thread(), before);
+}
+
 #[test]
 fn a_trash_reply_that_the_observation_contradicts_is_an_unknown_outcome() {
     // The backend reports a move and the file is where it was.

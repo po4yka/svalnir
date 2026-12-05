@@ -98,6 +98,15 @@ The owner answered the open points of the analysis of the remaining work. Each d
 - Milestone 4: the code of its P2 tasks starts now, beside the release work, which comes first. Each new rule stays `proposed`.
 - `REL-11` to `REL-14` (fuzzing, the crash-boundary matrix, the upgrade tests, and the keyboard and labels of the client) come from the analysis of the remaining work. They have no owner decision of their own.
 
+## Owner decisions of 2026-12-05
+
+The owner answered the points that blocked four Milestone 4 tasks.
+
+- `RULE-12`: an owner operation may take `/Library/Developer/CoreSimulator` (owned by the system, outside the home directory) as its scope root for `simctl runtime delete`, and no other system path. The operation stays manual and `proposed`, with the marker and the checks before the step.
+- `RULE-14` (a): the effect of a prune of the container engine is the estimate that `docker system df` reports before and after (a fixed read), recorded apart from the observed capacity change.
+- `SCAN-12`: the entry budget is split in equal shares across the units before the walk; a unit that uses all of its share is incomplete; the result is deterministic.
+- `RULE-23`: the Conda root comes only from `pkgs_dirs` of `.condarc` and from `[[cleanup.caches.locations]]`; with neither, the rule finds no root.
+
 ## Open owner steps
 
 Date: 2026-12-04, revision `366bc84`. The code of each Milestone 3 task and of each P1 and P2 task of Milestone 4 is on `main`. No task is validated on a host. The steps below need the owner: a session can prepare a step, but only the owner starts it. The "State" line of each task has the detail.
@@ -385,6 +394,7 @@ P3 · M · Later · merges 1
 
 P3 · M · M4 · merges 1
 
+- **Decision (2026-12-05)**: The entry budget is split in equal shares across the units before the walk. A unit that uses all of its share is incomplete. The result is deterministic.
 - **Behavior**: The inspection and the discovery for a manual eviction measure up to N units at the same time (the smaller of 8 and the available parallelism), with the present result order and the present bounds for each unit.
 - **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md` (inspection).
 - **Accept**: The result of 1 and N workers is equal on the fixtures; a cancel stops all workers.
@@ -1265,6 +1275,7 @@ P2 · M · M4 · merges 3
 
 P3 · M · M4 · merges 1
 
+- **Decision (2026-12-05)**: The owner operation may take `/Library/Developer/CoreSimulator`, which the system owns and which is outside the home directory, as its scope root for `simctl runtime delete`. No other system path. The operation stays manual and `proposed`, with the marker and the checks before the step. The runtime identifier and the `xcodebuild` component command come from primary sources; a part that no source confirms stays out and is named.
 - **Behavior**: Two owner operations of the kind `clear`: the runtime deletion command of `simctl` for one runtime that no device of the user names, and the component deletion command of `xcodebuild` for a named component of the selected Xcode.
 - **Changes**: `svalnir-agent` (`rules::owner_tools`). Specification first: `docs/CLEANUP_RULES.md` section 9.
 - **Accept**: With fake tools: a runtime that a device names is refused.
@@ -1286,6 +1297,7 @@ P2 · M · M4 · merges 1
 P3 · M · M4 · merges 3
 
 - **Decision (2026-11-30)**: Accepted, the prune command also, with the trust rule of `RULE-13`.
+- **Decision (2026-12-05)**: (a) The effect of the prune comes from the report of the engine: `docker system df` before and after, as a fixed read, recorded as an estimate that the engine reports, apart from the observed capacity change.
 - **Behavior**: (a) An owner operation of the kind `prune` for `container.build-cache` with the fixed build-cache prune command of the engine, and a separate rule for dangling images. (b) Clear rules for files of the user that are outside the engine VM: the local buildx cache and the caches and logs of local VM tools.
 - **Changes**: `svalnir-agent` (`rules::owner_tools`, `rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 9.
 - **Safety**: Volumes and containers are never a target. Images that a container uses are never a target.
@@ -1378,6 +1390,7 @@ P3 · M · Later · merges 3
 
 P3 · M · M4 · merges 1
 
+- **Decision (2026-12-05)**: The Conda root comes only from `pkgs_dirs` of `.condarc` and from `[[cleanup.caches.locations]]`. With neither, the rule finds no root.
 - **Behavior**: Owner-operation declarations in the form of section 9 for cleanup commands that take no free argument, for producers that the registry does not have (for example the package cleanup of Conda and the garbage collection of a toolchain manager).
 - **Changes**: `svalnir-agent` (`rules::producers`). Specification first: `docs/CLEANUP_RULES.md` section 9.
 - **Accept**: With fake tools, as for the present ten owner operations.

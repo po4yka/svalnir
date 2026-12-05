@@ -51,6 +51,7 @@ pub(crate) struct Metadata {
     pub(crate) inode: u64,
     /// `st_uid`.
     pub(crate) owner: u32,
+    pub(crate) mode: u32,
     /// Whether the object is a dataless placeholder (`SF_DATALESS`).
     pub(crate) dataless: bool,
     /// Whether a flag prevents the removal of the object or of the entries
@@ -125,6 +126,7 @@ fn metadata_from(stat: &libc::stat) -> Metadata {
         device,
         inode: stat.st_ino,
         owner: stat.st_uid,
+        mode: u32::from(stat.st_mode),
         dataless: is_dataless(stat),
         locked: is_locked(stat),
     }
@@ -217,6 +219,18 @@ pub(super) fn unlink_at(parent: BorrowedFd<'_>, name: &CStr, directory: bool) ->
     // SAFETY: `parent` is open for the call, and `name` is a NUL-terminated
     // string that lives for the call.
     let status: libc::c_int = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub(super) fn add_owner_access(descriptor: BorrowedFd<'_>, mode: u32) -> io::Result<()> {
+    let bits: libc::mode_t = libc::mode_t::try_from((mode & 0o7777) | 0o300)
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `descriptor` is open for the call.
+    let status: libc::c_int = unsafe { libc::fchmod(descriptor.as_raw_fd(), bits) };
     if status == 0 {
         Ok(())
     } else {

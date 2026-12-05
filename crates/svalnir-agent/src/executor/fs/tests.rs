@@ -1560,7 +1560,29 @@ fn a_read_only_file_is_removed() {
 }
 
 #[test]
-fn a_read_only_directory_in_a_tree_gives_a_partial_result() {
+fn a_read_only_inner_directory_gets_the_owner_bits_and_is_removed() {
+    if skip_for_superuser() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let tree: PathBuf = fixture.root.join("tree");
+    let locked: PathBuf = tree.join("a").join("b");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(locked.join("inner.bin"), b"inner").unwrap();
+    fs::write(tree.join("free.bin"), b"free").unwrap();
+    let envelope = fixture.envelope(ActionClass::EvictRegenerableData, "tree");
+    let guard = lock_mode(&locked, 0o500, 0o755);
+
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+    drop(guard);
+
+    assert_removed(&outcome);
+    assert!(!tree.exists());
+    fixture.assert_outside_unchanged();
+}
+
+#[test]
+fn a_read_only_directory_of_another_owner_keeps_its_mode_and_gives_the_present_error() {
     if skip_for_superuser() {
         return;
     }
@@ -1572,21 +1594,60 @@ fn a_read_only_directory_in_a_tree_gives_a_partial_result() {
     fs::write(tree.join("free.bin"), b"free").unwrap();
     let envelope = fixture.envelope(ActionClass::EvictRegenerableData, "tree");
     let guard = lock_mode(&locked, 0o555, 0o755);
+    let armed = std::sync::Arc::new(AtomicBool::new(false));
+    let arm = std::sync::Arc::clone(&armed);
+    let injection = Injection {
+        checkpoint: Some(Box::new(move |checkpoint: Checkpoint, path: &[u8]| {
+            if checkpoint == Checkpoint::EntryChecked && path.ends_with(b"locked/inner.bin") {
+                arm.store(true, Ordering::SeqCst);
+            }
+        })),
+        metadata: Some(Box::new(move |path: &[u8], metadata: &mut Metadata| {
+            if armed.load(Ordering::SeqCst) && path.ends_with(b"/locked") {
+                metadata.owner = metadata.owner.wrapping_add(1);
+            }
+        })),
+        ..Injection::default()
+    };
 
-    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+    let outcome = run(
+        &fixture.executor_with(injection),
+        &fixture.roots(),
+        &envelope,
+    );
+    let mode: u32 = fs::metadata(&locked).unwrap().permissions().mode() & 0o777;
     drop(guard);
 
-    // `free.bin` was removed, so the result is not `Refused`.
     let result: &TargetResult = &outcome.result;
     assert_eq!(result.effect, TargetEffect::UnknownOutcome);
-    assert_eq!(result.dispatch, DispatchState::Submitted);
     assert_eq!(failure_code(result), code::PERMISSION_DENIED);
-    assert_eq!(failure_family(result), &ErrorFamily::Native);
+    assert_eq!(mode, 0o555);
     assert!(locked.join("inner.bin").exists());
     assert!(!tree.join("free.bin").exists());
     assert_eq!(outcome.work.removed_entries, EntryCount::new(1));
-    // `inner.bin`, `locked`, and the target directory.
     assert_eq!(outcome.work.remaining_entries, EntryCount::new(3));
+    fixture.assert_outside_unchanged();
+}
+
+#[test]
+fn a_read_only_target_directory_gets_no_mode_change() {
+    if skip_for_superuser() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let tree: PathBuf = fixture.root.join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("free.bin"), b"free").unwrap();
+    let envelope = fixture.envelope(ActionClass::EvictRegenerableData, "tree");
+    let guard = lock_mode(&tree, 0o555, 0o755);
+
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+    let mode: u32 = fs::metadata(&tree).unwrap().permissions().mode() & 0o777;
+    drop(guard);
+
+    assert_eq!(failure_code(&outcome.result), code::PERMISSION_DENIED);
+    assert_eq!(mode, 0o555);
+    assert!(tree.join("free.bin").exists());
     fixture.assert_outside_unchanged();
 }
 

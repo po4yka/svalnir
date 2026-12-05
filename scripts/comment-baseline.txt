@@ -97,7 +97,7 @@
 92 crates/svalnir-agent/src/executor/fs/native.rs
 300 crates/svalnir-agent/src/executor/fs/remove.rs
 102 crates/svalnir-agent/src/executor/fs/resolve.rs
-285 crates/svalnir-agent/src/executor/fs/tests.rs
+283 crates/svalnir-agent/src/executor/fs/tests.rs
 29 crates/svalnir-agent/src/executor/fs/tests/hard_links.rs
 62 crates/svalnir-agent/src/executor/fs/trash.rs
 17 crates/svalnir-agent/src/executor/mod.rs

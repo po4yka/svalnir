@@ -290,6 +290,8 @@ Immediately before the call of each step whose target a rule found, the coordina
 
 Stop before the next unit if the deadline, policy, activity evidence, namespace condition, lease, or budget is invalid. Earlier removals remain performed; the contract provides no transactional rollback. A unit that is a directory is removed entry by entry, with the stop rule of a directory target of `DeleteSelectedFiles`.
 
+Some producers make read-only directories in a cache. When an `unlinkat` call in a directory of the unit fails with `EACCES`, the executor can add the owner write and search bits to that directory and make the call one more time. It does this only when the directory is below the target directory (never the target directory itself), has the owner of the plan, and lacks one of the two bits. The mode change is an `fchmod` on the open descriptor of the directory that the removal holds, never on a path. A directory of another owner, and the target directory, get no mode change, and the call result is the present error. The executor does not restore the mode, because the removal removes the directory.
+
 #### Plan of more than one rule
 
 A manual eviction plan can have the targets of more than one rule ([INTERFACES.md](INTERFACES.md) section 4, `--profile` with no `--rule`). It is one sealed plan with one digest, one approval, and one operation. The plan binds the exact rule revision and the layout of each target, as a plan of one rule does, so each target keeps the admission of its own rule:

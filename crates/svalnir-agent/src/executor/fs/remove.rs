@@ -63,6 +63,8 @@ use super::resolve::{
 };
 use crate::rules::nested_git;
 
+const OWNER_ACCESS: u32 = 0o300;
+
 /// The size in bytes of one `st_blocks` unit.
 pub(super) const BLOCK_BYTES: u64 = 512;
 
@@ -787,9 +789,29 @@ struct Removal<'a> {
     /// file of the tree that the removal has not removed yet, by inode,
     /// from the link count of the measurement.
     remaining_names: HashMap<u64, u64>,
+    depth: u32,
+    owner: u32,
 }
 
 impl Removal<'_> {
+    fn grant_owner_access(&self, parent: BorrowedFd<'_>, path: &[u8]) -> bool {
+        if self.depth < 2 {
+            return false;
+        }
+        let directory: &[u8] = path
+            .iter()
+            .rposition(|byte| *byte == b'/')
+            .map_or(path, |end| &path[..end]);
+        let Ok(measured) = native::stat_descriptor(parent) else {
+            return false;
+        };
+        let measured: Metadata = self.injection.observe(directory, measured);
+        measured.kind == Kind::Directory
+            && measured.owner == self.owner
+            && measured.mode & OWNER_ACCESS != OWNER_ACCESS
+            && native::add_owner_access(parent, measured.mode).is_ok()
+    }
+
     fn note(&mut self, cause: &Cause) {
         if self.first_cause.is_none() {
             self.first_cause = Some(cause.clone());
@@ -1020,11 +1042,13 @@ impl Removal<'_> {
                 return (attempt, None);
             }
             let directory_length: usize = path.len();
+            self.depth += 1;
             for child in &snapshot.children {
                 path.truncate(directory_length);
                 push_name(path, &child.name);
                 let _attempt: Attempt = self.entry(descriptor.as_fd(), child, path);
             }
+            self.depth -= 1;
             path.truncate(directory_length);
             // The descriptor is closed before the directory is removed.
             drop(descriptor);
@@ -1039,7 +1063,12 @@ impl Removal<'_> {
         // `AT_REMOVEDIR` removes an empty directory only. A directory with
         // an entry that was not removed, or with an entry that appeared
         // after the measurement, stays, and the call returns `ENOTEMPTY`.
-        let result: io::Result<()> = native::unlink_at(parent, name, is_directory);
+        let mut result: io::Result<()> = native::unlink_at(parent, name, is_directory);
+        if matches!(&result, Err(error) if error.raw_os_error() == Some(libc::EACCES))
+            && self.grant_owner_access(parent, path)
+        {
+            result = native::unlink_at(parent, name, is_directory);
+        }
         let mut outcome: EntryOutcome =
             settle_unlink(&result, parent, name, object, self.injection, path);
         if !is_directory {
@@ -1163,6 +1192,8 @@ pub(super) fn remove_tree(
             .iter()
             .map(|(inode, (links, _))| (*inode, *links))
             .collect(),
+        depth: 0,
+        owner: located.metadata.owner,
     };
     let mut path: Vec<u8> = located.path.clone();
     let attempt: Attempt = removal.entry(located.parent.as_fd(), &root, &mut path);

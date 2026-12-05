@@ -188,6 +188,7 @@ fn each_new_clear_rule_is_proposed_and_manual_only() {
         "lima.download-cache",
         "colima.download-cache",
         "sccache.cache",
+        "julia.compiled",
     ] {
         let rule = registry.clear_rule(id).unwrap().rule();
         assert!(!rule.modes.contains(&RuleMode::AutomaticEviction), "{id}");
@@ -1476,4 +1477,31 @@ fn each_first_level_directory_of_the_sccache_cache_is_a_unit() {
     );
     assert_running_producer_blocks(&home, "sccache.cache", 1);
     assert_in_use_refused(&home, "sccache.cache");
+}
+
+#[test]
+fn each_package_directory_of_the_julia_compile_cache_is_a_unit() {
+    let home = Home::new();
+    let root = ".julia/compiled";
+    home.write(&format!("{root}/v1.11/Example/abcde_12345.ji"), b"j");
+    home.write(&format!("{root}/v1.11/Example/abcde_12345.dylib"), b"d");
+    home.write(&format!("{root}/v1.10/JSON/fghij_67890.ji"), b"j");
+    home.write(&format!("{root}/v1.11/notes.txt"), b"n");
+    let unmarked = home.manual("julia.compiled");
+    assert_eq!(candidates(&home, &unmarked), Vec::<String>::new());
+    home.directory(".julia/environments/v1.11");
+    let discovery = home.manual("julia.compiled");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            format!("{root}/v1.10/JSON"),
+            format!("{root}/v1.11/Example"),
+        ]
+    );
+    assert_eq!(
+        skipped(&discovery, &home.path.join(root), "v1.11/notes.txt").len(),
+        1
+    );
+    assert_running_producer_blocks(&home, "julia.compiled", 2);
+    assert_in_use_refused(&home, "julia.compiled");
 }

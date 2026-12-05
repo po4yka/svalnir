@@ -224,6 +224,8 @@ pub const LIMA_DOWNLOADS_RULE_ID: &str = "lima.download-cache";
 pub const COLIMA_DOWNLOADS_RULE_ID: &str = "colima.download-cache";
 pub const SCCACHE_RULE_ID: &str = "sccache.cache";
 
+pub const JULIA_COMPILED_RULE_ID: &str = "julia.compiled";
+
 /// The versioned installation of each rule of this module that has one
 /// (`docs/CLEANUP_RULES.md` section 12, "Superseded versions").
 const VERSIONED: [(&str, VersionedInstallation); 4] = [
@@ -2479,6 +2481,26 @@ pub const SCCACHE: ClearSpec = ClearSpec {
     regeneration: "The next build compiles each source again whose result was in a removed directory, and the cache fills again.",
 };
 
+pub const JULIA_COMPILED: ClearSpec = ClearSpec {
+    id: JULIA_COMPILED_RULE_ID,
+    producer: "julia",
+    location: LocationForm::NotAccepted,
+    layout: "julia-compiled-v1",
+    roots: &[".julia/compiled"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::GroupedDirectory,
+    guard: UnitGuard::None,
+    marker: RootMarker::SiblingAny(&["environments", "registries"]),
+    processes: &["julia"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry directly below a version directory that is not a directory stays.",
+    regeneration: "The next `using` of a removed package compiles it again, which can take minutes for a large package.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
 pub const COMPOSER_FILES: ClearSpec = ClearSpec {
@@ -2587,6 +2609,7 @@ pub const CLEAR_SPECS: &[ClearSpec] = &[
     LIMA_DOWNLOADS,
     COLIMA_DOWNLOADS,
     SCCACHE,
+    JULIA_COMPILED,
 ];
 
 const MINUTE: u64 = 60_000_000_000;

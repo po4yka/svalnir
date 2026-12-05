@@ -771,6 +771,7 @@ Every entry is currently **proposed**. The first two entries have a discovery in
 | `lima.download-cache` | Clear rule: one download entry of Lima (a VM image or another file that Lima downloads) | Inspection and manual eviction with consent; never automatic |
 | `colima.download-cache` | Clear rule: one downloaded file of Colima | Inspection and manual eviction with consent; never automatic |
 | `sccache.cache` | Clear rule: one first-level directory of the local disk cache of sccache | Inspection and manual eviction with consent; never automatic |
+| `julia.compiled` | Clear rule: the precompiled cache files of one package for one Julia version | Inspection and manual eviction with consent; never automatic |
 
 The six entries from `pnpm.content-store` to `cocoapods.cache` are package and build caches of the same class as `npm.content-cache` (owner decision of 2026-11-20). They widen the developer coverage of the first release. Each one stays `proposed` until it has its own promotion evidence (section 15).
 
@@ -871,6 +872,7 @@ The registry of this build has one revision of each rule identity below, with th
 | `lima.download-cache` | `r1` | `lima-download-cache-v1` |
 | `colima.download-cache` | `r1` | `colima-download-cache-v1` |
 | `sccache.cache` | `r1` | `sccache-disk-cache-v1` |
+| `julia.compiled` | `r1` | `julia-compiled-v1` |
 
 `svalnir policy rules --format json` prints the declaration of each registered revision: the identity, the revision, the layouts with their lifecycle states and hard-link policies, the modes, the approved roots, the markers of the reviewed data, and the owner operation ([INTERFACES.md](INTERFACES.md) section 4). The command reads the constants of the build and changes nothing. In code (backlog task `RULE-01`), not validated on a host.
 
@@ -1695,19 +1697,20 @@ Backlog task `RULE-09` (first group): the downloaded package archives of Compose
 
 ### Compiler caches
 
-Backlog task `RULE-09` (second group): the local disk cache of the compiler wrapper sccache is a clear rule of the subsection "Clear rules" above, with each of its items: the manual eviction with the consent `--include-clear` only, the markers, the use check, the repository check, the checks before each step, and the lifecycle state `proposed`. The rule has revision `r1` and no configured location. The cache of ccache has the owner operation of `ccache.cache` (section 9) and no clear rule.
+Backlog task `RULE-09` (second and third groups): the local disk cache of the compiler wrapper sccache and the precompiled package cache of Julia are clear rules of the subsection "Clear rules" above, with each of its items: the manual eviction with the consent `--include-clear` only, the markers, the use check, the repository check, the checks before each step, and the lifecycle state `proposed`. Each rule has revision `r1` and no configured location. The cache of ccache has the owner operation of `ccache.cache` (section 9) and no clear rule.
 
 | Rule ID | Default root (below the home directory) | Unit | Kept | Producer executables | Cost |
 | --- | --- | --- | --- | --- | --- |
 | `sccache.cache` | `Library/Caches/Mozilla.sccache` | One directory whose name is one hexadecimal digit (a first-level directory of the cache) | `preprocessor` and each other entry | `sccache` | `medium` |
+| `julia.compiled` | `.julia/compiled`, with `environments` or `registries` beside it | One package directory below a version directory (`vX.Y/PACKAGE`) | Each entry of a version directory that is not a directory | `julia` | `medium` |
 
-A running `sccache` server keeps an index of its cache in memory, so it blocks each unit with `active_producer`.
+A running `sccache` server keeps an index of its cache in memory, so it blocks each unit with `active_producer`. A running `julia` process can load or write a cache file, so it blocks each unit of `julia.compiled`.
 
-**Regeneration.** The next build compiles each source again whose result was in a removed unit, and the cache fills again.
+**Regeneration.** For sccache, the next build compiles each source again whose result was in a removed unit, and the cache fills again. For Julia, the next `using` of a removed package compiles it again, which can take minutes for a large package.
 
-**Not covered.** A cache directory that `SCCACHE_DIR` or the configuration of sccache names is not read, and a remote storage of sccache is never a target.
+**Not covered.** A cache directory that `SCCACHE_DIR` or the configuration of sccache names is not read, and a remote storage of sccache is never a target. A Julia depot that `JULIA_DEPOT_PATH` names is not read, and the packages, the artifacts, and the registries of a depot are never a target.
 
-**Source check.** Checked on 2026-12-05 against the source code of sccache, commit `90c1afa` (`docs/Local.md`: `~/Library/Caches/Mozilla.sccache` on macOS; `src/cache/disk.rs`: an entry is at `K1/K2/KEY`, with the first two characters of the hexadecimal key, and the preprocessor cache is in `preprocessor`). No host run confirmed the layout; a promotion record must confirm it (section 15).
+**Source check.** Checked on 2026-12-05 against the source code of sccache, commit `90c1afa` (`docs/Local.md`: `~/Library/Caches/Mozilla.sccache` on macOS; `src/cache/disk.rs`: an entry is at `K1/K2/KEY`, with the first two characters of the hexadecimal key, and the preprocessor cache is in `preprocessor`). The Julia layout was checked on 2026-12-05 against the source code of Julia, commit `7c9145242da3` (`base/loading.jl`: `cache_file_entry` and `compilecache_path` put the cache files of a package at `DEPOT_PATH[1]/compiled/vMAJOR.MINOR/PACKAGE/`, with the extension `.ji`), and of Pkg.jl, commit `2312cedec7a5` (`src/Pkg.jl` and `src/Registry/Registry.jl`: the folders `environments` and `registries` of a depot). No host run confirmed the layouts; a promotion record must confirm them (section 15).
 
 ### Inventories of toolchains and version managers
 

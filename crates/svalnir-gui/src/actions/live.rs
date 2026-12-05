@@ -2706,7 +2706,7 @@ mod tests {
             options: CleanupOptions::default(),
             cancel: CancellationToken::new(),
             selection: Some(crate::actions::cleanup::TrashSelection {
-                scan_id: scan_id.to_owned(),
+                source: crate::actions::cleanup::TrashSource::Scan(scan_id.to_owned()),
                 entries,
             }),
             worktree: None,
@@ -2821,5 +2821,134 @@ mod tests {
         );
         assert!(before.is_some());
         assert!(tree.join("one.bin").exists());
+    }
+
+    fn saved_duplicates(state: &Path, tree: &Path) -> String {
+        use svalnir_agent::duplicates::{
+            DetectionRequest, DetectionSource, NoDetectionObserver, find_duplicates, store,
+        };
+        use svalnir_agent::scan::{CancellationToken, WallScanClock};
+        use svalnir_core::duplicate::{
+            DEFAULT_MAX_CANDIDATES, DEFAULT_MAX_GROUPS, DEFAULT_MAX_MEMBERS, DEFAULT_MIN_SIZE,
+            DuplicateLimits,
+        };
+        for name in ["a.bin", "b.bin"] {
+            std::fs::write(tree.join(name), vec![5_u8; 2 * 1024 * 1024])
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        let root: LosslessPath =
+            LosslessPath::from_path(tree).unwrap_or_else(|error| panic!("{error}"));
+        let id = svalnir_core::id::DuplicateResultId::new("dup_gui_test")
+            .unwrap_or_else(|error| panic!("{error}"));
+        let home = private_tempdir();
+        let locations =
+            svalnir_agent::protection::ProtectedLocations::resolve(Some(home.path()), Some(state));
+        let excluded = svalnir_core::plan::ExcludedPaths::default();
+        let result = find_duplicates(
+            &DetectionRequest {
+                result_id: &id,
+                source: DetectionSource::Root {
+                    root: &root,
+                    consent: None,
+                },
+                limits: DuplicateLimits {
+                    min_size: DEFAULT_MIN_SIZE,
+                    max_entries: svalnir_core::quantity::EntryCount::new(1_000),
+                    max_candidates: DEFAULT_MAX_CANDIDATES,
+                    max_duration: None,
+                    max_groups: DEFAULT_MAX_GROUPS,
+                    max_members: DEFAULT_MAX_MEMBERS,
+                },
+                locations: &locations,
+                excluded: &excluded,
+            },
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoDetectionObserver,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(result.groups.len(), 1, "{result:?}");
+        store::save(state, &result).unwrap_or_else(|error| panic!("{error}"));
+        result.result_id.to_string()
+    }
+
+    fn duplicates_request(result_id: &str, entries: Vec<PathBuf>) -> CleanupRequest {
+        CleanupRequest {
+            rule: crate::actions::cleanup::DUPLICATES_PLAN.to_owned(),
+            kind: PlanKind::Trash,
+            options: CleanupOptions::default(),
+            cancel: CancellationToken::new(),
+            selection: Some(crate::actions::cleanup::TrashSelection {
+                source: crate::actions::cleanup::TrashSource::Duplicates(result_id.to_owned()),
+                entries,
+            }),
+            worktree: None,
+        }
+    }
+
+    #[test]
+    fn a_duplicate_plan_binds_the_marked_copy_with_its_kept_copy() {
+        let (directory, path) = state_directory();
+        let tree_directory = private_tempdir();
+        let tree: PathBuf =
+            std::fs::canonicalize(tree_directory.path()).unwrap_or_else(|error| panic!("{error}"));
+        let result_id: String = saved_duplicates(directory.path(), &tree);
+        let port = LivePort::new(Some(directory.path().to_owned()));
+        assert_eq!(
+            port.prepare_cleanup(&duplicates_request(&result_id, vec![tree.join("a.bin")]))
+                .err(),
+            Some(ActionState::Unavailable(Unavailable::NoAgent))
+        );
+        let _lock = CoordinatorLock::try_acquire(&path, CoordinatorRole::Agent)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let revision = port.submit(&Action::GuardedFolders {
+            include: Vec::new(),
+        });
+        assert!(
+            matches!(revision, ActionState::Accepted { .. }),
+            "{revision:?}"
+        );
+        let before = std::fs::metadata(&path).map(|metadata| metadata.len()).ok();
+        let proposal = port
+            .prepare_cleanup(&duplicates_request(&result_id, vec![tree.join("a.bin")]))
+            .unwrap_or_else(|state| panic!("{state:?}"));
+        assert_eq!(proposal.rule, crate::actions::cleanup::DUPLICATES_PLAN);
+        assert_eq!(proposal.kind, PlanKind::Trash);
+        assert!(!proposal.permanent);
+        assert_eq!(proposal.estimate, None);
+        assert_eq!(proposal.target_count, 1, "{proposal:?}");
+        assert_eq!(
+            proposal.targets[0].path,
+            format!(
+                "{}, kept copy: {}",
+                tree.join("a.bin").display(),
+                tree.join("b.bin").display()
+            )
+        );
+        let plan = proposal.plan.as_deref().unwrap_or_else(|| panic!("a plan"));
+        assert!(outcome_of(plan, &[], &[]).to_trash);
+        assert_eq!(
+            std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
+            before
+        );
+        assert_eq!(
+            port.prepare_cleanup(&duplicates_request(
+                &result_id,
+                vec![tree.join("a.bin"), tree.join("b.bin")]
+            ))
+            .err(),
+            Some(ActionState::refused("duplicate_selection_all_copies"))
+        );
+        assert_eq!(
+            port.prepare_cleanup(&duplicates_request(&result_id, vec![tree.join("c.bin")]))
+                .err(),
+            Some(ActionState::refused("entry_not_in_result"))
+        );
+        assert_eq!(
+            port.prepare_cleanup(&duplicates_request("dup_absent", vec![tree.join("a.bin")]))
+                .err(),
+            Some(ActionState::refused("duplicate_result_not_found"))
+        );
+        assert!(tree.join("a.bin").exists() && tree.join("b.bin").exists());
     }
 }

@@ -15,9 +15,9 @@ use super::{
     ActionState, Unavailable,
     cleanup::{
         CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget, OwnerFacts, PlanKind,
-        RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, TRASH_STATEMENT, UNIT_LIMIT,
-        UnitFacts, UnitRow, WorktreeMark, WorktreeSelection, exclusion_path, repository_warning,
-        worktree_confirmation, worktree_plan_path,
+        RootRow, RuleFamily, RuleInspection, SizeKind, TARGET_LIMIT, TRASH_STATEMENT, TrashSource,
+        UNIT_LIMIT, UnitFacts, UnitRow, WorktreeMark, WorktreeSelection, exclusion_path,
+        repository_warning, worktree_confirmation, worktree_plan_path,
     },
 };
 use std::{
@@ -879,7 +879,7 @@ pub(super) struct PlanInputs<'a> {
     pub(super) cancel: &'a CancellationToken,
 }
 
-fn plan_refusal(error: &ManualPlanError) -> ActionState {
+pub(super) fn plan_refusal(error: &ManualPlanError) -> ActionState {
     ActionState::refused(match error {
         ManualPlanError::Identity => "identity_unavailable",
         ManualPlanError::Build(PlanBuildError::Rule(_)) => "rule_mode_not_validated",
@@ -928,7 +928,21 @@ pub(super) fn build(
     let mut proposal: CleanupProposal = match request.kind {
         PlanKind::Evict => build_evict(registry, request, &host, &plan_inputs, inputs.cancel)?,
         PlanKind::Owner => build_owner(registry, request, &host, &plan_inputs, inputs.cancel)?,
-        PlanKind::Trash => return build_trash(request, inputs, &plan_inputs),
+        PlanKind::Trash => {
+            return match request.selection.as_ref() {
+                Some(selection) => match &selection.source {
+                    TrashSource::Duplicates(result_id) => super::live_duplicates::build(
+                        request,
+                        result_id,
+                        &selection.entries,
+                        inputs,
+                        &plan_inputs,
+                    ),
+                    TrashSource::Scan(_) => build_trash(request, inputs, &plan_inputs),
+                },
+                None => build_trash(request, inputs, &plan_inputs),
+            };
+        }
         PlanKind::Worktree => return build_worktree(registry, request, &host, &plan_inputs),
     };
     proposal.clear = cleanup::needs_clear_consent(registry, &request.rule);
@@ -980,8 +994,11 @@ fn build_trash(
         .as_ref()
         .filter(|selection| !selection.entries.is_empty())
         .ok_or_else(|| ActionState::refused("entry_not_in_scan"))?;
-    let scan_id: ScanId = ScanId::new(selection.scan_id.clone())
-        .map_err(|_| ActionState::refused("invalid_scan_id"))?;
+    let TrashSource::Scan(scan_id) = &selection.source else {
+        return Err(ActionState::refused("entry_not_in_scan"));
+    };
+    let scan_id: ScanId =
+        ScanId::new(scan_id.clone()).map_err(|_| ActionState::refused("invalid_scan_id"))?;
     let scan: ScanResult = saved_scan(inputs.state_directory, &scan_id)?;
     // Each selected entry must be an entry of the scan record, exactly; the
     // scan root is the cleanup root and never a target.
@@ -1300,7 +1317,7 @@ fn build_owner(
 /// The proposal of a plan outcome: the targets, the estimate, the entries
 /// that the plan leaves out, and the consequence, from the explanation of
 /// the plan builder.
-fn proposal_of(
+pub(super) fn proposal_of(
     request: &CleanupRequest,
     outcome: &PlanOutcome,
     explanation: &PlanExplanation,

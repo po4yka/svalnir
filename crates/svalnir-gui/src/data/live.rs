@@ -677,6 +677,21 @@ impl DataSource for LiveSource {
         }))
     }
 
+    fn duplicates(
+        &self,
+        root: &Path,
+        cancel: &CancellationToken,
+        progress: &dyn Fn(super::duplicates::DuplicateProgress),
+    ) -> Result<super::duplicates::DuplicateReview, String> {
+        super::duplicates::detect_live(
+            self.state_directory.as_deref(),
+            self.active_config(),
+            root,
+            cancel,
+            progress,
+        )
+    }
+
     fn default_scan_root(&self) -> Option<PathBuf> {
         let home: PathBuf = PathBuf::from(std::env::var_os("HOME")?);
         (home.is_absolute() && home.is_dir()).then_some(home)

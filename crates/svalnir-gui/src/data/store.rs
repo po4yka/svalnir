@@ -37,7 +37,7 @@ use svalnir_agent::{
 
 /// How often the model copies the scan progress.
 // design-lint: allow(the interval of the progress copies of a scan, not motion)
-const PROGRESS_TICK: Duration = Duration::from_millis(100);
+pub(crate) const PROGRESS_TICK: Duration = Duration::from_millis(100);
 /// The reason that a scan does not start under memory pressure.
 const PRESSURE_REFUSAL: &str = "A scan does not start while memory pressure is not normal.";
 
@@ -768,6 +768,11 @@ impl AppModel {
     #[must_use]
     pub fn first_run_port(&self) -> Arc<dyn crate::data::first_run::FirstRunPort> {
         self.source.first_run()
+    }
+
+    #[must_use]
+    pub fn data_source(&self) -> Arc<dyn DataSource> {
+        Arc::clone(&self.source)
     }
 
     /// The label of the source.

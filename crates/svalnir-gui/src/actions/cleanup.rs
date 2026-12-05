@@ -450,12 +450,30 @@ pub fn repository_warning(entry: &str, code: &str, path: Option<&str>) -> String
     }
 }
 
-/// The entries of a saved scan that the user selected for a Trash plan.
+pub const DUPLICATES_PLAN: &str = "duplicate-copies";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrashSource {
+    Scan(String),
+    Duplicates(String),
+}
+
+impl TrashSource {
+    #[must_use]
+    pub const fn plan_key(&self) -> &'static str {
+        match self {
+            Self::Scan(_) => TRASH_PLAN,
+            Self::Duplicates(_) => DUPLICATES_PLAN,
+        }
+    }
+}
+
+/// The entries of a saved scan or duplicate result that the user selected for a Trash plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashSelection {
-    /// The identity of the saved scan.
-    pub scan_id: String,
-    /// The selected entries, as the paths of the scan record.
+    /// The saved scan or duplicate result.
+    pub source: TrashSource,
+    /// The selected entries, as the paths of the record.
     pub entries: Vec<std::path::PathBuf>,
 }
 

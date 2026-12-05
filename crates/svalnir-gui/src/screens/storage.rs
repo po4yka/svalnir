@@ -3,7 +3,7 @@
 use crate::{
     actions::{
         Action, ActionState, Slot,
-        cleanup::{TRASH_PLAN, TrashSelection},
+        cleanup::{TRASH_PLAN, TrashSelection, TrashSource},
     },
     data::{
         model::{
@@ -80,6 +80,8 @@ use std::{
 use svalnir_agent::client::storage::FolderChoice;
 use svalnir_core::config::{ExclusionScope, GuardedFolder};
 
+#[path = "storage_duplicates.rs"]
+pub mod duplicates;
 #[path = "storage_kinds.rs"]
 pub mod kinds;
 #[path = "storage_table.rs"]
@@ -247,6 +249,7 @@ pub struct StorageScreen {
     kinds: kinds::KindsState,
     /// The subscription of the filter field of the table.
     table_watch: Vec<gpui_kit::Subscription>,
+    pub duplicates: Entity<duplicates::DuplicatesCard>,
 }
 
 impl StorageScreen {
@@ -254,7 +257,7 @@ impl StorageScreen {
     pub fn new(model: Entity<AppModel>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         Self {
-            model,
+            model: model.clone(),
             metric: SizeMetric::Allocated,
             layout: StorageLayout::Tiles,
             grouping: Grouping::Folders,
@@ -296,6 +299,7 @@ impl StorageScreen {
                 ..TableState::default()
             },
             table_watch: Vec::new(),
+            duplicates: cx.new(|cx| duplicates::DuplicatesCard::new(model, cx)),
             kinds: kinds::KindsState::default(),
         }
     }
@@ -2381,7 +2385,7 @@ impl StorageScreen {
         let model: Entity<AppModel> = self.model.clone();
         let selection: Option<TrashSelection> =
             summary.scan_id.clone().map(|scan_id| TrashSelection {
-                scan_id,
+                source: TrashSource::Scan(scan_id),
                 entries: self.selected.1.iter().cloned().collect(),
             });
         v_flex()
@@ -2894,6 +2898,12 @@ impl Render for StorageScreen {
             .child(self.anchored(
                 Section::Cleanup,
                 card_entry(cleanup, 4, self.activation, reduce),
+            ))
+            .child(card_entry(
+                self.duplicates.clone().into_any_element(),
+                4,
+                self.activation,
+                reduce,
             ))
     }
 }

@@ -1,6 +1,7 @@
 //! The data layer: snapshot types, the sources, and the model that polls them.
 
 pub mod app_storage;
+pub mod duplicates;
 pub mod first_run;
 pub mod fixture;
 mod fixture_records;
@@ -133,6 +134,16 @@ pub trait DataSource: Send + Sync + Debug {
     /// Returns the reason when no reading is possible at all.
     fn trash(&self) -> Result<TrashSnapshot, String> {
         Err("not read".to_owned())
+    }
+
+    fn duplicates(
+        &self,
+        root: &Path,
+        cancel: &CancellationToken,
+        progress: &dyn Fn(duplicates::DuplicateProgress),
+    ) -> Result<duplicates::DuplicateReview, String> {
+        let _ = (root, cancel, progress);
+        Err("this source finds no duplicates".to_owned())
     }
 
     /// The root that the Storage screen offers first.

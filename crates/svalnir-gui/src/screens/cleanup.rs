@@ -16,9 +16,9 @@ use crate::{
         },
         cleanup::{
             CleanupBook, CleanupDraft, CleanupOptions, CleanupOutcome, CleanupProposal,
-            CleanupSnapshot, MIN_SIZES, PlanKind, RuleInspection, TRASH_PLAN, TrashSelection,
-            UnitRow, WORKTREE_KEPT, WorktreeConfirmation, WorktreeSelection, bytes_label,
-            chart_rules, plan_gate,
+            CleanupSnapshot, MIN_SIZES, PlanKind, RuleInspection, TrashSelection, UnitRow,
+            WORKTREE_KEPT, WorktreeConfirmation, WorktreeSelection, bytes_label, chart_rules,
+            plan_gate,
         },
         queue::{QueueRow, QueueRowState},
     },
@@ -2087,6 +2087,10 @@ pub fn plan_object(proposal: &CleanupProposal) -> String {
             "The plan of {} binds one command of its producer on the scope below. The agent makes the command again from the rule and checks the executable and the scope before it starts it.",
             proposal.rule
         ),
+        PlanKind::Trash if proposal.rule == crate::actions::cleanup::DUPLICATES_PLAN => format!(
+            "The Trash plan binds the {count} marked {} of the saved duplicate result, each with a kept copy of the same group. Immediately before each move, the agent reads the copy and its kept copy again in full and moves nothing when either changed.",
+            if count == 1 { "copy" } else { "copies" }
+        ),
         PlanKind::Trash => format!(
             "The Trash plan binds the {count} selected {entries} of the saved scan, each with the identity that the scan recorded and that the window read again. The agent checks each entry again before it moves it to the Trash, and leaves out an entry that changed."
         ),
@@ -2545,8 +2549,9 @@ pub fn open_trash(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let key: &'static str = selection.source.plan_key();
     model.update(cx, |model, _| model.set_trash_selection(selection));
-    open_cleanup(model, TRASH_PLAN, PlanKind::Trash, window, cx);
+    open_cleanup(model, key, PlanKind::Trash, window, cx);
 }
 
 /// Opens the removal plan of one linked worktree (`WT-03`) in the plan

@@ -82,8 +82,9 @@ Options:
                        a view of Storage: index-folder (Library from the
                        index), open-other (the tiles with Other open),
                        changed (two children measured again after an
-                       operation), or provisional (a slow scan in its
-                       second phase)
+                       operation), provisional (a slow scan in its
+                       second phase), or duplicates (the duplicate
+                       detection of the scan root, with marks)
   --open-trash         With --fixture only: open the Trash plan of two scan
                        entries
   --open-prune         With --fixture only: open the confirmation of the
@@ -483,7 +484,7 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                     .ok_or_else(|| "`--storage-view` needs a name".to_owned())?;
                 options.storage_view = Some(StorageView::parse(&name).ok_or_else(|| {
                     format!(
-                        "unknown --storage-view `{name}`; use index-folder, open-other, changed, or provisional"
+                        "unknown --storage-view `{name}`; use index-folder, open-other, changed, provisional, or duplicates"
                     )
                 })?);
             }
@@ -1008,6 +1009,7 @@ pub enum StorageView {
     Changed,
     /// A slow scan, which shows its provisional note.
     Provisional,
+    Duplicates,
 }
 
 impl StorageView {
@@ -1017,6 +1019,7 @@ impl StorageView {
             "open-other" => Some(Self::OpenOther),
             "changed" => Some(Self::Changed),
             "provisional" => Some(Self::Provisional),
+            "duplicates" => Some(Self::Duplicates),
             _ => None,
         }
     }
@@ -1035,6 +1038,7 @@ fn show_storage_view(
     }
     let model: Entity<AppModel> = view.read(cx).model().clone();
     let storage: Entity<crate::screens::storage::StorageScreen> = view.read(cx).storage().clone();
+    let view: Entity<MainWindow> = view.clone();
     cx.spawn(async move |cx| {
         for _ in 0..600 {
             cx.background_executor()
@@ -1047,6 +1051,34 @@ fn show_storage_view(
             if done {
                 break;
             }
+        }
+        if storage_view == StorageView::Duplicates {
+            let card = storage.read_with(cx, |storage, _| storage.duplicates.clone());
+            card.update(cx, |card, cx| card.start(root.clone(), cx));
+            for _ in 0..600 {
+                cx.background_executor()
+                    // design-lint: allow(the poll interval of a launch option, not motion)
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                if card.read_with(cx, |card, _| {
+                    matches!(
+                        card.detection,
+                        crate::screens::storage::duplicates::Detection::Done(_)
+                    )
+                }) {
+                    break;
+                }
+            }
+            card.update(
+                cx,
+                crate::screens::storage::duplicates::DuplicatesCard::mark_all_but_suggested,
+            );
+            cx.background_executor()
+                // design-lint: allow(the wait for the layout of a launch option, not motion)
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            view.update(cx, |view, cx| view.scroll_down_by(f32::MAX, cx));
+            return;
         }
         storage.update(cx, |storage, cx| match storage_view {
             StorageView::IndexFolder => storage.push(root.join("Library"), cx),
@@ -1061,7 +1093,7 @@ fn show_storage_view(
                         .collect();
                 model.update(cx, |model, cx| model.mark_children_stale(&changed, cx));
             }
-            StorageView::Provisional => {}
+            StorageView::Provisional | StorageView::Duplicates => {}
         });
     })
     .detach();
@@ -1101,7 +1133,7 @@ fn open_fixture_prune(handle: AnyWindowHandle, view: &Entity<MainWindow>, cx: &m
 fn open_fixture_trash(handle: AnyWindowHandle, view: &Entity<MainWindow>, cx: &mut App) {
     let model: Entity<AppModel> = view.read(cx).model().clone();
     let selection = crate::actions::cleanup::TrashSelection {
-        scan_id: "scan_fixture_1".to_owned(),
+        source: crate::actions::cleanup::TrashSource::Scan("scan_fixture_1".to_owned()),
         entries: vec![
             PathBuf::from(
                 "/Users/fixture/Virtual Machines.localized/Ventura.vmwarevm/Ventura.vmdk",

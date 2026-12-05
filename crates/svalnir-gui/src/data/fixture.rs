@@ -1070,6 +1070,22 @@ impl DataSource for FixtureSource {
         Some(PathBuf::from("/Users/fixture"))
     }
 
+    fn duplicates(
+        &self,
+        root: &Path,
+        _cancel: &CancellationToken,
+        progress: &dyn Fn(super::duplicates::DuplicateProgress),
+    ) -> Result<super::duplicates::DuplicateReview, String> {
+        if self.scenario == FixtureScenario::Unavailable {
+            return Err("the folder is not readable in this fixture".to_owned());
+        }
+        progress(super::duplicates::DuplicateProgress::start(
+            svalnir_agent::duplicates::DetectionStage::Content,
+            Some(14),
+        ));
+        Ok(super::duplicates::fixture_review(root, root))
+    }
+
     fn application_storage(&self) -> Result<super::app_storage::AppStorageSnapshot, String> {
         Ok(super::app_storage::fixture(SystemTime::now()))
     }

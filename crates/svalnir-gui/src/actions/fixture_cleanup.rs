@@ -12,9 +12,9 @@ use super::{
     ActionState, Unavailable,
     cleanup::{
         CleanupOutcome, CleanupProposal, CleanupRequest, CleanupSnapshot, CleanupTarget,
-        OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind, TRASH_PLAN,
-        TRASH_STATEMENT, TrashSelection, UnitFacts, UnitRow, WorktreeConfirmation, WorktreeMark,
-        WorktreeSelection, repository_warning,
+        DUPLICATES_PLAN, OwnerFacts, PlanKind, RootRow, RuleFamily, RuleInspection, SizeKind,
+        TRASH_PLAN, TRASH_STATEMENT, TrashSelection, UnitFacts, UnitRow, WorktreeConfirmation,
+        WorktreeMark, WorktreeSelection, repository_warning,
     },
 };
 use crate::data::model::{Measured, OperationPhase};
@@ -588,7 +588,7 @@ fn trash_proposal(
         })
         .collect();
     Ok(CleanupProposal {
-        rule: TRASH_PLAN.to_owned(),
+        rule: request.rule.clone(),
         kind: PlanKind::Trash,
         plan_id: Some("plan-fixture-trash".to_owned()),
         digest: Some(FIXTURE_DIGEST.to_owned()),
@@ -747,7 +747,7 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
         |before: u64, after: u64| Some((Measured::Value(before), Measured::Value(after)));
     match operation.strip_prefix("op-fixture-clean-")? {
         // A move to the Trash: the capacity does not grow.
-        rule if rule == TRASH_PLAN => Some(CleanupOutcome {
+        rule if rule == TRASH_PLAN || rule == DUPLICATES_PLAN => Some(CleanupOutcome {
             targets: 2,
             verified_targets: 2,
             removed_bytes: Some(4 * GIB),

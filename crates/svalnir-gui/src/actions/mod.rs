@@ -29,6 +29,7 @@ pub mod fixture_cleanup;
 pub mod live;
 mod live_cleanup;
 mod live_detail;
+mod live_duplicates;
 mod live_sessions;
 pub mod queue;
 

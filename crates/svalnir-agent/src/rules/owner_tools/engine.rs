@@ -199,15 +199,13 @@ fn trusted(
     Err(reason)
 }
 
-/// Runs the usage query of the engine with the first trusted executable of
-/// `tool`, with `home` as the home directory and the working directory.
-#[must_use]
-pub fn engine_usage(tool: &EngineTool, home: &Path, principal: Uid) -> EngineUsage {
-    let unavailable = |reason: &'static str| EngineUsage::Unavailable { reason };
-    let (executable, interpreter) = match trusted(tool, principal) {
-        Ok(program) => program,
-        Err(reason) => return unavailable(reason),
-    };
+pub(crate) fn run_trusted_query(
+    tool: &EngineTool,
+    home: &Path,
+    principal: Uid,
+    (query_arguments, max_output): (&[&str], usize),
+) -> Result<(PathBuf, QueryOutput), &'static str> {
+    let (executable, interpreter) = trusted(tool, principal)?;
     let executable_path: PathBuf = executable.path.to_path_buf();
     // A script starts with its bound interpreter, as the owner executor
     // starts it, and the main text of the process is the interpreter.
@@ -226,7 +224,7 @@ pub fn engine_usage(tool: &EngineTool, home: &Path, principal: Uid) -> EngineUsa
             vec![executable_path.clone().into_os_string()],
         ),
     };
-    arguments.extend(USAGE_ARGUMENTS.iter().map(Into::into));
+    arguments.extend(query_arguments.iter().map(Into::into));
     let argument_refs: Vec<&OsStr> = arguments
         .iter()
         .map(std::ffi::OsString::as_os_str)
@@ -241,15 +239,27 @@ pub fn engine_usage(tool: &EngineTool, home: &Path, principal: Uid) -> EngineUsa
         arguments: &argument_refs,
         environment: &environment,
         directory: home,
-        max_output: MAX_USAGE_OUTPUT,
+        max_output,
         deadline: tool.deadline,
     };
-    let output: QueryOutput = match run_read_query(&query) {
-        Ok(output) => output,
-        Err(QueryFailure::Timeout) => return unavailable("query_timeout"),
-        Err(QueryFailure::ExecutableChanged) => return unavailable("tool_not_trusted"),
-        Err(_) => return unavailable("query_failed"),
-    };
+    match run_read_query(&query) {
+        Ok(output) => Ok((executable_path, output)),
+        Err(QueryFailure::Timeout) => Err("query_timeout"),
+        Err(QueryFailure::ExecutableChanged) => Err("tool_not_trusted"),
+        Err(_) => Err("query_failed"),
+    }
+}
+
+#[must_use]
+/// Runs the usage query of the engine with the first trusted executable of
+/// `tool`, with `home` as the home directory and the working directory.
+pub fn engine_usage(tool: &EngineTool, home: &Path, principal: Uid) -> EngineUsage {
+    let unavailable = |reason: &'static str| EngineUsage::Unavailable { reason };
+    let (executable_path, output) =
+        match run_trusted_query(tool, home, principal, (&USAGE_ARGUMENTS, MAX_USAGE_OUTPUT)) {
+            Ok(result) => result,
+            Err(reason) => return unavailable(reason),
+        };
     if output.code != 0 {
         return unavailable("engine_not_running");
     }

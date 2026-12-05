@@ -55,11 +55,15 @@ pub use homebrew::{
     HOMEBREW_PREFIXES, HomebrewInspection, HomebrewKeg, HomebrewPrefixReport, KegOutcome,
     PrefixOutcome,
 };
+pub(crate) use simulator::runtime_reason;
 pub use simulator::{
     DeviceOutcome, DeviceState, RuntimeLocation, RuntimeLocationOutcome, RuntimeLocationReport,
     SimulatorDevice, SimulatorInspection, SimulatorLocations, SimulatorRuntime,
 };
-pub(crate) use simulator::{device_state, is_udid};
+pub(crate) use simulator::{
+    RUNTIME_DEVICE_SETS, RUNTIME_IMAGES_FILE, device_state, is_image_uuid, is_udid,
+    runtime_list_tool, runtime_reported_size, runtime_unused,
+};
 
 use super::projects::ProcessEvidence;
 use super::registry::RegistryError;

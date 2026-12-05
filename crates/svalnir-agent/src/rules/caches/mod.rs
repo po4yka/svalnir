@@ -262,6 +262,7 @@ pub enum Marker {
     Directory,
     /// The unit has a regular file with this name, of each size.
     File(&'static str),
+    RootOrUserFile(&'static str),
     /// The unit has this regular file, and the file starts with these
     /// bytes.
     FilePrefix {

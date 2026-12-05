@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use svalnir_core::action::{
     ExecutableBinding, InterpreterBinding, OwnerOperationBinding, OwnerOperationKind,
-    ScopeMeasurement,
+    ScopeMeasurement, ToolEstimate, scope_owner_agrees,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::process::Uid;
@@ -106,6 +106,8 @@ pub struct OwnerBindRequest<'a> {
     pub max_executable_bytes: u64,
     /// The bounds of the measurement of the scope.
     pub scope_limits: ScopeLimits,
+    pub selection: Option<&'a str>,
+    pub tool_estimate: Option<ToolEstimate>,
 }
 
 /// The absolute path of one executable location of a declaration, with
@@ -231,16 +233,17 @@ pub fn bind_owner_operation(
         return Err(OwnerBindError::ClearNotConfirmed);
     }
     let root: PathBuf = request.scope.path.to_path_buf();
-    let root_agrees: bool = fs::symlink_metadata(&root).is_ok_and(|metadata| {
-        metadata.file_type().is_dir()
-            && metadata.uid() == request.principal.get()
-            && u64::from_ne_bytes(i64::from(request.scope.object.device.get()).to_ne_bytes())
-                == metadata.dev()
-            && request.scope.object.inode.get() == metadata.ino()
-    });
-    if !root_agrees {
-        return Err(OwnerBindError::ScopeRootChanged);
-    }
+    let root_owner: Uid = fs::symlink_metadata(&root)
+        .ok()
+        .filter(|metadata| {
+            metadata.file_type().is_dir()
+                && u64::from_ne_bytes(i64::from(request.scope.object.device.get()).to_ne_bytes())
+                    == metadata.dev()
+                && request.scope.object.inode.get() == metadata.ino()
+        })
+        .map(|metadata| Uid::new(metadata.uid()))
+        .filter(|owner| scope_owner_agrees(&request.scope.path, *owner, request.principal))
+        .ok_or(OwnerBindError::ScopeRootChanged)?;
     let (executable, interpreter) = resolve_program(
         declaration,
         request.home_directory,
@@ -257,6 +260,7 @@ pub fn bind_owner_operation(
             .home_directory
             .to_str()
             .ok_or(OwnerBindError::PathNotUtf8)?,
+        selection: request.selection.unwrap_or_default(),
     };
     let measured: ScopeMeasurement = measure_scope(&root, request.scope_limits, cancel, clock)
         .filter(|measurement| measurement.complete)
@@ -269,6 +273,9 @@ pub fn bind_owner_operation(
         volume_id: request.scope.volume_id.clone(),
         mount_id: request.scope.mount_id.clone(),
         owner: request.principal,
+        root_owner,
+        selection: request.selection.map(str::to_owned),
+        tool_estimate: request.tool_estimate,
         rule: declaration.rule.clone(),
         layout: request.layout.to_owned(),
         operation: request.kind,

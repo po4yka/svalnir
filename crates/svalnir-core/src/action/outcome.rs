@@ -367,6 +367,7 @@ pub enum ResourceEffect {
         after: Observation<PressureState>,
     },
     ScopeAllocation(ScopeAllocationEffect),
+    ToolEstimate(super::owner::ToolEstimateEffect),
     FootprintBeforeStop {
         planned: u64,
         processes: Vec<Observation<Bytes>>,

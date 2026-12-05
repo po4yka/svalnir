@@ -37,6 +37,8 @@ mod tests;
 pub use executor::{OwnerExecutor, OwnerPoll, OwnerRun, process_record_of};
 pub use family::{RECORDED_STOP_GRACE, process_lives, stop_recorded};
 pub use measure::{ScopeLimits, measure_scope};
+#[cfg(test)]
+pub(crate) use measure::{measured_path, set_test_system_root};
 pub use model::{
     AdmittedOwnerStep, OwnerAdmissionRefusal, OwnerExecutorConfig, OwnerFault, OwnerOutcome,
     OwnerStepOutcome, code,

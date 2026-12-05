@@ -70,6 +70,7 @@ pub(crate) struct OwnerView {
     pub(crate) regeneration: &'static str,
     /// Why the review gave the bound of the command.
     pub(crate) bound_reason: &'static str,
+    pub(crate) tool_estimate: Option<svalnir_core::action::ToolEstimate>,
 }
 
 impl OwnerView {
@@ -105,6 +106,7 @@ impl OwnerView {
             guard: bound.guard.clone(),
             regeneration,
             bound_reason,
+            tool_estimate: binding.tool_estimate,
         }
     }
 
@@ -127,6 +129,13 @@ impl OwnerView {
         }
         if let GuardOutcome::Passed { files } = &self.guard {
             put_line!(out, "  guard: passed ({files} tracked files)");
+        }
+        if let Some(estimate) = &self.tool_estimate {
+            put_line!(
+                out,
+                "  size reported by the tool at the plan: {} bytes (a figure of the tool, not a measurement and not a change of the capacity)",
+                estimate.bytes.get()
+            );
         }
         put_line!(out, "  bound: {}", self.bound_reason);
         put_line!(out, "  consequence: {}", self.regeneration);
@@ -404,7 +413,7 @@ pub(crate) fn plan(
         &registry,
         arguments.rule.as_deref().unwrap_or_default(),
         arguments.include_clear,
-        arguments.device.as_deref(),
+        arguments.device.as_deref().or(arguments.runtime.as_deref()),
     )?;
 
     let host: Host = Host::open()?;
@@ -426,7 +435,7 @@ pub(crate) fn plan(
         &discovery_host.cache_locations,
         arguments.include_clear,
     );
-    request.selected = arguments.device.as_deref();
+    request.selected = arguments.device.as_deref().or(arguments.runtime.as_deref());
     let result: Result<ProducerBinding, ProducerBindError> = bind(rule, &request, environment);
     if environment.interrupt.is_requested() {
         let kind = match (arguments.device.as_ref(), rule.spec().selected) {

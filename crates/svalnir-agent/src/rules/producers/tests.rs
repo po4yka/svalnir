@@ -14,7 +14,7 @@ use svalnir_core::rule::{LifecycleState, RuleMode, RuleRegistry};
 use tempfile::TempDir;
 
 use super::{
-    EXTENDED_RULE_REVISION, GuardOutcome, HOMEBREW_ENV_OVERRIDES, OWN_RULE_REVISION,
+    BindingFacts, EXTENDED_RULE_REVISION, GuardOutcome, HOMEBREW_ENV_OVERRIDES, OWN_RULE_REVISION,
     OWNER_SCOPE_UNMARKED, PRODUCER_SPECS, Part, ProducerBindError, ProducerBindRequest,
     ProducerRule, homebrew_system_env, homebrew_user_env, mise_tracked_configs,
     mise_tracked_configs_with, scope_evidence,
@@ -102,6 +102,7 @@ impl Home {
             max_executable_bytes: 1 << 20,
             scope_limits: ScopeLimits::default(),
             selected: None,
+            estimate_tool: None,
         }
     }
 }
@@ -140,10 +141,10 @@ fn each_declaration_is_complete_and_has_fixed_arguments() {
         // Each argument is literal text or the scope root: no value of
         // user input and no home directory in the argument vector.
         assert!(
-            command
-                .arguments
-                .iter()
-                .all(|part| matches!(part, ParameterPart::Literal(_) | ParameterPart::ScopeRoot)),
+            command.arguments.iter().all(|part| matches!(
+                part,
+                ParameterPart::Literal(_) | ParameterPart::ScopeRoot | ParameterPart::Selection
+            )),
             "{}",
             spec.id
         );
@@ -630,7 +631,10 @@ fn each_spec_names_the_scope_root_to_its_producer() {
         // `simctl delete unavailable` acts on the default device set of
         // the user, which `simctl` uses with no option.
         assert!(
-            in_arguments || in_environment || spec.id == "simulator.devices",
+            in_arguments
+                || in_environment
+                || spec.id == "simulator.devices"
+                || spec.selection.is_some(),
             "{}",
             spec.id
         );
@@ -821,7 +825,8 @@ fn the_checks_at_admission_read_the_marker_and_the_guards_again() {
             (&rule, OwnerOperationKind::Prune),
             &root,
             (&home.path, &home.locations),
-            home.principal
+            home.principal,
+            &BindingFacts::new(home.principal, None),
         ),
         Ok(())
     );
@@ -831,7 +836,8 @@ fn the_checks_at_admission_read_the_marker_and_the_guards_again() {
             (&rule, OwnerOperationKind::Prune),
             &root,
             (&home.path, &home.locations),
-            home.principal
+            home.principal,
+            &BindingFacts::new(home.principal, None),
         ),
         Err(OWNER_SCOPE_UNMARKED)
     );
@@ -847,7 +853,8 @@ fn the_checks_at_admission_read_the_marker_and_the_guards_again() {
             (&other, OwnerOperationKind::Prune),
             &root,
             (&home.path, &home.locations),
-            home.principal
+            home.principal,
+            &BindingFacts::new(home.principal, None),
         ),
         Ok(())
     );
@@ -958,6 +965,7 @@ fn a_configured_location_is_the_scope_root_of_an_owner_rule() {
         max_executable_bytes: 1 << 20,
         scope_limits: ScopeLimits::default(),
         selected: None,
+        estimate_tool: None,
     };
     let bound = uv
         .bind(&request, &CancellationToken::new(), &WallScanClock)
@@ -1136,6 +1144,7 @@ fn the_checks_at_admission_read_the_location_again() {
             &root,
             (&home.path, &home.locations),
             home.principal,
+            &BindingFacts::new(home.principal, None),
         )
     };
     assert_eq!(check(), Ok(()));
@@ -1183,6 +1192,7 @@ fn bind_device(
 ) -> Result<super::ProducerBinding, ProducerBindError> {
     let request = ProducerBindRequest {
         selected: Some(device),
+        estimate_tool: None,
         ..home.request(include_clear)
     };
     rule.bind(&request, &CancellationToken::new(), &WallScanClock)
@@ -1284,6 +1294,7 @@ fn the_deletion_of_one_device_binds_its_directory_and_admission_makes_it_again()
             &set.join(DEVICE),
             (&home.path, &home.locations),
             home.principal,
+            &BindingFacts::new(home.principal, None),
         )
     };
     assert_eq!(check(), Ok(()));
@@ -1312,6 +1323,7 @@ fn the_deletion_of_one_device_binds_its_directory_and_admission_makes_it_again()
                 &root,
                 (&home.path, &home.locations),
                 home.principal,
+                &BindingFacts::new(home.principal, None),
             ),
             Err(super::OWNER_SCOPE_NOT_FIXED_ROOT),
             "{kind:?}"
@@ -1324,6 +1336,7 @@ fn the_deletion_of_one_device_binds_its_directory_and_admission_makes_it_again()
             &set,
             (&home.path, &home.locations),
             home.principal,
+            &BindingFacts::new(home.principal, None),
         ),
         Ok(())
     );
@@ -1486,4 +1499,475 @@ fn the_conda_rule_takes_its_root_from_condarc_or_a_location_and_has_no_default()
     let report = conda.scope(&home.host_with(&entries));
     assert_eq!(report.path.as_deref(), Some(located.as_path()));
     assert_eq!(report.outcome, RootOutcome::Examined);
+}
+
+const IMAGE: &str = "0F3A7C22-6B1D-4E55-8A90-123456789ABC";
+const SECOND_IMAGE: &str = "AAAAAAAA-6B1D-4E55-8A90-123456789ABC";
+const RUNTIME_ID: &str = "com.apple.CoreSimulator.SimRuntime.iOS-27-1";
+const OTHER_RUNTIME_ID: &str = "com.apple.CoreSimulator.SimRuntime.watchOS-27-0";
+
+fn runtime_root(home: &Home, images: &[(&str, &str)]) -> PathBuf {
+    write_owner_script(&home.tools, "xcrun", "exit 0").unwrap();
+    let root: PathBuf = home.path.join("system/CoreSimulator");
+    fs::create_dir_all(root.join("Images")).unwrap();
+    fs::write(
+        root.join("Images/images.plist"),
+        crate::rules::owner_tools::tests::images_plist(images),
+    )
+    .unwrap();
+    root
+}
+
+fn runtime_device(home: &Home, runtime: &str) {
+    let device: PathBuf = home
+        .path
+        .join("Library/Developer/CoreSimulator/Devices")
+        .join(DEVICE);
+    fs::create_dir_all(&device).unwrap();
+    fs::write(
+        device.join("device.plist"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>UDID</key><string>{DEVICE}</string><key>runtime</key><string>{runtime}</string><key>state</key><integer>1</integer></dict></plist>\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn estimate_tool(home: &Home, body: &str) -> crate::rules::owner_tools::engine::EngineTool {
+    let script: PathBuf = write_owner_script(&home.tools, "simctl-list", body).unwrap();
+    crate::rules::owner_tools::engine::EngineTool {
+        executables: vec![script],
+        interpreters: vec![(PathBuf::from("/bin/sh"), Vec::new())],
+        deadline: std::time::Duration::from_secs(5),
+    }
+}
+
+fn bind_runtime(
+    home: &Home,
+    root: &Path,
+    uuid: Option<&str>,
+    tool: &crate::rules::owner_tools::engine::EngineTool,
+) -> Result<super::ProducerBinding, ProducerBindError> {
+    let registry = home.registry();
+    let rule = registry
+        .producer("simulator.runtimes")
+        .unwrap()
+        .with_fixture_system_root(root);
+    let request = ProducerBindRequest {
+        selected: uuid,
+        estimate_tool: Some(tool),
+        ..home.request(true)
+    };
+    rule.bind(&request, &CancellationToken::new(), &WallScanClock)
+}
+
+const LIST_BODY: &str = "echo '{\"0F3A7C22-6B1D-4E55-8A90-123456789ABC\":{\"sizeBytes\":123456}}'";
+
+#[test]
+fn a_runtime_that_no_device_names_binds_with_its_selection_and_the_reported_size() {
+    let home = Home::new();
+    let root = runtime_root(
+        &home,
+        &[(IMAGE, RUNTIME_ID), (SECOND_IMAGE, OTHER_RUNTIME_ID)],
+    );
+    runtime_device(
+        &home,
+        OTHER_RUNTIME_ID
+            .replace("watchOS-27-0", "tvOS-27-0")
+            .as_str(),
+    );
+    let tool = estimate_tool(&home, LIST_BODY);
+    let bound = bind_runtime(&home, &root, Some(IMAGE), &tool).unwrap();
+    let binding = bound.binding;
+    assert_eq!(binding.selection.as_deref(), Some(IMAGE));
+    assert_eq!(binding.root_owner, home.principal);
+    assert_eq!(binding.layout, "coresimulator-runtime-images");
+    assert_eq!(&binding.arguments[..3], ["simctl", "runtime", "delete"]);
+    assert_eq!(binding.arguments[3], IMAGE);
+    let estimate = binding.tool_estimate.unwrap();
+    assert_eq!(
+        estimate.source,
+        svalnir_core::action::ToolEstimateSource::SimctlRuntimeList
+    );
+    assert_eq!(estimate.bytes.get(), 123_456);
+    let registry = home.registry();
+    let rule = registry.producer("simulator.runtimes").unwrap();
+    assert!(binding_agrees(&binding, rule.operation(), &home.path));
+    let mut other = binding.clone();
+    other.selection = Some(SECOND_IMAGE.to_owned());
+    assert!(!binding_agrees(&other, rule.operation(), &home.path));
+    other.selection = None;
+    assert!(!binding_agrees(&other, rule.operation(), &home.path));
+}
+
+#[test]
+fn a_runtime_that_a_device_names_is_refused() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID), (SECOND_IMAGE, RUNTIME_ID)]);
+    let tool = estimate_tool(&home, LIST_BODY);
+    assert!(bind_runtime(&home, &root, Some(IMAGE), &tool).is_ok());
+    runtime_device(&home, RUNTIME_ID);
+    for image in [IMAGE, SECOND_IMAGE] {
+        match bind_runtime(&home, &root, Some(image), &tool) {
+            Err(ProducerBindError::Guard(GuardOutcome::Refused { reason, .. })) => {
+                assert_eq!(reason, "runtime_in_use_by_device");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            super::simulator_runtime_unused((&root, &home.path), image, home.principal),
+            GuardOutcome::Refused {
+                reason: "runtime_in_use_by_device",
+                ..
+            }
+        ));
+    }
+    assert_eq!(
+        super::guard_code("runtime_in_use_by_device"),
+        "runtime_in_use_by_device"
+    );
+}
+
+#[test]
+fn an_unlisted_runtime_a_bad_selection_and_a_bad_images_plist_give_no_binding() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID)]);
+    let tool = estimate_tool(&home, LIST_BODY);
+    match bind_runtime(&home, &root, Some(SECOND_IMAGE), &tool) {
+        Err(ProducerBindError::Guard(GuardOutcome::Refused { reason, .. })) => {
+            assert_eq!(reason, "runtime_image_not_listed");
+        }
+        other => panic!("{other:?}"),
+    }
+    for selection in [None, Some("--help"), Some("../x"), Some("")] {
+        assert!(matches!(
+            bind_runtime(&home, &root, selection, &tool),
+            Err(ProducerBindError::SelectionNotValid)
+        ));
+    }
+    fs::write(root.join("Images/images.plist"), b"bplist00 broken").unwrap();
+    match bind_runtime(&home, &root, Some(IMAGE), &tool) {
+        Err(ProducerBindError::Guard(GuardOutcome::Refused { reason, .. })) => {
+            assert_eq!(reason, "runtime_images_not_readable");
+        }
+        other => panic!("{other:?}"),
+    }
+    fs::remove_file(root.join("Images/images.plist")).unwrap();
+    assert!(matches!(
+        bind_runtime(&home, &root, Some(IMAGE), &tool),
+        Err(ProducerBindError::NoScope(report))
+            if report.outcome == RootOutcome::Refused(OWNER_SCOPE_UNMARKED)
+    ));
+}
+
+#[test]
+fn a_tool_that_reports_no_size_gives_a_plan_with_no_estimate() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID)]);
+    for body in ["echo 'not json'", "exit 1", "echo '{}'"] {
+        let tool = estimate_tool(&home, body);
+        let bound = bind_runtime(&home, &root, Some(IMAGE), &tool).unwrap();
+        assert_eq!(bound.binding.tool_estimate, None, "{body}");
+    }
+}
+
+#[test]
+fn admission_accepts_no_scope_root_but_the_system_directory_for_the_runtime_rule() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID)]);
+    let registry = home.registry();
+    let rule = registry.producer("simulator.runtimes").unwrap();
+    let reference = rule.rule().reference.clone();
+    let check = |root: &Path, selection: Option<&str>| {
+        scope_evidence(
+            (&reference, OwnerOperationKind::Clear),
+            root,
+            (&home.path, &home.locations),
+            home.principal,
+            &BindingFacts::new(home.principal, selection),
+        )
+    };
+    assert_eq!(
+        check(&root, Some(IMAGE)),
+        Err(super::OWNER_SCOPE_NOT_FIXED_ROOT)
+    );
+    assert_eq!(
+        check(&home.path.join("other"), None),
+        Err(super::OWNER_SCOPE_NOT_FIXED_ROOT)
+    );
+    assert_eq!(
+        rule.spec().system_root,
+        Some(svalnir_core::action::SYSTEM_SCOPE_ROOT)
+    );
+}
+
+fn runtime_world_with_system_root(home: &Home) -> PathBuf {
+    let root = runtime_root(
+        home,
+        &[(IMAGE, RUNTIME_ID), (SECOND_IMAGE, OTHER_RUNTIME_ID)],
+    );
+    super::set_test_system_root(Some(root.clone()));
+    root
+}
+
+fn runtime_evidence(
+    home: &Home,
+    root: &Path,
+    facts: &BindingFacts<'_>,
+) -> Result<(), &'static str> {
+    let registry = home.registry();
+    let reference = registry
+        .producer("simulator.runtimes")
+        .unwrap()
+        .rule()
+        .reference
+        .clone();
+    scope_evidence(
+        (&reference, OwnerOperationKind::Clear),
+        root,
+        (&home.path, &home.locations),
+        home.principal,
+        facts,
+    )
+}
+
+#[test]
+fn admission_of_the_runtime_rule_passes_with_the_fixture_system_root_and_checks_each_fact() {
+    let home = Home::new();
+    let root = runtime_world_with_system_root(&home);
+    let good = BindingFacts::new(home.principal, Some(IMAGE));
+    assert_eq!(runtime_evidence(&home, &root, &good), Ok(()));
+    let lower = BindingFacts::new(home.principal, Some("0f3a7c22-6b1d-4e55-8a90-123456789abc"));
+    assert_eq!(
+        runtime_evidence(&home, &root, &lower),
+        Err(super::OWNER_SELECTION_NOT_VALID)
+    );
+    let none = BindingFacts::new(home.principal, None);
+    assert_eq!(
+        runtime_evidence(&home, &root, &none),
+        Err(super::OWNER_SELECTION_NOT_VALID)
+    );
+    let unlisted = BindingFacts::new(home.principal, Some("BBBBBBBB-6B1D-4E55-8A90-123456789ABC"));
+    assert_eq!(
+        runtime_evidence(&home, &root, &unlisted),
+        Err("runtime_image_not_listed")
+    );
+    let root_owned = BindingFacts::new(Uid::new(0), Some(IMAGE));
+    assert_eq!(runtime_evidence(&home, &root, &root_owned), Ok(()));
+    assert_eq!(
+        runtime_evidence(&home, &home.path.join("other"), &root_owned),
+        Err(super::OWNER_SCOPE_OWNER_NOT_PERMITTED)
+    );
+    runtime_device(&home, RUNTIME_ID);
+    assert_eq!(
+        runtime_evidence(&home, &root, &good),
+        Err("runtime_in_use_by_device")
+    );
+    fs::remove_file(root.join("Images/images.plist")).unwrap();
+    assert_eq!(
+        runtime_evidence(&home, &root, &good),
+        Err(OWNER_SCOPE_UNMARKED)
+    );
+}
+
+#[test]
+fn a_root_owner_is_refused_for_each_scope_but_the_system_root_of_its_rule() {
+    let home = Home::new();
+    let root = runtime_world_with_system_root(&home);
+    let registry = home.registry();
+    let mise = registry
+        .producer("mise.cache")
+        .unwrap()
+        .rule()
+        .reference
+        .clone();
+    let facts = BindingFacts::new(Uid::new(0), None);
+    assert_eq!(
+        scope_evidence(
+            (&mise, OwnerOperationKind::Prune),
+            &root,
+            (&home.path, &home.locations),
+            home.principal,
+            &facts
+        ),
+        Err(super::OWNER_SCOPE_OWNER_NOT_PERMITTED)
+    );
+    let estimated = BindingFacts {
+        has_estimate: true,
+        ..BindingFacts::new(home.principal, None)
+    };
+    assert_eq!(
+        scope_evidence(
+            (&mise, OwnerOperationKind::Prune),
+            &home.path.join("x"),
+            (&home.path, &home.locations),
+            home.principal,
+            &estimated
+        ),
+        Err(super::OWNER_SELECTION_NOT_VALID)
+    );
+}
+
+#[test]
+fn the_root_check_accepts_a_root_owner_for_the_system_root_only() {
+    use crate::rules::unit::root_owner_agrees;
+    let principal = Uid::new(501);
+    let system = Path::new(svalnir_core::action::SYSTEM_SCOPE_ROOT);
+    assert!(root_owner_agrees(system, Uid::new(0), principal));
+    assert!(root_owner_agrees(system, principal, principal));
+    assert!(!root_owner_agrees(system, Uid::new(502), principal));
+    assert!(!root_owner_agrees(
+        Path::new("/Library/Developer/CoreSimulator/Images"),
+        Uid::new(0),
+        principal
+    ));
+    assert!(!root_owner_agrees(
+        Path::new("/Users/a/x"),
+        Uid::new(0),
+        principal
+    ));
+}
+
+#[test]
+fn a_device_without_a_runtime_and_a_device_in_another_set_refuse_the_runtime() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID)]);
+    let tool = estimate_tool(&home, LIST_BODY);
+    let device = home
+        .path
+        .join("Library/Developer/CoreSimulator/Devices")
+        .join(DEVICE);
+    fs::create_dir_all(&device).unwrap();
+    fs::write(
+        device.join("device.plist"),
+        format!("<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict><key>UDID</key><string>{DEVICE}</string></dict></plist>\n"),
+    )
+    .unwrap();
+    match bind_runtime(&home, &root, Some(IMAGE), &tool) {
+        Err(ProducerBindError::Guard(GuardOutcome::Refused { reason, .. })) => {
+            assert_eq!(reason, "runtime_devices_not_readable");
+        }
+        other => panic!("{other:?}"),
+    }
+    fs::remove_dir_all(home.path.join("Library/Developer/CoreSimulator")).unwrap();
+    assert!(bind_runtime(&home, &root, Some(IMAGE), &tool).is_ok());
+    for set in [
+        "Library/Developer/XCTestDevices",
+        "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
+    ] {
+        let device = home.path.join(set).join(DEVICE);
+        fs::create_dir_all(&device).unwrap();
+        fs::write(
+            device.join("device.plist"),
+            format!("<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict><key>UDID</key><string>{DEVICE}</string><key>runtime</key><string>{RUNTIME_ID}</string></dict></plist>\n"),
+        )
+        .unwrap();
+        assert!(matches!(
+            bind_runtime(&home, &root, Some(IMAGE), &tool),
+            Err(ProducerBindError::Guard(GuardOutcome::Refused {
+                reason: "runtime_in_use_by_device",
+                ..
+            }))
+        ));
+        fs::remove_dir_all(home.path.join(set)).unwrap();
+    }
+}
+
+#[test]
+fn a_uuid_that_two_images_have_is_refused_and_the_selection_is_upper_case() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID), (IMAGE, OTHER_RUNTIME_ID)]);
+    let tool = estimate_tool(&home, LIST_BODY);
+    match bind_runtime(&home, &root, Some(IMAGE), &tool) {
+        Err(ProducerBindError::Guard(GuardOutcome::Refused { reason, .. })) => {
+            assert_eq!(reason, "runtime_image_ambiguous");
+        }
+        other => panic!("{other:?}"),
+    }
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID)]);
+    let bound = bind_runtime(&home, &root, Some(&IMAGE.to_ascii_lowercase()), &tool).unwrap();
+    assert_eq!(bound.binding.selection.as_deref(), Some(IMAGE));
+    assert_eq!(bound.binding.arguments[3], IMAGE);
+    assert!(bound.binding.tool_estimate.is_some());
+}
+
+#[test]
+fn the_runtime_guard_with_no_selection_refuses() {
+    let home = Home::new();
+    let outcome = super::guard_of(
+        super::Guard::SimulatorRuntimeUnused,
+        &home.path,
+        &home.path,
+        home.principal,
+        None,
+    );
+    assert!(matches!(
+        outcome,
+        GuardOutcome::Refused {
+            reason: "owner_selection_not_valid",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_root_of_another_owner_is_refused_for_each_caller_and_a_root_owner_for_an_unknown_rule() {
+    use crate::rules::model::{DiscoveryError, DiscoveryScope};
+    use crate::rules::unit::RootView;
+    let home = Home::new();
+    let root = home.path.join("cache");
+    fs::create_dir(&root).unwrap();
+    let bound = crate::rules::eviction::bind_root(&root).unwrap();
+    let scope = DiscoveryScope {
+        root: &bound.binding,
+        principal: Uid::new(home.principal.get() + 1),
+        protected_paths: &[],
+        user_exclusions: &[],
+    };
+    let mounts = MountTable::read().unwrap();
+    assert!(matches!(
+        RootView::open(&scope, &mounts),
+        Err(DiscoveryError::RootOwner)
+    ));
+    assert!(matches!(
+        RootView::open_with(&scope, &mounts, Some(root.as_path())),
+        Err(DiscoveryError::RootOwner)
+    ));
+    let registry = home.registry();
+    let unknown = registry
+        .rules()
+        .into_iter()
+        .find(|rule| rule.reference.id.as_str() == "xcode.inactive-derived-data")
+        .unwrap()
+        .reference
+        .clone();
+    assert_eq!(
+        scope_evidence(
+            (&unknown, OwnerOperationKind::Clear),
+            Path::new(svalnir_core::action::SYSTEM_SCOPE_ROOT),
+            (&home.path, &home.locations),
+            home.principal,
+            &BindingFacts::new(Uid::new(0), None),
+        ),
+        Err(super::OWNER_SCOPE_OWNER_NOT_PERMITTED)
+    );
+}
+
+#[test]
+fn a_device_set_that_is_a_link_refuses_the_runtime() {
+    let home = Home::new();
+    let root = runtime_root(&home, &[(IMAGE, RUNTIME_ID)]);
+    let tool = estimate_tool(&home, LIST_BODY);
+    let real = home.path.join("real-devices");
+    fs::create_dir(&real).unwrap();
+    let set = home.path.join("Library/Developer/XCTestDevices");
+    fs::create_dir_all(set.parent().unwrap()).unwrap();
+    symlink(&real, &set).unwrap();
+    assert!(matches!(
+        bind_runtime(&home, &root, Some(IMAGE), &tool),
+        Err(ProducerBindError::Guard(GuardOutcome::Refused {
+            reason: "runtime_devices_not_readable",
+            ..
+        }))
+    ));
 }

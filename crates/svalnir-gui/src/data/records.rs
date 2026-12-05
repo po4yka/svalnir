@@ -772,6 +772,9 @@ pub enum EffectRow {
         measured: u64,
         bytes: u64,
     },
+    ToolEstimate {
+        bytes: u64,
+    },
     /// An observation of a kind that this build does not know.
     Unrecognized,
 }

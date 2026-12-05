@@ -880,6 +880,7 @@ impl Driver {
                             pressure_after = after.value().cloned();
                         }
                         ResourceEffect::ScopeAllocation(_)
+                        | ResourceEffect::ToolEstimate(_)
                         | ResourceEffect::FootprintBeforeStop { .. }
                         | ResourceEffect::Unrecognized => {}
                     }

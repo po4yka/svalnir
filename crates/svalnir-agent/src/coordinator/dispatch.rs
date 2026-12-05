@@ -15,7 +15,7 @@ use svalnir_core::action::{
     EnvelopeContent, ErrorFamily, Escalation, EvidenceBinding, NativeResult, Operation,
     OperationState, PLAN_SCHEMA_VERSION, PlanTarget, PlannedStep, RequestEnvelope, Reservation,
     ResourceEffect, StepLimits, StepState, StopReason, TargetBinding, TargetEffect, TargetResult,
-    TargetResultRecord, VolatileJournal, VolatileJournalError, WorkCharge,
+    TargetResultRecord, ToolEstimateEffect, VolatileJournal, VolatileJournalError, WorkCharge,
 };
 use svalnir_core::grant::{ActionRequest, RefusalReason};
 use svalnir_core::id::{OperationId, StepId, TargetId, VolumeId};
@@ -867,6 +867,11 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             &owner.root_path.to_path_buf(),
             (home, &locations),
             owner.owner,
+            &crate::rules::producers::BindingFacts {
+                selection: owner.selection.as_deref(),
+                root_owner: owner.root_owner,
+                has_estimate: owner.tool_estimate.is_some(),
+            },
         )
         .err()
         .map(|code| (code, ErrorFamily::Eligibility))
@@ -1199,6 +1204,29 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                             "owner operation ended"
                         );
                     }
+                }
+                let estimate =
+                    active
+                        .plan
+                        .targets
+                        .iter()
+                        .find_map(|target| match &target.binding {
+                            TargetBinding::OwnerOperation(owner)
+                                if target.target_id == step.target_id =>
+                            {
+                                owner.tool_estimate
+                            }
+                            _ => None,
+                        });
+                if let Some(estimate) = estimate
+                    && matches!(result.effect, TargetEffect::OperationCompleted)
+                {
+                    active
+                        .scope_effects
+                        .push(ResourceEffect::ToolEstimate(ToolEstimateEffect {
+                            target_id: step.target_id.clone(),
+                            estimate,
+                        }));
                 }
                 Ok(result)
             }
@@ -2253,6 +2281,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 }
             }
             ResourceEffect::ScopeAllocation(_)
+            | ResourceEffect::ToolEstimate(_)
             | ResourceEffect::FootprintBeforeStop { .. }
             | ResourceEffect::Unrecognized => false,
         });

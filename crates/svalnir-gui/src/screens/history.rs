@@ -148,6 +148,12 @@ pub fn resource_text(effect: &EffectRow) -> String {
             };
             format!("Footprint before the stop {value} {unit}{count}, not reclaimed memory")
         }
+        EffectRow::ToolEstimate { bytes } => {
+            let (value, unit) = format_bytes(*bytes);
+            format!(
+                "Size reported by the tool at the plan {value} {unit}, not a measurement and not a change of the capacity"
+            )
+        }
         EffectRow::Unrecognized => {
             "An observation of a kind that this build does not know".to_owned()
         }

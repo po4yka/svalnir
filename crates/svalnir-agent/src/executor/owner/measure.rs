@@ -36,6 +36,35 @@ impl Default for ScopeLimits {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_SYSTEM_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_system_root(root: Option<std::path::PathBuf>) {
+    TEST_SYSTEM_ROOT.with(|cell| *cell.borrow_mut() = root);
+}
+
+fn system_root() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(root) = TEST_SYSTEM_ROOT.with(|cell| cell.borrow().clone()) {
+        return root;
+    }
+    std::path::PathBuf::from(svalnir_core::action::SYSTEM_SCOPE_ROOT)
+}
+
+pub(crate) fn measured_path(root: &Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    if root != system_root() {
+        return Some(root.to_path_buf());
+    }
+    let child: std::path::PathBuf = root.join(svalnir_core::action::SYSTEM_SCOPE_MEASURED_CHILD);
+    let found = std::fs::symlink_metadata(&child).ok()?;
+    let parent = std::fs::symlink_metadata(root).ok()?;
+    (found.is_dir() && found.dev() == parent.dev()).then_some(child)
+}
+
 /// Measures the scope at `root` with the read-only scanner.
 ///
 /// The scan reads metadata only and stays on the device of the root. The
@@ -49,9 +78,10 @@ pub fn measure_scope(
     cancel: &CancellationToken,
     clock: &dyn ScanClock,
 ) -> Option<ScopeMeasurement> {
+    let measured: std::path::PathBuf = measured_path(root)?;
     let request: ScanRequest = ScanRequest {
         scan_id: ScanId::new(SCOPE_SCAN_ID).ok()?,
-        root: LosslessPath::from_path(root).ok()?,
+        root: LosslessPath::from_path(&measured).ok()?,
         limits: ScanLimits {
             max_depth: limits.max_depth,
             max_entries: limits.max_entries,

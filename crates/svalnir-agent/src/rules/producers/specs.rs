@@ -8,7 +8,7 @@
 //! configuration files of the producer, as for the cache rules, or is the
 //! documented default.
 
-use svalnir_core::action::{OwnerOperationBound, OwnerOperationKind};
+use svalnir_core::action::{OwnerOperationBound, OwnerOperationKind, ToolEstimateSource};
 use svalnir_core::policy::RebuildCost;
 
 use super::{Guard, NameForm, Part, ProducerBase, ProducerSpec, SelectedCommand};
@@ -170,6 +170,9 @@ pub const MISE_CACHE: ProducerSpec = ProducerSpec {
     lookup: "The root is the default of macOS. Plonge runs `mise cache path`; Svalnir runs no query and gives the root to mise in `MISE_CACHE_DIR`.",
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `mise.installs`.
@@ -204,6 +207,9 @@ pub const MISE_INSTALLS: ProducerSpec = ProducerSpec {
     lookup: "The root is the default installs directory of mise, or a configured location. Svalnir runs no query and gives the root to mise in `MISE_INSTALLS_DIR`.",
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `uv.cache`, revision 2.
@@ -250,6 +256,9 @@ pub const UV_CACHE: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `pnpm.content-store`, revision 2.
@@ -296,6 +305,9 @@ pub const PNPM_STORE: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `go.build-cache`, revision 2.
@@ -333,6 +345,9 @@ pub const GO_BUILD: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `go.module-cache`.
@@ -369,6 +384,9 @@ pub const GO_MODULES: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `homebrew.cleanup`, revision 2.
@@ -409,6 +427,9 @@ pub const HOMEBREW_CLEANUP: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `npm.content-cache`.
@@ -459,6 +480,9 @@ pub const NPM_CACHE: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `yarn.cache`, revision 2: the global cache of Yarn 1.
@@ -501,6 +525,9 @@ pub const YARN_CACHE: ProducerSpec = ProducerSpec {
     lookup: FROM_FILES,
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The rule `pip.cache`.
@@ -549,6 +576,9 @@ pub const PIP_CACHE: ProducerSpec = ProducerSpec {
     lookup: "The root is the default of macOS: the keys of `pip.conf` are in sections, which Svalnir does not read, and the command gives `--isolated`. Plonge runs `pip cache dir`; Svalnir runs no query.",
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 const CCACHE_ROOT: RootSpec = RootSpec {
@@ -605,6 +635,9 @@ pub const CCACHE_CACHE: ProducerSpec = ProducerSpec {
     lookup: "The root is the default of macOS. A legacy `~/.ccache` or a `cache_dir` key of a configuration file is not read. Svalnir runs no query and gives the root to ccache in `CCACHE_DIR`.",
     location: LocationForm::NotAccepted,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 const CONDA_ROOT: RootSpec = RootSpec {
@@ -670,6 +703,9 @@ pub const CONDA_PACKAGES: ProducerSpec = ProducerSpec {
     lookup: "The root is the first entry of `pkgs_dirs` of `~/.condarc`, or a configured location; the rule has no default root. Svalnir runs no query and gives the root to conda in `CONDA_PKGS_DIRS`.",
     location: LocationForm::Itself,
     selected: None,
+    system_root: None,
+    selection: None,
+    estimate: None,
 };
 
 /// The device set of the simulator devices of the user.
@@ -732,10 +768,57 @@ pub const SIMULATOR_DEVICES: ProducerSpec = ProducerSpec {
     lookup: "The root is the default device set of the user. Svalnir runs no `simctl list`: it starts the simulator service of the user, which is more than a read of the disk. The plan of one device is made from its `device.plist`.",
     location: LocationForm::NotAccepted,
     selected: Some(&SIMULATOR_DEVICE_DELETE),
+    system_root: None,
+    selection: None,
+    estimate: None,
+};
+
+pub const SIMULATOR_RUNTIMES: ProducerSpec = ProducerSpec {
+    id: "simulator.runtimes",
+    producer: "coresimulator",
+    base: ProducerBase::Own {
+        rebuild_cost: RebuildCost::High,
+    },
+    layout: "coresimulator-runtime-images",
+    kind: OwnerOperationKind::Clear,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: "`simctl` asks the simulator service to delete the runtime and, for a disk image, to shut down each booted simulator and to unmount the image first. The binding covers `xcrun` only. The bytes of a cryptex runtime are in `/System/Library/AssetsV2`, outside the scope root, so the measurement of the scope root does not see the effect.",
+    root: &SIMULATOR_RUNTIMES_ROOT,
+    exclusions: &[],
+    executables: &[Location::Absolute("/usr/bin/xcrun")],
+    interpreters: &[],
+    arguments: &[
+        Part::Literal("simctl"),
+        Part::Literal("runtime"),
+        Part::Literal("delete"),
+        Part::Selection,
+    ],
+    environment: &[HOME, SYSTEM_PATH],
+    deadline_seconds: 300,
+    effect: "The simulator service deletes the one selected runtime image, which no device of the user names, and frees the space of its image. The figure that simctl reported for the image at the plan is the estimate.",
+    regeneration: "A deleted runtime needs a new download to use again.",
+    whole_cache: false,
+    default_below: None,
+    guard: Guard::SimulatorRuntimeUnused,
+    processes: &["simctl"],
+    markers: &[Marker::RootOrUserFile("Images/images.plist")],
+    lookup: "The root is the system directory of the simulator runtimes, and no other place. The runtime is the image UUID that the user selects. Svalnir runs no `simctl list`; the one read query `simctl runtime list -j` gives the figure of the estimate.",
+    location: LocationForm::NotAccepted,
+    selected: None,
+    system_root: Some("/Library/Developer/CoreSimulator"),
+    selection: Some(NameForm::ImageUuid),
+    estimate: Some(ToolEstimateSource::SimctlRuntimeList),
+};
+
+const SIMULATOR_RUNTIMES_ROOT: RootSpec = RootSpec {
+    sources: &[],
+    default: None,
+    disabled_value: None,
+    units: &[],
 };
 
 /// The rules of this module, in the sequence of the report.
-pub const PRODUCER_SPECS: [ProducerSpec; 13] = [
+pub const PRODUCER_SPECS: [ProducerSpec; 14] = [
     MISE_CACHE,
     MISE_INSTALLS,
     UV_CACHE,
@@ -749,4 +832,5 @@ pub const PRODUCER_SPECS: [ProducerSpec; 13] = [
     SIMULATOR_DEVICES,
     CCACHE_CACHE,
     CONDA_PACKAGES,
+    SIMULATOR_RUNTIMES,
 ];

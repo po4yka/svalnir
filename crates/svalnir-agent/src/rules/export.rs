@@ -370,7 +370,7 @@ fn cache_marker(marker: Marker) -> MarkerAlternative {
     match marker {
         Marker::ChildDirectory(path) => directory(path),
         Marker::Directory => alternative(MarkerForm::UnitIsDirectory, None),
-        Marker::File(path) => file(path),
+        Marker::File(path) | Marker::RootOrUserFile(path) => file(path),
         Marker::FilePrefix { file, prefix } => MarkerAlternative {
             form: MarkerForm::FileWithPrefix,
             path: Some(file.to_owned()),
@@ -491,6 +491,7 @@ pub fn command_line(arguments: &[ParameterPart]) -> String {
             ParameterPart::ScopeRoot => "ROOT",
             ParameterPart::HomeDirectory => "HOME",
             ParameterPart::ScopeRootName => "ROOT_NAME",
+            ParameterPart::Selection => "SELECTION",
         })
         .collect::<Vec<&str>>()
         .join(" ")

@@ -103,6 +103,7 @@ The owner answered the open points of the analysis of the remaining work. Each d
 The owner answered the points that blocked four Milestone 4 tasks.
 
 - `RULE-12`: an owner operation may take `/Library/Developer/CoreSimulator` (owned by the system, outside the home directory) as its scope root for `simctl runtime delete`, and no other system path. The operation stays manual and `proposed`, with the marker and the checks before the step.
+- `RULE-12` design (A): the root is `/Library/Developer/CoreSimulator` with the marker `Images/images.plist`; the runtime is selected by the image UUID that `images.plist` lists; a runtime whose runtime identifier a `device.plist` of the user names is refused; the effect is the size that `simctl` reports for the image, apart from the observed capacity change. The `xcodebuild` component part stays out: its manual page has no component deletion command.
 - `RULE-14` (a): the effect of a prune of the container engine is the estimate that `docker system df` reports before and after (a fixed read), recorded apart from the observed capacity change.
 - `SCAN-12`: the entry budget is split in equal shares across the units before the walk; a unit that uses all of its share is incomplete; the result is deterministic.
 - `RULE-23`: the Conda root comes only from `pkgs_dirs` of `.condarc` and from `[[cleanup.caches.locations]]`; with neither, the rule finds no root.
@@ -1284,6 +1285,8 @@ P3 · M · M4 · merges 1
 - **Behavior**: Two owner operations of the kind `clear`: the runtime deletion command of `simctl` for one runtime that no device of the user names, and the component deletion command of `xcodebuild` for a named component of the selected Xcode.
 - **Changes**: `svalnir-agent` (`rules::owner_tools`). Specification first: `docs/CLEANUP_RULES.md` section 9.
 - **Accept**: With fake tools: a runtime that a device names is refused.
+- **Decision (2026-12-05)**: Design (A). The scope root is `/Library/Developer/CoreSimulator` with the marker `Images/images.plist`; the runtime is selected by the image UUID that `images.plist` lists; a runtime whose runtime identifier a `device.plist` of the user names is refused; the effect is recorded as the size that `simctl` reports for the image (a tool-reported estimate), apart from the observed capacity change.
+- **State**: In code on 2026-12-05, not validated on a host. The rule `simulator.runtimes` (revision `r1`, layout `coresimulator-runtime-images`, `rules::producers`) has the owner operation `xcrun simctl runtime delete UUID` (kind `clear`, manual only, `proposed`) on the system scope root, with the guard on the selection at the plan, at admission, and before the step (`runtime_image_not_listed`, `runtime_in_use_by_device`), the read query `xcrun simctl runtime list -j` for the estimate, the binding fields `root_owner`, `selection`, and `tool_estimate` (plan schema version 14), and the resource effect `tool_estimate` for backlog task `RULE-14` (a) to reuse. The `xcodebuild` component part stays out: the manual page of the selected Xcode has no component deletion command.
 - **Depends**: `RULE-11`.
 
 ### RULE-13 — Read-only usage report of a container engine

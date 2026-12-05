@@ -5,8 +5,8 @@
 //! The reader accepts one form only: a `bplist00` file whose top object is
 //! a dictionary with string keys. It decodes the values that are ASCII or
 //! UTF-16 strings, integers of at most 8 bytes, and booleans; another
-//! value is [`Scalar::Other`]. It reads no nested container, so a value
-//! that is an array or a dictionary is not examined. A file that does not
+//! value is [`Scalar::Other`]. `parse_dictionary` reads no nested container;
+//! `parse_runtime_images` reads only the path of `images.plist`. A file that does not
 //! have this form gives `None`, and the caller does not recognize the
 //! layout.
 
@@ -160,10 +160,7 @@ impl Reader<'_> {
     }
 }
 
-/// The entries of the top dictionary of the binary property list
-/// `bytes`, in the sequence of the file. `None` when the file does not
-/// have the accepted form, or has a key two times.
-pub(super) fn parse_dictionary(bytes: &[u8]) -> Option<Vec<(String, Scalar)>> {
+fn open(bytes: &[u8]) -> Option<Reader<'_>> {
     if bytes.get(..8)? != b"bplist00" || bytes.len() < 8 + 32 {
         return None;
     }
@@ -189,23 +186,79 @@ pub(super) fn parse_dictionary(bytes: &[u8]) -> Option<Vec<(String, Scalar)>> {
     {
         return None;
     }
-    let reader: Reader<'_> = Reader { bytes, trailer };
-    let top: usize = reader.offset(reader.trailer.top)?;
-    let (kind, count, references) = reader.header(top)?;
-    if kind != 0xd || count > MAX_ENTRIES {
-        return None;
-    }
-    let mut entries: Vec<(String, Scalar)> = Vec::new();
-    for index in 0..count {
-        let key: String = reader.text(reader.reference(references, index)?)?;
-        let value: Scalar =
-            reader.scalar(reader.reference(references, count.checked_add(index)?)?)?;
-        if entries.iter().any(|(known, _)| *known == key) {
+    Some(Reader { bytes, trailer })
+}
+
+impl Reader<'_> {
+    fn dictionary(&self, index: u64) -> Option<Vec<(String, u64)>> {
+        let (kind, count, references) = self.header(self.offset(index)?)?;
+        if kind != 0xd || count > MAX_ENTRIES {
             return None;
         }
-        entries.push((key, value));
+        let mut entries: Vec<(String, u64)> = Vec::new();
+        for position in 0..count {
+            let key: String = self.text(self.reference(references, position)?)?;
+            let value: u64 = self.reference(references, count.checked_add(position)?)?;
+            if entries.iter().any(|(known, _)| *known == key) {
+                return None;
+            }
+            entries.push((key, value));
+        }
+        Some(entries)
     }
-    Some(entries)
+
+    fn array(&self, index: u64) -> Option<Vec<u64>> {
+        let (kind, count, references) = self.header(self.offset(index)?)?;
+        if kind != 0xa || count > MAX_ENTRIES {
+            return None;
+        }
+        (0..count)
+            .map(|position| self.reference(references, position))
+            .collect()
+    }
+}
+
+/// The entries of the top dictionary of the binary property list
+/// `bytes`, in the sequence of the file. `None` when the file does not
+/// have the accepted form, or has a key two times.
+pub(super) fn parse_dictionary(bytes: &[u8]) -> Option<Vec<(String, Scalar)>> {
+    let reader: Reader<'_> = open(bytes)?;
+    reader
+        .dictionary(reader.trailer.top)?
+        .into_iter()
+        .map(|(key, value)| Some((key, reader.scalar(value)?)))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuntimeImage {
+    pub(crate) uuid: String,
+    pub(crate) runtime_identifier: String,
+}
+
+pub(crate) fn parse_runtime_images(bytes: &[u8]) -> Option<Vec<RuntimeImage>> {
+    let reader: Reader<'_> = open(bytes)?;
+    let top: Vec<(String, u64)> = reader.dictionary(reader.trailer.top)?;
+    let images: u64 = top.iter().find(|(key, _)| key == "images")?.1;
+    reader
+        .array(images)?
+        .into_iter()
+        .map(|image| {
+            let fields: Vec<(String, u64)> = reader.dictionary(image)?;
+            let field = |name: &str| {
+                fields
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| *value)
+            };
+            let info: Vec<(String, u64)> = reader.dictionary(field("runtimeInfo")?)?;
+            let identifier: u64 = info.iter().find(|(key, _)| key == "bundleIdentifier")?.1;
+            Some(RuntimeImage {
+                uuid: reader.text(field("uuid")?)?,
+                runtime_identifier: reader.text(identifier)?,
+            })
+        })
+        .collect()
 }
 
 /// The fuzz entry of the binary property list parser (`fuzz/`, VAL-14):

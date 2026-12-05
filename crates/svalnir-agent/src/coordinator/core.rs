@@ -1147,6 +1147,11 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 &owner.root_path.to_path_buf(),
                 (home, &locations),
                 owner.owner,
+                &crate::rules::producers::BindingFacts {
+                    selection: owner.selection.as_deref(),
+                    root_owner: owner.root_owner,
+                    has_estimate: owner.tool_estimate.is_some(),
+                },
             ) {
                 return Err(Box::new(admission_error(
                     code,

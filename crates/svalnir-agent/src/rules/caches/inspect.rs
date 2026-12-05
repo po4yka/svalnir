@@ -433,6 +433,10 @@ pub(in crate::rules) fn has_marker(path: &Path, marker: Marker, principal: Uid) 
         Marker::Directory => true,
         Marker::File(name) => lstat(&path.join(name))
             .is_ok_and(|child| child.kind == ObjectKind::RegularFile && child.owner == principal),
+        Marker::RootOrUserFile(name) => lstat(&path.join(name)).is_ok_and(|child| {
+            child.kind == ObjectKind::RegularFile
+                && (child.owner == principal || child.owner.get() == 0)
+        }),
         Marker::ChildDirectory(name) => {
             lstat(&path.join(name)).is_ok_and(|child| child.kind == ObjectKind::Directory)
         }
@@ -473,7 +477,7 @@ pub(in crate::rules) fn check_scope_root(
     path: &Path,
     host: &InspectionHost<'_>,
     home: &Path,
-    mounts: &MountTable,
+    (mounts, system_root): (&MountTable, Option<&Path>),
 ) -> Result<crate::rules::eviction::BoundRoot, RootOutcome> {
     let refused = RootOutcome::Refused;
     match host.locations.of_text(path) {
@@ -516,8 +520,8 @@ pub(in crate::rules) fn check_scope_root(
         protected_paths: &protected,
         user_exclusions: host.user_exclusions,
     };
-    let view: RootView =
-        RootView::open(&scope, mounts).map_err(|error| refused(refusal_name(&error)))?;
+    let view: RootView = RootView::open_with(&scope, mounts, system_root)
+        .map_err(|error| refused(refusal_name(&error)))?;
     if is_in_project(path, home) {
         return Err(refused("root_in_project"));
     }

@@ -883,3 +883,22 @@ fn a_listing_that_stays_full_or_fails_is_not_complete() {
     // A call that fails is no result, not an empty list.
     assert_eq!(native::list_complete(4, 16, |_| -1), None);
 }
+
+#[test]
+fn only_the_system_scope_root_is_measured_below_its_images_directory() {
+    let (_directory, base) = base();
+    let root: PathBuf = base.join("system");
+    fs::create_dir_all(&root).unwrap();
+    super::set_test_system_root(Some(root.clone()));
+    assert_eq!(super::measured_path(&root), None);
+    fs::create_dir(root.join("Images")).unwrap();
+    assert_eq!(super::measured_path(&root), Some(root.join("Images")));
+    let other: PathBuf = base.join("other");
+    fs::create_dir(&other).unwrap();
+    assert_eq!(super::measured_path(&other), Some(other.clone()));
+    fs::remove_dir(root.join("Images")).unwrap();
+    fs::create_dir(base.join("elsewhere")).unwrap();
+    symlink(base.join("elsewhere"), root.join("Images")).unwrap();
+    assert_eq!(super::measured_path(&root), None);
+    super::set_test_system_root(None);
+}

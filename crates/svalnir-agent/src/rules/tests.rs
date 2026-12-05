@@ -179,7 +179,7 @@ fn the_registry_has_twenty_rules_and_each_layout_is_proposed() {
     // `rules::producers` with their own declaration.
     // The clear rules come after them.
     let clear: usize = super::clear::CLEAR_SPECS.len();
-    assert_eq!(rules.len(), 22 + clear);
+    assert_eq!(rules.len(), 23 + clear);
     let statuses = registry.statuses();
     // One layout for each of the two rules, two for `pnpm.content-store`
     // and for `yarn.cache`, one for each other cache rule, 134 for
@@ -192,7 +192,7 @@ fn the_registry_has_twenty_rules_and_each_layout_is_proposed() {
     // of the scope root of each of the thirteen rules with an owner operation.
     // A clear rule has one layout, and `xcode.inactive-derived-data` has a
     // second layout for an orphan project directory.
-    assert_eq!(statuses.len(), 168 + clear);
+    assert_eq!(statuses.len(), 169 + clear);
     for status in &statuses {
         assert_eq!(status.lifecycle, LifecycleState::Proposed);
         assert_eq!(status.permitted_modes.len(), 0);

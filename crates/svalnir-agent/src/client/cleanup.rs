@@ -254,9 +254,11 @@ pub fn owner_rule_selected<'a>(
     if !permits_owner(rule) {
         return Err(RuleSelectionError::ModeNotValidated);
     }
-    let kind: OwnerOperationKind = match selected {
-        None => rule.spec().kind,
-        Some(child) => match rule.spec().selected {
+    let kind: OwnerOperationKind = match (selected, rule.spec().selection) {
+        (None, None) => rule.spec().kind,
+        (Some(value), Some(form)) if form.accepts(value) => rule.spec().kind,
+        (_, Some(_)) => return Err(RuleSelectionError::SelectionNotValid),
+        (Some(child), None) => match rule.spec().selected {
             Some(command) if command.name_form.accepts(child) => command.kind,
             _ => return Err(RuleSelectionError::SelectionNotValid),
         },
@@ -565,6 +567,8 @@ pub fn owner_bind_request<'a>(
         max_executable_bytes: MAX_PRODUCER_EXECUTABLE_BYTES,
         scope_limits: ScopeLimits::default(),
         selected: None,
+        #[cfg(any(test, feature = "test-support"))]
+        estimate_tool: None,
     }
 }
 

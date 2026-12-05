@@ -47,6 +47,7 @@ pub enum ParameterPart {
     ScopeRoot,
     HomeDirectory,
     ScopeRootName,
+    Selection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -108,9 +109,10 @@ fn is_confined_path(path: &LosslessPath, absolute: bool) -> bool {
 fn is_valid_part(part: &ParameterPart) -> bool {
     match part {
         ParameterPart::Literal(text) => text.len() <= MAX_OWNER_TEXT_BYTES && !text.contains('\0'),
-        ParameterPart::ScopeRoot | ParameterPart::HomeDirectory | ParameterPart::ScopeRootName => {
-            true
-        }
+        ParameterPart::ScopeRoot
+        | ParameterPart::HomeDirectory
+        | ParameterPart::ScopeRootName
+        | ParameterPart::Selection => true,
     }
 }
 
@@ -191,6 +193,7 @@ impl Check for OwnerOperationDeclaration {
 pub struct ParameterValues<'a> {
     pub scope_root: &'a str,
     pub home_directory: &'a str,
+    pub selection: &'a str,
 }
 
 impl ParameterPart {
@@ -199,6 +202,7 @@ impl ParameterPart {
             Self::Literal(text) => text.clone(),
             Self::ScopeRoot => values.scope_root.to_owned(),
             Self::HomeDirectory => values.home_directory.to_owned(),
+            Self::Selection => values.selection.to_owned(),
             Self::ScopeRootName => values
                 .scope_root
                 .rsplit('/')
@@ -224,13 +228,17 @@ impl OwnerOperationDeclaration {
         let values = ParameterValues {
             scope_root,
             home_directory,
+            selection: binding.selection.as_deref().unwrap_or_default(),
         };
+        let selection_agrees: bool =
+            command.arguments.contains(&ParameterPart::Selection) == binding.selection.is_some();
         let interpreter_agrees: bool = binding.interpreter.as_ref().is_none_or(|interpreter| {
             self.interpreters
                 .iter()
                 .any(|declared| declared.arguments() == interpreter.arguments)
         });
         binding.rule == self.rule
+            && selection_agrees
             && interpreter_agrees
             && binding.arguments == command.resolved_arguments(&values)
             && binding.environment == self.resolved_environment(&values)
@@ -328,6 +336,7 @@ mod tests {
         assert_eq!(declaration.check(), Ok(()));
         let values = ParameterValues {
             scope_root: "/Users/user/Library/Caches/tool",
+            selection: "",
             home_directory: "/Users/user",
         };
         let command = declaration.command(OwnerOperationKind::Prune).unwrap();

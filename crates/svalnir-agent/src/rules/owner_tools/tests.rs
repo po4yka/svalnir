@@ -739,3 +739,168 @@ fn an_unknown_pin_state_and_a_cut_keg_list_are_reported() {
         }
     );
 }
+
+fn bplist_text(objects: &mut Vec<Vec<u8>>, text: &str) -> u8 {
+    let mut bytes: Vec<u8> = if text.len() < 15 {
+        vec![0x50 | u8::try_from(text.len()).unwrap()]
+    } else {
+        vec![0x5f, 0x10, u8::try_from(text.len()).unwrap()]
+    };
+    bytes.extend_from_slice(text.as_bytes());
+    objects.push(bytes);
+    u8::try_from(objects.len() - 1).unwrap()
+}
+
+fn bplist_container(
+    objects: &mut Vec<Vec<u8>>,
+    (marker, count): (u8, usize),
+    references: &[u8],
+) -> u8 {
+    let mut bytes: Vec<u8> = vec![marker | u8::try_from(count).unwrap()];
+    bytes.extend_from_slice(references);
+    objects.push(bytes);
+    u8::try_from(objects.len() - 1).unwrap()
+}
+
+fn bplist_dictionary(objects: &mut Vec<Vec<u8>>, entries: &[(&str, u8)]) -> u8 {
+    let keys: Vec<u8> = entries
+        .iter()
+        .map(|(key, _)| bplist_text(objects, key))
+        .collect();
+    let values: Vec<u8> = entries.iter().map(|(_, value)| *value).collect();
+    bplist_container(objects, (0xd0, entries.len()), &[keys, values].concat())
+}
+
+pub(crate) fn images_plist(images: &[(&str, &str)]) -> Vec<u8> {
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    let mut elements: Vec<u8> = Vec::new();
+    for (uuid, identifier) in images {
+        let uuid_text: u8 = bplist_text(&mut objects, uuid);
+        let identifier_text: u8 = bplist_text(&mut objects, identifier);
+        let info: u8 = bplist_dictionary(&mut objects, &[("bundleIdentifier", identifier_text)]);
+        elements.push(bplist_dictionary(
+            &mut objects,
+            &[("uuid", uuid_text), ("runtimeInfo", info)],
+        ));
+    }
+    let array: u8 = bplist_container(&mut objects, (0xa0, elements.len()), &elements);
+    let top: u8 = bplist_dictionary(&mut objects, &[("images", array)]);
+    let mut bytes: Vec<u8> = b"bplist00".to_vec();
+    let mut offsets: Vec<u16> = Vec::new();
+    for object in &objects {
+        offsets.push(u16::try_from(bytes.len()).unwrap());
+        bytes.extend_from_slice(object);
+    }
+    let table: usize = bytes.len();
+    for offset in offsets {
+        bytes.extend_from_slice(&offset.to_be_bytes());
+    }
+    bytes.extend_from_slice(&[0; 6]);
+    bytes.extend_from_slice(&[2, 1]);
+    bytes.extend_from_slice(&u64::try_from(objects.len()).unwrap().to_be_bytes());
+    bytes.extend_from_slice(&u64::from(top).to_be_bytes());
+    bytes.extend_from_slice(&u64::try_from(table).unwrap().to_be_bytes());
+    bytes
+}
+
+#[test]
+fn the_images_of_a_binary_images_plist_are_read_with_their_runtime_identifiers() {
+    let bytes: Vec<u8> = images_plist(&[
+        (
+            "0F3A7C22-6B1D-4E55-8A90-123456789ABC",
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+        ),
+        (
+            "AAAAAAAA-6B1D-4E55-8A90-123456789ABC",
+            "com.apple.CoreSimulator.SimRuntime.watchOS-27-0",
+        ),
+    ]);
+    let images = super::bplist::parse_runtime_images(&bytes).unwrap();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].uuid, "0F3A7C22-6B1D-4E55-8A90-123456789ABC");
+    assert_eq!(
+        images[1].runtime_identifier,
+        "com.apple.CoreSimulator.SimRuntime.watchOS-27-0"
+    );
+    assert_eq!(
+        super::bplist::parse_runtime_images(&images_plist(&[])).unwrap(),
+        []
+    );
+}
+
+#[test]
+fn an_images_plist_in_another_form_gives_no_images() {
+    let good: Vec<u8> = images_plist(&[("0F3A7C22-6B1D-4E55-8A90-123456789ABC", "id")]);
+    for length in [0, 7, 8, 40, good.len() - 1] {
+        assert_eq!(
+            super::bplist::parse_runtime_images(&good[..length]),
+            None,
+            "{length}"
+        );
+    }
+    let mut wrong_magic: Vec<u8> = good.clone();
+    wrong_magic[0] = b'x';
+    assert_eq!(super::bplist::parse_runtime_images(&wrong_magic), None);
+    let mut bad_table: Vec<u8> = good.clone();
+    let end: usize = bad_table.len();
+    bad_table[end - 8..end].copy_from_slice(&u64::MAX.to_be_bytes());
+    assert_eq!(super::bplist::parse_runtime_images(&bad_table), None);
+    assert_eq!(
+        super::bplist::parse_runtime_images(b"<plist></plist>"),
+        None
+    );
+    let no_images: Vec<u8> = {
+        let mut objects: Vec<Vec<u8>> = Vec::new();
+        let value: u8 = bplist_text(&mut objects, "x");
+        let top: u8 = bplist_dictionary(&mut objects, &[("other", value)]);
+        let mut bytes: Vec<u8> = b"bplist00".to_vec();
+        let mut offsets: Vec<u16> = Vec::new();
+        for object in &objects {
+            offsets.push(u16::try_from(bytes.len()).unwrap());
+            bytes.extend_from_slice(object);
+        }
+        let table: usize = bytes.len();
+        for offset in offsets {
+            bytes.extend_from_slice(&offset.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0; 6]);
+        bytes.extend_from_slice(&[2, 1]);
+        bytes.extend_from_slice(&u64::try_from(objects.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(&u64::from(top).to_be_bytes());
+        bytes.extend_from_slice(&u64::try_from(table).unwrap().to_be_bytes());
+        bytes
+    };
+    assert_eq!(super::bplist::parse_runtime_images(&no_images), None);
+}
+
+#[test]
+fn the_reported_size_is_the_size_bytes_of_the_entry_for_the_image() {
+    use svalnir_core::quantity::Bytes;
+    let output: &[u8] = br#"{"0F3A7C22-6B1D-4E55-8A90-123456789ABC":{"sizeBytes":7516192768,"deletable":true},"AAAAAAAA-6B1D-4E55-8A90-123456789ABC":{"deletable":true}}"#;
+    assert_eq!(
+        super::simulator::parse_runtime_size(output, "0f3a7c22-6b1d-4e55-8a90-123456789abc"),
+        Some(Bytes::new(7_516_192_768))
+    );
+    for other in [
+        "AAAAAAAA-6B1D-4E55-8A90-123456789ABC",
+        "BBBBBBBB-6B1D-4E55-8A90-123456789ABC",
+    ] {
+        assert_eq!(super::simulator::parse_runtime_size(output, other), None);
+    }
+    assert_eq!(super::simulator::parse_runtime_size(b"not json", "x"), None);
+    assert_eq!(super::simulator::parse_runtime_size(b"[]", "x"), None);
+}
+
+#[test]
+fn an_image_uuid_has_the_groups_8_4_4_4_12() {
+    assert!(super::is_image_uuid("0f3a7c22-6B1D-4e55-8A90-123456789abc"));
+    for text in [
+        "",
+        "0F3A7C22-6B1D-4E55-8A90-123456789AB",
+        "0F3A7C226B1D-4E55-8A90-123456789ABC",
+        "0F3A7C22-6B1D-4E55-8A90-123456789ABG",
+        "--help",
+    ] {
+        assert!(!super::is_image_uuid(text), "{text}");
+    }
+}

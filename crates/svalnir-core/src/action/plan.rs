@@ -31,7 +31,7 @@ use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
-pub const PLAN_SCHEMA_VERSION: u32 = 13;
+pub const PLAN_SCHEMA_VERSION: u32 = 14;
 
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 

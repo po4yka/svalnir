@@ -22,6 +22,37 @@ pub const GROUP_OR_OTHER_WRITE: u32 = 0o022;
 
 const ROOT_UID: u32 = 0;
 
+pub const SYSTEM_SCOPE_ROOT: &str = "/Library/Developer/CoreSimulator";
+
+pub const SYSTEM_SCOPE_MEASURED_CHILD: &str = "Images";
+
+pub const MAX_SELECTION_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEstimateSource {
+    SimctlRuntimeList,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolEstimate {
+    pub source: ToolEstimateSource,
+    pub bytes: Bytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolEstimateEffect {
+    pub target_id: TargetId,
+    pub estimate: ToolEstimate,
+}
+
+pub fn scope_owner_agrees(root: &LosslessPath, root_owner: Uid, principal: Uid) -> bool {
+    root_owner == principal
+        || (root_owner.get() == ROOT_UID && root.as_bytes() == SYSTEM_SCOPE_ROOT.as_bytes())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerOperationKind {
@@ -125,6 +156,9 @@ pub struct OwnerOperationBinding {
     pub volume_id: VolumeId,
     pub mount_id: MountId,
     pub owner: Uid,
+    pub root_owner: Uid,
+    pub selection: Option<String>,
+    pub tool_estimate: Option<ToolEstimate>,
     pub rule: RuleRef,
     pub layout: String,
     pub operation: OwnerOperationKind,
@@ -261,7 +295,13 @@ pub(super) fn check_owner_binding(
     if automatic && (is_clear || !matches!(binding.bound, OwnerOperationBound::WithinScope)) {
         return Err(PlanError::Trigger);
     }
-    let paths_agree: bool = is_absolute_path(&binding.root_path)
+    let selection_agrees: bool = binding
+        .selection
+        .as_ref()
+        .is_none_or(|selection| !selection.is_empty() && selection.len() <= MAX_SELECTION_BYTES);
+    let paths_agree: bool = selection_agrees
+        && scope_owner_agrees(&binding.root_path, binding.root_owner, principal)
+        && is_absolute_path(&binding.root_path)
         && is_absolute_path(&binding.working_directory)
         && is_absolute_path(&binding.executable.path);
     let executor_agrees: bool =

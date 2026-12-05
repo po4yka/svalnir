@@ -43,6 +43,9 @@ fn owner_binding(kind: OwnerOperationKind) -> OwnerOperationBinding {
         volume_id: VolumeId::new("volume_1").unwrap(),
         mount_id: MountId::new("mount_1").unwrap(),
         owner: Uid::new(501),
+        root_owner: Uid::new(501),
+        selection: None,
+        tool_estimate: None,
         rule: rule(),
         layout: "layout-v1".to_owned(),
         operation: kind,
@@ -468,4 +471,29 @@ fn the_scope_change_needs_two_complete_measurements_with_private_bytes() {
     assert!(serde_json::from_value::<super::ResourceEffect>(value.clone()).is_ok());
     value["delta"] = json!(5);
     assert!(serde_json::from_value::<super::ResourceEffect>(value).is_err());
+}
+
+#[test]
+fn the_scope_of_a_system_root_has_root_as_its_owner_only_for_the_one_path() {
+    let principal = Uid::new(501);
+    let system = LosslessPath::from_bytes(super::super::owner::SYSTEM_SCOPE_ROOT).unwrap();
+    let other = LosslessPath::from_bytes("/Library/Developer/Other").unwrap();
+    assert!(super::super::owner::scope_owner_agrees(
+        &system,
+        Uid::new(0),
+        principal
+    ));
+    assert!(super::super::owner::scope_owner_agrees(
+        &other, principal, principal
+    ));
+    assert!(!super::super::owner::scope_owner_agrees(
+        &other,
+        Uid::new(0),
+        principal
+    ));
+    assert!(!super::super::owner::scope_owner_agrees(
+        &system,
+        Uid::new(502),
+        principal
+    ));
 }

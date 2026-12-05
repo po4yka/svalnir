@@ -351,6 +351,11 @@ pub(super) fn with_resolved_forms(list: &[PathBuf], mounts: &MountTable) -> Vec<
     forms
 }
 
+pub(in crate::rules) fn root_owner_agrees(path: &Path, owner: Uid, principal: Uid) -> bool {
+    LosslessPath::from_path(path)
+        .is_ok_and(|text| svalnir_core::action::scope_owner_agrees(&text, owner, principal))
+}
+
 impl RootView {
     /// Checks the root of `scope`: a plain absolute path to a directory
     /// that is not a symbolic link and has none in an ancestor, on local
@@ -359,6 +364,14 @@ impl RootView {
     pub(super) fn open(
         scope: &DiscoveryScope<'_>,
         mounts: &MountTable,
+    ) -> Result<Self, DiscoveryError> {
+        Self::open_with(scope, mounts, None)
+    }
+
+    pub(in crate::rules) fn open_with(
+        scope: &DiscoveryScope<'_>,
+        mounts: &MountTable,
+        system_root: Option<&Path>,
     ) -> Result<Self, DiscoveryError> {
         let path: &Path = &scope.root.path;
         if !is_plain_absolute(path) {
@@ -376,7 +389,10 @@ impl RootView {
         if snapshot.kind != ObjectKind::Directory {
             return Err(DiscoveryError::RootNotDirectory);
         }
-        if snapshot.owner != scope.principal {
+        let owner_agrees: bool = snapshot.owner == scope.principal
+            || (system_root == Some(path)
+                && root_owner_agrees(path, snapshot.owner, scope.principal));
+        if !owner_agrees {
             return Err(DiscoveryError::RootOwner);
         }
         if snapshot.object.device != scope.root.device {

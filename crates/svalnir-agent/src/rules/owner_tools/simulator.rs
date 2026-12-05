@@ -16,13 +16,15 @@ use serde::Serialize;
 use svalnir_core::policy::ProtectionFact;
 use svalnir_core::rule::{LayoutSupport, RuleRef};
 
-use super::bplist::{Scalar, parse_dictionary};
+use super::bplist::{RuntimeImage, Scalar, parse_dictionary, parse_runtime_images};
+use super::engine::{EngineTool, run_trusted_query};
 use super::{OwnerToolHost, OwnerToolRules};
 use crate::platform::volume::{MountTable, MountTableSource};
 use crate::rules::caches::{CacheMeasurement, InspectionLimits, ReclaimBasis, measure_unit};
 use crate::rules::plist::parse_scalar_dictionary;
 use crate::rules::unit::{ObjectKind, RecordRead, lstat, read_record, walk_local};
 use crate::scan::{CancellationToken, ScanClock};
+use svalnir_core::quantity::Bytes;
 
 /// The largest `device.plist`, in bytes.
 const MAX_DEVICE_PLIST_BYTES: u64 = 64 * 1024;
@@ -577,4 +579,165 @@ fn runtimes(
             }
         }
     }
+}
+
+pub(crate) const RUNTIME_DEVICE_SETS: [&str; 3] = [
+    "Library/Developer/CoreSimulator/Devices",
+    "Library/Developer/XCTestDevices",
+    "Library/Developer/Xcode/UserData/Previews/Simulator Devices",
+];
+
+pub(crate) const RUNTIME_IMAGES_FILE: &str = "Images/images.plist";
+
+pub(crate) mod runtime_reason {
+    pub(crate) const NOT_LISTED: &str = "runtime_image_not_listed";
+    pub(crate) const IN_USE: &str = "runtime_in_use_by_device";
+    pub(crate) const DEVICES_NOT_READABLE: &str = "runtime_devices_not_readable";
+    pub(crate) const IMAGES_NOT_READABLE: &str = "runtime_images_not_readable";
+    pub(crate) const AMBIGUOUS: &str = "runtime_image_ambiguous";
+}
+
+const MAX_IMAGES_PLIST_BYTES: u64 = 1024 * 1024;
+
+const MAX_DEVICE_DIRECTORIES: usize = 4096;
+
+const MAX_RUNTIME_LIST_BYTES: usize = 1024 * 1024;
+
+const RUNTIME_LIST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(crate) fn is_image_uuid(name: &str) -> bool {
+    name.len() == 36
+        && name.char_indices().all(|(index, character)| {
+            if [8, 13, 18, 23].contains(&index) {
+                character == '-'
+            } else {
+                character.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub(crate) fn runtime_images(
+    root: &Path,
+    principal: svalnir_core::process::Uid,
+) -> Result<Vec<RuntimeImage>, &'static str> {
+    let path: PathBuf = root.join(RUNTIME_IMAGES_FILE);
+    let read = match read_record(&path, MAX_IMAGES_PLIST_BYTES, principal) {
+        RecordRead::Invalid => read_record(
+            &path,
+            MAX_IMAGES_PLIST_BYTES,
+            svalnir_core::process::Uid::new(0),
+        ),
+        other => other,
+    };
+    match read {
+        RecordRead::Read { bytes, .. } => {
+            parse_runtime_images(&bytes).ok_or(runtime_reason::IMAGES_NOT_READABLE)
+        }
+        _ => Err(runtime_reason::IMAGES_NOT_READABLE),
+    }
+}
+
+pub(crate) fn runtime_unused(
+    (root, device_sets): (&Path, &[PathBuf]),
+    uuid: &str,
+    principal: svalnir_core::process::Uid,
+) -> Result<(), &'static str> {
+    let images: Vec<RuntimeImage> = runtime_images(root, principal)?
+        .into_iter()
+        .filter(|image| image.uuid.eq_ignore_ascii_case(uuid))
+        .collect();
+    let identifier: String = match images.as_slice() {
+        [] => return Err(runtime_reason::NOT_LISTED),
+        [image] => image.runtime_identifier.clone(),
+        _ => return Err(runtime_reason::AMBIGUOUS),
+    };
+    for devices in device_sets {
+        device_set_unused(devices, &identifier, principal)?;
+    }
+    Ok(())
+}
+
+fn device_set_unused(
+    devices: &Path,
+    identifier: &str,
+    principal: svalnir_core::process::Uid,
+) -> Result<(), &'static str> {
+    match fs::symlink_metadata(devices) {
+        Ok(found) if found.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err(runtime_reason::DEVICES_NOT_READABLE),
+    }
+    let listing = match fs::read_dir(devices) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(runtime_reason::DEVICES_NOT_READABLE),
+    };
+    for (position, entry) in listing.enumerate() {
+        if position >= MAX_DEVICE_DIRECTORIES {
+            return Err(runtime_reason::DEVICES_NOT_READABLE);
+        }
+        let name: String = entry
+            .map_err(|_| runtime_reason::DEVICES_NOT_READABLE)?
+            .file_name()
+            .into_string()
+            .map_err(|_| runtime_reason::DEVICES_NOT_READABLE)?;
+        if !is_udid(&name) {
+            continue;
+        }
+        let bytes: Vec<u8> = match read_record(
+            &devices.join(&name).join("device.plist"),
+            MAX_DEVICE_PLIST_BYTES,
+            principal,
+        ) {
+            RecordRead::Read { bytes, .. } => bytes,
+            RecordRead::Absent => continue,
+            _ => return Err(runtime_reason::DEVICES_NOT_READABLE),
+        };
+        let values = device_values(&bytes).ok_or(runtime_reason::DEVICES_NOT_READABLE)?;
+        match text_value(&values, "runtime") {
+            Some(named) if named == identifier => return Err(runtime_reason::IN_USE),
+            Some(_) => {}
+            None => return Err(runtime_reason::DEVICES_NOT_READABLE),
+        }
+    }
+    Ok(())
+}
+
+#[must_use]
+pub(crate) fn runtime_list_tool() -> EngineTool {
+    EngineTool {
+        executables: vec![PathBuf::from("/usr/bin/xcrun")],
+        interpreters: Vec::new(),
+        deadline: RUNTIME_LIST_DEADLINE,
+    }
+}
+
+#[must_use]
+pub(crate) fn runtime_reported_size(
+    tool: &EngineTool,
+    home: &Path,
+    principal: svalnir_core::process::Uid,
+    uuid: &str,
+) -> Option<Bytes> {
+    let (_, output) = run_trusted_query(
+        tool,
+        home,
+        principal,
+        (&["simctl", "runtime", "list", "-j"], MAX_RUNTIME_LIST_BYTES),
+    )
+    .ok()?;
+    if output.code != 0 || output.truncated {
+        return None;
+    }
+    parse_runtime_size(&output.stdout, uuid)
+}
+
+#[must_use]
+pub(crate) fn parse_runtime_size(output: &[u8], uuid: &str) -> Option<Bytes> {
+    let value: serde_json::Value = serde_json::from_slice(output).ok()?;
+    let (_, entry) = value
+        .as_object()?
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(uuid))?;
+    entry.get("sizeBytes")?.as_u64().map(Bytes::new)
 }

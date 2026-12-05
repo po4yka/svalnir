@@ -743,6 +743,14 @@ fn render_effect(effect: &ResourceEffect, out: &mut String) {
                 );
             }
         }
+        ResourceEffect::ToolEstimate(estimate) => {
+            put_line!(
+                out,
+                "  Size that the tool reported at the plan for {}: {} bytes (a figure of the tool, not a measurement and not a change of the capacity)",
+                escape(estimate.target_id.as_str()),
+                estimate.estimate.bytes.get()
+            );
+        }
         ResourceEffect::FootprintBeforeStop { .. } => {}
         ResourceEffect::Unrecognized => {
             out.push_str("  A resource observation of a kind that this build does not recognize\n");

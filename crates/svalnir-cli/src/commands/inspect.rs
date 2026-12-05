@@ -115,6 +115,11 @@ pub(crate) fn check_plan_options(arguments: &crate::cli::CleanPlanArgs) -> Resul
     if arguments.device.is_some() && !device_rule {
         return Err(option_not_accepted());
     }
+    let runtime_rule: bool = arguments.mode == crate::cli::CleanMode::Owner
+        && arguments.rule.as_deref() == Some("simulator.runtimes");
+    if arguments.runtime.is_some() && !runtime_rule {
+        return Err(option_not_accepted());
+    }
     Ok(())
 }
 

@@ -602,6 +602,12 @@ pub struct CleanPlanArgs {
     /// with `--include-clear`; the device must be shut down.
     #[arg(long, value_name = "UDID")]
     pub device: Option<String>,
+    #[arg(
+        long,
+        value_name = "UUID",
+        help = "The simulator runtime image to delete: its UUID in images.plist. Only --mode owner --rule simulator.runtimes accepts it, with --include-clear; no device of the user may name its runtime"
+    )]
+    pub runtime: Option<String>,
 }
 
 /// The options of the plan of one linked Git worktree.

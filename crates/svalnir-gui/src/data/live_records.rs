@@ -891,7 +891,10 @@ fn effect_row(effect: &ResourceEffect) -> EffectRow {
             }
         }
         // The window has no view of the scope measurement of an owner
-        // operation yet; no command of this build makes such an operation.
+        // operation yet.
+        ResourceEffect::ToolEstimate(estimate) => EffectRow::ToolEstimate {
+            bytes: estimate.estimate.bytes.get(),
+        },
         ResourceEffect::ScopeAllocation(_) | ResourceEffect::Unrecognized => {
             EffectRow::Unrecognized
         }

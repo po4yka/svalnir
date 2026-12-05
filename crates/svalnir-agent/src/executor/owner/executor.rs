@@ -590,7 +590,7 @@ impl Worker {
                 return Err((code::ROOT_LOCALITY_UNKNOWN, ErrorFamily::Evidence));
             }
         }
-        if !is_planned_root(&root, &owner.root_object, owner.owner) {
+        if !is_planned_root(&root, &owner.root_object, owner.root_owner) {
             return Err((code::SCOPE_ROOT_CHANGED, ErrorFamily::Evidence));
         }
         let before: ScopeMeasurement = self
@@ -603,7 +603,7 @@ impl Worker {
             return Err((code::TARGET_GREW, ErrorFamily::Evidence));
         }
         // The root can be replaced during the measurement.
-        if !is_planned_root(&root, &owner.root_object, owner.owner) {
+        if !is_planned_root(&root, &owner.root_object, owner.root_owner) {
             return Err((code::SCOPE_ROOT_CHANGED, ErrorFamily::Evidence));
         }
         Ok(before)

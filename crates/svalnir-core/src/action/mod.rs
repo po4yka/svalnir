@@ -50,8 +50,10 @@ pub use owner::{
     DENIED_ENVIRONMENT_NAMES, DENIED_ENVIRONMENT_PREFIXES, EnvironmentEntry, ExecutableBinding,
     FileTimestamp, GROUP_OR_OTHER_WRITE, InterpreterBinding, MAX_OWNER_ARGUMENTS,
     MAX_OWNER_DEADLINE, MAX_OWNER_ENVIRONMENT, MAX_OWNER_TEXT_BYTES, OwnerOperationBinding,
-    OwnerOperationBound, OwnerOperationKind, ScopeAllocationEffect, ScopeAllocationError,
-    ScopeMeasurement, executable_is_trusted, is_denied_environment, is_environment_name,
+    OwnerOperationBound, OwnerOperationKind, SYSTEM_SCOPE_MEASURED_CHILD, SYSTEM_SCOPE_ROOT,
+    ScopeAllocationEffect, ScopeAllocationError, ScopeMeasurement, ToolEstimate,
+    ToolEstimateEffect, ToolEstimateSource, executable_is_trusted, is_denied_environment,
+    is_environment_name, scope_owner_agrees,
 };
 pub use plan::{
     AdmittedRepository, ApplicationBinding, CandidateBindingError, ClientRole, Escalation,

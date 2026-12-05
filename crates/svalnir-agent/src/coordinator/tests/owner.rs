@@ -120,6 +120,8 @@ fn binding(
             principal: super::support::user(),
             max_executable_bytes: 1 << 20,
             scope_limits: ScopeLimits::default(),
+            selection: None,
+            tool_estimate: None,
         },
         &CancellationToken::new(),
         &WallScanClock,
@@ -288,6 +290,8 @@ fn a_clear_needs_the_consent_and_is_never_automatic() {
         principal: super::support::user(),
         max_executable_bytes: 1 << 20,
         scope_limits: ScopeLimits::default(),
+        selection: None,
+        tool_estimate: None,
     };
     assert_eq!(
         bind_owner_operation(&request, &CancellationToken::new(), &WallScanClock),
@@ -1271,4 +1275,46 @@ fn a_truncated_record_refuses_the_acknowledgment_with_no_live_process() {
     coordinator
         .acknowledge(&operation_id, &super::support::principal())
         .unwrap();
+}
+
+#[test]
+fn a_completed_command_records_the_tool_estimate_apart_from_the_scope_change() {
+    let (mut bench, script) = owner_bench(PRUNE);
+    let mut owner = binding(
+        &bench,
+        &declaration(&script, 30 * SECOND),
+        OwnerOperationKind::Prune,
+    )
+    .unwrap();
+    owner.tool_estimate = Some(svalnir_core::action::ToolEstimate {
+        source: svalnir_core::action::ToolEstimateSource::SimctlRuntimeList,
+        bytes: svalnir_core::quantity::Bytes::new(777),
+    });
+    let plan: Plan = owner_plan(&bench, "plan_estimate", owner);
+    let mut coordinator = bench.start();
+    let operation_id: OperationId = admitted(&mut coordinator, stored_request(&plan));
+    let view = run_owner(&mut coordinator, &bench, &operation_id);
+    assert_eq!(effect(&view), TargetEffect::OperationCompleted);
+    let estimates: Vec<u64> = view
+        .resource_effects
+        .iter()
+        .filter_map(|effect| match effect {
+            ResourceEffect::ToolEstimate(estimate) => Some(estimate.estimate.bytes.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(estimates, [777]);
+    assert!(
+        view.resource_effects
+            .iter()
+            .any(|effect| matches!(effect, ResourceEffect::ScopeAllocation(_)))
+    );
+    let stored = open_journal(&bench.tree.database)
+        .resource_effects(&operation_id)
+        .unwrap();
+    assert!(
+        stored
+            .iter()
+            .any(|effect| matches!(effect, ResourceEffect::ToolEstimate(_)))
+    );
 }

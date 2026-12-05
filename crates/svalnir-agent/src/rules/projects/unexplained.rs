@@ -130,7 +130,7 @@ fn matches(pattern: &[u8], name: &[u8]) -> bool {
 
 /// The names of the project markers of the layout catalog that are in
 /// `directory`.
-fn markers_in(directory: &Path) -> Vec<String> {
+pub(super) fn markers_in(directory: &Path) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     let entries: Vec<Vec<u8>> = std::fs::read_dir(directory).map_or_else(
         |_| Vec::new(),

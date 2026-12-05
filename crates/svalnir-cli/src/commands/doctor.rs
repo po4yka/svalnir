@@ -343,6 +343,8 @@ struct DoctorView {
     /// The versions of the stored databases of the state directory. `None`
     /// when the state directory is not known.
     state_versions: Option<StateVersions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paseo_agents: Option<&'static str>,
 }
 
 fn render_view(view: &DoctorView) -> String {
@@ -356,6 +358,10 @@ fn render_view(view: &DoctorView) -> String {
     if let Some(versions) = &view.state_versions {
         out.push('\n');
         super::state::render_versions(&mut out, versions);
+    }
+    if let Some(hint) = view.paseo_agents {
+        out.push('\n');
+        put_line!(out, "paseo_agents: {hint}");
     }
     out
 }
@@ -481,6 +487,11 @@ pub(crate) fn run(
             .state_directory()
             .ok()
             .map(|directory| StateVersions::read(&directory)),
+        paseo_agents: super::inspect::proposal_config(invocation.environment)
+            .ok()
+            .and_then(|config| {
+                super::inspect::paseo_hint(&config, invocation.environment.home.as_deref())
+            }),
     };
     if arguments.report {
         let (versions, agent) = status_lines(invocation);

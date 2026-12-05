@@ -115,6 +115,7 @@ impl Template {
                     claude_config_dirs: Vec::new(),
                     worktree_tool_folders: true,
                     worktree_default_branches: vec!["main".to_owned(), "master".to_owned()],
+                    busy_markers: Vec::new(),
                     layouts: Vec::new(),
                 },
                 caches: CacheCleanup::default(),

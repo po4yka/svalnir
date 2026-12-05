@@ -70,6 +70,7 @@ mod recency;
 #[cfg(feature = "test-support")]
 pub use self::recency::fuzz_paseo_listing;
 mod storage;
+mod suggest;
 pub mod unexplained;
 
 #[cfg(test)]
@@ -130,6 +131,7 @@ pub use recency::{
     assess_with_head, common_git_dir, encode_folder, quiet_period, rank_checkouts,
 };
 pub use storage::storage_layouts;
+pub use suggest::{SUGGESTED_ROOT_NAMES, SuggestedRoot, suggest_roots};
 
 use super::registry::RegistryError;
 

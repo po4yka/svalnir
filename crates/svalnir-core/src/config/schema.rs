@@ -240,12 +240,15 @@ pub struct ProjectCleanup {
     pub claude_config_dirs: Vec<ConfigPath>,
     pub worktree_tool_folders: bool,
     pub worktree_default_branches: Vec<String>,
+    pub busy_markers: Vec<String>,
     pub layouts: Vec<UserLayout>,
 }
 
 pub const MAX_SEARCH_ROOTS: usize = 16;
 
 pub const MAX_CLAUDE_CONFIG_DIRS: usize = 8;
+
+pub const MAX_BUSY_MARKERS: usize = 8;
 
 pub const MAX_DEFAULT_BRANCHES: usize = 8;
 

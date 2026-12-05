@@ -608,7 +608,7 @@ impl DiscoveryView {
     }
 }
 
-fn registry_unavailable() -> ErrorBody {
+pub(super) fn registry_unavailable() -> ErrorBody {
     ErrorBody::new(
         "rule_registry_unavailable",
         ErrorFamily::Native,

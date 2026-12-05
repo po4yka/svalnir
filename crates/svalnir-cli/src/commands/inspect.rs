@@ -17,6 +17,7 @@ use svalnir_agent::rules::app_caches::{
     APP_CACHE_RULE_ID, AppCacheHost, AppCacheInspection, AppCacheRootOutcome, AppCacheUnitOutcome,
     OwnerEvidence,
 };
+use svalnir_agent::rules::cache_variables::{VariableNote, variable_note};
 use svalnir_agent::rules::caches::{
     CacheInspection, CacheMeasurement, InspectionHost, InspectionLimits, RootOutcome, UnitOutcome,
 };
@@ -29,13 +30,17 @@ use svalnir_agent::rules::models::{
     BlobBytes, MODEL_STORE_RULE_ID, ModelStoreInspection, StoreOutcome,
 };
 use svalnir_agent::rules::producers::{MAX_PRODUCER_EXECUTABLE_BYTES, OwnerInspection};
+use svalnir_agent::rules::projects::RecencyState;
 use svalnir_agent::rules::projects::unexplained::{self, UnexplainedReport};
 use svalnir_agent::rules::projects::{
-    ArgumentRootError, MiseDiscovery, MiseState, PROJECT_RULE_ID, ProjectInspection,
+    ArgumentRootError, MiseDiscovery, MiseState, PROJECT_RULE_ID, PaseoAgents, ProjectInspection,
     ProjectUnitOutcome, RootKind, RootSource, SearchRootEntry, SearchRootOutcome, SearchRootReport,
-    argument_root,
+    SuggestedRoot, argument_root, suggest_roots,
 };
-use svalnir_agent::rules::worktrees::{Evidence, WorktreeInspection, removal_mark_label};
+use svalnir_agent::rules::projects_view::ProjectsView;
+use svalnir_agent::rules::worktrees::{
+    Evidence, Landed, WorktreeInspection, WorktreeVerdict, removal_mark_label,
+};
 use svalnir_agent::rules::{
     DiscoveryHost, EvictionDiscovery, ReviewedRules, RootResult, SharedEnvironment, SkipReason,
 };
@@ -229,7 +234,19 @@ struct InspectView {
     /// The ignored directories that no layout explains (`--unexplained`).
     #[serde(skip_serializing_if = "Option::is_none")]
     unexplained: Option<UnexplainedReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment_note: Option<VariableNote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paseo_agents: Option<&'static str>,
     note: &'static str,
+}
+
+pub(super) const PASEO_HINT: &str = "a trusted Paseo executable exists and the source is off; set [cleanup.projects].paseo_agents = true to read running Paseo agents as project activity";
+
+pub(super) fn paseo_hint(config: &ValidatedConfig, home: Option<&Path>) -> Option<&'static str> {
+    PaseoAgents::from_settings(&config.cleanup().projects, home)
+        .off_with_trusted_executable()
+        .then_some(PASEO_HINT)
 }
 
 /// The largest number of units that the inspection of a clear rule lists.
@@ -642,8 +659,18 @@ impl InspectView {
                 }
             }
         }
+        self.render_hints(&mut out);
         put_line!(out, "{}", self.note);
         out
+    }
+
+    fn render_hints(&self, out: &mut String) {
+        if let Some(note) = &self.environment_note {
+            put_line!(out, "Note: {} ({})", note.text, note.variables.join(", "));
+        }
+        if let Some(hint) = self.paseo_agents {
+            put_line!(out, "paseo_agents: {hint}");
+        }
     }
 }
 
@@ -864,7 +891,7 @@ impl InspectView {
 
 /// The configuration of the command: the proposal of the user, or the
 /// built-in template when the default file does not exist.
-fn proposal_config(environment: &Environment) -> Result<ValidatedConfig, ErrorBody> {
+pub(super) fn proposal_config(environment: &Environment) -> Result<ValidatedConfig, ErrorBody> {
     let proposal: Proposal = config::load(environment, &ProposalOption { config: None }, true)?;
     config::validated(&proposal)
 }
@@ -984,6 +1011,8 @@ impl InspectView {
             owner: None,
             application_caches: None,
             unexplained: None,
+            environment_note: None,
+            paseo_agents: None,
             note: NOTE,
         }
     }
@@ -1135,24 +1164,183 @@ fn rule_not_inspected(registry: &ReviewedRules, rule: &str) -> ErrorBody {
     }
 }
 
+#[derive(Serialize)]
+struct SuggestRootsView {
+    roots: Vec<SuggestedRoot>,
+}
+
+impl SuggestRootsView {
+    fn render(&self) -> String {
+        let mut out: String = String::new();
+        if self.roots.is_empty() {
+            put_line!(
+                out,
+                "No usual project folder of the home directory holds a project marker."
+            );
+            return out;
+        }
+        put_line!(
+            out,
+            "Suggested search roots (add with --root or [cleanup.projects].search_roots):"
+        );
+        for root in &self.roots {
+            let bound: &str = if root.complete { "" } else { ", lower bound" };
+            let noun: &str = if root.marked_directories == 1 {
+                "directory"
+            } else {
+                "directories"
+            };
+            put_line!(
+                out,
+                "  ~/{}  {} marked {noun}{bound}",
+                root.relative,
+                root.marked_directories
+            );
+        }
+        out
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ProjectsRowsView {
+    #[serde(flatten)]
+    view: ProjectsView,
+    note: &'static str,
+}
+
+const PROJECTS_NOTE: &str = "One row for each project directory with a generated directory, and for each repository with linked worktrees, in the search roots. The unit total is the allocated size of the measured units; the activity is the busiest state of the units of the project. The view changes nothing.";
+
+impl ProjectsRowsView {
+    fn render(&self) -> String {
+        let mut out: String = String::new();
+        put_line!(out, "Projects: {}", self.view.projects.len());
+        for row in &self.view.projects {
+            let activity: &str = match row.activity {
+                Some(RecencyState::Quiet) => "quiet",
+                Some(RecencyState::Active) => "active",
+                Some(RecencyState::Busy) => "busy",
+                None => "not known",
+            };
+            put_line!(
+                out,
+                "  {}   {} units, {}   {activity}",
+                row.project.display(),
+                row.units,
+                human_bytes(row.unit_bytes)
+            );
+            if let Some(repository) = &row.repository {
+                put_line!(out, "    repository: {}", repository.display());
+            }
+            for checkout in &row.checkouts {
+                put_line!(
+                    out,
+                    "    checkout: {}   {}   {}   landed: {}",
+                    checkout.path.as_ref().map_or_else(
+                        || "(no directory)".to_owned(),
+                        |path| path.display().to_string()
+                    ),
+                    checkout.branch.as_deref().unwrap_or("(detached)"),
+                    match checkout.verdict {
+                        WorktreeVerdict::HasWork => "has_work",
+                        WorktreeVerdict::NotKnown => "not_known",
+                        WorktreeVerdict::NoWorkSeen => "no_work_seen",
+                    },
+                    match checkout.landed {
+                        Some(Landed::Yes) => "yes",
+                        Some(Landed::No) => "no",
+                        None => "not known",
+                    }
+                );
+            }
+        }
+        if self.view.truncated {
+            put_line!(out, "More projects exist than the view lists.");
+        }
+        put_line!(out, "Note: {}", self.note);
+        out
+    }
+}
+
+fn projects_view(
+    arguments: &CleanInspectArgs,
+    registry: &ReviewedRules,
+    config: &ValidatedConfig,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    if arguments.unexplained {
+        return Err(option_not_accepted().into());
+    }
+    let environment: &Environment = invocation.environment;
+    let locations: ProtectedLocations = ProtectedLocations::resolve(
+        environment.home.as_deref(),
+        environment.state_directory().ok().as_deref(),
+    );
+    let mut host: DiscoveryHost =
+        DiscoveryHost::automatic(session::current_uid(), locations.clone(), config);
+    host.full_disk_access = environment.seams.full_disk_access();
+    let cancel: CancellationToken = CancellationToken::new();
+    let evidence: SharedEnvironment = environment.seams.discovery_environment();
+    let context: InspectContext<'_> = InspectContext {
+        environment,
+        registry,
+        config,
+        locations: &locations,
+        host: &host,
+        evidence: &evidence,
+        cancel: &cancel,
+    };
+    let (projects, _) = context.projects(&arguments.projects, arguments.allow_unmarked)?;
+    let worktrees: WorktreeInspection = context.worktrees(arguments)?;
+    let view = ProjectsRowsView {
+        view: svalnir_agent::rules::projects_view::projects_view(&projects, &worktrees),
+        note: PROJECTS_NOTE,
+    };
+    invocation.emit(Kind::Report, &view, ProjectsRowsView::render)?;
+    Ok(ExitStatus::Success)
+}
+
+fn suggest_roots_report(
+    arguments: &CleanInspectArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    no_project_roots(arguments)?;
+    let environment: &Environment = invocation.environment;
+    let home: &Path = environment.home.as_deref().ok_or_else(home_unknown)?;
+    let view = SuggestRootsView {
+        roots: suggest_roots(home, session::current_uid()),
+    };
+    invocation.emit(Kind::Report, &view, SuggestRootsView::render)?;
+    Ok(ExitStatus::Success)
+}
+
+fn inspect_without_rule(
+    arguments: &CleanInspectArgs,
+    registry: ReviewedRules,
+    config: ValidatedConfig,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    if arguments.projects_view {
+        return projects_view(arguments, &registry, &config, invocation);
+    }
+    no_project_roots(arguments)?;
+    super::summary::inspect_all(registry, config, invocation)
+}
+
 pub(crate) fn inspect(
     arguments: &CleanInspectArgs,
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
     let environment: &Environment = invocation.environment;
-    let registry: ReviewedRules = environment.seams.rule_registry().map_err(|_| {
-        ErrorBody::new(
-            "rule_registry_unavailable",
-            ErrorFamily::Native,
-            ErrorStage::Dispatch,
-            "the rule registry of this build is not usable; the command made no change",
-        )
-    })?;
+    if arguments.suggest_roots {
+        return suggest_roots_report(arguments, invocation);
+    }
+    let registry: ReviewedRules = environment
+        .seams
+        .rule_registry()
+        .map_err(|_| super::evict::registry_unavailable())?;
     let config: ValidatedConfig = proposal_config(environment)?;
     let Some(rule) = arguments.rule.as_deref() else {
-        // `--all`: the roots come from the configuration and from mise.
-        no_project_roots(arguments)?;
-        return super::summary::inspect_all(registry, config, invocation);
+        return inspect_without_rule(arguments, registry, config, invocation);
     };
     let locations: ProtectedLocations = ProtectedLocations::resolve(
         environment.home.as_deref(),
@@ -1204,6 +1392,7 @@ pub(crate) fn inspect(
         }
         view.projects = Some(inspection);
         view.mise = Some(mise);
+        view.paseo_agents = paseo_hint(&config, environment.home.as_deref());
     } else if rule == WORKTREE_RULE_ID {
         if arguments.unexplained {
             return Err(option_not_accepted().into());
@@ -1238,6 +1427,7 @@ pub(crate) fn inspect(
     } else {
         return Err(rule_not_inspected(&registry, rule).into());
     }
+    view.environment_note = variable_note(rule, &environment.cache_variables);
     invocation.emit(Kind::Report, &view, InspectView::render)?;
     Ok(ExitStatus::Success)
 }

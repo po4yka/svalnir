@@ -254,6 +254,7 @@ P3 · S · M4 · merges 1
 - **Behavior**: `clean inspect --suggest-roots` lists the directories of a fixed list of usual names in the home directory that exist and hold one or more project markers. It writes nothing.
 - **Changes**: `svalnir-agent` (`rules::projects`), `svalnir-cli`. Specification first: `docs/CLEANUP_RULES.md` (search roots).
 - **Accept**: Fixture home with two marked folders and one unmarked folder gives the two.
+- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --suggest-roots` (`rules::projects::suggest_roots`, `SUGGESTED_ROOT_NAMES`) lists the folders of 16 usual names in the home directory that are directories of the user, not a symbolic link, and hold a project marker or `.git` in the folder or a direct child (at most 1024 children read). It writes nothing. The text of `docs/CLEANUP_RULES.md` section 4 waits for the owner of that file.
 
 ### SETUP-06 — Login item of the GPUI client
 
@@ -965,6 +966,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: `clean inspect --projects` and a GUI view give one row for each project in the search roots: its repository, its checkouts, the activity state, the unit total, and, for a linked worktree, the branch, the verdict, and the fact `landed`.
 - **Changes**: `svalnir-agent` (`rules`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md`.
 - **Accept**: A fixture root with two repositories gives the rows; C-GUI screenshots.
+- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --projects` (`rules::projects_view`) joins the inspections of `project.dependency-directory` and `git.linked-worktree` over the same search roots as one row for each project directory or repository: the repository, the checkouts with the branch, the verdict, and `landed`, the busiest activity state, and the unit total. A CLI test with two fixture repositories gives the rows. The GUI view and its screenshots are not done.
 - **Depends**: `CLN-01`, `WT-04`, `CLN-16`.
 
 ### CLN-19 — Small inputs and notes of the inspection
@@ -975,6 +977,7 @@ P3 · S · M4 · merges 3
 - **Changes**: `svalnir-core` (`config`), `svalnir-agent` (`rules::projects`, `notify`), `svalnir-cli`. Specification first: `docs/POLICY_SPEC.md` section 3, `docs/CLEANUP_RULES.md`.
 - **Safety**: The value of an environment variable is not printed in a log.
 - **Accept**: A fixture for each part; split the task into four changes.
+- **State**: Parts (a), (b), and (d) in code on 2026-12-05, not validated on a host. (a) `[cleanup.projects].busy_markers` (`MAX_BUSY_MARKERS` 8, relative paths) gives the state `busy` with the reason `busy_marker` at discovery and inspection, not in the check before each step. (b) `rules::cache_variables` has the list of variables for 28 rules; `clean inspect` adds `environment_note` with the names only. (d) `doctor` and the inspection of `project.dependency-directory` print `paseo_agents` (`PaseoAgents::off_with_trusted_executable`). (c) is not done: it waits for the banners of the agent. The text of `docs/CLEANUP_RULES.md` waits for the owner of that file.
 - **Depends**: (c) needs `CLN-01` and the banner work of the agent.
 
 ### CLN-20 — Scheduled eviction under approved rules

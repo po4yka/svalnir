@@ -118,6 +118,7 @@ pub(crate) fn environment() -> (Environment, TempDirectory) {
             xdg_state_home: None,
             xdg_config_home: None,
             search_path: None,
+            cache_variables: Vec::new(),
             interrupt,
             seams,
         },

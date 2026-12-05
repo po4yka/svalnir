@@ -1438,6 +1438,7 @@ fn config_show_has_the_project_cleanup_table() {
                 "claude_config_dirs": [],
                 "worktree_tool_folders": true,
                 "worktree_default_branches": ["main", "master"],
+                "busy_markers": [],
                 "layouts": []
             },
             "cache_locations": []
@@ -1459,6 +1460,7 @@ fn config_show_has_the_project_cleanup_table() {
             "search_roots": ["Developer", "GitHub/work"],
             "claude_config_dirs": ["/Volumes/Work/claude"],
             "worktree_tool_folders": true,
+            "busy_markers": [],
             "worktree_default_branches": ["trunk"],
             "layouts": [{
                 "directory": "builddir",
@@ -1651,6 +1653,39 @@ mod host {
         );
         // Reading the status record made no journal.
         assert!(!directory.path().join("state").exists());
+    }
+
+    #[test]
+    fn doctor_gives_the_paseo_hint_for_a_trusted_executable_with_the_source_off() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (environment, directory) = environment();
+        let bin: std::path::PathBuf = directory.path().canonicalize().unwrap().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let paseo: std::path::PathBuf = bin.join("paseo");
+        std::fs::write(&paseo, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&paseo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state: std::path::PathBuf = environment.state_directory().unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let hint = |enabled: bool| {
+            std::fs::write(
+                state.join("config.toml"),
+                format!(
+                    "schema_version = 1\n[cleanup.projects]\npaseo_agents = {enabled}\npaseo_executable = \"{}\"\n",
+                    paseo.display()
+                ),
+            )
+            .unwrap();
+            run_with(&environment, &["doctor", "--format", "json"]).envelope()["result"]
+                ["paseo_agents"]
+                .clone()
+        };
+        assert!(
+            hint(false)
+                .as_str()
+                .unwrap()
+                .contains("paseo_agents = true")
+        );
+        assert!(hint(true).is_null());
     }
 
     /// An invalid state directory is a warning of `doctor`, not a report

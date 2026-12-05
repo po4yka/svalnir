@@ -335,6 +335,7 @@ pub struct ProjectSources {
     transcripts: ClaudeTranscripts,
     agents: PaseoAgents,
     quiet_period: Nanoseconds,
+    busy_markers: Vec<String>,
 }
 
 impl std::fmt::Debug for ProjectSources {
@@ -354,6 +355,7 @@ impl ProjectSources {
                 .with_config_dirs(&projects.claude_config_dirs),
             agents: PaseoAgents::from_settings(projects, home),
             quiet_period: quiet_period(projects),
+            busy_markers: projects.busy_markers.clone(),
         }
     }
 
@@ -374,6 +376,7 @@ impl ProjectSources {
             head,
             transcripts: &self.transcripts,
             agents: &self.agents,
+            busy_markers: &self.busy_markers,
         }
     }
 }

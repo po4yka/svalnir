@@ -1240,6 +1240,36 @@ fn the_worktree_folders_of_coding_tools_are_on_by_default_and_a_key_turns_them_o
 }
 
 #[test]
+fn busy_markers_are_bounded_plain_relative_paths() {
+    let spec: ValidatedConfig = valid(example(POLICY_SPEC));
+    assert_eq!(spec.cleanup().projects.busy_markers.len(), 0);
+    let base: &str = "paseo_agents = false";
+    let with = |list: &str| spec_with(base, &format!("{base}\nbusy_markers = {list}"));
+    let set: ValidatedConfig = valid(&with(r#"[".build.lock", "tmp/agent.pid"]"#));
+    assert_eq!(
+        set.cleanup().projects.busy_markers,
+        vec![".build.lock".to_owned(), "tmp/agent.pid".to_owned()]
+    );
+    for refused in ["/abs", "../up", "a/../b", "a//b", "."] {
+        assert_one(
+            &with(&format!("[{}]", toml_string(refused))),
+            FindingCode::InvalidPath,
+            "cleanup.projects.busy_markers[0]",
+        );
+    }
+    assert_one(
+        &with(r#"["a", "a"]"#),
+        FindingCode::DuplicateIdentifier,
+        "cleanup.projects.busy_markers[1]",
+    );
+    assert_one(
+        &with(r#"["a", "b", "c", "d", "e", "f", "g", "h", "i"]"#),
+        FindingCode::TooManyEntries,
+        "cleanup.projects.busy_markers",
+    );
+}
+
+#[test]
 fn the_fallback_names_of_the_default_branch_are_branch_names() {
     let spec: ValidatedConfig = valid(example(POLICY_SPEC));
     assert_eq!(

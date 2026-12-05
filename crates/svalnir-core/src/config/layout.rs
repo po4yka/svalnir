@@ -5,9 +5,9 @@ use super::finding::FindingCode;
 use super::path::{ConfigPath, PathBase};
 use super::reader::{Context, Read, TableReader};
 use super::schema::{
-    KEPT_OUT_LAYOUT_NAMES, MAX_CLAUDE_CONFIG_DIRS, MAX_LAYOUT_DIRECTORY_NAMES, MAX_LAYOUT_ENTRIES,
-    MAX_MARKER_COMPONENTS, MAX_QUIET_PERIOD, MAX_SEARCH_ROOTS, MAX_USER_LAYOUTS, MIN_QUIET_PERIOD,
-    PROTECTED_HOME_NAMES, SKIPPED_DIRECTORY_NAMES, UserLayout,
+    KEPT_OUT_LAYOUT_NAMES, MAX_BUSY_MARKERS, MAX_CLAUDE_CONFIG_DIRS, MAX_LAYOUT_DIRECTORY_NAMES,
+    MAX_LAYOUT_ENTRIES, MAX_MARKER_COMPONENTS, MAX_QUIET_PERIOD, MAX_SEARCH_ROOTS,
+    MAX_USER_LAYOUTS, MIN_QUIET_PERIOD, PROTECTED_HOME_NAMES, SKIPPED_DIRECTORY_NAMES, UserLayout,
 };
 
 const MAX_NAME_BYTES: usize = 255;
@@ -365,14 +365,30 @@ pub(super) fn read_search_roots(
     context: &mut Context,
     table: &mut TableReader<'_>,
 ) -> Option<Vec<String>> {
-    let Read::Valid(items) = table.text_list(context, "search_roots") else {
+    read_relative_paths(context, table, "search_roots", MAX_SEARCH_ROOTS)
+}
+
+pub(super) fn read_busy_markers(
+    context: &mut Context,
+    table: &mut TableReader<'_>,
+) -> Option<Vec<String>> {
+    read_relative_paths(context, table, "busy_markers", MAX_BUSY_MARKERS)
+}
+
+fn read_relative_paths(
+    context: &mut Context,
+    table: &mut TableReader<'_>,
+    key: &'static str,
+    max: usize,
+) -> Option<Vec<String>> {
+    let Read::Valid(items) = table.text_list(context, key) else {
         return None;
     };
-    if items.len() > MAX_SEARCH_ROOTS {
+    if items.len() > max {
         context.report(
             FindingCode::TooManyEntries,
-            &table.key_path("search_roots"),
-            format!("must have no more than {MAX_SEARCH_ROOTS} entries"),
+            &table.key_path(key),
+            format!("must have no more than {max} entries"),
         );
         return None;
     }
@@ -381,7 +397,7 @@ pub(super) fn read_search_roots(
     let mut complete: bool = true;
     for (item_path, text) in items {
         let problem: Option<&'static str> = if text.starts_with('/') {
-            Some("must be relative to the home directory")
+            Some("must be a relative path")
         } else if text.split('/').count() > MAX_SEARCH_ROOT_COMPONENTS {
             Some("must have no more than 16 components")
         } else {
@@ -397,7 +413,7 @@ pub(super) fn read_search_roots(
             context.report(
                 FindingCode::DuplicateIdentifier,
                 &item_path,
-                "an earlier search root has the same path",
+                "an earlier entry has the same path",
             );
             complete = false;
             continue;

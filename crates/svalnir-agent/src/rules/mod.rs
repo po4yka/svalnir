@@ -69,6 +69,7 @@
 #[cfg(unix)]
 pub mod app_caches;
 #[cfg(unix)]
+pub mod cache_variables;
 pub mod caches;
 #[cfg(unix)]
 pub mod clear;
@@ -105,6 +106,7 @@ pub use self::plist::fuzz_xml_plist;
 pub mod producers;
 #[cfg(unix)]
 pub mod projects;
+pub mod projects_view;
 #[cfg(unix)]
 mod registry;
 #[cfg(unix)]

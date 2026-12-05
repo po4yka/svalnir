@@ -1481,6 +1481,30 @@ mod presets {
         );
         assert_eq!(other.error_code(), "option_not_accepted");
     }
+
+    #[test]
+    fn suggest_roots_lists_the_marked_usual_folders_only() {
+        let world = World::new(None);
+        world.write("Projects/web/package.json", b"{}");
+        world.write("Developer/tool/Cargo.toml", b"");
+        world.write("Sites/notes/readme.txt", b"x");
+        let outcome = json(&world.environment, &["clean", "inspect", "--suggest-roots"]);
+        assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+        let names: Vec<String> = outcome.result()["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| root["relative"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(names.contains(&"Projects".to_owned()), "{names:?}");
+        assert!(names.contains(&"Developer".to_owned()), "{names:?}");
+        assert!(!names.contains(&"Sites".to_owned()), "{names:?}");
+        let refused = json(
+            &world.environment,
+            &["clean", "inspect", "--suggest-roots", "--no-mise"],
+        );
+        assert_eq!(refused.error_code(), "option_not_accepted");
+    }
 }
 
 /// `EXE-05`: a `node_modules` unit whose file is a hard link of a file in a
@@ -1524,4 +1548,41 @@ fn a_shared_unit_linked_from_a_store_is_removed_and_the_store_keeps_the_file() {
         .and_then(|text| text.parse().ok())
         .unwrap_or_else(|| panic!("{operation}"));
     assert!(removed < allocated, "{operation}");
+}
+
+#[test]
+fn projects_view_gives_one_row_for_each_repository() {
+    let world = World::manual();
+    world.node_project("one");
+    world.node_project("two");
+    let root: String = world.root();
+    let outcome = json(
+        &world.environment,
+        &[
+            "clean",
+            "inspect",
+            "--projects",
+            "--root",
+            &root,
+            "--no-mise",
+        ],
+    );
+    assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+    let result: Value = outcome.result();
+    let rows = result["projects"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{result}");
+    for (row, name) in rows.iter().zip(["one", "two"]) {
+        assert!(
+            row["project"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("Code/{name}")),
+            "{row}"
+        );
+        assert_eq!(row["repository"], row["project"], "{row}");
+        assert_eq!(row["units"], 1, "{row}");
+        assert!(row["unit_bytes"].as_u64().unwrap() > 0, "{row}");
+        assert_eq!(row["checkouts"], serde_json::json!([]), "{row}");
+    }
+    assert_eq!(result["truncated"], false);
 }

@@ -46,6 +46,7 @@ pub(crate) struct Environment {
     /// The value of `PATH`, for the report of `cli link`. It selects no
     /// executable.
     pub(crate) search_path: Option<OsString>,
+    pub(crate) cache_variables: Vec<&'static str>,
     /// The interrupt request of the user.
     pub(crate) interrupt: Interrupt,
     /// The host effects that a test replaces.
@@ -64,6 +65,9 @@ impl Environment {
             xdg_state_home: std::env::var_os("XDG_STATE_HOME"),
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
             search_path: std::env::var_os("PATH"),
+            cache_variables: svalnir_agent::rules::cache_variables::set_cache_variables(|name| {
+                std::env::var_os(name).is_some_and(|value| !value.is_empty())
+            }),
             interrupt: Interrupt::for_process(),
             seams: Seams::default(),
         }

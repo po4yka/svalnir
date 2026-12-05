@@ -105,6 +105,7 @@ fn assess_with(
         head: &sources,
         transcripts: &sources,
         agents: &NoActivity,
+        busy_markers: &[],
     };
     assess(&host, listing, &repository("/work/app"), now)
 }
@@ -1114,6 +1115,7 @@ fn the_inspection_reads_the_git_source_one_time_for_each_git_directory() {
             head: &head,
             transcripts: &transcripts,
             agents: &NoActivity,
+            busy_markers: &[],
         },
         &At(Some(at(BASE + 2 * DAY_SECONDS))),
     );
@@ -1125,4 +1127,55 @@ fn the_inspection_reads_the_git_source_one_time_for_each_git_directory() {
     assert_eq!(measured, 3, "{:#?}", inspection.units);
     // Two units in `mono` share one Git directory.
     assert_eq!(head.reads.get(), 2);
+}
+
+#[test]
+fn a_busy_marker_file_makes_the_project_busy() {
+    let work = TempDir::new().unwrap();
+    let root: String = work.path().to_string_lossy().into_owned();
+    let sources = Fixed {
+        git: observed(at(BASE)),
+        transcripts: SourceReading::NoEvidence,
+    };
+    let markers: Vec<String> = vec!["tmp/agent.lock".to_owned(), ".busy".to_owned()];
+    let host = RecencyHost {
+        quiet_period: DAY,
+        head: &sources,
+        transcripts: &sources,
+        agents: &NoActivity,
+        busy_markers: &markers,
+    };
+    let now = Some(at(BASE + 30 * DAY_SECONDS));
+    let assessed = || assess(&host, &AgentListing::Off, &repository(&root), now);
+    assert_eq!(assessed().state, RecencyState::Quiet);
+    fs::write(work.path().join(".busy"), b"").unwrap();
+    assert_eq!(assessed().state, RecencyState::Quiet, "an empty file");
+    fs::create_dir(work.path().join("tmp")).unwrap();
+    fs::create_dir(work.path().join("tmp/agent.lock")).unwrap();
+    assert_eq!(assessed().state, RecencyState::Quiet, "a directory");
+    fs::write(work.path().join(".busy"), b"1").unwrap();
+    let busy = assessed();
+    assert_eq!(busy.state, RecencyState::Busy);
+    assert_eq!(busy.reason, "busy_marker");
+    assert_eq!(busy.fact(), Fact::NotSatisfied);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_paseo_hint_needs_a_trusted_executable_and_the_source_off() {
+    let directory: TempDir = TempDir::new().unwrap();
+    let canonical: PathBuf = directory.path().canonicalize().unwrap();
+    let home: &Path = &canonical;
+    let executable: PathBuf = program(home, "exit 0");
+    let off =
+        |candidates: Vec<PathBuf>| PaseoAgents::new(false, Some(home)).with_candidates(candidates);
+    assert!(off(vec![executable.clone()]).off_with_trusted_executable());
+    assert!(!off(vec![home.join("absent/paseo")]).off_with_trusted_executable());
+    assert!(
+        !PaseoAgents::new(true, Some(home))
+            .with_candidates(vec![executable.clone()])
+            .off_with_trusted_executable()
+    );
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(!off(vec![executable]).off_with_trusted_executable());
 }

@@ -331,6 +331,7 @@ struct ProjectCleanupView {
     /// The fallback names of the default branch for the fact "landed" of
     /// `git.linked-worktree`.
     worktree_default_branches: Vec<String>,
+    busy_markers: Vec<String>,
     /// The `[[cleanup.projects.layouts]]` tables. Each one has the layout
     /// name `user-configured`, which never permits an automatic action.
     layouts: Vec<UserLayoutView>,
@@ -441,6 +442,7 @@ impl ShowView {
                         .collect(),
                     worktree_tool_folders: projects.worktree_tool_folders,
                     worktree_default_branches: projects.worktree_default_branches.clone(),
+                    busy_markers: projects.busy_markers.clone(),
                     layouts: projects
                         .layouts
                         .iter()

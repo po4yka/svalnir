@@ -590,7 +590,11 @@ pub struct ProjectRootArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("selection").required(true).args(["rule", "all"])))]
+#[command(group(clap::ArgGroup::new("selection").required(true).args(["rule", "all", "suggest_roots", "projects_view"])))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent command-line flag for each field"
+)]
 pub struct CleanInspectArgs {
     /// Reviewed cleanup rule with the inspection mode.
     #[arg(long, value_name = "RULE_ID")]
@@ -599,6 +603,10 @@ pub struct CleanInspectArgs {
     /// rule. It takes no project option.
     #[arg(long)]
     pub all: bool,
+    #[arg(long)]
+    pub suggest_roots: bool,
+    #[arg(long = "projects")]
+    pub projects_view: bool,
     #[command(flatten)]
     pub projects: ProjectRootArgs,
     /// Also show a distinctive directory with no project marker of a

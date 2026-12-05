@@ -361,7 +361,7 @@
 6 crates/svalnir-cli/src/commands/explain.rs
 54 crates/svalnir-cli/src/commands/history.rs
 32 crates/svalnir-cli/src/commands/home.rs
-114 crates/svalnir-cli/src/commands/inspect.rs
+113 crates/svalnir-cli/src/commands/inspect.rs
 35 crates/svalnir-cli/src/commands/monitor.rs
 116 crates/svalnir-cli/src/commands/operation_view.rs
 84 crates/svalnir-cli/src/commands/operations.rs

@@ -165,6 +165,7 @@ pub struct RecencyHost<'a> {
     pub transcripts: &'a dyn TranscriptActivity,
     /// The Paseo source.
     pub agents: &'a dyn AgentStatus,
+    pub busy_markers: &'a [String],
 }
 
 /// The quiet period of the settings `settings`, as nanoseconds. The
@@ -417,6 +418,27 @@ pub(super) fn is_at_or_below(path: &Path, root: &Path) -> bool {
     })
 }
 
+#[must_use]
+pub(super) fn has_busy_marker(root: &Path, markers: &[String]) -> bool {
+    markers.iter().any(|marker| {
+        let mut directory: PathBuf = root.to_path_buf();
+        let mut names = marker.split('/').peekable();
+        while let Some(name) = names.next() {
+            directory.push(name);
+            let Ok(meta) = fs::symlink_metadata(&directory) else {
+                return false;
+            };
+            if names.peek().is_some() && !meta.file_type().is_dir() {
+                return false;
+            }
+            if names.peek().is_none() {
+                return meta.file_type().is_file() && meta.len() > 0;
+            }
+        }
+        false
+    })
+}
+
 /// The project activity of `repository` at the wall-clock time `now`, with
 /// the Paseo listing `listing` of the caller.
 #[must_use]
@@ -456,8 +478,10 @@ pub fn assess_with_head(
     let failed: bool = [git, transcripts]
         .iter()
         .any(|reading| matches!(reading, SourceReading::Failed { .. }));
+    let marked: bool = has_busy_marker(root, host.busy_markers);
     let (state, reason): (RecencyState, &'static str) = match (agents, newest, now) {
         (AgentReading::Busy, _, _) => (RecencyState::Busy, "agent_running"),
+        _ if marked => (RecencyState::Busy, "busy_marker"),
         // The reason of the failure, so that each report shows why each
         // project is busy.
         (AgentReading::Failed { reason }, _, _) => (RecencyState::Busy, reason),
@@ -934,6 +958,15 @@ impl PaseoAgents {
         let mut source: Self = Self::new(settings.paseo_agents, home);
         source.configured.clone_from(&settings.paseo_executable);
         source
+    }
+
+    #[must_use]
+    pub fn off_with_trusted_executable(&self) -> bool {
+        !self.enabled
+            && self
+                .home
+                .as_deref()
+                .is_some_and(|home| self.launch(home).is_ok())
     }
 
     /// The source with other paths of the executable.

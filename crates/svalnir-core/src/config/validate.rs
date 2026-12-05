@@ -884,6 +884,8 @@ fn read_cleanup(context: &mut Context, mut table: TableReader<'_>, defaults: &Cl
             &mut projects_table,
         )
         .unwrap_or_else(|| defaults.projects.worktree_default_branches.clone()),
+        busy_markers: super::layout::read_busy_markers(context, &mut projects_table)
+            .unwrap_or_else(|| defaults.projects.busy_markers.clone()),
         layouts: super::layout::read_layouts(context, &mut projects_table),
     };
     projects_table.finish(context);

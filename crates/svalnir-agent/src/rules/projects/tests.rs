@@ -104,6 +104,7 @@ pub(super) fn no_recency() -> RecencyHost<'static> {
         head: &NoActivity,
         transcripts: &NoActivity,
         agents: &NoActivity,
+        busy_markers: &[],
     }
 }
 
@@ -218,6 +219,7 @@ impl Home {
             head: &head,
             transcripts: &transcripts,
             agents,
+            busy_markers: &[],
         };
         self.inspect_sources(processes, git, limits, recency, clock)
     }

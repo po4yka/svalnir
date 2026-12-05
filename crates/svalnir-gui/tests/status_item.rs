@@ -326,7 +326,10 @@ fn the_item_draws_a_view_only_when_it_changes(cx: &mut TestAppContext) {
     let (model, recorder, _) = installed(cx, ActionScript::Accept);
     cx.update(|cx| {
         assert!(is_installed(cx));
-        assert_eq!(model.read(cx).standing_topics(), &[Topic::Automation]);
+        assert_eq!(
+            model.read(cx).standing_topics(),
+            &[Topic::Automation, Topic::Sessions]
+        );
     });
     let drawn: usize = recorder.views.borrow().len();
     assert!(drawn >= 1, "the install draws the first view");

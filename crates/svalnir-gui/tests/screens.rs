@@ -574,18 +574,18 @@ fn history_filters_sorts_and_opens_the_detail_of_one_operation(cx: &mut TestAppC
     let (handle, _view) = open(FixtureScenario::Pressure, Screen::History, cx);
     let bound = label(handle, "history-bound", cx).expect("bound");
     assert!(bound.contains("not to the whole journal"), "{bound}");
-    assert!(bound.ends_with("6 of 6 shown."), "{bound}");
+    assert!(bound.ends_with("7 of 7 shown."), "{bound}");
     // The trigger filter: the values come in the order of the read, newest
     // first (global_critical_memory, disk_pressure, manual, ...), so
     // "manual" has index 2.
     click(handle, "history-filter-trigger-2", cx);
     let bound = label(handle, "history-bound", cx).expect("bound");
-    assert!(bound.ends_with("2 of 6 shown."), "{bound}");
+    assert!(bound.ends_with("3 of 7 shown."), "{bound}");
     assert!(label(handle, "history-operation-op_fixture_0000", cx).is_some());
     assert_eq!(label(handle, "history-operation-op_fixture_0001", cx), None);
     click(handle, "history-filter-trigger-all", cx);
     let bound = label(handle, "history-bound", cx).expect("bound");
-    assert!(bound.ends_with("6 of 6 shown."), "{bound}");
+    assert!(bound.ends_with("7 of 7 shown."), "{bound}");
 
     click(handle, "history-sort-outcome", cx);
     assert!(label(handle, "history-sort-outcome", cx).is_some());

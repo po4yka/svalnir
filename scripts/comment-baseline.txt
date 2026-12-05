@@ -256,7 +256,7 @@
 67 crates/svalnir-agent/src/rules/producers/guard.rs
 289 crates/svalnir-agent/src/rules/producers/mod.rs
 55 crates/svalnir-agent/src/rules/producers/specs.rs
-120 crates/svalnir-agent/src/rules/producers/tests.rs
+117 crates/svalnir-agent/src/rules/producers/tests.rs
 75 crates/svalnir-agent/src/rules/projects/activity.rs
 92 crates/svalnir-agent/src/rules/projects/discover.rs
 118 crates/svalnir-agent/src/rules/projects/discover_tests.rs

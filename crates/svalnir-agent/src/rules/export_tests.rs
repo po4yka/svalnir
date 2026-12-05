@@ -97,7 +97,7 @@ fn project_layouts(document: &str) -> BTreeSet<String> {
         .filter(|span| !unmarked.contains(&format!("(`{span}`)")))
         .map(|span| format!("{span}+unmarked"))
         .collect();
-    assert_eq!(unmarked_layouts.len(), 10, "{unmarked_layouts:?}");
+    assert_eq!(unmarked_layouts.len(), 14, "{unmarked_layouts:?}");
     let mut layouts: BTreeSet<String> = table_layouts;
     layouts.insert(svalnir_core::rule::USER_CONFIGURED_LAYOUT.to_owned());
     layouts.extend(unmarked_layouts);

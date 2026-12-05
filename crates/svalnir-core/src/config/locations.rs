@@ -9,7 +9,7 @@ pub const MAX_CACHE_LOCATIONS: usize = 64;
 
 const MAX_CLEAR_LOCATIONS: usize = 16;
 
-pub const CACHE_LOCATION_RULES: [(&str, usize); 22] = [
+pub const CACHE_LOCATION_RULES: [(&str, usize); 24] = [
     ("cargo.registry-cache", MAX_CLEAR_LOCATIONS),
     ("gradle.caches", MAX_CLEAR_LOCATIONS),
     ("maven.repository", MAX_CLEAR_LOCATIONS),
@@ -18,12 +18,14 @@ pub const CACHE_LOCATION_RULES: [(&str, usize); 22] = [
     ("deno.npm", MAX_CLEAR_LOCATIONS),
     ("deno.gen", MAX_CLEAR_LOCATIONS),
     ("nuget.packages", MAX_CLEAR_LOCATIONS),
+    ("nuget.http-cache", MAX_CLEAR_LOCATIONS),
     ("zig.global-cache", MAX_CLEAR_LOCATIONS),
     ("hex.packages", MAX_CLEAR_LOCATIONS),
     ("rebar3.hex", MAX_CLEAR_LOCATIONS),
     ("bun.cache", MAX_CLEAR_LOCATIONS),
     ("yarn.berry-cache", MAX_CLEAR_LOCATIONS),
     ("mise.cache", 1),
+    ("mise.installs", 1),
     ("uv.cache", 1),
     ("pnpm.content-store", 1),
     ("go.build-cache", 1),

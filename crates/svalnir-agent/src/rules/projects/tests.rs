@@ -346,7 +346,7 @@ fn the_rule_is_registered_proposed_with_no_automatic_mode() {
     let registry: ReviewedRules = ReviewedRules::new().unwrap();
     let rule = registry.projects().rule();
     assert_eq!(rule.reference.id.as_str(), "project.dependency-directory");
-    assert_eq!(rule.reference.revision.as_str(), "r10");
+    assert_eq!(rule.reference.revision.as_str(), "r11");
     assert_eq!(rule.modes, [RuleMode::Inspection, RuleMode::ManualEviction]);
     let layouts: Vec<&str> = rule
         .layouts
@@ -367,7 +367,7 @@ fn the_rule_is_registered_proposed_with_no_automatic_mode() {
                 super::Unmarked::ManualOnly { layout } => Some(layout),
             }),
     );
-    assert_eq!(expected.len(), super::PROJECT_LAYOUT_COUNT + 10);
+    assert_eq!(expected.len(), super::PROJECT_LAYOUT_COUNT + 14);
     expected.push("user-configured");
     assert_eq!(layouts, expected);
     assert_eq!(

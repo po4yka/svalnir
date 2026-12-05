@@ -129,12 +129,14 @@ A project root is a project directory, not a search root: the inspection examine
 | `deno.npm` | The Deno directory | `npm` | `DENO_DIR` |
 | `deno.gen` | The Deno directory | `gen` | `DENO_DIR` |
 | `nuget.packages` | The global packages folder | The path itself | `NUGET_PACKAGES` |
+| `nuget.http-cache` | The HTTP cache folder | The path itself | `NUGET_HTTP_CACHE_PATH` |
 | `zig.global-cache` | The global cache directory | The path itself | `ZIG_GLOBAL_CACHE_DIR` |
 | `hex.packages` | The Hex home | `packages` | `HEX_HOME`, `MIX_XDG` |
 | `rebar3.hex` | The rebar3 cache directory | `hex` | `REBAR_CACHE_DIR` |
 | `bun.cache` | The install cache | The path itself | `BUN_INSTALL_CACHE_DIR` |
 | `yarn.berry-cache` | The Yarn global folder | `cache` | `globalFolder` of `.yarnrc.yml` |
 | `mise.cache` | The cache directory | The path itself | `MISE_CACHE_DIR` |
+| `mise.installs` | The installs directory, with the marker `.mise-installs.toml` | The path itself | `MISE_INSTALLS_DIR` |
 | `uv.cache` | The cache directory | The path itself | `UV_CACHE_DIR` |
 | `pnpm.content-store` | The store directory | The path itself | `store-dir` |
 | `go.build-cache` | The build cache | The path itself | `GOCACHE` |
@@ -144,7 +146,7 @@ A project root is a project directory, not a search root: the inspection examine
 | `yarn.cache` | The Yarn 1 cache folder | The path itself | `YARN_CACHE_FOLDER` |
 | `pip.cache` | The pip cache | The path itself | `PIP_CACHE_DIR` |
 
-Not in the list: `mise.installs`, because its command has no fixed variable or argument that names the installs directory (`MISE_DATA_DIR` names its parent, which the command does not set); `nuget.http-cache`, because `NUGET_HTTP_CACHE_PATH` is not covered; and `swiftpm.cache`, because Swift Package Manager has no variable for it. A table for one of them is refused.
+Not in the list: `swiftpm.cache`, because Swift Package Manager has no variable for it. A table for it is refused. `mise.installs` (revision `r3`) and `nuget.http-cache` are in the list from backlog task `RULE-24`: the command of `mise.installs` names its scope root in `MISE_INSTALLS_DIR`, so a configured installs directory is the root that the command acts on, and a configured HTTP cache folder of NuGet needs the marker of `nuget.http-cache` (a child whose name has `$`).
 
 A clear rule has its default roots and each configured root, and a configured root hides none of them; at most 16 locations for each rule. A rule with an owner operation acts on one scope root, so it has at most one location, and that location is its scope root in place of the root of the configuration files of the producer or the default; the fixed variable or argument of the command (`MISE_CACHE_DIR`, `GOCACHE`, `--cache-dir`, and so on) names that root to the producer. To run the command on the default root, the user removes the table. A configured root has each check of a default root: the ownership and the mode checks of this section (a local directory of the user with no symbolic link from `/`, and, for a root outside the home directory, no directory from the root up to `/` (not included) that the group or others can write, unless it is a sticky directory of `root`: `root_ancestor_writable`; the `/usr/local` of an Intel host that the group `admin` can write gives this refusal, and so does a Homebrew prefix with a group-writable directory above the gem directory), the catalog of protected file locations (`root_protected`), no overlap with a user exclusion, the marker of its producer (`clear_root_unmarked` for a clear rule, `owner_scope_unmarked` for an owner operation), the repository check of section 6 for each unit, and a check that a default root does not have: a location from which a directory up to the home directory (the home directory not included; up to `/` for a location outside it) has a `.git` entry gives no root, with `configuration_in_work_tree` (`configuration_in_work_tree_unknown` when a `.git` name cannot be examined for another reason than its absence), and a location in a project directory gives no root, with `root_in_project` (a directory from the location up to the same limit that has a project marker of `caches`, for example `package.json`, `Cargo.toml`, or `Package.swift`), because a repository or a project in the folder of a location can be the work of the user. Each root of the clear rules and of the owner operations has these checks, in the inspection and in the discovery of an eviction. The checks examine the locality of the path in the mount table before they probe a name, so no probe reaches a network filesystem or starts an automount (`root_not_local`, `root_locality_unknown`). A location may be outside the home directory (for example on an external volume); the root then has the same checks. A configured root permits no automatic mode: a clear rule has none, and the owner operations are manual. The admission of an owner plan and the check immediately before its step run the checks of a location of the scope root again, before the marker and the guards, so a `.git` entry or a project marker that a directory above the root got after the plan refuses the step. The plan and the inspection name the source of the root (`[[cleanup.caches.locations]]` of the configuration). No configuration of a producer is read for it.
 
@@ -570,7 +572,7 @@ The executable binding of the plan is evidence of the files that the builder exa
 
 ### Rules with an owner operation
 
-Eleven rules have an owner operation (`svalnir_agent::rules::producers`). Six are rules of section 10 in a new revision `r2`: `uv.cache`, `pnpm.content-store`, `go.build-cache`, `yarn.cache`, `homebrew.cleanup`, and `simulator.devices`. The declaration of the revision adds the layout of the scope root and the mode `manual_eviction`; the inspection of the units of revision `r1` is unchanged, and the registry has one revision of each identity. The other five have their own declaration: `mise.cache`, `go.module-cache`, `npm.content-cache`, and `pip.cache` in revision `r1`, and `mise.installs` in revision `r2`, which refuses the guard when the target of a tracked link of mise is not on a local filesystem or its locality is not known. Each rule has one command, one layout for the scope root as a whole, the modes `inspection` and `manual_eviction`, and no automatic mode. The exception is `simulator.devices`: it has a second command of the kind `clear` on one selected child of the scope root (one device directory), whose scope root is that child and whose layout is the layout of the child (section 12, `simulator.devices`). Each layout is `proposed`. A test build with a fixture lifecycle state gives the layout of the scope root at most `manual_action_validated`. The `evict` mode does not use that layout.
+Twelve rules have an owner operation (`svalnir_agent::rules::producers`). Six are rules of section 10 in a new revision `r2`: `uv.cache`, `pnpm.content-store`, `go.build-cache`, `yarn.cache`, `homebrew.cleanup`, and `simulator.devices`. The declaration of the revision adds the layout of the scope root and the mode `manual_eviction`; the inspection of the units of revision `r1` is unchanged, and the registry has one revision of each identity. The other six have their own declaration: `mise.cache`, `go.module-cache`, `npm.content-cache`, `pip.cache`, and `ccache.cache` (backlog task `RULE-23`) in revision `r1`, and `mise.installs` in revision `r3`: revision `r2` refuses the guard when the target of a tracked link of mise is not on a local filesystem or its locality is not known, and revision `r3` names the scope root in `MISE_INSTALLS_DIR` and accepts a configured location. Each rule has one command, one layout for the scope root as a whole, the modes `inspection` and `manual_eviction`, and no automatic mode. The exception is `simulator.devices`: it has a second command of the kind `clear` on one selected child of the scope root (one device directory), whose scope root is that child and whose layout is the layout of the child (section 12, `simulator.devices`). Each layout is `proposed`. A test build with a fixture lifecycle state gives the layout of the scope root at most `manual_action_validated`. The `evict` mode does not use that layout.
 
 `clean plan --mode owner --rule RULE_ID` makes the plan, and `clean inspect --rule RULE_ID` shows the resolved executable, the scope root, the measured size, the kind, and the exact command ([INTERFACES.md](INTERFACES.md) section 4). A rule of the kind `clear` needs `--include-clear`.
 
@@ -580,7 +582,7 @@ Eleven rules have an owner operation (`svalnir_agent::rules::producers`). Six ar
 - A query reads the environment of the agent or of the client, which is not the environment of the shell of the user.
 - No producer of this list documents that its query changes no data, and the rule of this section is that a diagnostic command does not run before that is known.
 
-A configured location (section 4) is the scope root of a rule in place of the root of this paragraph, with the same checks, a Git work tree check, and the same marker. In place of a query, the command names the root to the producer, in an argument or in the fixed environment. Thus the producer acts on the root that the plan measured, also when the user configured another location in a file that Svalnir does not read. For `mise.installs`, the root is the default data directory of mise, which mise uses with the fixed environment of the command. For `go.module-cache`, when the `env` file of Go sets no `GOMODCACHE` and sets `GOPATH`, the root is `pkg/mod` below the first path of the `GOPATH` list, as Go makes it; else it is `~/go/pkg/mod`. The root must pass the checks of the root of a cache rule (sections 4 and 5): no hard protection, no overlap with an exclusion of the rule or of the user, a local directory of the user with no symbolic link from `/`, not the home directory or a directory above it, and not in a project.
+A configured location (section 4) is the scope root of a rule in place of the root of this paragraph, with the same checks, a Git work tree check, and the same marker. In place of a query, the command names the root to the producer, in an argument or in the fixed environment. Thus the producer acts on the root that the plan measured, also when the user configured another location in a file that Svalnir does not read. For `mise.installs` (revision `r3`), the root is the default installs directory of mise or a configured location, and the command names it in `MISE_INSTALLS_DIR`. For `go.module-cache`, when the `env` file of Go sets no `GOMODCACHE` and sets `GOPATH`, the root is `pkg/mod` below the first path of the `GOPATH` list, as Go makes it; else it is `~/go/pkg/mod`. The root must pass the checks of the root of a cache rule (sections 4 and 5): no hard protection, no overlap with an exclusion of the rule or of the user, a local directory of the user with no symbolic link from `/`, not the home directory or a directory above it, and not in a project.
 
 **Marker.** A command of a producer can remove more than the producer data: `uv cache prune` removes each top-level entry of the cache directory that is not a cache bucket, `yarn cache clean` removes the content of the cache folder, and `go clean -modcache` removes the whole directory. A configuration value with a typing error (for example `~/code`) would thus empty a directory of the user. So the scope root must have the marker of its producer, at the plan, at admission, and immediately before the step; with no marker, the plan is refused and the step is skipped with `owner_scope_unmarked`. The markers are:
 
@@ -594,6 +596,7 @@ A configured location (section 4) is the scope root of a rule in place of the ro
 | `npm.content-cache` | The directory `_cacache` |
 | `homebrew.cleanup` | The directory `downloads` |
 | `pip.cache` | The directory `http-v2`, `http`, or `wheels` |
+| `ccache.cache` | One of the directories `0` to `9` and `a` to `f`, the first level of the hashed layout of ccache. ccache writes such a directory for its first cached file, so an empty cache has no marker. No host run confirmed the layout; a promotion record examines it |
 | `mise.installs` | The file `.mise-installs.toml`, which mise writes in its installs directory. mise does not document it; a promotion record examines it |
 | `simulator.devices` | The file `device_set.plist`; for the command on one device, the file `device.plist` in the device directory and `device_set.plist` in the directory above it |
 | `mise.cache` | The entry `.auto_prune` in the root, a directory or a regular file. mise writes it for its prune interval, and mise documents no other marker of its cache directory. Observed on one host as an empty directory; no host run confirmed the file form, which the rule also accepts. A symbolic link of that name is no marker. A promotion record examines it |
@@ -609,7 +612,7 @@ A configured location (section 4) is the scope root of a rule in place of the ro
 | Rule | Revision | Kind | Bound | Executable (interpreter) | Arguments | Fixed environment beside `HOME` and `PATH` | Root | Producer processes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `mise.cache` | `r1` | `prune` | `unbounded` | `~/.local/bin/mise`, `/opt/homebrew/bin/mise`, `/usr/local/bin/mise`, `~/.cargo/bin/mise` | `cache prune` | `MISE_CACHE_DIR`=root | Default `~/Library/Caches/mise`, with the marker `.auto_prune` | `mise` |
-| `mise.installs` | `r2` | `prune` | `unbounded` | As `mise.cache` | `prune --tools --yes` | None | Default `~/.local/share/mise/installs` | `mise` |
+| `mise.installs` | `r3` | `prune` | `unbounded` | As `mise.cache` | `prune --tools --yes` | `MISE_INSTALLS_DIR`=root | Default `~/.local/share/mise/installs` | `mise` |
 | `uv.cache` | `r2` | `prune` | `within_scope` | `~/.local/bin/uv`, `/opt/homebrew/bin/uv`, `/usr/local/bin/uv`, `~/.cargo/bin/uv`, the `latest` uv of mise | `cache prune --no-config --cache-dir ROOT` | `UV_NO_PROGRESS=1` | `cache-dir` of `~/.config/uv/uv.toml`, else `~/.cache/uv` | `uv`, `uvx` |
 | `pnpm.content-store` | `r2` | `prune` | `unbounded` | `~/Library/pnpm/pnpm`, `/opt/homebrew/bin/pnpm`, `/usr/local/bin/pnpm`, the `latest` pnpm of mise (`node`) | `store prune --store-dir ROOT` | `CI=true`, `COREPACK_ENABLE_NETWORK=0` | `store-dir` of the `rc` file of pnpm or of `~/.npmrc`, else `~/Library/pnpm/store` | `pnpm`, `node` |
 | `go.build-cache` | `r2` | `clear` | `unbounded` | `/opt/homebrew/bin/go`, `/usr/local/go/bin/go`, `/usr/local/bin/go`, the `latest` Go of mise | `clean -cache` | `GOCACHE`=root, `GOENV=off`, `GOTOOLCHAIN=local` | `GOCACHE` of the `env` file of Go, else `~/Library/Caches/go-build` | `go` |
@@ -618,6 +621,7 @@ A configured location (section 4) is the scope root of a rule in place of the ro
 | `npm.content-cache` | `r1` | `clear` | `unbounded` | `/opt/homebrew/bin/npm`, `/usr/local/bin/npm`, the `npm-cli.js` of the `latest` Node.js of mise (`node`) | `cache clean --force --cache ROOT` | `CI=true`, `NPM_CONFIG_UPDATE_NOTIFIER=false` | `cache` of `~/.npmrc`, else `~/.npm` | `npm`, `npx`, `node` |
 | `yarn.cache` | `r2` | `clear` | `unbounded` | `/opt/homebrew/bin/yarn`, `/usr/local/bin/yarn`, the `latest` Yarn of mise (`node`) | `cache clean --cache-folder ROOT` | `CI=true`, `COREPACK_ENABLE_NETWORK=0` | `cache-folder` of `~/.yarnrc`, else `~/Library/Caches/Yarn` | `yarn`, `node` |
 | `pip.cache` | `r1` | `clear` | `unbounded` | `/opt/homebrew/bin/pip3`, `/usr/local/bin/pip3` (`python3`) | `cache purge --isolated --no-input --disable-pip-version-check --cache-dir ROOT` | None | Default `~/Library/Caches/pip` | `pip*`, `python*`, `Python` |
+| `ccache.cache` | `r1` | `clear` | `unbounded` | `/opt/homebrew/bin/ccache`, `/usr/local/bin/ccache` | `--clear` | `CCACHE_DIR`=root | Default `~/Library/Caches/ccache`; a legacy `~/.ccache` and the key `cache_dir` of a configuration file are not read | `ccache` |
 | `simulator.devices` | `r2` | `prune` | `unbounded` | `/usr/bin/xcrun` | `simctl delete unavailable` | None | Default `~/Library/Developer/CoreSimulator/Devices` | `simctl` |
 | `simulator.devices` | `r2` | `clear` | `unbounded` | `/usr/bin/xcrun` | `simctl delete ROOT_NAME` | None | One device directory `UDID` of that root, which the user selects, with the state shut down | `simctl` |
 
@@ -631,6 +635,7 @@ The bounds of the review:
 - `go.build-cache` and `go.module-cache`: Go can write its telemetry data and its configuration directory.
 - `homebrew.cleanup`: the measured root is the Homebrew cache only. `brew cleanup --prune=all` removes each file of that cache, and outside it also removes the old versions of each formula of the Cellar and of each cask of the Caskroom that is not pinned, old versions of the portable Ruby of Homebrew, the compiled Python files of the `site-packages` directories of the prefix, old logs and lock files, and the broken symbolic links and empty directories of the prefix. The Cellar and the prefix are outside the measured root, so the executor cannot measure that effect. `HOMEBREW_NO_AUTOREMOVE=1` stops the removal of the dependencies that no formula needs. The bound interpreter is `/bin/bash`; the script starts a Ruby interpreter and Ruby code that the binding does not have, and the comparison of the main text of the started process is for `/bin/bash` only. The rule is thus manual only: a `clear` command with the bound `unbounded`.
 - `npm.content-cache`, `yarn.cache`, and `pip.cache`: the producer loads the configuration files of the user (except pip with `--isolated`), and the interpreter loads modules of the producer that the binding does not have.
+- `ccache.cache`: ccache reads its configuration files, and a configuration file can name a temporary directory outside the cache. `CCACHE_DIR` has priority over each configuration file, and `--clear` removes each cached file and keeps the configuration file of the cache.
 
 The guard of `homebrew.cleanup`: Homebrew reads `/etc/homebrew/brew.env` and `PREFIX/etc/homebrew/brew.env` for `/opt/homebrew` and `/usr/local`, and a value there can take priority over the fixed environment (`HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY`). When one of these files sets `HOMEBREW_CACHE`, `HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY`, `HOMEBREW_NO_INSTALL_CLEANUP`, `HOMEBREW_NO_AUTOREMOVE`, `HOMEBREW_AUTOREMOVE`, `HOMEBREW_NO_AUTO_UPDATE`, or `HOMEBREW_CLEANUP_MAX_AGE_DAYS`, or exists and cannot be read, the plan is refused with `homebrew_env_overrides`. The user file `~/.homebrew/brew.env` has the same guard (the Homebrew manual gives it precedence over the system files and the prefix files, and the fixed environment of the command has `HOME` and no `XDG_CONFIG_HOME`, so it is the one user file that applies): it is read with no symbolic link followed and at most 64 KiB, and a link, a file that is not regular, a file that is too large, a file that cannot be read, or a file that sets one of these keys other than `HOMEBREW_CACHE` is refused with `homebrew_env_overrides`. `HOMEBREW_CACHE` of the user file is no refusal: the root of the rule is read from this same file, and the command names that root in its own `HOMEBREW_CACHE`. The manual does not state whether a variable of the process environment takes precedence over the files, so the guard assumes that a file can.
 
@@ -648,6 +653,7 @@ Every entry is currently **proposed**. The first two entries have a discovery in
 | `xcode.inactive-derived-data` | A reviewed generated subset for one identified project/layout | Automatic eviction after gates |
 | `npm.content-cache` | Precisely scoped package-cache entries or an explicitly selected owner operation | Manual owner operation (`clear`) |
 | `pip.cache` | Verified producer cache scope or selected supported entries | Manual owner operation (`clear`) |
+| `ccache.cache` | The verified cache directory of ccache as a whole | Manual owner operation (`clear`) |
 | `cargo.build-output` | Retired and reserved: the layout `cargo-target` of `project.dependency-directory` | None |
 | `gradle.cache-inventory` | Attributed cache families and owner-retention information | Inspection and recommendations |
 | `pnpm.content-store` | The content-addressed store of one resolved store path, through the owner operation | Inspection and manual workflow first |
@@ -705,12 +711,22 @@ Every entry is currently **proposed**. The first two entries have a discovery in
 | `android.ndk` | Clear rule of superseded versions: one old NDK version of the Android SDK | Inspection and manual eviction with consent; never automatic |
 | `jetbrains.caches` | Clear rule of superseded versions: the cache directory of one older JetBrains IDE version | Inspection and manual eviction with consent; never automatic |
 | `claude-code.versions` | Clear rule of superseded versions: one old version of Claude Code that the active link does not name | Inspection and manual eviction with consent; never automatic |
+| `gradle.jdks` | Clear rule: one JDK that the toolchain support of Gradle downloaded | Inspection and manual eviction with consent; never automatic |
+| `android.build-cache` | Clear rule: one entry of the build cache of the Android Gradle plugin | Inspection and manual eviction with consent; never automatic |
+| `dart.pub-cache` | Clear rule: one hosted package version of the pub cache | Inspection and manual eviction with consent; never automatic |
+| `coursier.cache` | Clear rule: one protocol directory of the download cache of Coursier | Inspection and manual eviction with consent; never automatic |
+| `ivy.cache` | Clear rule: one organization directory of the resolution cache of Apache Ivy | Inspection and manual eviction with consent; never automatic |
+| `electron.http-caches` | Clear rule: one cache directory of the data folder of a named Electron application | Inspection and manual eviction with consent; never automatic |
+| `editor.caches` | Clear rule: one cache directory of the data folder of a named code editor | Inspection and manual eviction with consent; never automatic |
+| `editor.workspace-storage` | One entry of the workspace storage of a named code editor, with the folder that it names | Inspection only; an entry has no removal mode |
+| `composer.files` | Clear rule: one vendor directory of the package archives of Composer | Inspection and manual eviction with consent; never automatic |
+| `cabal.packages` | Clear rule: one package directory of the Hackage source archives of cabal | Inspection and manual eviction with consent; never automatic |
 
 The six entries from `pnpm.content-store` to `cocoapods.cache` are package and build caches of the same class as `npm.content-cache` (owner decision of 2026-11-20). They widen the developer coverage of the first release. Each one stays `proposed` until it has its own promotion evidence (section 15).
 
 The fifteen entries from `cargo.registry-cache` to `yarn.berry-cache` are the clear rules of section 12 (owner decision of 2026-11-22). The twelve entries from `npm.npx-cache` to `claude-code.scratch` are clear rules of Milestone 4 (backlog tasks `RULE-06`, `RULE-07`, `RULE-17`, and `RULE-18`; owner decision of 2026-12-02: each new rule stays `proposed`); `pre-commit.repositories` among them has the inspection mode only, because each of its units is a Git clone. `models.store-inventory` (`RULE-17`) has the inspection mode only and an inventory in `svalnir-agent` (`rules::models`, section 12). Each one has a declaration with the inspection mode and the manual eviction, and no automatic mode, with an inspection and a discovery for a manual eviction in `svalnir-agent` (`rules::clear`). A clear rule removes data that a project can use now, so a plan of it needs the explicit consent `--include-clear`. Its layout is `proposed`, so the `evict` mode refuses it in a released build; a test build with a fixture lifecycle state gives it at most `manual_action_validated`.
 
-The seven entries from `xcode.device-support` to `simulator.caches` are clear rules of section 12, "Xcode and Apple tool caches" (owner decision of 2026-11-30), with the modes and the limits of the paragraph above. The four entries from `gradle.wrapper-dists` to `claude-code.versions` are clear rules of section 12, "Superseded versions", with the same modes and limits. `xcode.archives` is an inspection of section 12, "Xcode and Apple tool caches": it has the inspection mode only, its layout stays `proposed` also with a fixture lifecycle state, and `clean plan` refuses it with `rule_inspection_only`.
+The seven entries from `xcode.device-support` to `simulator.caches` are clear rules of section 12, "Xcode and Apple tool caches" (owner decision of 2026-11-30), with the modes and the limits of the paragraph above. The four entries from `gradle.wrapper-dists` to `claude-code.versions` are clear rules of section 12, "Superseded versions", with the same modes and limits. The five entries from `gradle.jdks` to `ivy.cache` are clear rules of section 12, "JVM, Android, and Dart tool caches" (backlog task `RULE-08`), with the same modes and limits. `electron.http-caches` and `editor.caches` are clear rules of section 12, "Electron applications and code editors" (backlog tasks `RULE-21` and `RULE-20`, owner decision of 2026-11-30), with the same modes and limits. `editor.workspace-storage` (backlog task `RULE-19`) has the inspection mode only, with the folder state of each entry (section 12, "Workspace storage of code editors"). `composer.files` and `cabal.packages` are clear rules of section 12, "PHP and Haskell package caches" (backlog task `RULE-09`), with the same modes and limits. `xcode.archives` is an inspection of section 12, "Xcode and Apple tool caches": it has the inspection mode only, its layout stays `proposed` also with a fixture lifecycle state, and `clean plan` refuses it with `rule_inspection_only`.
 
 The registry deliberately omits a universal “all application caches” rule. `application.cache-inventory` (section 12) lists the application caches for a person and has no removal mode. More adapters can be added when their ownership, lifecycle, and concurrency contracts are known.
 
@@ -728,7 +744,7 @@ The registry of this build has one revision of each rule identity below, with th
 | `uv.cache` | `r2` | `uv-cache`, `uv-cache-root` |
 | `homebrew.download-cache` | `r1` | `homebrew-downloads` |
 | `cocoapods.cache` | `r1` | `cocoapods-download-cache` |
-| `project.dependency-directory` | `r10` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
+| `project.dependency-directory` | `r11` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
 | `simulator.devices` | `r2` | `coresimulator-device`, `coresimulator-runtime`, `coresimulator-device-set` |
 | `container.build-cache` | `r2` | `docker-desktop-disk`, `colima-disk` |
 | `homebrew.cleanup` | `r2` | `homebrew-cellar-keg`, `homebrew-cache-root` |
@@ -736,10 +752,11 @@ The registry of this build has one revision of each rule identity below, with th
 | `models.store-inventory` | `r1` | `ollama-manifest`, `huggingface-revision` |
 | `application.cache-inventory` | `r1` | `library-caches-entry`, `container-caches-directory` |
 | `mise.cache` | `r1` | `mise-cache-root` |
-| `mise.installs` | `r2` | `mise-installs-root` |
+| `mise.installs` | `r3` | `mise-installs-root` |
 | `go.module-cache` | `r1` | `go-module-cache-root` |
 | `npm.content-cache` | `r1` | `npm-cache-root` |
 | `pip.cache` | `r1` | `pip-cache-root` |
+| `ccache.cache` | `r1` | `ccache-root` |
 | `cargo.registry-cache` | `r1` | `cargo-registry-v1` |
 | `gradle.caches` | `r1` | `gradle-user-caches-v1` |
 | `maven.repository` | `r2` | `maven-local-repository-v1` |
@@ -779,6 +796,16 @@ The registry of this build has one revision of each rule identity below, with th
 | `android.ndk` | `r1` | `android-ndk-versions-v1` |
 | `jetbrains.caches` | `r1` | `jetbrains-version-caches-v1` |
 | `claude-code.versions` | `r1` | `claude-code-versions-v1` |
+| `gradle.jdks` | `r1` | `gradle-jdks-v1` |
+| `android.build-cache` | `r1` | `android-build-cache-v1` |
+| `dart.pub-cache` | `r1` | `dart-pub-hosted-v1` |
+| `coursier.cache` | `r1` | `coursier-cache-v1` |
+| `ivy.cache` | `r1` | `ivy-cache-v1` |
+| `electron.http-caches` | `r1` | `electron-http-caches-v1` |
+| `editor.caches` | `r1` | `editor-caches-v1` |
+| `editor.workspace-storage` | `r1` | `editor-workspace-storage-v1` |
+| `composer.files` | `r1` | `composer-files-v1` |
+| `cabal.packages` | `r1` | `cabal-packages-v1` |
 
 `svalnir policy rules --format json` prints the declaration of each registered revision: the identity, the revision, the layouts with their lifecycle states and hard-link policies, the modes, the approved roots, the markers of the reviewed data, and the owner operation ([INTERFACES.md](INTERFACES.md) section 4). The command reads the constants of the build and changes nothing. In code (backlog task `RULE-01`), not validated on a host.
 
@@ -1003,7 +1030,7 @@ The allocated size is not exclusive storage (section 7). The rules of the table:
 - The walk never enters a directory of the skip list `.git`, `.hg`, `.jj`, `.svn`, and `.cache` (the comparison ignores the case of ASCII letters), or a unit. A unit thus holds its nested generated directories, for example a nested `node_modules`. A layout of the table whose directory is exactly `.cache` can make the `.cache` of a project a unit, only when its project marker is present: with no marker, the `.cache` is not listed, also for a distinctive layout, and the walk does not enter it. A layout of the configuration cannot name `.cache`. `gatsby-cache` is the one layout of `.cache` of the table: only a `.cache` beside a file `gatsby-config.*` with `default-html.js` in it is a unit, and a cache of another tool in `.cache` is not a unit.
 - The units of `swiftpm-build` and `xcode-project-derived-data` have the exception for the checkouts of Swift Package Manager of section 6. The pins of `.build` are in `Package.resolved` beside `Package.swift`. The checkouts of a `DerivedData` directory of a project are in `SourcePackages/checkouts`; the pins are those of `Package.swift` beside it, else of the one workspace beside it, else of the one project beside it. With two workspaces, or no workspace and two projects, no pins apply, and each repository refuses the unit.
 
-**Unmarked directories:** A manual plan with `--allow-unmarked` (owner decision of 2026-11-23) accepts a distinctive directory with no project marker for exactly these layouts: `python-venv` (`.venv`), `mypy-cache`, `pytest-cache`, `ruff-cache`, `tox`, `gradle-project-cache`, `next-build`, `astro`, `svelte-kit`, and `parcel-cache`. An environment or a cache of a tool at the root of a directory with no project file, for example `.venv` with `pyvenv.cfg` in a directory of scripts, is otherwise `project_marker_missing`. `.build`, `DerivedData`, and each generic name have no unmarked units. Such a unit has the layout name of its layout with `+unmarked`, for example `python-venv+unmarked`, and its report has the evidence `project_marker_absent_allowed`; the plan target binds that layout name, and the report and the plan show it. Each other check applies unchanged: the inner marker (for example `pyvenv.cfg`), Git ignore and an index with no path in the unit, the repository check, the use check, the producer evidence, the project activity, the catalog of protected file locations, the user exclusions, and the check before a step. A directory with a project marker of a layout of its directory keeps that layout. An unmarked layout name permits at most a manual mode in each lifecycle state, as `user-configured`: the declaration check refuses the state "Automatic eviction validated" for a layout name that ends with `+unmarked`, and each place that asks whether a layout permits a mode applies that limit. The discovery for an automatic eviction never examines this rule, so no automatic plan binds such a unit. Without the option, the behavior is unchanged. `clean inspect --allow-unmarked` shows these units.
+**Unmarked directories:** A manual plan with `--allow-unmarked` (owner decision of 2026-11-23) accepts a distinctive directory with no project marker for exactly these layouts: `python-venv` (`.venv`), `mypy-cache`, `pytest-cache`, `ruff-cache`, `tox`, `gradle-project-cache`, `next-build`, `astro`, `svelte-kit`, `parcel-cache`, and, from revision r11 (owner decision of 2026-11-30), `node-modules`, `pycache` (`__pycache__`), `nox`, and `turbo-cache`. An environment or a cache of a tool at the root of a directory with no project file, for example `.venv` with `pyvenv.cfg` in a directory of scripts, is otherwise `project_marker_missing`. `.build`, `DerivedData`, and each generic name have no unmarked units. Such a unit has the layout name of its layout with `+unmarked`, for example `python-venv+unmarked`, and its report has the evidence `project_marker_absent_allowed`; the plan target binds that layout name, and the report and the plan show it. Each other check applies unchanged: the inner marker (for example `pyvenv.cfg`), Git ignore and an index with no path in the unit, the repository check, the use check, the producer evidence, the project activity, the catalog of protected file locations, the user exclusions, and the check before a step. A directory with a project marker of a layout of its directory keeps that layout. An unmarked layout name permits at most a manual mode in each lifecycle state, as `user-configured`: the declaration check refuses the state "Automatic eviction validated" for a layout name that ends with `+unmarked`, and each place that asks whether a layout permits a mode applies that limit. The discovery for an automatic eviction never examines this rule, so no automatic plan binds such a unit. Without the option, the behavior is unchanged. `clean inspect --allow-unmarked` shows these units.
 
 **Names that stay outside the rule:** Each of these names has no layout, so no unit of this rule has it, and the validation of the configuration refuses a user-configured layout with a name at any position of its directory that is `zig-out`, `deps`, `vendor`, `tmp`, `_build`, `_opam`, `.hypothesis`, `.terragrunt-cache`, `.terraform`, `.wrangler`, `Saved`, or `UserSettings`, because a removal can lose data that no tool makes again, and a pattern name that can match one of them ([POLICY_SPEC.md](POLICY_SPEC.md) section 3):
 
@@ -1043,6 +1070,8 @@ The allocated size is not exclusive storage (section 7). The rules of the table:
 | `UserSettings` and `Obj` of Unity | `UserSettings` holds the preferences and the editor layout of a person; no documentation of Unity names `Obj` as generated |
 | `Saved` and `Binaries` of Unreal Engine | `Saved` holds autosaves and the configuration of a person; `Binaries` of a project with no `Source` can hold prebuilt binaries that no build makes again |
 | `build` of a Gradle subproject with no build file of its own | The directory is a subproject only when `settings.gradle` or `settings.gradle.kts` of an ancestor declares it, and that needs an evaluation of a Gradle script, which the rule does not run. A user-configured layout can name it |
+
+**Revision `r11`:** Revision `r11` (backlog task `RULE-25`) adds the unmarked layout names `node-modules+unmarked`, `pycache+unmarked`, `nox+unmarked`, and `turbo-cache+unmarked` for a manual plan with `--allow-unmarked` (owner decision of 2026-11-30). An unmarked unit of `node-modules` or `nox` keeps the refuse hard-link policy of each unmarked layout. It adds no layout.
 
 **Revision `r10`:** Revision `r10` (backlog task `EXE-05`) gives the layouts `node-modules`, `python-venv`, `python-venv-plain`, `tox`, `nox`, and `pixi` the `shared` hard-link policy (section 6, "Hard links in a unit"). It adds no layout.
 
@@ -1255,6 +1284,12 @@ Discover the specific registered Python/pip installation and resolved cache, acc
 An owner-level purge is a separately selected broad operation, not a bounded HTTP-only candidate. Direct traversal requires a tested format-specific adapter; unknown formats are inspection-only. Preserve offline workflows and disclose download/build consequences. Do not disable caching globally as an emergency workaround.
 
 This build has the purge as a manual owner operation of the kind `clear`, which needs `--include-clear` (section 9, "Rules with an owner operation").
+
+### `ccache.cache`
+
+Backlog task `RULE-23`. ccache is a compiler cache for C and C++. `ccache --clear` removes each cached file of the cache and keeps its configuration file, and `CCACHE_DIR` has priority over each configuration file, so the command acts on the measured root (section 9, "Rules with an owner operation"). The rule has the one command of the kind `clear` with `--include-clear`, no inspection of units, no configured location, and the lifecycle state `proposed`. The next build compiles each source file again, so it is slower one time.
+
+**Documentation check.** Checked on 2026-12-05: [ccache manual][ccache-manual] (the option `--clear`, the default cache directory of macOS, and the priority of `CCACHE_DIR`). The manual does not describe the layout of the local cache, so the marker comes from the hashed layout of ccache 4, not from a reference.
 
 ### `cargo.build-output`
 
@@ -1485,6 +1520,72 @@ A unit of `gradle.wrapper-dists`, `android.ndk`, and `jetbrains.caches` is a dir
 
 **Documentation check.** Checked on 2026-12-02: [Gradle: the Gradle Wrapper][gradle-wrapper] (the distributions in `~/.gradle/wrapper/dists`), [Android: install and configure the NDK][android-ndk] (the side-by-side versions in `ndk/` of the SDK, and `android.ndkVersion`), [JetBrains: directories used by the IDE][jetbrains-directories] (`~/Library/Caches/JetBrains/PRODUCTVERSION` and the settings in `~/Library/Application Support/JetBrains`), and [Claude Code: set up][claude-code-setup] (each version in `~/.local/share/claude/versions` and the link `~/.local/bin/claude`). No host run confirmed the layouts; a promotion record must confirm them (section 15).
 
+### JVM, Android, and Dart tool caches
+
+Backlog task `RULE-08`: the parts of the Gradle user home that `gradle.caches` keeps on purpose, and the download caches of the Android Gradle plugin, of pub, of Coursier, and of Apache Ivy, are clear rules of the subsection "Clear rules" above, with each of its items: the manual eviction with the consent `--include-clear` only, the markers, the use check, the repository check, the checks before each step, and the lifecycle state `proposed`. The wrapper distributions are the rule `gradle.wrapper-dists` of "Superseded versions". Each rule has revision `r1`, its own consequence text, and no configured location.
+
+| Rule ID | Default root (below the home directory) | Unit | Marker or guard | Kept | Producer executables | Cost |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gradle.jdks` | `.gradle/jdks` | One JDK directory | Guard: a file `provisioned.ok` in the unit, which Gradle writes when the install of a JDK is complete | Each directory with no `provisioned.ok`, each file of the root (the lock files), and the other folders of `~/.gradle` | `java`, `studio` | `medium` |
+| `android.build-cache` | `.android/build-cache` | One entry directory | Guard: a file `inputs` in the unit, which the plugin writes in each entry | Each entry with no `inputs`; the debug keystore, `adbkey`, and the virtual devices of `~/.android` are outside the root | `java`, `studio` | `low` |
+| `dart.pub-cache` | `.pub-cache/hosted/*` (one root for each package repository) | One package version directory | Guard: a file `pubspec.yaml` in the unit | `.cache` and each entry with no `pubspec.yaml`; `git`, `bin`, and `global_packages` of `~/.pub-cache` are outside the roots | `dart`, `flutter`, `dartaotruntime`, `dartvm` | `medium` |
+| `coursier.cache` | `Library/Caches/Coursier/v1` | One protocol directory (`https`, `http`) | A child directory `https` or `http` | Each child that is not a directory; `arc` and `jvm` of the Coursier cache are outside the root | `java`, `cs`, `coursier`, `scala-cli`, `bloop` | `medium` |
+| `ivy.cache` | `.ivy2/cache` | One organization directory | A child whose name has `resolved-` (a resolved descriptor that Ivy writes in the root) | Each file of the root; `~/.ivy2/local` (the modules that a person published locally) is outside the root | `java`, `ant` | `medium` |
+
+`java` is also the executable of the Gradle daemon, of sbt, and of Mill, so each Java process of the user blocks each rule of this table except `dart.pub-cache`. A location that only an environment variable moves (`GRADLE_USER_HOME`, `ANDROID_USER_HOME`, `PUB_CACHE`, `COURSIER_CACHE`, `ivy.home`) is not covered.
+
+**Regeneration.** A build whose toolchain names a removed JDK downloads it again from a toolchain repository; with no repository configured or no network, the build fails. A project that uses the build cache of the Android Gradle plugin makes each removed entry again; the plugin of version 4.1 and later does not use this cache, so an entry there is usually left from an older plugin. The next `dart pub get` downloads each removed package version again, and an offline get fails for it. Coursier and Ivy download each removed artifact or module again at the next resolution; a module that only the cache had, for example from a repository that is gone, cannot be resolved again.
+
+**Documentation check.** Checked on 2026-12-05: [Gradle: toolchains][gradle-toolchains] (the auto-provisioned JDKs in `~/.gradle/jdks`), [Dart: pub cache][dart-pub-cache] (`hosted` and `git` of the pub cache), [Coursier: cache][coursier-cache] (the default cache location of macOS), and [Apache Ivy: caches][ivy-caches] (the default cache below `~/.ivy2`). The build cache of the Android Gradle plugin and the file names `provisioned.ok` and `inputs` come from the source of each producer, not from a reference. No host run confirmed the layouts; a promotion record must confirm them (section 15).
+
+### Electron applications and code editors
+
+Owner decision of 2026-11-30 (backlog tasks `RULE-21` and `RULE-20`): the HTTP cache, the code cache, and the GPU caches of the data folder of a named Electron application, and the caches of the data folder of a named code editor, are clear rules of the subsection "Clear rules" above, with each of its items: the manual eviction with the consent `--include-clear` only, the markers, the use check, the repository check, the checks before each step, and the lifecycle state `proposed`. Each rule has revision `r1` and no configured location.
+
+**Closed lists.** A unit is one directory child of a root whose name is in the closed list of the rule (the guard `name_in`); each other child is skipped with `protected_data` (a directory) or `unsupported_layout` (a file). The root, which is the data folder, is never a unit. The list of `electron.http-caches` is `Cache`, `Code Cache`, `GPUCache`, `DawnCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `GrShaderCache`, and `ShaderCache`. The list of `editor.caches` adds `CachedData`, `CachedExtensionVSIXs`, and `CachedProfilesData`. Thus the cookies, the history, `Local Storage`, `Session Storage`, `IndexedDB`, `Service Worker`, the preferences, the extension data, and, for an editor, `User` (the settings and the workspace storage), `Backups` (unsaved files), and `logs` are never a unit.
+
+**Browsers.** A browser is not a producer of either rule: the profile folder of a browser stays protected whole, with its caches (owner decision of 2026-11-30). The roots are the data folders of named applications only, and no root holds a browser profile.
+
+| Rule ID | Default roots (below `~/Library/Application Support`) | Marker | Producer executables | Cost |
+| --- | --- | --- | --- | --- |
+| `electron.http-caches` | `Slack`, `discord`, `Notion`, `obsidian`, `Postman`, `Signal`, `Figma` | A regular file `Local State` in the root, which Electron writes | `Slack`, `Discord`, `Notion`, `Obsidian`, `Postman`, `Signal`, `Figma` | `low` |
+| `editor.caches` | `Code`, `Code - Insiders`, `VSCodium`, `Cursor`, `Windsurf` | A directory `User` in the root | `Electron`, `Code`, `Code - Insiders`, `VSCodium`, `Cursor`, `Windsurf`, `code`, `cursor` | `low` |
+
+The producer executables of a rule are one list for all its roots: a running process of any named application of the rule blocks each unit of the rule (`active_producer`) and each step. This is stricter than one list for each application. A helper process of an application, such as `Slack Helper (Renderer)`, runs only beside its main process, which the list names. The use check of section 6 also refuses a unit that a process has open.
+
+**Regeneration.** An application downloads its web content again and compiles its scripts and shaders again at its next start, so the first start is slower and needs a network for content that is not in its bundle. An editor compiles its scripts again at its next start, and downloads an extension package again when it installs that extension again.
+
+**Not covered.** The caches of other editors and IDEs: the JetBrains IDEs have `jetbrains.caches` ("Superseded versions"); Zed and Sublime Text keep their caches in `~/Library/Caches`, whose layout is not documented. An Electron application that is not in the list has no rule.
+
+**Documentation check.** Checked on 2026-12-05: [Electron: app.getPath][electron-paths] (the `userData` folder in `~/Library/Application Support`, and `sessionData`, which holds the Chromium caches by default) and [Visual Studio Code: settings][vscode-settings] (the `User` folder of the user settings). The cache directory names come from the Chromium layout of a user data folder, not from a reference. No host run confirmed the layouts; a promotion record must confirm them (section 15).
+
+### Workspace storage of code editors
+
+Backlog task `RULE-19`: `editor.workspace-storage` lists each entry of the workspace storage of a named code editor with the folder that the entry names, and marks an entry whose local folder is absent. It has the inspection mode only and no layout that a lifecycle state can permit (as `xcode.archives`): an entry can hold the unsaved state, the local history, and the chat history of the editor for one folder, and no tool makes it again. It has revision `r1`, no configured location, and the lifecycle state `proposed`.
+
+| Rule ID | Default roots (below `~/Library/Application Support`) | Unit | Marker | Producer executables | Cost |
+| --- | --- | --- | --- | --- | --- |
+| `editor.workspace-storage` | `Code/User/workspaceStorage`, `Code - Insiders/User/workspaceStorage`, `VSCodium/User/workspaceStorage`, `Cursor/User/workspaceStorage`, `Windsurf/User/workspaceStorage` | One directory child of the root with a regular file `workspace.json` | A directory `globalStorage` beside the root | As `editor.caches` | `high` |
+
+**Folder state.** The inspection reads the `workspace.json` of each unit (at most 64 KiB) and reports the URI of its key `folder`, or of its key `workspace` for a workspace file, with one of three states. `present`: the URI is a local `file` URI and the path exists. `absent`: the URI is a local `file` URI and the path does not exist. `not_checked`: the URI has another scheme (a remote or virtual folder, for example `vscode-remote` or `vscode-vfs`), a `file` URI names a host, the URI cannot be decoded, the path cannot be examined, or the record cannot be read or names no folder. A remote or virtual folder is thus never `absent`. `clean inspect` gives it in the field `folder` of each unit, with the members `uri` and `state`. The state is a report: it gives no authority, and the rule has no plan.
+
+**Documentation check.** The layout of `workspace.json` comes from the files of the editors, not from a reference. No host run confirmed it.
+
+### PHP and Haskell package caches
+
+Backlog task `RULE-09` (first group): the downloaded package archives of Composer and of cabal are clear rules of the subsection "Clear rules" above, with each of its items: the manual eviction with the consent `--include-clear` only, the markers, the use check, the repository check, the checks before each step, and the lifecycle state `proposed`. Each rule has revision `r1` and no configured location.
+
+| Rule ID | Default roots (below the home directory) | Unit | Marker | Kept | Producer executables | Cost |
+| --- | --- | --- | --- | --- | --- | --- |
+| `composer.files` | `Library/Caches/composer/files` | One directory child (a vendor) | A directory `repo` beside the root | `repo`, `vcs` (the Git clones of Composer), and each regular file of the root | `composer`, `php` | `low` |
+| `cabal.packages` | `.cabal/packages/hackage.haskell.org`, `.cache/cabal/packages/hackage.haskell.org` | One directory child (a package with its versions) | A regular file `01-index.tar` in the root | The index files `01-index.*` and each other regular file of the root, and the store of built packages | `cabal`, `ghc` | `low` |
+
+**Regeneration.** The next `composer install` or cabal build downloads each removed archive again and needs the package repository. A built package of the cabal store stays, so a project that uses it does not build it again.
+
+**Not covered.** The other groups of `RULE-09` (compiler caches, build-system disk caches, the Git checkouts of Cargo, and the package caches of Julia and similar tools) have no rule in this build. A `cache-dir` of the configuration of Composer and a `remote-repo-cache` of the configuration of cabal are not read.
+
+**Documentation check.** Checked on 2026-12-05: [Composer: cache-dir][composer-cache-dir] (the default of macOS and the folders `files`, `repo`, and `vcs`) and [cabal: directories][cabal-directories] (`~/.cabal` or the XDG cache directory, and the package cache below `packages`). No host run confirmed the layouts; a promotion record must confirm them (section 15).
+
 ## 13. Preview and explainability
 
 A scan may report a potential candidate without declaring it executable. Every preview distinguishes:
@@ -1710,3 +1811,12 @@ Automatic promotion requires all applicable gates plus compatible policy and act
 [android-ndk]: https://developer.android.com/studio/projects/install-ndk
 [jetbrains-directories]: https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html
 [claude-code-setup]: https://code.claude.com/docs/en/setup
+[gradle-toolchains]: https://docs.gradle.org/current/userguide/toolchains.html
+[dart-pub-cache]: https://dart.dev/tools/pub/cmd/pub-cache
+[coursier-cache]: https://get-coursier.io/docs/cache
+[ivy-caches]: https://ant.apache.org/ivy/history/latest-milestone/settings/caches.html
+[electron-paths]: https://www.electronjs.org/docs/latest/api/app#appgetpathname
+[vscode-settings]: https://code.visualstudio.com/docs/configure/settings
+[ccache-manual]: https://ccache.dev/manual/latest.html
+[composer-cache-dir]: https://getcomposer.org/doc/06-config.md#cache-dir
+[cabal-directories]: https://cabal.readthedocs.io/en/stable/config.html#directories

@@ -387,6 +387,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: The inspection and the discovery for a manual eviction measure up to N units at the same time (the smaller of 8 and the available parallelism), with the present result order and the present bounds for each unit.
 - **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md` (inspection).
 - **Accept**: The result of 1 and N workers is equal on the fixtures; a cancel stops all workers.
+- **State**: Not started on 2026-12-05. Each unit measurement charges the shared entry budget of the discovery (`Bounds` in `rules::unit`) in sequence, so a parallel measurement needs a reservation of the budget for each unit before it starts, to give the same result with 1 and N workers.
 
 ## STOR: Storage attribution and browsing
 
@@ -1050,6 +1051,7 @@ P3 · S · M4 · merges 1
 - **Changes**: `svalnir-agent` (`executor`). Specification first: `docs/ACTION_CONTRACTS.md`.
 - **Safety**: The mode change is through the open descriptor of a directory inside the bound target only, never on the target root and never on a file of another owner.
 - **Accept**: Fixture with a read-only inner directory is removed; a directory of another owner gives the present error.
+- **State**: In code on 2026-12-05 (commit `ec6035e`), not validated on a host. When an `unlinkat` call in a directory of a removal tree fails with `EACCES`, the executor adds the owner write and search bits to that directory with `fchmod` on the descriptor that it holds, and makes the call one more time. This applies only to a directory below the target root that has the owner of the plan; the target root and a directory of another owner keep the error `PERMISSION_DENIED`. The mode is not restored. Fixture tests cover a read-only inner directory, a target root with no write bit, and a directory of another owner.
 
 ### EXE-05 — Manual plan for a unit with a hard link name outside the unit
 
@@ -1159,6 +1161,7 @@ P3 · S · M4 · merges 1
 - **Behavior**: A test reads the layout catalog and fails when a layout has no fixture that matches and no fixture that does not match (a directory with the name and no marker). The fixtures are data.
 - **Changes**: `svalnir-agent` (`rules::projects` tests).
 - **Accept**: A new layout with no pair fails the test.
+- **State**: In code on 2026-12-05, not validated on a host. `rules/projects/layout_pairs_tests.rs` has one fixture pair for each layout of the catalog (106 pairs: a directory with its marker, and the same directory with no marker). One test fails when a layout has no pair or more than one, and one test checks that each pair is a unit with its marker and no unit without it.
 
 ### RULE-03 — Layout additions for JavaScript and web projects
 
@@ -1212,6 +1215,7 @@ P3 · M · M4 · merges 4
 - **Behavior**: Clear rules for the parts that `gradle.caches` keeps on purpose (wrapper distributions, downloaded JDKs), each with its own rule and its own consequence text, and for the Android build cache, the Dart pub cache, and the Coursier and Ivy caches.
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12.
 - **Accept**: As `RULE-06`.
+- **State**: In code on 2026-12-05, not validated on a host. Five clear rules in revision `r1`: `gradle.jdks` (a JDK with `provisioned.ok`), `android.build-cache` (an entry with `inputs`), `dart.pub-cache` (a hosted package version with `pubspec.yaml`; the listing cache stays), `coursier.cache` (a root with a protocol directory), and `ivy.cache` (a root with a `resolved-` descriptor). Each is manual only with `--include-clear` and has no configured location. Fixture tests cover the units, the kept entries, the markers, a running producer, and a unit in use.
 
 ### RULE-09 — Clear rules for native, systems, and other language tool caches
 
@@ -1221,6 +1225,7 @@ P3 · L · M4 · merges 3
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md` section 12.
 - **Accept**: As `RULE-06`.
 - **Depends**: `RULE-23` for a producer with an owner command.
+- **State**: Partly in code on 2026-12-05, not validated on a host. First group: `composer.files` (the package archives of Composer, a vendor directory as the unit, the marker `repo`) and `cabal.packages` (the Hackage source archives of cabal, a package directory as the unit, the marker `01-index.tar`; the index files stay), each revision `r1`, manual only with `--include-clear`. Fixture tests cover the units, the kept entries, the markers, a running producer, and a unit in use. Not done: compiler caches, build-system disk caches, the Git checkouts of Cargo with the repository-check analysis, and the package caches of Julia and similar tools.
 
 ### RULE-10 — Rules for the Xcode and Apple tool cache family
 
@@ -1321,6 +1326,7 @@ P3 · M · M4 · merges 2
 - **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Safety**: The storage can hold unsaved state and chat history: no removal mode. A remote or virtual folder is "not checked", not "absent".
 - **Accept**: Fixtures: a present folder, an absent folder, and a remote URI.
+- **State**: In code on 2026-12-05, not validated on a host. `editor.workspace-storage` (revision `r1`) has the inspection mode only. Its roots are the `User/workspaceStorage` folders of Code, Code - Insiders, VSCodium, Cursor, and Windsurf, with the marker `globalStorage`; a unit is an entry with `workspace.json`. `clean inspect` gives the folder of each unit with the state `present`, `absent`, or `not_checked` (a remote or virtual URI, or a record that cannot be read) in the field `folder`. Fixture tests cover a present folder, an absent folder and workspace file, and a remote URI.
 
 ### RULE-20 — Rules for editor and IDE caches
 
@@ -1331,6 +1337,7 @@ P3 · M · M4 · merges 3
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Accept**: As `RULE-06`, with injected process evidence of the running product.
 - **Depends**: `RULE-21` for the editors that have the Chromium cache shape.
+- **State**: In code on 2026-12-05, not validated on a host. `editor.caches` (revision `r1`) has the data folders of Code, Code - Insiders, VSCodium, Cursor, and Windsurf as roots, with the marker `User`, and the closed list of `electron.http-caches` plus `CachedData`, `CachedExtensionVSIXs`, and `CachedProfilesData`. `User`, `Backups`, and `logs` stay. Fixture tests cover the units, the kept folders, injected process evidence of a running editor, and a unit in use. The JetBrains IDEs keep `jetbrains.caches`; other editors have no rule.
 
 ### RULE-21 — Rule for the HTTP caches of Electron applications
 
@@ -1341,6 +1348,7 @@ P3 · M · M4 · merges 4
 - **Changes**: `svalnir-agent` (`rules::clear`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Safety**: The allowed directory names are a closed list. A profile directory itself is never a unit.
 - **Accept**: Fixture profile: only the listed cache directories are units; a running application refuses them.
+- **State**: In code on 2026-12-05, not validated on a host. `electron.http-caches` (revision `r1`) has the data folders of Slack, Discord, Notion, Obsidian, Postman, Signal, and Figma as roots, with the marker `Local State`. A unit is a directory child whose name is in the closed list (the guard `name_in`); each other child is `protected_data`, and the root is never a unit. A running application refuses each unit. No browser profile is a root. Fixture tests cover the closed list, a browser profile, a running application, and a unit in use.
 
 ### RULE-22 — Rules for logs, crash reports, and stale temporary files
 
@@ -1359,6 +1367,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: Owner-operation declarations in the form of section 9 for cleanup commands that take no free argument, for producers that the registry does not have (for example the package cleanup of Conda and the garbage collection of a toolchain manager).
 - **Changes**: `svalnir-agent` (`rules::producers`). Specification first: `docs/CLEANUP_RULES.md` section 9.
 - **Accept**: With fake tools, as for the present ten owner operations.
+- **State**: Partly in code on 2026-12-05, not validated on a host. `ccache.cache` (revision `r1`) runs `ccache --clear` with `CCACHE_DIR` set to the measured root (default `~/Library/Caches/ccache`), of the kind `clear` with `--include-clear`, `unbounded`, with a hashed first-level directory as the marker and no configured location. A fake-tool test covers the marker, the clear consent, the command, and the environment. Not done: the package cleanup of Conda (`conda clean --packages --tarballs --yes` with `CONDA_PKGS_DIRS`), because the package cache of Conda has no one default root, and the garbage collection of a toolchain manager.
 
 ### RULE-24 — Configured locations for two more rules
 
@@ -1369,6 +1378,7 @@ P3 · S · M4 · merges 1
 - **Safety**: A configured location never permits an automatic mode.
 - **Accept**: A configuration with each rule validates; a path with no marker gives no root.
 - **Depends**: `RULE-01` first is useful.
+- **State**: In code on 2026-12-05, not validated on a host. `[[cleanup.caches.locations]]` accepts `nuget.http-cache` (to the clear rule limit) and `mise.installs` (one location). A configured `mise.installs` directory is the scope root of the owner operation, with `MISE_INSTALLS_DIR` set to it and the marker `.mise-installs.toml`; `mise.installs` is revision `r3`. A configured `nuget.http-cache` directory is a root only with its marker. Fixture tests cover a path with and with no marker. `swiftpm.cache` stays refused with `unknown_value`.
 
 ### RULE-25 — Four more unmarked layouts for a manual plan
 
@@ -1379,6 +1389,7 @@ P3 · S · M4 · merges 0
 - **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12; `AGENTS.md` (the count of unmarked layouts becomes fourteen).
 - **Safety**: No automatic path can bind an unmarked layout. The use check and the repository check apply.
 - **Accept**: A fixture pair for each name; with no option there is no unit; the rule revision changes.
+- **State**: In code on 2026-12-05, not validated on a host. `node-modules`, `pycache`, `nox`, and `turbo-cache` have the unmarked layout names `node-modules+unmarked`, `pycache+unmarked`, `nox+unmarked`, and `turbo-cache+unmarked`, so the catalog has fourteen unmarked layouts. `project.dependency-directory` is revision `r11`. The unmarked layout tests cover the four names: with `--allow-unmarked` an unmarked directory is a unit of a manual plan, and with no option it is not a unit.
 
 ## AGT: Coding agents and the MCP server
 

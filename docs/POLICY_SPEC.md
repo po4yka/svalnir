@@ -133,7 +133,7 @@ protected = ["meson-private/install.dat"]
 quiet_period = "3d"
 ```
 
-Each `[[cleanup.caches.locations]]` table (owner decision of 2026-11-24) gives a reviewed cache rule a location that Svalnir cannot find, because Svalnir reads no environment variable and runs no tool of a producer: a cache that `CARGO_HOME`, `GRADLE_USER_HOME`, `DENO_DIR`, `NUGET_PACKAGES`, `ZIG_GLOBAL_CACHE_DIR`, `HEX_HOME`, `MIX_XDG`, `REBAR_CACHE_DIR`, `BUN_INSTALL_CACHE_DIR`, `UV_CACHE_DIR`, `GOCACHE`, `GOMODCACHE`, `npm_config_cache`, `PIP_CACHE_DIR`, `HOMEBREW_CACHE`, `MISE_CACHE_DIR`, or the Yarn setting `globalFolder` moves. The table is a parameter of a reviewed rule, not a rule, and it gives no authority: each check of a root of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 4 applies to its roots, it never permits an automatic mode, and the layouts of the rule stay `proposed`.
+Each `[[cleanup.caches.locations]]` table (owner decision of 2026-11-24) gives a reviewed cache rule a location that Svalnir cannot find, because Svalnir reads no environment variable and runs no tool of a producer: a cache that `CARGO_HOME`, `GRADLE_USER_HOME`, `DENO_DIR`, `NUGET_PACKAGES`, `ZIG_GLOBAL_CACHE_DIR`, `HEX_HOME`, `MIX_XDG`, `REBAR_CACHE_DIR`, `BUN_INSTALL_CACHE_DIR`, `UV_CACHE_DIR`, `GOCACHE`, `GOMODCACHE`, `npm_config_cache`, `PIP_CACHE_DIR`, `HOMEBREW_CACHE`, `MISE_CACHE_DIR`, `MISE_INSTALLS_DIR`, `NUGET_HTTP_CACHE_PATH`, or the Yarn setting `globalFolder` moves. The table is a parameter of a reviewed rule, not a rule, and it gives no authority: each check of a root of [CLEANUP_RULES.md](CLEANUP_RULES.md) section 4 applies to its roots, it never permits an automatic mode, and the layouts of the rule stay `proposed`.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -142,7 +142,7 @@ Each `[[cleanup.caches.locations]]` table (owner decision of 2026-11-24) gives a
 
 The validation refuses each of these before activation, with the finding code in parentheses:
 
-- A `rule` that is not in the list (`unknown_value`). `mise.installs`, `nuget.http-cache`, and `swiftpm.cache` are not in it.
+- A `rule` that is not in the list (`unknown_value`). `swiftpm.cache` is not in it.
 - A `path` that is not anchored, or that has a `.` or `..` component or an evaluation character, the path `/`, and the path `~/` (the home directory itself) (`invalid_path`).
 - A second table with the same `rule` and the same `path`, with the case of ASCII letters ignored (`duplicate_identifier`).
 - More than 64 tables, more than 16 tables for a clear rule, and more than one table for a rule with an owner operation, which acts on one scope root (`too_many_entries`).

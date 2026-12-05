@@ -779,3 +779,431 @@ fn only_aged_scratch_files_of_claude_code_are_units_and_each_kept_child_stays() 
         RootResult::Refused("clear_root_unmarked")
     );
 }
+
+#[test]
+fn each_rule_of_the_jvm_android_and_dart_caches_is_proposed_and_manual_only() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    for id in [
+        "gradle.jdks",
+        "android.build-cache",
+        "dart.pub-cache",
+        "coursier.cache",
+        "ivy.cache",
+    ] {
+        let rule = registry.clear_rule(id).unwrap().rule();
+        assert!(!rule.modes.contains(&RuleMode::AutomaticEviction), "{id}");
+        assert!(rule.modes.contains(&RuleMode::ManualEviction), "{id}");
+        assert!(
+            rule.layouts
+                .iter()
+                .all(|layout| layout.lifecycle == svalnir_core::rule::LifecycleState::Proposed),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn gradle_jdks_clears_only_a_complete_jdk_and_keeps_the_other_folders() {
+    let home = Home::new();
+    home.write(
+        ".gradle/jdks/adoptium-17-aarch64-os_x.2/provisioned.ok",
+        b"",
+    );
+    home.write(".gradle/jdks/adoptium-17-aarch64-os_x.2/bin/java", b"j");
+    home.write(".gradle/jdks/adoptium-21-aarch64-os_x.2/bin/java", b"j");
+    home.write(".gradle/jdks/adoptium-17-aarch64-os_x.2.lock", b"");
+    home.write(".gradle/caches/modules-2/a", b"a");
+    let root: PathBuf = home.path.join(".gradle/jdks");
+    let discovery = home.manual("gradle.jdks");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".gradle/jdks/adoptium-17-aarch64-os_x.2"]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, "adoptium-21-aarch64-os_x.2"),
+        [SkipReason::ProtectedData]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, "adoptium-17-aarch64-os_x.2.lock"),
+        [SkipReason::UnsupportedLayout]
+    );
+    assert_in_use_refused(&home, "gradle.jdks");
+}
+
+#[test]
+fn the_android_build_cache_clears_only_an_entry_with_its_inputs() {
+    let home = Home::new();
+    home.write(".android/build-cache/0a1b/inputs", b"in");
+    home.write(".android/build-cache/0a1b/output/classes.jar", b"c");
+    home.write(".android/build-cache/notes/readme.txt", b"x");
+    home.write(".android/adbkey", b"key");
+    let root: PathBuf = home.path.join(".android/build-cache");
+    let discovery = home.manual("android.build-cache");
+    assert_eq!(candidates(&home, &discovery), [".android/build-cache/0a1b"]);
+    assert_eq!(
+        skipped(&discovery, &root, "notes"),
+        [SkipReason::ProtectedData]
+    );
+    assert!(home.path.join(".android/adbkey").exists());
+    assert_in_use_refused(&home, "android.build-cache");
+}
+
+#[test]
+fn the_pub_cache_clears_hosted_package_versions_and_keeps_its_listing_cache() {
+    let home = Home::new();
+    home.write(
+        ".pub-cache/hosted/pub.dev/path-1.9.0/pubspec.yaml",
+        b"name: path\n",
+    );
+    home.write(".pub-cache/hosted/pub.dev/path-1.9.0/lib/path.dart", b"x");
+    home.write(".pub-cache/hosted/pub.dev/.cache/path-versions.json", b"{}");
+    home.write(".pub-cache/hosted/pub.dev/partial-1.0.0/lib/a.dart", b"x");
+    home.write(".pub-cache/git/repo-abc/pubspec.yaml", b"name: repo\n");
+    let root: PathBuf = home.path.join(".pub-cache/hosted/pub.dev");
+    let discovery = home.manual("dart.pub-cache");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".pub-cache/hosted/pub.dev/path-1.9.0"]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, ".cache"),
+        [SkipReason::ProtectedData]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, "partial-1.0.0"),
+        [SkipReason::ProtectedData]
+    );
+    assert_in_use_refused(&home, "dart.pub-cache");
+}
+
+#[test]
+fn the_coursier_cache_needs_a_protocol_directory() {
+    let home = Home::new();
+    home.write(
+        "Library/Caches/Coursier/v1/https/repo1.maven.org/maven2/a/a.jar",
+        b"jar",
+    );
+    home.write("Library/Caches/Coursier/v1/.structure.lock", b"");
+    let root: PathBuf = home.path.join("Library/Caches/Coursier/v1");
+    let discovery = home.manual("coursier.cache");
+    assert_eq!(
+        candidates(&home, &discovery),
+        ["Library/Caches/Coursier/v1/https"]
+    );
+    assert_in_use_refused(&home, "coursier.cache");
+    fs::remove_dir_all(root.join("https")).unwrap();
+    home.write("Library/Caches/Coursier/v1/other/file", b"x");
+    let discovery = home.manual("coursier.cache");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn the_ivy_cache_needs_a_resolved_descriptor_and_keeps_the_local_modules() {
+    let home = Home::new();
+    home.write(".ivy2/cache/org.example/lib/jars/lib-1.0.jar", b"jar");
+    home.write(".ivy2/local/org.mine/tool/1.0/ivys/ivy.xml", b"<ivy/>");
+    let root: PathBuf = home.path.join(".ivy2/cache");
+    let discovery = home.manual("ivy.cache");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+    home.write(
+        ".ivy2/cache/resolved-org.mine-tool-1.0.xml",
+        b"<ivy-module/>",
+    );
+    let discovery = home.manual("ivy.cache");
+    assert_eq!(candidates(&home, &discovery), [".ivy2/cache/org.example"]);
+    assert_eq!(
+        skipped(&discovery, &root, "resolved-org.mine-tool-1.0.xml"),
+        [SkipReason::UnsupportedLayout]
+    );
+    assert_in_use_refused(&home, "ivy.cache");
+}
+
+fn assert_running_producer_blocks(home: &Home, rule: &str, units: usize) {
+    let environment: FixtureEnvironment = FixtureEnvironment::days_later(30);
+    environment.set_producer(crate::rules::xcode::ProducerProcesses::Running);
+    let discovery: EvictionDiscovery = home.discover(rule, &environment);
+    assert_eq!(discovery.candidates.len(), units, "{rule}");
+    for candidate in &discovery.candidates {
+        assert_eq!(
+            candidate.discovered.blockers,
+            [SkipReason::ActiveProducer],
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn only_the_listed_cache_directories_of_an_electron_application_are_units() {
+    let home = Home::new();
+    let data = "Library/Application Support/Slack";
+    home.write(&format!("{data}/Local State"), b"{}");
+    for cache in [
+        "Cache/Cache_Data/f_0001",
+        "Code Cache/js/index",
+        "GPUCache/data_0",
+    ] {
+        home.write(&format!("{data}/{cache}"), b"c");
+    }
+    for kept in [
+        "Cookies",
+        "Local Storage/leveldb/000003.log",
+        "IndexedDB/https_app.slack.com_0.indexeddb.leveldb/LOG",
+        "Service Worker/CacheStorage/x",
+        "Preferences",
+    ] {
+        home.write(&format!("{data}/{kept}"), b"k");
+    }
+    let root: PathBuf = home.path.join(data);
+    let discovery = home.manual("electron.http-caches");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            format!("{data}/Cache"),
+            format!("{data}/Code Cache"),
+            format!("{data}/GPUCache"),
+        ]
+    );
+    for kept in ["Local Storage", "IndexedDB", "Service Worker"] {
+        assert_eq!(
+            skipped(&discovery, &root, kept),
+            [SkipReason::ProtectedData],
+            "{kept}"
+        );
+    }
+    assert_eq!(
+        skipped(&discovery, &root, "Cookies"),
+        [SkipReason::UnsupportedLayout]
+    );
+    assert_running_producer_blocks(&home, "electron.http-caches", 3);
+    assert_in_use_refused(&home, "electron.http-caches");
+    fs::remove_file(root.join("Local State")).unwrap();
+    let discovery = home.manual("electron.http-caches");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn a_browser_profile_is_never_a_root_of_the_electron_rule() {
+    for root in spec("electron.http-caches").roots {
+        for browser in [
+            "Google",
+            "Chrome",
+            "Chromium",
+            "BraveSoftware",
+            "Microsoft Edge",
+            "Arc",
+            "Vivaldi",
+            "Firefox",
+            "Safari",
+        ] {
+            assert!(!root.contains(browser), "{root}");
+        }
+    }
+}
+
+#[test]
+fn the_caches_of_an_editor_are_units_and_its_user_data_stays() {
+    let home = Home::new();
+    let data = "Library/Application Support/Code";
+    home.write(&format!("{data}/User/settings.json"), b"{}");
+    home.write(
+        &format!("{data}/User/workspaceStorage/abc/workspace.json"),
+        b"{}",
+    );
+    home.write(&format!("{data}/CachedData/1a2b/chrome/js/x"), b"c");
+    home.write(
+        &format!("{data}/CachedExtensionVSIXs/ms-python.python"),
+        b"v",
+    );
+    home.write(&format!("{data}/Backups/1/file"), b"unsaved");
+    home.write(&format!("{data}/logs/20261205/main.log"), b"l");
+    let root: PathBuf = home.path.join(data);
+    let discovery = home.manual("editor.caches");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            format!("{data}/CachedData"),
+            format!("{data}/CachedExtensionVSIXs"),
+        ]
+    );
+    for kept in ["User", "Backups", "logs"] {
+        assert_eq!(
+            skipped(&discovery, &root, kept),
+            [SkipReason::ProtectedData],
+            "{kept}"
+        );
+    }
+    assert_running_producer_blocks(&home, "editor.caches", 2);
+    assert_in_use_refused(&home, "editor.caches");
+    fs::remove_dir_all(root.join("User")).unwrap();
+    let discovery = home.manual("editor.caches");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn the_electron_and_editor_rules_are_proposed_and_manual_only() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    for id in ["electron.http-caches", "editor.caches"] {
+        let rule = registry.clear_rule(id).unwrap().rule();
+        assert!(!rule.modes.contains(&RuleMode::AutomaticEviction), "{id}");
+        assert!(rule.modes.contains(&RuleMode::ManualEviction), "{id}");
+    }
+}
+
+#[test]
+fn the_workspace_storage_of_an_editor_lists_each_entry_with_its_folder_state() {
+    let home = Home::new();
+    let storage = "Library/Application Support/Code/User/workspaceStorage";
+    home.directory("Library/Application Support/Code/User/globalStorage");
+    home.directory("Projects/present");
+    let present: String = format!("file://{}", home.path.join("Projects/present").display());
+    let absent: String = format!("file://{}", home.path.join("Projects/gone").display());
+    home.write(
+        &format!("{storage}/a1/workspace.json"),
+        format!(r#"{{"folder": "{present}"}}"#).as_bytes(),
+    );
+    home.write(&format!("{storage}/a1/state.vscdb"), b"s");
+    home.write(
+        &format!("{storage}/b2/workspace.json"),
+        format!(r#"{{"folder": "{absent}"}}"#).as_bytes(),
+    );
+    home.write(
+        &format!("{storage}/c3/workspace.json"),
+        br#"{"folder": "vscode-remote://ssh-remote%2Bhost/home/user/gone"}"#,
+    );
+    home.write(&format!("{storage}/d4/state.vscdb"), b"no record");
+    let root: PathBuf = home.path.join(storage);
+    let discovery = home.manual("editor.workspace-storage");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            format!("{storage}/a1"),
+            format!("{storage}/b2"),
+            format!("{storage}/c3"),
+        ]
+    );
+    assert_eq!(skipped(&discovery, &root, "d4").len(), 1);
+    let states: Vec<super::FolderState> = ["a1", "b2", "c3"]
+        .iter()
+        .map(|entry| super::workspace_folder(&root.join(entry)).state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            super::FolderState::Present,
+            super::FolderState::Absent,
+            super::FolderState::NotChecked,
+        ]
+    );
+    fs::remove_dir_all(
+        home.path
+            .join("Library/Application Support/Code/User/globalStorage"),
+    )
+    .unwrap();
+    let discovery = home.manual("editor.workspace-storage");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn the_workspace_storage_rule_has_the_inspection_mode_only() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    let rule = registry
+        .clear_rule("editor.workspace-storage")
+        .unwrap()
+        .rule();
+    assert_eq!(rule.modes, [RuleMode::Inspection]);
+    assert!(super::is_inspection_only(spec("editor.workspace-storage")));
+}
+
+#[test]
+fn the_composer_files_cache_clears_package_archives_and_keeps_its_other_caches() {
+    let home = Home::new();
+    let cache = "Library/Caches/composer";
+    home.write(
+        &format!("{cache}/repo/https---repo.packagist.org/p2.json"),
+        b"{}",
+    );
+    home.write(&format!("{cache}/vcs/github.com-acme-lib.git/HEAD"), b"ref");
+    home.write(&format!("{cache}/files/monolog/monolog/0123abcd.zip"), b"z");
+    home.write(&format!("{cache}/files/symfony/console/4567ef01.zip"), b"z");
+    home.write(&format!("{cache}/files/.htaccess"), b"deny");
+    let root: PathBuf = home.path.join(format!("{cache}/files"));
+    let discovery = home.manual("composer.files");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            format!("{cache}/files/monolog"),
+            format!("{cache}/files/symfony"),
+        ]
+    );
+    assert_eq!(
+        skipped(&discovery, &root, ".htaccess"),
+        [SkipReason::UnsupportedLayout]
+    );
+    assert_running_producer_blocks(&home, "composer.files", 2);
+    assert_in_use_refused(&home, "composer.files");
+    fs::remove_dir_all(home.path.join(format!("{cache}/repo"))).unwrap();
+    let discovery = home.manual("composer.files");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn the_cabal_package_cache_clears_package_sources_and_keeps_the_index() {
+    let home = Home::new();
+    let hackage = ".cabal/packages/hackage.haskell.org";
+    home.write(&format!("{hackage}/01-index.tar"), b"index");
+    home.write(&format!("{hackage}/01-index.cache"), b"cache");
+    home.write(
+        &format!("{hackage}/aeson/2.2.3.0/aeson-2.2.3.0.tar.gz"),
+        b"a",
+    );
+    home.write(&format!("{hackage}/text/2.1/text-2.1.tar.gz"), b"t");
+    let root: PathBuf = home.path.join(hackage);
+    let discovery = home.manual("cabal.packages");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [format!("{hackage}/aeson"), format!("{hackage}/text")]
+    );
+    for kept in ["01-index.tar", "01-index.cache"] {
+        assert_eq!(
+            skipped(&discovery, &root, kept),
+            [SkipReason::UnsupportedLayout],
+            "{kept}"
+        );
+    }
+    assert_running_producer_blocks(&home, "cabal.packages", 2);
+    assert_in_use_refused(&home, "cabal.packages");
+    fs::remove_file(root.join("01-index.tar")).unwrap();
+    let discovery = home.manual("cabal.packages");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+}
+
+#[test]
+fn the_composer_and_cabal_rules_are_proposed_and_manual_only() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    for id in ["composer.files", "cabal.packages"] {
+        let rule = registry.clear_rule(id).unwrap().rule();
+        assert!(!rule.modes.contains(&RuleMode::AutomaticEviction), "{id}");
+        assert!(rule.modes.contains(&RuleMode::ManualEviction), "{id}");
+    }
+}

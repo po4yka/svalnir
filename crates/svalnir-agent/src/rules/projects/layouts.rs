@@ -279,14 +279,17 @@ pub const PROJECT_LAYOUT_COUNT: usize = 106;
 pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
     // pnpm and Bun link package files from a store with hard links or
     // clones, so the size of the directory is not its exclusive storage.
-    linked(plain(
-        "node_modules",
-        "node-modules",
-        NODE_PROJECT,
-        Distinctive,
-        "Remove the directory in the project, then run the install command of the package manager of the project (`npm install`, `pnpm install`, or `yarn install`) when you need it again. Svalnir does not run them.",
-        "The next install downloads or links each package again, and can run the install scripts of the packages.",
-    )),
+    unmarked(
+        linked(plain(
+            "node_modules",
+            "node-modules",
+            NODE_PROJECT,
+            Distinctive,
+            "Remove the directory in the project, then run the install command of the package manager of the project (`npm install`, `pnpm install`, or `yarn install`) when you need it again. Svalnir does not run them.",
+            "The next install downloads or links each package again, and can run the install scripts of the packages.",
+        )),
+        "node-modules+unmarked",
+    ),
     // uv can link files from its cache into an environment with clones or
     // hard links.
     unmarked(
@@ -373,13 +376,16 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         ),
         "next-build+unmarked",
     ),
-    plain(
-        ".turbo",
-        "turbo-cache",
-        &[file("turbo.json"), file("package.json")],
-        Distinctive,
-        "Remove the directory. Turborepo makes it again at the next `turbo run`. Svalnir does not run it.",
-        "The next task runs have no local cache hits, so each task runs again, unless a remote cache has the results.",
+    unmarked(
+        plain(
+            ".turbo",
+            "turbo-cache",
+            &[file("turbo.json"), file("package.json")],
+            Distinctive,
+            "Remove the directory. Turborepo makes it again at the next `turbo run`. Svalnir does not run it.",
+            "The next task runs have no local cache hits, so each task runs again, unless a remote cache has the results.",
+        ),
+        "turbo-cache+unmarked",
     ),
     unmarked(
         plain(
@@ -723,13 +729,16 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
     ),
     // A module with source has its bytecode in `__pycache__`; Python 3 does
     // not import a file of `__pycache__` with no source file.
-    plain(
-        "__pycache__",
-        "pycache",
-        &[file("*.py")],
-        Distinctive,
-        "Remove the directory. Python writes the bytecode again when it imports the modules. Svalnir does not run Python.",
-        "The next import of each module compiles it again.",
+    unmarked(
+        plain(
+            "__pycache__",
+            "pycache",
+            &[file("*.py")],
+            Distinctive,
+            "Remove the directory. Python writes the bytecode again when it imports the modules. Svalnir does not run Python.",
+            "The next import of each module compiles it again.",
+        ),
+        "pycache+unmarked",
     ),
     // pytest, mypy, and Ruff write `CACHEDIR.TAG` in their cache.
     unmarked(
@@ -802,14 +811,17 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         )),
         "tox+unmarked",
     ),
-    linked(plain(
-        ".nox",
-        "nox",
-        &[file("noxfile.py")],
-        Distinctive,
-        "Remove the directory. The next run of `nox` makes the sessions again. Svalnir does not run it.",
-        "The next run of nox makes each session environment again and downloads each package that no cache has.",
-    )),
+    unmarked(
+        linked(plain(
+            ".nox",
+            "nox",
+            &[file("noxfile.py")],
+            Distinctive,
+            "Remove the directory. The next run of `nox` makes the sessions again. Svalnir does not run it.",
+            "The next run of nox makes each session environment again and downloads each package that no cache has.",
+        )),
+        "nox+unmarked",
+    ),
     // Pixi writes `.gitignore` in its directory with the rules `*` and
     // `!config.toml`, and it links the files of an environment from its
     // package cache with hard links. A person writes `config.toml`.

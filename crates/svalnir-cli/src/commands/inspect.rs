@@ -21,8 +21,9 @@ use svalnir_agent::rules::caches::{
     CacheInspection, CacheMeasurement, InspectionHost, InspectionLimits, RootOutcome, UnitOutcome,
 };
 use svalnir_agent::rules::clear::{
-    ClearRootEntry, RootSource as ClearRootSource, VersionMark, XCODE_DEVICE_SUPPORT_RULE_ID,
-    device_support_marks,
+    ClearRootEntry, EDITOR_WORKSPACE_STORAGE_RULE_ID, FolderState, RootSource as ClearRootSource,
+    VersionMark, WorkspaceFolder, XCODE_DEVICE_SUPPORT_RULE_ID, device_support_marks,
+    workspace_folder,
 };
 use svalnir_agent::rules::models::{
     BlobBytes, MODEL_STORE_RULE_ID, ModelStoreInspection, StoreOutcome,
@@ -253,6 +254,8 @@ struct ClearUnitView {
     /// units of its platform folder. A report only.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark: Option<VersionMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<WorkspaceFolder>,
 }
 
 /// The inspection of a clear rule (`docs/CLEANUP_RULES.md` section 12,
@@ -302,8 +305,14 @@ impl ClearInspectView {
                     .complete_family_shared_bytes,
                 blockers: candidate.discovered.blockers.clone(),
                 mark: None,
+                folder: None,
             })
             .collect();
+        if rule.spec().id == EDITOR_WORKSPACE_STORAGE_RULE_ID {
+            for unit in &mut units {
+                unit.folder = Some(workspace_folder(&unit.path.to_path_buf()));
+            }
+        }
         if rule.spec().id == XCODE_DEVICE_SUPPORT_RULE_ID {
             // The skipped units of each root count for the newest version
             // too: a skipped unit is still a version of its folder.
@@ -374,14 +383,15 @@ impl ClearInspectView {
             if unit.blockers.is_empty() {
                 put_line!(
                     out,
-                    "  Unit: {}   {} allocated, {}{}",
+                    "  Unit: {}   {} allocated, {}{}{}",
                     unit.path.display_label(),
                     human_bytes(unit.allocated_bytes),
                     private_label(
                         unit.private_allocated_bytes,
                         unit.complete_family_shared_bytes
                     ),
-                    mark_label(unit.mark)
+                    mark_label(unit.mark),
+                    folder_label(unit.folder.as_ref())
                 );
             } else {
                 let reasons: Vec<String> = unit
@@ -395,10 +405,11 @@ impl ClearInspectView {
                     .collect();
                 put_line!(
                     out,
-                    "  Unit: {}   not eligible now: {}{}",
+                    "  Unit: {}   not eligible now: {}{}{}",
                     unit.path.display_label(),
                     reasons.join(", "),
-                    mark_label(unit.mark)
+                    mark_label(unit.mark),
+                    folder_label(unit.folder.as_ref())
                 );
             }
         }
@@ -428,6 +439,21 @@ fn mark_label(mark: Option<VersionMark>) -> &'static str {
         Some(VersionMark::Newest) => "   newest of its platform",
         Some(VersionMark::OlderThanNewest) => "   older than the newest of its platform",
         Some(VersionMark::VersionUnknown) => "   version unknown",
+    }
+}
+
+fn folder_label(folder: Option<&WorkspaceFolder>) -> String {
+    let Some(folder) = folder else {
+        return String::new();
+    };
+    let state: &str = match folder.state {
+        FolderState::Present => "present",
+        FolderState::Absent => "absent",
+        FolderState::NotChecked => "not checked",
+    };
+    match &folder.uri {
+        Some(uri) => format!("   folder {uri}: {state}"),
+        None => format!("   folder: {state}"),
     }
 }
 

@@ -65,8 +65,8 @@ pub use guard::{
     homebrew_system_env, homebrew_user_env, mise_tracked_configs, mise_tracked_configs_with,
 };
 pub use specs::{
-    GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE, MISE_INSTALLS, NPM_CACHE, PIP_CACHE,
-    PNPM_STORE, PRODUCER_SPECS, SIMULATOR_DEVICES, UV_CACHE, YARN_CACHE,
+    CCACHE_CACHE, GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE, MISE_INSTALLS, NPM_CACHE,
+    PIP_CACHE, PNPM_STORE, PRODUCER_SPECS, SIMULATOR_DEVICES, UV_CACHE, YARN_CACHE,
 };
 
 use super::caches::config::{ConfigValue, paths_of, read_source};
@@ -96,7 +96,7 @@ pub const OWN_RULE_REVISION: &str = "r1";
 /// The revision of `mise.installs`. Revision `r2` refuses the guard when the
 /// target of a tracked link of mise is not on a local filesystem, or when
 /// its locality or the mount table is not known.
-pub const MISE_INSTALLS_REVISION: &str = "r2";
+pub const MISE_INSTALLS_REVISION: &str = "r3";
 
 /// The revision of the rule of `spec` with its own declaration.
 #[must_use]

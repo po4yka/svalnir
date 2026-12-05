@@ -44,6 +44,7 @@
 //! `protected_data`.
 
 mod discover;
+mod workspace;
 
 #[cfg(test)]
 mod catalog_tests;
@@ -76,6 +77,7 @@ use svalnir_core::rule::{
 
 pub use discover::recheck_unit;
 pub(in crate::rules) use discover::{ClearDiscoveryInput, ProducerEvidence};
+pub use workspace::{FolderState, MAX_WORKSPACE_RECORD_BYTES, WorkspaceFolder, workspace_folder};
 
 use super::caches::LocationForm;
 use super::registry::RegistryError;
@@ -196,6 +198,16 @@ pub const ANDROID_NDK_RULE_ID: &str = "android.ndk";
 pub const JETBRAINS_CACHES_RULE_ID: &str = "jetbrains.caches";
 /// The identity of the rule for the old versions of Claude Code.
 pub const CLAUDE_CODE_VERSIONS_RULE_ID: &str = "claude-code.versions";
+pub const GRADLE_JDKS_RULE_ID: &str = "gradle.jdks";
+pub const ANDROID_BUILD_CACHE_RULE_ID: &str = "android.build-cache";
+pub const DART_PUB_CACHE_RULE_ID: &str = "dart.pub-cache";
+pub const COURSIER_CACHE_RULE_ID: &str = "coursier.cache";
+pub const IVY_CACHE_RULE_ID: &str = "ivy.cache";
+pub const ELECTRON_HTTP_CACHES_RULE_ID: &str = "electron.http-caches";
+pub const EDITOR_CACHES_RULE_ID: &str = "editor.caches";
+pub const EDITOR_WORKSPACE_STORAGE_RULE_ID: &str = "editor.workspace-storage";
+pub const COMPOSER_FILES_RULE_ID: &str = "composer.files";
+pub const CABAL_PACKAGES_RULE_ID: &str = "cabal.packages";
 
 /// The versioned installation of each rule of this module that has one
 /// (`docs/CLEANUP_RULES.md` section 12, "Superseded versions").
@@ -461,6 +473,7 @@ pub enum UnitGuard {
     RequiredFile(&'static str),
     /// The name of the unit starts with one of these prefixes.
     NamePrefix(&'static [&'static str]),
+    NameIn(&'static [&'static str]),
     /// The name of the unit is this number of lowercase hexadecimal
     /// digits.
     HexName(usize),
@@ -590,6 +603,9 @@ pub fn guard_refuses(guard: UnitGuard, unit: &Path) -> bool {
                     .iter()
                     .any(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
             });
+        }
+        UnitGuard::NameIn(names) => {
+            return !name.is_some_and(|name| names.contains(&name));
         }
         UnitGuard::HexName(length) => {
             return !name.is_some_and(|name| {
@@ -1160,7 +1176,7 @@ pub const NUGET_PACKAGES: ClearSpec = ClearSpec {
 pub const NUGET_HTTP_CACHE: ClearSpec = ClearSpec {
     id: NUGET_HTTP_CACHE_RULE_ID,
     producer: "nuget",
-    location: LocationForm::NotAccepted,
+    location: LocationForm::Itself,
     layout: "nuget-http-cache-v1",
     roots: &[
         ".local/share/NuGet/http-cache",
@@ -1961,8 +1977,271 @@ pub const XCODE_ARCHIVES: ClearSpec = ClearSpec {
     regeneration: "No build makes an archive again: it holds the dSYM files of a build that was given to users.",
 };
 
+const ANDROID_TOOLS: &[&str] = &["java", "studio"];
+
+pub const GRADLE_JDKS: ClearSpec = ClearSpec {
+    id: GRADLE_JDKS_RULE_ID,
+    producer: "gradle",
+    location: LocationForm::NotAccepted,
+    layout: "gradle-jdks-v1",
+    roots: &[".gradle/jdks"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("provisioned.ok"),
+    marker: RootMarker::None,
+    processes: ANDROID_TOOLS,
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each JDK directory with no file `provisioned.ok`, the lock files of the root, and the other folders of `~/.gradle` stay.",
+    regeneration: "A build whose toolchain needs a removed JDK downloads it again from a toolchain repository; with no repository or no network the build fails.",
+};
+
+pub const ANDROID_BUILD_CACHE: ClearSpec = ClearSpec {
+    id: ANDROID_BUILD_CACHE_RULE_ID,
+    producer: "android-gradle-plugin",
+    location: LocationForm::NotAccepted,
+    layout: "android-build-cache-v1",
+    roots: &[".android/build-cache"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("inputs"),
+    marker: RootMarker::None,
+    processes: ANDROID_TOOLS,
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry with no file `inputs` stays; the debug keystore, `adbkey`, and the virtual devices of `~/.android` are outside the root.",
+    regeneration: "The next build of a project that uses the cache makes each removed entry again.",
+};
+
+pub const DART_PUB_CACHE: ClearSpec = ClearSpec {
+    id: DART_PUB_CACHE_RULE_ID,
+    producer: "dart",
+    location: LocationForm::NotAccepted,
+    layout: "dart-pub-hosted-v1",
+    roots: &[".pub-cache/hosted/*"],
+    configuration: None,
+    keep: &[".cache"],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("pubspec.yaml"),
+    marker: RootMarker::None,
+    processes: &["dart", "flutter", "dartaotruntime", "dartvm"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`.cache` and each entry with no `pubspec.yaml` stay; `git` (the clones of Git dependencies), `bin`, and `global_packages` of `~/.pub-cache` are outside the roots.",
+    regeneration: "The next `dart pub get` or `flutter pub get` of a project downloads each removed package version again and needs the package repository; an offline get fails for it.",
+};
+
+pub const COURSIER_CACHE: ClearSpec = ClearSpec {
+    id: COURSIER_CACHE_RULE_ID,
+    producer: "coursier",
+    location: LocationForm::NotAccepted,
+    layout: "coursier-cache-v1",
+    roots: &["Library/Caches/Coursier/v1"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::AnyChild(&["https", "http"]),
+    processes: &["java", "cs", "coursier", "scala-cli", "bloop"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each child that is not a directory stays; `arc` (the extracted archives and JVMs) and `jvm` of the Coursier cache are outside the root.",
+    regeneration: "The next resolution of a build downloads each removed artifact again and needs its repository; an offline build fails for it.",
+};
+
+pub const IVY_CACHE: ClearSpec = ClearSpec {
+    id: IVY_CACHE_RULE_ID,
+    producer: "ivy",
+    location: LocationForm::NotAccepted,
+    layout: "ivy-cache-v1",
+    roots: &[".ivy2/cache"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildNameContains("resolved-"),
+    processes: &["java", "ant"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The files of the root (the resolved descriptors) stay; `~/.ivy2/local`, which holds the modules that a person published locally, is outside the root.",
+    regeneration: "The next resolution downloads each removed module again and needs its repository. A module that only the cache had, for example from a repository that is gone, cannot be resolved again.",
+};
+
+pub const ELECTRON_CACHE_NAMES: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "ShaderCache",
+];
+
+pub const ELECTRON_HTTP_CACHES: ClearSpec = ClearSpec {
+    id: ELECTRON_HTTP_CACHES_RULE_ID,
+    producer: "electron",
+    location: LocationForm::NotAccepted,
+    layout: "electron-http-caches-v1",
+    roots: &[
+        "Library/Application Support/Slack",
+        "Library/Application Support/discord",
+        "Library/Application Support/Notion",
+        "Library/Application Support/obsidian",
+        "Library/Application Support/Postman",
+        "Library/Application Support/Signal",
+        "Library/Application Support/Figma",
+    ],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::NameIn(ELECTRON_CACHE_NAMES),
+    marker: RootMarker::ChildFile(&["Local State"]),
+    processes: &[
+        "Slack", "Discord", "Notion", "Obsidian", "Postman", "Signal", "Figma",
+    ],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each child of the data folder that is not a cache directory of the list stays: the cookies, the history, the local storage, IndexedDB, the service workers, the preferences, and the extension data. The folder itself is never a unit.",
+    regeneration: "The application downloads its web content again and compiles its scripts and shaders again at its next start, so the first start is slower and needs a network for content that is not in the application bundle.",
+};
+
+pub const EDITOR_CACHE_NAMES: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "CachedData",
+    "CachedExtensionVSIXs",
+    "CachedProfilesData",
+];
+
+const EDITOR_PROCESSES: &[&str] = &[
+    "Electron",
+    "Code",
+    "Code - Insiders",
+    "VSCodium",
+    "Cursor",
+    "Windsurf",
+    "code",
+    "cursor",
+];
+
+pub const EDITOR_CACHES: ClearSpec = ClearSpec {
+    id: EDITOR_CACHES_RULE_ID,
+    producer: "vscode",
+    location: LocationForm::NotAccepted,
+    layout: "editor-caches-v1",
+    roots: &[
+        "Library/Application Support/Code",
+        "Library/Application Support/Code - Insiders",
+        "Library/Application Support/VSCodium",
+        "Library/Application Support/Cursor",
+        "Library/Application Support/Windsurf",
+    ],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::NameIn(EDITOR_CACHE_NAMES),
+    marker: RootMarker::AnyChild(&["User"]),
+    processes: EDITOR_PROCESSES,
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`User` (the settings, the snippets, the workspace storage, and the history), `Backups`, `logs`, the extensions, and each other child that is not a cache directory of the list stay. The folder itself is never a unit.",
+    regeneration: "The editor compiles its scripts again at its next start, and downloads an extension package again when it installs that extension again.",
+};
+
+pub const EDITOR_WORKSPACE_STORAGE: ClearSpec = ClearSpec {
+    id: EDITOR_WORKSPACE_STORAGE_RULE_ID,
+    producer: "vscode",
+    location: LocationForm::NotAccepted,
+    layout: "editor-workspace-storage-v1",
+    roots: &[
+        "Library/Application Support/Code/User/workspaceStorage",
+        "Library/Application Support/Code - Insiders/User/workspaceStorage",
+        "Library/Application Support/VSCodium/User/workspaceStorage",
+        "Library/Application Support/Cursor/User/workspaceStorage",
+        "Library/Application Support/Windsurf/User/workspaceStorage",
+    ],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("workspace.json"),
+    marker: RootMarker::Sibling("globalStorage"),
+    processes: EDITOR_PROCESSES,
+    rebuild_cost: RebuildCost::High,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each entry stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "No tool makes an entry again: it can hold the unsaved state, the local history, and the chat history of the editor for one folder.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
+pub const COMPOSER_FILES: ClearSpec = ClearSpec {
+    id: COMPOSER_FILES_RULE_ID,
+    producer: "composer",
+    location: LocationForm::NotAccepted,
+    layout: "composer-files-v1",
+    roots: &["Library/Caches/composer/files"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::SiblingAny(&["repo"]),
+    processes: &["composer", "php"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The repository metadata cache `repo`, the version control cache `vcs` (Git clones), and the configuration of Composer stay: the root is the `files` folder only.",
+    regeneration: "The next `composer install` downloads each removed package archive again and needs the package repository.",
+};
+
+pub const CABAL_PACKAGES: ClearSpec = ClearSpec {
+    id: CABAL_PACKAGES_RULE_ID,
+    producer: "cabal",
+    location: LocationForm::NotAccepted,
+    layout: "cabal-packages-v1",
+    roots: &[
+        ".cabal/packages/hackage.haskell.org",
+        ".cache/cabal/packages/hackage.haskell.org",
+    ],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildFile(&["01-index.tar"]),
+    processes: &["cabal", "ghc"],
+    rebuild_cost: RebuildCost::Low,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "The package index files `01-index.*` and each other regular file of the root, the store of built packages, and the configuration of cabal stay.",
+    regeneration: "The next build that needs a removed package downloads its source archive again from Hackage.",
+};
+
 pub const CLEAR_SPECS: &[ClearSpec] = &[
     CARGO_REGISTRY,
     GRADLE_CACHES,
@@ -2003,6 +2282,16 @@ pub const CLEAR_SPECS: &[ClearSpec] = &[
     ANDROID_NDK,
     JETBRAINS_CACHES,
     CLAUDE_CODE_VERSIONS,
+    GRADLE_JDKS,
+    ANDROID_BUILD_CACHE,
+    DART_PUB_CACHE,
+    COURSIER_CACHE,
+    IVY_CACHE,
+    ELECTRON_HTTP_CACHES,
+    EDITOR_CACHES,
+    EDITOR_WORKSPACE_STORAGE,
+    COMPOSER_FILES,
+    CABAL_PACKAGES,
 ];
 
 const MINUTE: u64 = 60_000_000_000;

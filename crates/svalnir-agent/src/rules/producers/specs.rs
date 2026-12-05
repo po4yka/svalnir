@@ -192,17 +192,17 @@ pub const MISE_INSTALLS: ProducerSpec = ProducerSpec {
         Part::Literal("--tools"),
         Part::Literal("--yes"),
     ],
-    environment: &[HOME, SYSTEM_PATH],
+    environment: &[HOME, SYSTEM_PATH, ("MISE_INSTALLS_DIR", Part::ScopeRoot)],
     deadline_seconds: 300,
-    effect: "mise removes each installed tool version that no tracked configuration file names.",
+    effect: "mise removes each installed tool version that no tracked configuration file names. The environment names the measured root as the installs directory.",
     regeneration: "`mise install` downloads and installs a removed version again. A project that needs the version fails until then.",
     whole_cache: true,
     default_below: None,
     guard: Guard::MiseTrackedConfigs,
     processes: &["mise"],
     markers: &[Marker::File(".mise-installs.toml")],
-    lookup: "The root is the default of the data directory of mise, which mise uses with the fixed environment of the command. Plonge reads `mise doctor --json`; Svalnir runs no query.",
-    location: LocationForm::NotAccepted,
+    lookup: "The root is the default installs directory of mise, or a configured location. Svalnir runs no query and gives the root to mise in `MISE_INSTALLS_DIR`.",
+    location: LocationForm::Itself,
     selected: None,
 };
 
@@ -551,6 +551,62 @@ pub const PIP_CACHE: ProducerSpec = ProducerSpec {
     selected: None,
 };
 
+const CCACHE_ROOT: RootSpec = RootSpec {
+    sources: &[],
+    default: "Library/Caches/ccache",
+    disabled_value: None,
+    units: &[],
+};
+
+pub const CCACHE_CACHE: ProducerSpec = ProducerSpec {
+    id: "ccache.cache",
+    producer: "ccache",
+    base: ProducerBase::Own {
+        rebuild_cost: RebuildCost::Medium,
+    },
+    layout: "ccache-root",
+    kind: OwnerOperationKind::Clear,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: "ccache reads its configuration files, which the binding does not have, and a configuration file can name a temporary directory outside the cache.",
+    root: &CCACHE_ROOT,
+    exclusions: &[],
+    executables: &[
+        Location::Absolute("/opt/homebrew/bin/ccache"),
+        Location::Absolute("/usr/local/bin/ccache"),
+    ],
+    interpreters: &[],
+    arguments: &[Part::Literal("--clear")],
+    environment: &[HOME, SYSTEM_PATH, ("CCACHE_DIR", Part::ScopeRoot)],
+    deadline_seconds: 120,
+    effect: "ccache removes each cached file of its cache and keeps the configuration file. The environment names the measured root as the cache directory.",
+    regeneration: "The next build compiles each source file again and stores the results in the cache again, so it is slower one time.",
+    whole_cache: true,
+    default_below: None,
+    guard: Guard::None,
+    processes: &["ccache"],
+    markers: &[
+        Marker::ChildDirectory("0"),
+        Marker::ChildDirectory("1"),
+        Marker::ChildDirectory("2"),
+        Marker::ChildDirectory("3"),
+        Marker::ChildDirectory("4"),
+        Marker::ChildDirectory("5"),
+        Marker::ChildDirectory("6"),
+        Marker::ChildDirectory("7"),
+        Marker::ChildDirectory("8"),
+        Marker::ChildDirectory("9"),
+        Marker::ChildDirectory("a"),
+        Marker::ChildDirectory("b"),
+        Marker::ChildDirectory("c"),
+        Marker::ChildDirectory("d"),
+        Marker::ChildDirectory("e"),
+        Marker::ChildDirectory("f"),
+    ],
+    lookup: "The root is the default of macOS. A legacy `~/.ccache` or a `cache_dir` key of a configuration file is not read. Svalnir runs no query and gives the root to ccache in `CCACHE_DIR`.",
+    location: LocationForm::NotAccepted,
+    selected: None,
+};
+
 /// The device set of the simulator devices of the user.
 const SIMULATOR_DEVICES_ROOT: RootSpec = RootSpec {
     sources: &[],
@@ -614,7 +670,7 @@ pub const SIMULATOR_DEVICES: ProducerSpec = ProducerSpec {
 };
 
 /// The rules of this module, in the sequence of the report.
-pub const PRODUCER_SPECS: [ProducerSpec; 11] = [
+pub const PRODUCER_SPECS: [ProducerSpec; 12] = [
     MISE_CACHE,
     MISE_INSTALLS,
     UV_CACHE,
@@ -626,4 +682,5 @@ pub const PRODUCER_SPECS: [ProducerSpec; 11] = [
     YARN_CACHE,
     PIP_CACHE,
     SIMULATOR_DEVICES,
+    CCACHE_CACHE,
 ];

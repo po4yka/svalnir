@@ -186,7 +186,7 @@ fn each_declaration_is_complete_and_has_fixed_arguments() {
         };
         assert_eq!(producer.rule().reference.revision.as_str(), revision);
         if spec.id == "mise.installs" {
-            assert_eq!(revision, "r2");
+            assert_eq!(revision, "r3");
         } else if !producer.extends() {
             assert_eq!(revision, OWN_RULE_REVISION);
         }
@@ -627,15 +627,10 @@ fn each_spec_names_the_scope_root_to_its_producer() {
             .environment
             .iter()
             .any(|(_, value)| *value == Part::ScopeRoot);
-        // `mise.installs` acts on the default data directory of mise,
-        // which is its root with the fixed environment, and
-        // `simctl delete unavailable` on the default device set of the
-        // user, which `simctl` uses with no option.
+        // `simctl delete unavailable` acts on the default device set of
+        // the user, which `simctl` uses with no option.
         assert!(
-            in_arguments
-                || in_environment
-                || spec.id == "mise.installs"
-                || spec.id == "simulator.devices",
+            in_arguments || in_environment || spec.id == "simulator.devices",
             "{}",
             spec.id
         );
@@ -1043,13 +1038,31 @@ fn a_configured_location_of_an_owner_rule_has_each_check_of_a_root() {
         scope(&home.path.join("absent")).outcome,
         RootOutcome::Absent
     );
-    // A rule whose command names no root takes no location.
+}
+
+#[test]
+fn a_configured_installs_directory_of_mise_is_the_scope_root_with_its_marker() {
+    let home = Home::new();
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
     let installs = registry.producer("mise.installs").unwrap();
-    let entries = [entry("mise.installs", home.path.join("real"))];
+    let location: PathBuf = home.path.join("tools/mise-installs");
+    fs::create_dir_all(location.join("node/22")).unwrap();
+    let entries = [entry("mise.installs", location.clone())];
+    let report = installs.scope(&home.host_with(&entries));
+    assert_eq!(report.resolution, RootResolution::ConfiguredLocation);
+    assert_eq!(report.path, Some(location.clone()));
+    assert_eq!(report.outcome, RootOutcome::Refused("owner_scope_unmarked"));
+    fs::write(location.join(".mise-installs.toml"), b"").unwrap();
     assert_eq!(
-        installs.scope(&home.host_with(&entries)).path,
-        Some(home.path.join(".local/share/mise/installs"))
+        installs.scope(&home.host_with(&entries)).outcome,
+        RootOutcome::Examined
     );
+    let command = installs
+        .spec()
+        .environment
+        .iter()
+        .find(|(name, _)| *name == "MISE_INSTALLS_DIR");
+    assert_eq!(command, Some(&("MISE_INSTALLS_DIR", Part::ScopeRoot)));
 }
 
 #[test]
@@ -1379,4 +1392,42 @@ fn a_device_directory_that_is_a_symbolic_link_is_not_a_scope() {
         bind_device(simulator, &home, true, DEVICE),
         Err(ProducerBindError::NoScope(_))
     ));
+}
+
+#[test]
+fn the_ccache_rule_clears_the_marked_cache_named_in_its_environment() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let script: PathBuf = write_owner_script(&home.tools, "ccache", "exit 0").unwrap();
+    let ccache = registry.producer("ccache.cache").unwrap();
+    let root: PathBuf = home.path.join("Library/Caches/ccache");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("ccache.conf"), b"max_size = 5G\n").unwrap();
+    assert_eq!(
+        ccache.scope(&home.host()).outcome,
+        RootOutcome::Refused(OWNER_SCOPE_UNMARKED)
+    );
+    fs::create_dir_all(root.join("a/3")).unwrap();
+    fs::write(root.join("a/3/entryR"), vec![1_u8; 4096]).unwrap();
+    assert_eq!(ccache.scope(&home.host()).outcome, RootOutcome::Examined);
+    assert_eq!(
+        bind(ccache, &home, false),
+        Err(ProducerBindError::ClearNotIncluded)
+    );
+    let binding = bind(ccache, &home, true).unwrap().binding;
+    assert_eq!(binding.executable.path.to_path_buf(), script);
+    assert_eq!(binding.arguments, ["--clear"]);
+    assert_eq!(binding.operation, OwnerOperationKind::Clear);
+    assert_eq!(binding.bound, OwnerOperationBound::Unbounded);
+    assert!(
+        binding
+            .environment
+            .iter()
+            .any(|entry| entry.name == "CCACHE_DIR" && Path::new(&entry.value) == root)
+    );
+    assert!(binding_agrees(&binding, ccache.operation(), &home.path));
+    assert_eq!(
+        ccache.spec().location,
+        crate::rules::caches::LocationForm::NotAccepted
+    );
 }

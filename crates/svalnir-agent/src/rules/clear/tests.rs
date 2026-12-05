@@ -1079,6 +1079,28 @@ fn a_configured_root_has_the_checks_of_a_default_root() {
 }
 
 #[test]
+fn a_configured_http_cache_of_nuget_is_a_root_only_with_its_marker() {
+    let home = Home::new();
+    home.write("dev/nuget-http/plain/index.json", b"{}");
+    let root: PathBuf = home.path.join("dev/nuget-http");
+    let discovery = manual_with(&home, "nuget.http-cache", std::slice::from_ref(&root));
+    assert_eq!(
+        root_result(&discovery, &root),
+        &RootResult::Refused("clear_root_unmarked")
+    );
+    home.write("dev/nuget-http/a1b2$ps1/list_x.dat", b"x");
+    let discovery = manual_with(&home, "nuget.http-cache", std::slice::from_ref(&root));
+    assert!(matches!(
+        root_result(&discovery, &root),
+        RootResult::Examined { .. }
+    ));
+    assert!(
+        candidates(&home, &discovery).contains(&"dev/nuget-http/a1b2$ps1".to_owned()),
+        "{discovery:?}"
+    );
+}
+
+#[test]
 fn a_rule_with_no_location_form_ignores_a_configured_location() {
     let home = Home::new();
     home.write("elsewhere/repositories/x/f", b"x");

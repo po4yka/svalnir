@@ -172,8 +172,12 @@ fn the_unmarked_layouts_are_the_reviewed_distinctive_layouts() {
             Unmarked::ManualOnly { layout: name } => Some((layout.layout, name)),
         })
         .collect();
-    let expected: [&str; 10] = [
+    let expected: [&str; 14] = [
         "python-venv",
+        "node-modules",
+        "pycache",
+        "nox",
+        "turbo-cache",
         "mypy-cache",
         "pytest-cache",
         "ruff-cache",
@@ -1424,4 +1428,43 @@ fn an_unmarked_directory_is_a_unit_only_with_the_option_and_each_other_check() {
     let report = unit(&inspection, &marked.join(".venv"));
     assert_eq!(report.layout, "python-venv");
     assert_eq!(report.marker_allowance, None);
+}
+
+#[test]
+fn the_four_unmarked_layouts_of_revision_r11_need_the_option() {
+    let home = Home::new();
+    let ignore = "/node_modules/\n/__pycache__/\n/.nox/\n/.turbo/\n";
+    let cases: [(&str, &str); 4] = [
+        ("node_modules", "node-modules"),
+        ("__pycache__", "pycache"),
+        (".nox", "nox"),
+        (".turbo", "turbo-cache"),
+    ];
+    let projects: Vec<PathBuf> = cases
+        .iter()
+        .map(|(directory, layout)| {
+            home.project_files(
+                &format!("u-{layout}"),
+                &[],
+                ignore,
+                &[&format!("{directory}/data/file.bin")],
+            )
+        })
+        .collect();
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    for ((directory, layout), project) in cases.iter().zip(&projects) {
+        let report = unit(&inspection, &project.join(directory));
+        assert_eq!(report.layout, *layout);
+        assert_eq!(refusal(report), "project_marker_missing", "{layout}");
+    }
+    let inspection: ProjectInspection = home.inspect_table(&PROJECT_LAYOUTS, &[], true);
+    for ((directory, layout), project) in cases.iter().zip(&projects) {
+        let report = unit(&inspection, &project.join(directory));
+        assert_eq!(report.layout, format!("{layout}+unmarked"));
+        assert!(
+            matches!(report.outcome, ProjectUnitOutcome::Measured(_)),
+            "{layout}: {:?}",
+            report.outcome
+        );
+    }
 }

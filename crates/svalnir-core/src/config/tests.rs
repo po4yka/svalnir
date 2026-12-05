@@ -1902,12 +1902,7 @@ fn a_cache_location_names_a_rule_and_an_anchored_path() {
 #[test]
 fn a_cache_location_with_a_problem_has_a_finding() {
     let at = |index: usize, key: &str| format!("cleanup.caches.locations[{index}].{key}");
-    for rule in [
-        "no.such-rule",
-        "mise.installs",
-        "swiftpm.cache",
-        "nuget.http-cache",
-    ] {
+    for rule in ["no.such-rule", "swiftpm.cache"] {
         assert_one(
             &location_document(&[(rule, "~/x")]),
             FindingCode::UnknownValue,

@@ -1554,7 +1554,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(9));
+    assert_eq!(value["schema_version"], json!(10));
     assert_eq!(value["phase"], json!("final"));
     assert_eq!(value["directory_index"], Value::Null);
     assert_eq!(value["scan_id"], json!("scan_test"));
@@ -1726,6 +1726,8 @@ fn large_file(path: &str, allocated: u64, logical: u64) -> LargeFile {
         kind: svalnir_core::storage::FileKind::Other,
         modified: None,
         accessed: None,
+        label: None,
+        entries: None,
     }
 }
 
@@ -2643,6 +2645,92 @@ fn a_large_file_has_its_kind_and_its_two_times_as_separate_readings() {
         .find(|file| file.path == lossless(&tree.path("notes")))
         .unwrap();
     assert_eq!(notes.kind, svalnir_core::storage::FileKind::Other);
+}
+
+fn installer_info(identifier: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{identifier}</string></dict></plist>\n"
+    )
+}
+
+#[test]
+fn special_items_have_labels_and_a_bundle_is_one_row() {
+    use svalnir_core::storage::ItemLabel;
+
+    let tree = TempTree::new("labels");
+    tree.file("iPhone.ipsw", 8_192);
+    tree.file("movie.mp4.crdownload", 4_096);
+    tree.file("plain.bin", 4_096);
+    tree.dir("Linux.utm/Data");
+    tree.file("Linux.utm/Data/disk.img", 16_384);
+    tree.file("Linux.utm/config.plist", 4_096);
+    tree.dir("Linux.utm/Data/Nested.pvm");
+    tree.file("Linux.utm/Data/Nested.pvm/inner.hdd", 4_096);
+    tree.dir("big.dmg.download");
+    tree.file("big.dmg.download/big.dmg", 4_096);
+    for (app, info) in [
+        (
+            "Install macOS Test.app",
+            installer_info("com.apple.InstallAssistant.macOSTest"),
+        ),
+        ("Other.app", installer_info("com.example.Other")),
+        ("Broken.app", "<plist><dict><key>".to_owned()),
+    ] {
+        tree.dir(&format!("{app}/Contents/SharedSupport"));
+        fs::write(tree.path(&format!("{app}/Contents/Info.plist")), info).unwrap();
+        tree.file(&format!("{app}/Contents/SharedSupport/payload.dmg"), 4_096);
+    }
+    let result: ScanResult = scan(&tree.root);
+    let row = |relative: &str| {
+        result
+            .largest_files
+            .iter()
+            .find(|file| file.path == lossless(&tree.path(relative)))
+    };
+    assert_eq!(
+        row("iPhone.ipsw").unwrap().label,
+        Some(ItemLabel::RestoreImage)
+    );
+    assert_eq!(
+        row("movie.mp4.crdownload").unwrap().label,
+        Some(ItemLabel::UnfinishedDownload)
+    );
+    assert_eq!(row("plain.bin").unwrap().label, None);
+    assert_eq!(row("plain.bin").unwrap().entries, None);
+    let machine = row("Linux.utm").unwrap();
+    assert_eq!(machine.label, Some(ItemLabel::VirtualMachineBundle));
+    assert_eq!(
+        machine.kind,
+        svalnir_core::storage::FileKind::VirtualMachine
+    );
+    assert_eq!(machine.entries, Some(count(5)));
+    assert_eq!(machine.logical_bytes.get(), 24_576);
+    assert!(row("Linux.utm/Data/disk.img").is_none());
+    assert!(row("Linux.utm/Data/Nested.pvm").is_none());
+    assert!(row("Linux.utm/Data/Nested.pvm/inner.hdd").is_none());
+    assert_eq!(
+        row("big.dmg.download").unwrap().label,
+        Some(ItemLabel::UnfinishedDownload)
+    );
+    assert!(row("big.dmg.download/big.dmg").is_none());
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            row("Install macOS Test.app").unwrap().label,
+            Some(ItemLabel::MacosInstaller)
+        );
+        assert!(row("Install macOS Test.app/Contents/SharedSupport/payload.dmg").is_none());
+    }
+    assert!(row("Other.app").is_none());
+    assert!(row("Other.app/Contents/SharedSupport/payload.dmg").is_some());
+    assert!(row("Broken.app").is_none());
+    assert!(row("Broken.app/Contents/SharedSupport/payload.dmg").is_some());
+    let mut paths: Vec<&[u8]> = crate::client::cleanup::trash::recorded_paths(&result)
+        .map(LosslessPath::as_bytes)
+        .collect();
+    let listed: usize = paths.len();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), listed, "a bundle row binds its path one time");
 }
 
 /// A tree with each kind of entry that the two listings measure: nested

@@ -44,7 +44,7 @@ use svalnir_agent::{
 };
 use svalnir_core::{
     config::ValidatedConfig, file::LosslessPath, grant::AuthorityState, id::ScanId,
-    observation::Coverage, storage::StorageCategory, time::WallTime,
+    observation::Coverage, storage::ItemLabel, storage::StorageCategory, time::WallTime,
 };
 use svalnir_core::{observation::Observation, quantity::Bytes, state::PressureState};
 
@@ -248,6 +248,7 @@ fn large_item(
         allocated,
         modified: modified.map(system_time),
         kind,
+        label: None,
     }
 }
 
@@ -1092,8 +1093,9 @@ fn summarize(
         largest_files: result
             .largest_files
             .iter()
-            .map(|file| {
-                large_item(
+            .map(|file| LargeItem {
+                label: file.label.map(ItemLabel::display_name),
+                ..large_item(
                     &file.path,
                     (file.logical_bytes.get(), file.allocated_bytes.get()),
                     file.modified,

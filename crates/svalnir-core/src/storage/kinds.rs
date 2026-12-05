@@ -49,6 +49,14 @@ const VIRTUAL_MACHINE: &[&str] = &[
     "vmdk", "vdi", "qcow2", "vhd", "vhdx", "hdd", "img", "utm", "pvm", "vmwarevm",
 ];
 
+pub(super) fn extension(name: &[u8]) -> Option<&str> {
+    let position: usize = name.iter().rposition(|byte| *byte == b'.')?;
+    if position == 0 || position + 1 >= name.len() {
+        return None;
+    }
+    std::str::from_utf8(&name[position + 1..]).ok()
+}
+
 impl FileKind {
     pub const ALL: [Self; 9] = [
         Self::Video,
@@ -81,13 +89,7 @@ impl FileKind {
     }
 
     pub fn from_name(name: &[u8]) -> Self {
-        let Some(position) = name.iter().rposition(|byte| *byte == b'.') else {
-            return Self::Other;
-        };
-        if position == 0 || position + 1 >= name.len() {
-            return Self::Other;
-        }
-        let Ok(extension) = std::str::from_utf8(&name[position + 1..]) else {
+        let Some(extension) = extension(name) else {
             return Self::Other;
         };
         let known = |list: &[&str]| list.iter().any(|item| item.eq_ignore_ascii_case(extension));

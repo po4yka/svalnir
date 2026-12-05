@@ -5,11 +5,13 @@
 //! that is the only write of these commands, and it does not authorize a
 //! cleanup. `report` reads a saved result.
 
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use svalnir_agent::capacity::{BackupUnavailable, DeviceBackupReport, read_device_backups};
 use svalnir_agent::client::storage::{
     FolderChoice, classifier_context, folder_choice_in_effect, newest_saved_scan,
 };
@@ -26,7 +28,7 @@ use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{AdapterId, SampleId, ScanId};
 use svalnir_core::observation::{Coverage, Observation, Sample, Source};
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::storage::{ClassifierContext, FileKind};
+use svalnir_core::storage::{ClassifierContext, FileKind, is_installer_item};
 use svalnir_core::time::WallTime;
 
 use super::capacity::{self, CapacityRequest, CapacityView};
@@ -127,13 +129,19 @@ pub(crate) struct FileReview {
     /// the time of the command. A file with no modification time does not
     /// match.
     modified_before: Option<WallTime>,
+    installers: bool,
     /// The matching files of `largest_files`, largest first. The list of a
     /// scan is bounded, so a matching file that is not in it is not here.
     files: Vec<LargeFile>,
 }
 
 impl FileReview {
-    fn of(scan: &ScanResult, filter: &FileReviewArgs, now: WallTime) -> Option<Self> {
+    fn of(
+        scan: &ScanResult,
+        filter: &FileReviewArgs,
+        now: WallTime,
+        home: Option<&Path>,
+    ) -> Option<Self> {
         if !filter.is_requested() {
             return None;
         }
@@ -155,18 +163,27 @@ impl FileReview {
                 modified_before
                     .is_none_or(|limit| file.modified.is_some_and(|modified| modified < limit))
             })
+            .filter(|file| {
+                !filter.installers
+                    || is_installer_item(
+                        file.path.as_bytes(),
+                        file.label,
+                        home.map(|home| home.as_os_str().as_bytes()),
+                    )
+            })
             .cloned()
             .collect();
         Some(Self {
             kinds: filter.kinds.clone(),
             min_size: filter.min_size,
             modified_before,
+            installers: filter.installers,
             files,
         })
     }
 
     fn render(&self, out: &mut String) {
-        let kinds: String = if self.kinds.is_empty() {
+        let mut kinds: String = if self.kinds.is_empty() {
             "each kind".to_owned()
         } else {
             self.kinds
@@ -175,6 +192,9 @@ impl FileReview {
                 .collect::<Vec<&str>>()
                 .join(", ")
         };
+        if self.installers {
+            kinds.push_str(", installers only");
+        }
         put_line!(
             out,
             "\nLarge files of the review ({kinds}{}{}): {} match",
@@ -195,6 +215,8 @@ impl FileReview {
                 vec![
                     human_bytes(file.allocated_bytes.get()),
                     file.kind.id().to_owned(),
+                    file.label
+                        .map_or_else(|| "-".to_owned(), |label| label.display_name().to_owned()),
                     time(file.modified),
                     time(file.accessed),
                     file.path.display_label(),
@@ -202,8 +224,8 @@ impl FileReview {
             })
             .collect();
         out.push_str(&table(
-            &["ALLOCATED", "KIND", "MODIFIED", "ACCESSED", "PATH"],
-            &[true, false, false, false, false],
+            &["ALLOCATED", "KIND", "LABEL", "MODIFIED", "ACCESSED", "PATH"],
+            &[true, false, false, false, false, false],
             &rows,
         ));
         out.push_str("  The access time is a reading for a review only; it permits nothing.\n");
@@ -242,6 +264,7 @@ pub(crate) struct ReportView {
     storage: Option<StorageView>,
     /// Why `storage` is `null`.
     storage_unavailable: Option<StorageUnavailable>,
+    device_backups: Option<DeviceBackupReport>,
     note: &'static str,
 }
 
@@ -517,13 +540,15 @@ fn render_largest(result: &ScanResult, out: &mut String) {
                     human_bytes(file.allocated_bytes.get()),
                     human_bytes(file.logical_bytes.get()),
                     file.link_count.to_string(),
+                    file.label
+                        .map_or_else(|| "-".to_owned(), |label| label.display_name().to_owned()),
                     file.path.display_label(),
                 ]
             })
             .collect();
         out.push_str(&table(
-            &["ALLOCATED", "LOGICAL", "LINKS", "PATH"],
-            &[true, true, true, false],
+            &["ALLOCATED", "LOGICAL", "LINKS", "LABEL", "PATH"],
+            &[true, true, true, false, false],
             &rows,
         ));
     }
@@ -763,7 +788,59 @@ impl ReportView {
         self.capacity.render(&mut out);
         out.push('\n');
         self.trash.render(&mut out);
+        if let Some(backups) = &self.device_backups {
+            render_backups(backups, &mut out);
+        }
         out
+    }
+}
+
+fn render_backups(report: &DeviceBackupReport, out: &mut String) {
+    match report {
+        DeviceBackupReport::Available { backups, omitted } => {
+            put_line!(
+                out,
+                "\nDevice backups: {} folders{}",
+                backups.len(),
+                if *omitted > 0 {
+                    format!(", {omitted} more not listed")
+                } else {
+                    String::new()
+                }
+            );
+            let known = |value: Option<String>| value.unwrap_or_else(|| "unknown".to_owned());
+            let rows: Vec<Vec<String>> = backups
+                .iter()
+                .map(|backup| {
+                    vec![
+                        escape(&known(backup.device_name.clone())),
+                        escape(&known(backup.system_version.clone())),
+                        known(backup.last_backup.map(|time| time.to_string())),
+                        escape(&backup.folder),
+                    ]
+                })
+                .collect();
+            if !rows.is_empty() {
+                out.push_str(&table(
+                    &["DEVICE", "SYSTEM", "LAST BACKUP", "FOLDER"],
+                    &[false, false, false, false],
+                    &rows,
+                ));
+            }
+            out.push_str("  A device backup is personal data. This list permits nothing.\n");
+        }
+        DeviceBackupReport::Unavailable { cause, area } => {
+            put_line!(
+                out,
+                "\nDevice backups: unavailable ({}{}).",
+                wire_name(cause),
+                if area.is_some() {
+                    ", needs Full Disk Access"
+                } else {
+                    ""
+                }
+            );
+        }
     }
 }
 
@@ -977,11 +1054,15 @@ fn storage_context(environment: &Environment, warnings: &mut Vec<Warning>) -> Cl
 /// The consent gate of a scan: the home directory of the account record (or
 /// `HOME` when the record cannot be read) and the Full Disk Access state of
 /// this process. With no known home directory, there is no gate.
+fn account_home(environment: &Environment) -> Option<PathBuf> {
+    match environment.seams.account_source().home_directory() {
+        Ok(Some(home)) => Some(home),
+        _ => environment.home.clone(),
+    }
+}
+
 pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
-    let home: PathBuf = match environment.seams.account_source().home_directory() {
-        Ok(Some(home)) => home,
-        _ => environment.home.clone()?,
-    };
+    let home: PathBuf = account_home(environment)?;
     // The choice of `[scan].guarded_folders` of the revision in effect;
     // with no choice, or a choice that cannot be read, each guarded folder
     // is left out (`docs/POLICY_SPEC.md` section 3).
@@ -1234,7 +1315,12 @@ pub(crate) fn scan(
         workers,
         invocation.environment,
     )?;
-    view.file_review = FileReview::of(&view.scan, &arguments.review, wall_now());
+    view.file_review = FileReview::of(
+        &view.scan,
+        &arguments.review,
+        wall_now(),
+        account_home(invocation.environment).as_deref(),
+    );
     invocation.warnings.append(&mut view.warnings);
     invocation.emit(Kind::Snapshot, &view, ScanView::render)?;
     Ok(view.status())
@@ -1291,9 +1377,23 @@ pub(crate) fn report(
         storage_unavailable,
         recorded_started_at: saved.as_ref().map(|saved| saved.recorded_started_at),
         recorded_finished_at: saved.as_ref().map(|saved| saved.recorded_finished_at),
-        file_review: saved
-            .as_ref()
-            .and_then(|saved| FileReview::of(&saved.scan, &arguments.review, wall_now())),
+        file_review: saved.as_ref().and_then(|saved| {
+            FileReview::of(
+                &saved.scan,
+                &arguments.review,
+                wall_now(),
+                account_home(invocation.environment).as_deref(),
+            )
+        }),
+        device_backups: arguments.device_backups.then(|| {
+            account_home(invocation.environment).map_or(
+                DeviceBackupReport::Unavailable {
+                    cause: BackupUnavailable::NotReadable,
+                    area: None,
+                },
+                |home| read_device_backups(&home, invocation.environment.seams.full_disk_access()),
+            )
+        }),
         scan: saved.map(|saved| saved.scan),
         capacity,
         trash: TrashView::collect(invocation.environment),
@@ -1475,6 +1575,7 @@ mod tests {
             file_review: None,
             storage: None,
             storage_unavailable: None,
+            device_backups: None,
             trash: crate::commands::trash::TrashView::of(None),
             note: super::AUTHORITY_NOTE,
         };

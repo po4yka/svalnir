@@ -91,7 +91,7 @@ pub fn read_info(bundle: &Path) -> BundleInfo {
         name: name.clone(),
     };
     let path = bundle.join("Contents").join("Info.plist");
-    let bytes: Vec<u8> = match read_bounded(&path) {
+    let bytes: Vec<u8> = match read_bounded(&path, MAX_INFO_BYTES) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return unknown("no_info_plist");
@@ -117,9 +117,9 @@ pub fn read_info(bundle: &Path) -> BundleInfo {
     }
 }
 
-/// Reads a regular file with no symbolic link followed, up to
-/// [`MAX_INFO_BYTES`].
-fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+/// Reads a regular file with no symbolic link followed, up to `limit`
+/// bytes. A larger file is an error of the kind `InvalidData`.
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -129,9 +129,8 @@ fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
     }
     let mut bytes: Vec<u8> = Vec::new();
-    file.take(MAX_INFO_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_INFO_BYTES {
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
         return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
     }
     Ok(bytes)

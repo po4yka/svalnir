@@ -366,12 +366,17 @@ pub struct FileReviewArgs {
     /// duration, for example `90d`. The access time is shown, not compared.
     #[arg(long = "older-than", value_name = "DURATION", value_parser = positive_duration)]
     pub older_than: Option<Duration>,
+    #[arg(long)]
+    pub installers: bool,
 }
 
 impl FileReviewArgs {
     /// Whether a filter is given.
     pub fn is_requested(&self) -> bool {
-        !self.kinds.is_empty() || self.min_size.is_some() || self.older_than.is_some()
+        !self.kinds.is_empty()
+            || self.min_size.is_some()
+            || self.older_than.is_some()
+            || self.installers
     }
 }
 
@@ -445,6 +450,8 @@ pub struct ReportArgs {
     pub threshold: Option<Bytes>,
     #[command(flatten)]
     pub review: FileReviewArgs,
+    #[arg(long)]
+    pub device_backups: bool,
 }
 
 #[derive(Debug, Args)]

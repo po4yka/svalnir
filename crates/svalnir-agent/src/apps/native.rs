@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use objc2_core_foundation::{
-    CFArray, CFData, CFDictionary, CFPropertyList, CFPropertyListFormat, CFRetained, CFString,
-    CFType, CFURL,
+    CFArray, CFData, CFDate, CFDictionary, CFPropertyList, CFPropertyListFormat, CFRetained,
+    CFString, CFType, CFURL,
 };
 
 use super::bundle::{InfoValues, SignatureReading};
@@ -18,10 +18,16 @@ const VERSION_KEY: &str = "CFBundleShortVersionString";
 /// The entitlement that lists the application groups.
 const GROUPS_ENTITLEMENT: &str = "com.apple.security.application-groups";
 
+pub(crate) enum PlistValue {
+    Text(String),
+    Date(f64),
+    Other,
+}
+
 /// Parses the bytes of a property list in the XML or the binary form and
-/// gives the string values that the inventory reads. `None` when the bytes
-/// are not a property list whose root is a dictionary.
-pub(super) fn parse_info(bytes: &[u8]) -> Option<InfoValues> {
+/// gives the value of each key of `keys`, in the same sequence. `None` when
+/// the bytes are not a property list whose root is a dictionary.
+pub(crate) fn dictionary_values(bytes: &[u8], keys: &[&str]) -> Option<Vec<Option<PlistValue>>> {
     let data: CFRetained<CFData> = CFData::from_bytes(bytes);
     let mut format: CFPropertyListFormat = CFPropertyListFormat(0);
     // SAFETY: the data lives for the call. A null allocator is the default
@@ -39,17 +45,36 @@ pub(super) fn parse_info(bytes: &[u8]) -> Option<InfoValues> {
     let list: CFRetained<CFType> = list?;
     let dictionary: &CFDictionary = list.downcast_ref::<CFDictionary>()?;
     // SAFETY: the values are read through `downcast_ref`, so a key or a
-    // value of another type is not used as a string.
+    // value of another type is not used as a string or a date.
     let dictionary: &CFDictionary<CFString, CFType> = unsafe { dictionary.cast_unchecked() };
-    let text = |key: &str| -> Option<String> {
-        let key: CFRetained<CFString> = CFString::from_str(key);
-        let value: CFRetained<CFType> = dictionary.get(&key)?;
-        value.downcast_ref::<CFString>().map(ToString::to_string)
-    };
+    Some(
+        keys.iter()
+            .map(|key| {
+                let key: CFRetained<CFString> = CFString::from_str(key);
+                let value: CFRetained<CFType> = dictionary.get(&key)?;
+                Some(if let Some(text) = value.downcast_ref::<CFString>() {
+                    PlistValue::Text(text.to_string())
+                } else if let Some(date) = value.downcast_ref::<CFDate>() {
+                    PlistValue::Date(date.absolute_time())
+                } else {
+                    PlistValue::Other
+                })
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn parse_info(bytes: &[u8]) -> Option<InfoValues> {
+    let mut values = dictionary_values(bytes, &[IDENTIFIER_KEY, NAME_KEY, VERSION_KEY])?
+        .into_iter()
+        .map(|value| match value {
+            Some(PlistValue::Text(text)) => Some(text),
+            _ => None,
+        });
     Some(InfoValues {
-        identifier: text(IDENTIFIER_KEY),
-        name: text(NAME_KEY),
-        version: text(VERSION_KEY),
+        identifier: values.next().flatten(),
+        name: values.next().flatten(),
+        version: values.next().flatten(),
     })
 }
 

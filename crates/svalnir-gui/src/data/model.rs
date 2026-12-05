@@ -618,6 +618,7 @@ pub struct LargeItem {
     /// The kind of a file from its name extension (`FileKind`), as its
     /// stable identifier. `None` for a directory.
     pub kind: Option<&'static str>,
+    pub label: Option<&'static str>,
 }
 
 impl LargeItem {

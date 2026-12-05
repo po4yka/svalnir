@@ -35,7 +35,7 @@ use svalnir_core::volume::VolumeIdentity;
 use crate::platform::volume;
 use crate::protection::ProtectedLocations;
 use crate::rules::root_id_of;
-use crate::scan::ScanResult;
+use crate::scan::{LargeFile, ScanResult};
 
 /// The work ceiling of one manual cleanup plan. A manual plan is bounded by
 /// its selection; these values only keep the arithmetic in range.
@@ -143,7 +143,17 @@ pub fn recorded_paths(scan: &ScanResult) -> impl Iterator<Item = &LosslessPath> 
     scan.largest_directories
         .iter()
         .map(|directory| &directory.path)
-        .chain(scan.largest_files.iter().map(|file| &file.path))
+        .chain(bundle_free_files(scan).map(|file| &file.path))
+}
+
+fn bundle_free_files(scan: &ScanResult) -> impl Iterator<Item = &LargeFile> {
+    scan.largest_files.iter().filter(|file| {
+        file.entries.is_none()
+            || !scan
+                .largest_directories
+                .iter()
+                .any(|directory| directory.path == file.path)
+    })
 }
 
 /// The type of a file object that a plan can bind.
@@ -191,12 +201,12 @@ fn recorded(scan: &ScanResult) -> impl Iterator<Item = Recorded<'_>> {
             allocated: directory.allocated_bytes,
             entries: Some(directory.entries),
         })
-        .chain(scan.largest_files.iter().map(|file| Recorded {
+        .chain(bundle_free_files(scan).map(|file| Recorded {
             path: &file.path,
             object: file.object,
             logical: file.logical_bytes,
             allocated: file.allocated_bytes,
-            entries: None,
+            entries: file.entries,
         }))
 }
 

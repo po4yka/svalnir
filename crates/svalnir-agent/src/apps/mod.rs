@@ -16,7 +16,7 @@
 pub mod bundle;
 pub mod measure;
 #[cfg(target_os = "macos")]
-mod native;
+pub(crate) mod native;
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};

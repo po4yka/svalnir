@@ -22,7 +22,7 @@ use svalnir_core::observation::Coverage;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::storage::{
-    Classification, Classifier, FileKind, LeafKind, Placement, RuleId, StorageCategory,
+    Classification, Classifier, FileKind, ItemLabel, LeafKind, Placement, RuleId, StorageCategory,
 };
 use svalnir_core::time::WallTime;
 
@@ -231,6 +231,7 @@ struct Frame {
     /// `held`. The traversal does not read the names of such a frame, and
     /// its subtree is the addition of the second phase.
     held: Option<usize>,
+    bundle: Option<ItemLabel>,
 }
 
 /// A child directory of a deferred folder, which the first phase did not
@@ -295,6 +296,7 @@ struct FinishedDirectory {
     recognized: Option<RuleId>,
     modified: Option<WallTime>,
     is_root: bool,
+    bundle: Option<ItemLabel>,
 }
 
 /// The path bytes with no `/` at the end, except for the path `/`.
@@ -530,6 +532,7 @@ impl Walker<'_> {
             subdirectories: EntryCount::ZERO,
             holds_deferred: false,
             held: None,
+            bundle: None,
         });
         if !self.deferred_folders.is_empty() {
             // A new open of the root has its own offset. A failure leaves
@@ -1001,6 +1004,7 @@ impl Walker<'_> {
             bump(&mut self.shared.files_allocated_below_logical);
         }
         if self.largest_files.admits((allocated, logical), &self.path)
+            && !self.in_bundle()
             && let Ok(path) = LosslessPath::from_bytes(self.path.as_slice())
         {
             let name: &[u8] = self.name.strip_suffix(&[0]).unwrap_or(&self.name);
@@ -1013,8 +1017,26 @@ impl Walker<'_> {
                 kind: FileKind::from_name(name),
                 modified: wall_time_of(metadata.modified),
                 accessed: wall_time_of(metadata.accessed),
+                label: ItemLabel::of_file(name),
+                entries: None,
             });
         }
+    }
+
+    fn in_bundle(&self) -> bool {
+        self.stack.iter().any(|frame| frame.bundle.is_some())
+    }
+
+    fn bundle_label(&self) -> Option<ItemLabel> {
+        if self.in_bundle() {
+            return None;
+        }
+        let name: &[u8] = self.name.strip_suffix(&[0]).unwrap_or(&self.name);
+        ItemLabel::of_directory(name).or_else(|| {
+            ItemLabel::is_application_name(name)
+                .then(|| crate::apps::bundle::read_info(as_path(&self.path)))
+                .and_then(|info| info.identifier().and_then(ItemLabel::of_bundle_identifier))
+        })
     }
 
     /// Opens the current name, which is a directory on the device of the
@@ -1134,6 +1156,7 @@ impl Walker<'_> {
             }
         };
         self.observer.directory_opened(as_path(&self.path));
+        let bundle: Option<ItemLabel> = self.bundle_label();
         self.stack.push(Frame {
             stream,
             path_len: self.path.len(),
@@ -1152,6 +1175,7 @@ impl Walker<'_> {
             subdirectories: EntryCount::ZERO,
             holds_deferred: false,
             held: None,
+            bundle,
         });
     }
 
@@ -1234,6 +1258,7 @@ impl Walker<'_> {
             recognized: frame.recognized,
             modified: frame.modified,
             is_root: !has_parent,
+            bundle: frame.bundle,
         });
     }
 
@@ -1283,6 +1308,30 @@ impl Walker<'_> {
                 partial: directory.partial,
             });
             return;
+        }
+        if let Some(label) = directory.bundle
+            && self
+                .largest_files
+                .admits((directory.allocated, directory.logical), &self.path)
+            && let Ok(path) = LosslessPath::from_bytes(self.path.as_slice())
+        {
+            let name: &[u8] = self
+                .path
+                .rsplit(|byte| *byte == b'/')
+                .next()
+                .unwrap_or_default();
+            self.largest_files.offer(LargeFile {
+                path,
+                logical_bytes: directory.logical,
+                allocated_bytes: directory.allocated,
+                link_count: EntryCount::new(1),
+                object: directory.object,
+                kind: FileKind::from_name(name),
+                modified: directory.modified,
+                accessed: None,
+                label: Some(label),
+                entries: Some(directory.entries),
+            });
         }
         if self
             .largest_directories
@@ -1584,6 +1633,7 @@ impl Walker<'_> {
                 subdirectories: EntryCount::ZERO,
                 holds_deferred: false,
                 held: Some(position),
+                bundle: None,
             };
             self.stack.push(frame);
         }
@@ -1637,6 +1687,7 @@ impl Walker<'_> {
                 recognized: directory.recognized,
                 modified: directory.modified,
                 is_root: directory.depth == 0,
+                bundle: None,
             });
         }
     }

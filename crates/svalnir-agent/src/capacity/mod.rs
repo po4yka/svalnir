@@ -15,6 +15,7 @@
 //! | [`forecast`] | The estimate of the time to a threshold, with its label |
 //! | [`read_trash`] | The bounded reading of the Trash of the user, "in Trash" |
 
+pub mod backups;
 pub mod estimate;
 pub mod groups;
 pub mod history;
@@ -22,6 +23,8 @@ pub mod report;
 pub mod snapshots;
 pub mod trash;
 
+#[cfg(test)]
+mod backups_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
@@ -31,6 +34,10 @@ mod tests;
 #[cfg(test)]
 mod trash_tests;
 
+pub use backups::{
+    BACKUP_FOLDER, BackupUnavailable, DeviceBackup, DeviceBackupReport, MAX_BACKUP_INFO_BYTES,
+    MAX_DEVICE_BACKUPS, read_device_backups,
+};
 pub use estimate::{
     ESTIMATE_MODEL, ESTIMATE_NOTE, EstimateLimits, NoEstimateReason, SeriesPoint,
     ThresholdEstimate, ThresholdForecast, TimeToThreshold, estimate_time_to_threshold, forecast,

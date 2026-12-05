@@ -690,8 +690,11 @@ pub fn large_item_label(item: &LargeItem, metric: SizeMetric, utc_offset: Option
     let kind: String = item
         .kind
         .map_or_else(String::new, |kind| format!(", {kind}"));
+    let label: String = item
+        .label
+        .map_or_else(String::new, |label| format!(", {label}"));
     format!(
-        "{}, in {}, {size} {unit}{kind}, {modified}",
+        "{}, in {}, {size} {unit}{kind}{label}, {modified}",
         item.name, item.parent
     )
 }
@@ -739,6 +742,21 @@ fn key_mark(
 
 /// The content of one row of "Largest items": the name and the parent
 /// path at the left, the size and the modification time at the right.
+fn item_name_line(item: &LargeItem, tokens: &Tokens) -> AnyElement {
+    h_flex()
+        .min_w(px(0.0))
+        .gap(tokens::SPACE_2)
+        .child(div().text_size(tokens::TEXT_BODY).child(item.name.clone()))
+        .children(item.label.map(|label| {
+            div()
+                .flex_shrink_0()
+                .text_size(tokens::TEXT_CAPTION)
+                .text_color(to_hsla(tokens.muted_foreground))
+                .child(label)
+        }))
+        .into_any_element()
+}
+
 fn large_row<R: ParentElement + IntoElement>(
     row: R,
     item: &LargeItem,
@@ -752,7 +770,7 @@ fn large_row<R: ParentElement + IntoElement>(
         v_flex()
             .flex_1()
             .min_w(px(0.0))
-            .child(div().text_size(tokens::TEXT_BODY).child(item.name.clone()))
+            .child(item_name_line(item, tokens))
             .child(
                 div()
                     .font_family(mono.clone())
@@ -2875,6 +2893,7 @@ mod tests {
             allocated,
             modified: None,
             kind: None,
+            label: None,
         }
     }
 
@@ -2959,6 +2978,17 @@ mod tests {
         assert!(
             large_item_label(&file, SizeMetric::Logical, None)
                 .ends_with("2.0 GB, video, modification time \u{2014}")
+        );
+    }
+
+    #[test]
+    fn a_row_label_names_the_label_of_a_special_item() {
+        let mut bundle: LargeItem = item("Linux.utm", 2_000_000_000, 2_100_000_000);
+        bundle.kind = Some("virtual_machine");
+        bundle.label = Some("Virtual machine");
+        assert_eq!(
+            large_item_label(&bundle, SizeMetric::Allocated, None),
+            "Linux.utm, in /r, 2.1 GB, virtual_machine, Virtual machine, modification time \u{2014}"
         );
     }
 

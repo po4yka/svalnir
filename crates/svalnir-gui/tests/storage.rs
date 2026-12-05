@@ -893,10 +893,13 @@ fn the_largest_items_list_files_and_folders_and_the_keys_reach_each_row(cx: &mut
     click(handle, "scan-start", cx);
     let file = label_of(handle, "largest-files-row-0", cx).expect("file row");
     assert!(
-        file.starts_with("Ventura.vmdk, in /Users/fixture/Virtual Machines.localized/"),
+        file.starts_with("Ventura.vmwarevm, in /Users/fixture/Virtual Machines.localized,"),
         "{file}"
     );
-    assert!(file.contains("virtual_machine, modified "), "{file}");
+    assert!(
+        file.contains("virtual_machine, Virtual machine, modified "),
+        "{file}"
+    );
     let folder = label_of(handle, "largest-directories-row-0", cx).expect("folder row");
     assert!(folder.starts_with("CoreSimulator, in "), "{folder}");
     assert!(label_of(handle, "largest-directories-row-5", cx).is_some());
@@ -905,7 +908,7 @@ fn the_largest_items_list_files_and_folders_and_the_keys_reach_each_row(cx: &mut
     // test window does not move the focus into it.)
     click(handle, "largest-files-row-0", cx);
     let first = label_of(handle, "largest-files", cx).unwrap();
-    assert!(first.contains("Marked: Ventura.vmdk."), "{first}");
+    assert!(first.contains("Marked: Ventura.vmwarevm."), "{first}");
     press(handle, "down", cx);
     let second = label_of(handle, "largest-files", cx).unwrap();
     assert!(second.contains("Marked: talk-2026.mov."), "{second}");
@@ -914,7 +917,7 @@ fn the_largest_items_list_files_and_folders_and_the_keys_reach_each_row(cx: &mut
     assert!(last.contains("Marked: dataset.parquet."), "{last}");
     press(handle, "home", cx);
     let home = label_of(handle, "largest-files", cx).unwrap();
-    assert!(home.contains("Marked: Ventura.vmdk."), "{home}");
+    assert!(home.contains("Marked: Ventura.vmwarevm."), "{home}");
 }
 
 fn open_source(source: FixtureSource, cx: &mut TestAppContext) -> AnyWindowHandle {

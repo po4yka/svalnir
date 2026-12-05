@@ -16,7 +16,7 @@ use svalnir_core::observation::{
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::storage::{ClassifierContext, Confidence, FileKind, StorageCategory};
+use svalnir_core::storage::{ClassifierContext, Confidence, FileKind, ItemLabel, StorageCategory};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
 use thiserror::Error;
@@ -24,7 +24,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 9;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 10;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -502,6 +502,8 @@ pub struct LargeFile {
     /// reading for a review only: it is not a policy input and permits
     /// nothing. `None` when the time is outside the range of [`WallTime`].
     pub accessed: Option<WallTime>,
+    pub label: Option<ItemLabel>,
+    pub entries: Option<EntryCount>,
 }
 
 /// One of the largest directories of a scan. The list does not have the

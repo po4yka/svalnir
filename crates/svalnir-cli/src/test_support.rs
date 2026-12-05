@@ -576,28 +576,27 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
         device: DeviceNumber::new(42),
         inode: InodeNumber::new(inode),
     };
-    let mut largest_files = vec![LargeFile {
-        path: path(b"/data/project/big.bin"),
-        logical_bytes: Bytes::new(2 * MIB),
-        allocated_bytes: Bytes::new(3 * MIB),
+    let file = |name: &[u8], (logical, allocated): (u64, u64), inode: u64, time| LargeFile {
+        path: path(name),
+        logical_bytes: Bytes::new(logical),
+        allocated_bytes: Bytes::new(allocated),
         link_count: EntryCount::new(1),
-        object: object(11),
+        object: object(inode),
         kind: FileKind::Other,
-        modified: Some(wall_time()),
-        accessed: Some(wall_time()),
-    }];
+        modified: time,
+        accessed: time,
+        label: None,
+        entries: None,
+    };
+    let mut largest_files = vec![file(
+        b"/data/project/big.bin",
+        (2 * MIB, 3 * MIB),
+        11,
+        Some(wall_time()),
+    )];
     let mut regions: Vec<ScanRegion> = Vec::new();
     if partial {
-        largest_files.push(LargeFile {
-            path: path(b"/data/project/a\x1b[31mb"),
-            logical_bytes: Bytes::new(MIB),
-            allocated_bytes: Bytes::new(MIB),
-            link_count: EntryCount::new(1),
-            object: object(12),
-            kind: FileKind::Other,
-            modified: None,
-            accessed: None,
-        });
+        largest_files.push(file(b"/data/project/a\x1b[31mb", (MIB, MIB), 12, None));
         regions.push(ScanRegion {
             path: path(b"/data/project/secret"),
             cause: RegionCause::PermissionDenied,

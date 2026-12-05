@@ -66,8 +66,8 @@ pub fn fixture_categories(allocated: u64, logical: u64) -> Vec<CategoryRow> {
 /// in tenths of a GB, age in days, and kind.
 const LARGE_FILES: [(&str, &str, u64, u64, &str); 6] = [
     (
-        "Ventura.vmdk",
-        "Virtual Machines.localized/Ventura.vmwarevm",
+        "Ventura.vmwarevm",
+        "Virtual Machines.localized",
         412,
         40,
         "virtual_machine",
@@ -106,6 +106,9 @@ fn fixture_large_files(root: &Path) -> Vec<LargeItem> {
                 allocated: tenth_gb * GB / 10 + GB / 1000,
                 modified: SystemTime::now().checked_sub(DAY * u32::try_from(*days).unwrap_or(0)),
                 kind: Some(kind),
+                label: svalnir_core::storage::ItemLabel::of_file(name.as_bytes())
+                    .or_else(|| svalnir_core::storage::ItemLabel::of_directory(name.as_bytes()))
+                    .map(svalnir_core::storage::ItemLabel::display_name),
             }
         })
         .collect()
@@ -128,6 +131,7 @@ fn fixture_large_directories(root: &Path) -> Vec<LargeItem> {
                 allocated: tenth_gb * GB / 10,
                 modified: SystemTime::now().checked_sub(DAY * u32::try_from(*days).unwrap_or(0)),
                 kind: None,
+                label: None,
                 path,
             }
         })

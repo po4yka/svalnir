@@ -217,6 +217,12 @@ pub const RUSTUP_TOOLCHAINS_RULE_ID: &str = "rustup.toolchains";
 pub const ANDROID_AVD_RULE_ID: &str = "android.avd";
 pub const NVM_VERSIONS_RULE_ID: &str = "nvm.versions";
 pub const USER_JDKS_RULE_ID: &str = "java.user-jdks";
+pub const SDKMAN_CANDIDATES_RULE_ID: &str = "sdkman.candidates";
+pub const ASDF_INSTALLS_RULE_ID: &str = "asdf.installs";
+pub const MISE_INSTALLED_VERSIONS_RULE_ID: &str = "mise.installed-versions";
+pub const LIMA_DOWNLOADS_RULE_ID: &str = "lima.download-cache";
+pub const COLIMA_DOWNLOADS_RULE_ID: &str = "colima.download-cache";
+pub const SCCACHE_RULE_ID: &str = "sccache.cache";
 
 /// The versioned installation of each rule of this module that has one
 /// (`docs/CLEANUP_RULES.md` section 12, "Superseded versions").
@@ -367,7 +373,9 @@ fn version_child_counts(spec: &ClearSpec, path: &Path) -> bool {
         return false;
     };
     let form: bool = match spec.units {
-        UnitForm::Directory | UnitForm::MavenArtifact => metadata.is_dir(),
+        UnitForm::Directory | UnitForm::MavenArtifact | UnitForm::GroupedDirectory => {
+            metadata.is_dir()
+        }
         UnitForm::Any => metadata.is_dir() || metadata.is_file(),
         UnitForm::GemFile | UnitForm::ZipFile | UnitForm::RegularFile | UnitForm::FileSuffix(_) => {
             metadata.is_file()
@@ -462,6 +470,7 @@ pub enum UnitForm {
     /// bounded; a group directory, and an entry that is in no artifact
     /// directory, is never a unit.
     MavenArtifact,
+    GroupedDirectory,
 }
 
 /// The check of the origin of the content of a unit. A unit that the check
@@ -2350,6 +2359,126 @@ pub const USER_JDKS: ClearSpec = ClearSpec {
     regeneration: "The tool that installed the JDK, for example an IDE, downloads it again. A build that names this JDK fails until then.",
 };
 
+pub const SDKMAN_CANDIDATES: ClearSpec = ClearSpec {
+    id: SDKMAN_CANDIDATES_RULE_ID,
+    producer: "sdkman",
+    location: LocationForm::NotAccepted,
+    layout: "sdkman-candidates-v1",
+    roots: &[".sdkman/candidates"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::GroupedDirectory,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("bin"),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`sdk install CANDIDATE VERSION` downloads a removed version again. A project that names the version fails until then.",
+};
+
+pub const ASDF_INSTALLS: ClearSpec = ClearSpec {
+    id: ASDF_INSTALLS_RULE_ID,
+    producer: "asdf",
+    location: LocationForm::NotAccepted,
+    layout: "asdf-installs-v1",
+    roots: &[".asdf/installs"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::GroupedDirectory,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("plugins"),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`asdf install PLUGIN VERSION` installs a removed version again. A project whose `.tool-versions` names the version fails until then.",
+};
+
+pub const MISE_INSTALLED_VERSIONS: ClearSpec = ClearSpec {
+    id: MISE_INSTALLED_VERSIONS_RULE_ID,
+    producer: "mise",
+    location: LocationForm::NotAccepted,
+    layout: "mise-installed-versions-v1",
+    roots: &[".local/share/mise/installs"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::GroupedDirectory,
+    guard: UnitGuard::None,
+    marker: RootMarker::ChildFile(&[".mise-installs.toml"]),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`mise install TOOL@VERSION` installs a removed version again. A project whose configuration names the version fails until then.",
+};
+
+pub const LIMA_DOWNLOADS: ClearSpec = ClearSpec {
+    id: LIMA_DOWNLOADS_RULE_ID,
+    producer: "lima",
+    location: LocationForm::NotAccepted,
+    layout: "lima-download-cache-v1",
+    roots: &["Library/Caches/lima/download/by-url-sha256"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::HexName(64),
+    marker: RootMarker::None,
+    processes: &["limactl", "colima"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry whose name is not the 64 hexadecimal digits of a download address stays, and so does each regular file of the root.",
+    regeneration: "The next `limactl start` with an image that is not in the cache downloads it again and needs the image server or a mirror. An instance that exists keeps its own disk.",
+};
+
+pub const COLIMA_DOWNLOADS: ClearSpec = ClearSpec {
+    id: COLIMA_DOWNLOADS_RULE_ID,
+    producer: "colima",
+    location: LocationForm::NotAccepted,
+    layout: "colima-download-cache-v1",
+    roots: &["Library/Caches/colima/caches"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::RegularFile,
+    guard: UnitGuard::HexName(64),
+    marker: RootMarker::None,
+    processes: &["colima", "limactl"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "Each entry whose name is not the 64 hexadecimal digits of a download address stays, for example a partial download.",
+    regeneration: "The next `colima start` with an image that is not in the cache downloads it again and needs the image server or a mirror. An instance that exists keeps its own disk.",
+};
+
+pub const SCCACHE: ClearSpec = ClearSpec {
+    id: SCCACHE_RULE_ID,
+    producer: "sccache",
+    location: LocationForm::NotAccepted,
+    layout: "sccache-disk-cache-v1",
+    roots: &["Library/Caches/Mozilla.sccache"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::HexName(1),
+    marker: RootMarker::None,
+    processes: &["sccache"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: true,
+    kept: "`preprocessor` and each other entry whose name is not one hexadecimal digit stay.",
+    regeneration: "The next build compiles each source again whose result was in a removed directory, and the cache fills again.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
 pub const COMPOSER_FILES: ClearSpec = ClearSpec {
@@ -2452,6 +2581,12 @@ pub const CLEAR_SPECS: &[ClearSpec] = &[
     ANDROID_AVD,
     NVM_VERSIONS,
     USER_JDKS,
+    SDKMAN_CANDIDATES,
+    ASDF_INSTALLS,
+    MISE_INSTALLED_VERSIONS,
+    LIMA_DOWNLOADS,
+    COLIMA_DOWNLOADS,
+    SCCACHE,
 ];
 
 const MINUTE: u64 = 60_000_000_000;
@@ -2986,6 +3121,50 @@ pub fn artifact_directories(root: &Path, device: u64, limit: usize) -> (Vec<Path
         pending.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
     }
     (units, complete)
+}
+
+#[must_use]
+pub fn grouped_directories(root: &Path, device: u64, limit: usize) -> (Vec<PathBuf>, bool) {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let listing = |directory: &Path| -> Option<Vec<(std::ffi::OsString, std::fs::Metadata)>> {
+        let mut found: Vec<(std::ffi::OsString, std::fs::Metadata)> = Vec::new();
+        for entry in std::fs::read_dir(directory).ok()? {
+            let entry = entry.ok()?;
+            if found.len() >= MAX_ARTIFACT_WALK_DIRECTORIES {
+                return None;
+            }
+            let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
+            found.push((entry.file_name(), metadata));
+        }
+        found.sort_by(|left, right| left.0.cmp(&right.0));
+        Some(found)
+    };
+    let mut units: Vec<PathBuf> = Vec::new();
+    let Some(groups) = listing(root) else {
+        return (units, false);
+    };
+    for (group, metadata) in groups {
+        if group.as_encoded_bytes().starts_with(b".")
+            || !metadata.is_dir()
+            || metadata.dev() != device
+        {
+            continue;
+        }
+        let Some(versions) = listing(&root.join(&group)) else {
+            return (units, false);
+        };
+        for (version, metadata) in versions {
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if units.len() >= limit {
+                return (units, false);
+            }
+            units.push(Path::new(&group).join(version));
+        }
+    }
+    (units, true)
 }
 
 /// The settings file of Maven, relative to the home directory.

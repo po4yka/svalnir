@@ -89,12 +89,19 @@ impl ClearRule {
             (input.mounts)().map_err(|_| DiscoveryError::RootLocalityUnknown)?;
         let root: RootView = RootView::open(input.scope, &mounts)?;
         let mut completion: DiscoveryCompletion = DiscoveryCompletion::Finished;
-        let names: Vec<PathBuf> = if self.spec.units == UnitForm::MavenArtifact {
+        let names: Vec<PathBuf> = if matches!(
+            self.spec.units,
+            UnitForm::MavenArtifact | UnitForm::GroupedDirectory
+        ) {
             let limit: usize = usize::try_from(input.control.limits.max_units)
                 .unwrap_or(usize::MAX)
                 .saturating_add(1);
             let device: u64 = u64::try_from(root.device().get()).unwrap_or(u64::MAX);
-            let (units, complete) = super::artifact_directories(&root.path, device, limit);
+            let (units, complete) = if self.spec.units == UnitForm::GroupedDirectory {
+                super::grouped_directories(&root.path, device, limit)
+            } else {
+                super::artifact_directories(&root.path, device, limit)
+            };
             if !complete {
                 completion = DiscoveryCompletion::UnitLimitReached;
             }
@@ -474,12 +481,11 @@ fn form_refusal(
         (ObjectKind::SymbolicLink, _) => Some(SkipReason::SymbolicLink),
         (ObjectKind::Other, _) => Some(SkipReason::UnsupportedObject),
         (ObjectKind::Directory | ObjectKind::RegularFile, UnitForm::Any)
-        | (ObjectKind::Directory, UnitForm::MavenArtifact | UnitForm::Directory)
+        | (
+            ObjectKind::Directory,
+            UnitForm::MavenArtifact | UnitForm::Directory | UnitForm::GroupedDirectory,
+        )
         | (ObjectKind::RegularFile, UnitForm::RegularFile) => None,
-        (ObjectKind::Directory, UnitForm::RegularFile | UnitForm::FileSuffix(_))
-        | (ObjectKind::RegularFile, UnitForm::MavenArtifact | UnitForm::Directory) => {
-            Some(SkipReason::UnsupportedLayout)
-        }
         (ObjectKind::RegularFile, UnitForm::FileSuffix(suffixes)) => {
             let name: Option<&str> = relative.file_name().and_then(|name| name.to_str());
             let matches: bool = name.is_some_and(|name| {
@@ -504,8 +510,16 @@ fn form_refusal(
             None
         }
         (
-            ObjectKind::Directory | ObjectKind::RegularFile,
-            UnitForm::GemFile | UnitForm::ZipFile,
+            ObjectKind::Directory,
+            UnitForm::RegularFile | UnitForm::FileSuffix(_) | UnitForm::GemFile | UnitForm::ZipFile,
+        )
+        | (
+            ObjectKind::RegularFile,
+            UnitForm::MavenArtifact
+            | UnitForm::Directory
+            | UnitForm::GroupedDirectory
+            | UnitForm::GemFile
+            | UnitForm::ZipFile,
         ) => Some(SkipReason::UnsupportedLayout),
     }
 }
@@ -574,6 +588,8 @@ fn recheck_shape(spec: &ClearSpec, principal: Uid, root: &Path, path: &Path) -> 
     let shape: bool = if spec.units == UnitForm::MavenArtifact {
         (1..=super::MAX_ARTIFACT_DEPTH).contains(&depth)
             && ancestors_are_directories(root, relative)
+    } else if spec.units == UnitForm::GroupedDirectory {
+        depth == 2 && ancestors_are_directories(root, relative)
     } else {
         depth == 1
     };

@@ -185,6 +185,9 @@ fn each_new_clear_rule_is_proposed_and_manual_only() {
         "pre-commit.repositories",
         "models.unreferenced-blobs",
         "claude-code.scratch",
+        "lima.download-cache",
+        "colima.download-cache",
+        "sccache.cache",
     ] {
         let rule = registry.clear_rule(id).unwrap().rule();
         assert!(!rule.modes.contains(&RuleMode::AutomaticEviction), "{id}");
@@ -1324,6 +1327,9 @@ fn the_version_inventory_rules_have_the_inspection_mode_only() {
         "android.avd",
         "nvm.versions",
         "java.user-jdks",
+        "sdkman.candidates",
+        "asdf.installs",
+        "mise.installed-versions",
     ] {
         let rule = registry.clear_rule(id).unwrap().rule();
         assert_eq!(rule.modes, [RuleMode::Inspection], "{id}");
@@ -1365,4 +1371,109 @@ fn each_nvm_version_and_each_user_jdk_with_its_evidence_is_a_unit() {
     );
     assert_eq!(skipped(&discovery, &root, "broken.jdk").len(), 1);
     assert_running_producer_blocks(&home, "java.user-jdks", 1);
+}
+
+#[test]
+fn each_version_of_a_group_of_a_version_manager_is_a_unit() {
+    let home = Home::new();
+    home.directory(".sdkman/bin");
+    home.directory(".sdkman/candidates/java/21.0.2-tem/bin");
+    home.directory(".sdkman/candidates/java/17.0.10-tem/bin");
+    home.directory(".sdkman/candidates/.hidden/1.0");
+    home.write(".sdkman/candidates/java/notes.txt", b"n");
+    let root: PathBuf = home.path.join(".sdkman/candidates");
+    symlink(root.join("java/21.0.2-tem"), root.join("java/current")).unwrap();
+    let discovery = home.manual("sdkman.candidates");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            ".sdkman/candidates/java/17.0.10-tem",
+            ".sdkman/candidates/java/21.0.2-tem",
+        ]
+    );
+    assert_eq!(skipped(&discovery, &root, "java/notes.txt").len(), 1);
+    let entry = super::version_entry("sdkman.candidates", &root.join("java/21.0.2-tem")).unwrap();
+    assert!(entry.default);
+    assert_eq!(
+        entry.owner_command.as_deref(),
+        Some("sdk uninstall java 21.0.2-tem")
+    );
+    home.directory(".asdf/plugins/nodejs");
+    home.directory(".asdf/installs/nodejs/20.11.1/bin");
+    let discovery = home.manual("asdf.installs");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".asdf/installs/nodejs/20.11.1"]
+    );
+    home.write(".local/share/mise/installs/.mise-installs.toml", b"");
+    home.directory(".local/share/mise/installs/node/22.1.0/bin");
+    let discovery = home.manual("mise.installed-versions");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".local/share/mise/installs/node/22.1.0"]
+    );
+}
+
+#[test]
+fn a_version_manager_root_without_its_marker_has_no_unit() {
+    let home = Home::new();
+    home.directory(".asdf/installs/nodejs/20.11.1/bin");
+    let discovery = home.manual("asdf.installs");
+    assert_eq!(candidates(&home, &discovery), Vec::<String>::new());
+}
+
+#[test]
+fn each_download_of_lima_and_of_colima_is_a_unit() {
+    let home = Home::new();
+    let hash: String = "ab".repeat(32);
+    let lima = "Library/Caches/lima/download/by-url-sha256";
+    home.write(
+        &format!("{lima}/{hash}/url"),
+        b"https://example.invalid/image.qcow2",
+    );
+    home.write(&format!("{lima}/{hash}/data"), b"image");
+    home.write(&format!("{lima}/mine/data"), b"keep");
+    let colima = "Library/Caches/colima/caches";
+    home.write(&format!("{colima}/{hash}"), b"image");
+    home.write(&format!("{colima}/{hash}.downloading"), b"part");
+    for (rule, root, unit, refused) in [
+        (
+            "lima.download-cache",
+            lima,
+            format!("{lima}/{hash}"),
+            "mine".to_owned(),
+        ),
+        (
+            "colima.download-cache",
+            colima,
+            format!("{colima}/{hash}"),
+            format!("{hash}.downloading"),
+        ),
+    ] {
+        let discovery = home.manual(rule);
+        assert_eq!(candidates(&home, &discovery), [unit], "{rule}");
+        assert_eq!(
+            skipped(&discovery, &home.path.join(root), &refused),
+            [SkipReason::ProtectedData],
+            "{rule}"
+        );
+        assert_running_producer_blocks(&home, rule, 1);
+        assert_in_use_refused(&home, rule);
+    }
+}
+
+#[test]
+fn each_first_level_directory_of_the_sccache_cache_is_a_unit() {
+    let home = Home::new();
+    let root = "Library/Caches/Mozilla.sccache";
+    home.write(&format!("{root}/0/f/0f12"), b"o");
+    home.write(&format!("{root}/preprocessor/0/1/01ab"), b"p");
+    let discovery = home.manual("sccache.cache");
+    assert_eq!(candidates(&home, &discovery), [format!("{root}/0")]);
+    assert_eq!(
+        skipped(&discovery, &home.path.join(root), "preprocessor"),
+        [SkipReason::ProtectedData]
+    );
+    assert_running_producer_blocks(&home, "sccache.cache", 1);
+    assert_in_use_refused(&home, "sccache.cache");
 }

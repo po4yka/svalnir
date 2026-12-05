@@ -10,6 +10,8 @@ enum DefaultSource {
     VersionFile,
     RustupSettings,
     NvmAlias,
+    GroupLink(&'static str),
+    ToolVersions,
     Absent,
 }
 
@@ -19,15 +21,24 @@ struct Inventory {
     command: Option<&'static str>,
     suffix: Option<&'static str>,
     depth: usize,
+    form: CommandForm,
 }
 
-const INVENTORIES: [Inventory; 7] = [
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandForm {
+    Version,
+    GroupVersion,
+    GroupAtVersion,
+}
+
+const INVENTORIES: [Inventory; 10] = [
     Inventory {
         rule: super::PYENV_VERSIONS_RULE_ID,
         source: DefaultSource::VersionFile,
         command: Some("pyenv uninstall"),
         suffix: None,
         depth: 2,
+        form: CommandForm::Version,
     },
     Inventory {
         rule: super::RBENV_VERSIONS_RULE_ID,
@@ -35,6 +46,7 @@ const INVENTORIES: [Inventory; 7] = [
         command: Some("rbenv uninstall"),
         suffix: None,
         depth: 2,
+        form: CommandForm::Version,
     },
     Inventory {
         rule: super::NODENV_VERSIONS_RULE_ID,
@@ -42,6 +54,7 @@ const INVENTORIES: [Inventory; 7] = [
         command: Some("nodenv uninstall"),
         suffix: None,
         depth: 2,
+        form: CommandForm::Version,
     },
     Inventory {
         rule: super::RUSTUP_TOOLCHAINS_RULE_ID,
@@ -49,6 +62,7 @@ const INVENTORIES: [Inventory; 7] = [
         command: Some("rustup toolchain uninstall"),
         suffix: None,
         depth: 2,
+        form: CommandForm::Version,
     },
     Inventory {
         rule: super::ANDROID_AVD_RULE_ID,
@@ -56,6 +70,7 @@ const INVENTORIES: [Inventory; 7] = [
         command: Some("avdmanager delete avd -n"),
         suffix: Some(".avd"),
         depth: 2,
+        form: CommandForm::Version,
     },
     Inventory {
         rule: super::NVM_VERSIONS_RULE_ID,
@@ -63,6 +78,7 @@ const INVENTORIES: [Inventory; 7] = [
         command: Some("nvm uninstall"),
         suffix: None,
         depth: 3,
+        form: CommandForm::Version,
     },
     Inventory {
         rule: super::USER_JDKS_RULE_ID,
@@ -70,6 +86,31 @@ const INVENTORIES: [Inventory; 7] = [
         command: None,
         suffix: Some(".jdk"),
         depth: 2,
+        form: CommandForm::Version,
+    },
+    Inventory {
+        rule: super::SDKMAN_CANDIDATES_RULE_ID,
+        source: DefaultSource::GroupLink("current"),
+        command: Some("sdk uninstall"),
+        suffix: None,
+        depth: 3,
+        form: CommandForm::GroupVersion,
+    },
+    Inventory {
+        rule: super::ASDF_INSTALLS_RULE_ID,
+        source: DefaultSource::ToolVersions,
+        command: Some("asdf uninstall"),
+        suffix: None,
+        depth: 3,
+        form: CommandForm::GroupVersion,
+    },
+    Inventory {
+        rule: super::MISE_INSTALLED_VERSIONS_RULE_ID,
+        source: DefaultSource::GroupLink("global"),
+        command: Some("mise uninstall"),
+        suffix: None,
+        depth: 3,
+        form: CommandForm::GroupAtVersion,
     },
 ];
 
@@ -110,13 +151,32 @@ pub fn version_entry(rule: &str, unit: &Path) -> Option<VersionEntry> {
         }
         (DefaultSource::NvmAlias, Some(manager)) => read_bounded(&manager.join("alias/default"))
             .is_some_and(|text| nvm_default_matches(text.trim(), name)),
+        (DefaultSource::GroupLink(link), _) => unit
+            .parent()
+            .and_then(|group| std::fs::read_link(group.join(link)).ok())
+            .is_some_and(|target| target.file_name().and_then(|name| name.to_str()) == Some(name)),
+        (DefaultSource::ToolVersions, Some(manager)) => group_name(unit).is_some_and(|group| {
+            manager.parent().is_some_and(|home| {
+                read_bounded(&home.join(".tool-versions"))
+                    .is_some_and(|text| tool_versions_name(&text, group, name))
+            })
+        }),
         _ => false,
+    };
+    let group: Option<&str> = group_name(unit);
+    let argument: Option<String> = match inventory.form {
+        CommandForm::Version => Some(shell_word(version)),
+        CommandForm::GroupVersion => {
+            group.map(|group| format!("{} {}", shell_word(group), shell_word(version)))
+        }
+        CommandForm::GroupAtVersion => group.map(|group| shell_word(&format!("{group}@{version}"))),
     };
     Some(VersionEntry {
         default,
         owner_command: inventory
             .command
-            .map(|command| format!("{command} {}", shell_word(version))),
+            .zip(argument)
+            .map(|(command, argument)| format!("{command} {argument}")),
     })
 }
 
@@ -133,6 +193,19 @@ fn read_bounded(path: &Path) -> Option<String> {
         .read_to_string(&mut text)
         .ok()?;
     Some(text)
+}
+
+fn group_name(unit: &Path) -> Option<&str> {
+    unit.parent()?.file_name()?.to_str()
+}
+
+fn tool_versions_name(text: &str, group: &str, name: &str) -> bool {
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or_default())
+        .any(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some(group) && words.any(|word| word == name)
+        })
 }
 
 fn nvm_default_matches(alias: &str, name: &str) -> bool {
@@ -185,7 +258,9 @@ fn shell_word(word: &str) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{rustup_default, shell_word, version_entry, version_file_names};
+    use super::{
+        rustup_default, shell_word, tool_versions_name, version_entry, version_file_names,
+    };
 
     fn unit(manager: &Path, root: &str, name: &str) -> PathBuf {
         let path: PathBuf = manager.join(root).join(name);
@@ -291,5 +366,44 @@ mod tests {
         let entry = version_entry("java.user-jdks", &jdk).unwrap();
         assert!(!entry.default);
         assert_eq!(entry.owner_command, None);
+    }
+
+    #[test]
+    fn a_grouped_version_has_its_group_in_the_command_and_its_default_from_the_manager() {
+        let home = tempfile::tempdir().unwrap();
+        let sdkman: PathBuf = home.path().join(".sdkman");
+        let java: PathBuf = unit(&sdkman, "candidates/java", "21.0.2-tem");
+        let old: PathBuf = unit(&sdkman, "candidates/java", "17.0.10-tem");
+        std::os::unix::fs::symlink(&java, sdkman.join("candidates/java/current")).unwrap();
+        let entry = version_entry("sdkman.candidates", &java).unwrap();
+        assert!(entry.default);
+        assert_eq!(
+            entry.owner_command.as_deref(),
+            Some("sdk uninstall java 21.0.2-tem")
+        );
+        assert!(!version_entry("sdkman.candidates", &old).unwrap().default);
+        let asdf: PathBuf = home.path().join(".asdf");
+        let node: PathBuf = unit(&asdf, "installs/nodejs", "20.11.1");
+        std::fs::write(
+            home.path().join(".tool-versions"),
+            "nodejs 18.0.0 20.11.1 # pinned\n",
+        )
+        .unwrap();
+        let entry = version_entry("asdf.installs", &node).unwrap();
+        assert!(entry.default);
+        assert_eq!(
+            entry.owner_command.as_deref(),
+            Some("asdf uninstall nodejs 20.11.1")
+        );
+        let mise: PathBuf = home.path().join(".local/share/mise");
+        let tool: PathBuf = unit(&mise, "installs/cargo-ripgrep", "14.1.0");
+        std::os::unix::fs::symlink("./14.1.0", mise.join("installs/cargo-ripgrep/global")).unwrap();
+        let entry = version_entry("mise.installed-versions", &tool).unwrap();
+        assert!(entry.default);
+        assert_eq!(
+            entry.owner_command.as_deref(),
+            Some("mise uninstall cargo-ripgrep@14.1.0")
+        );
+        assert!(!tool_versions_name("nodejs20 20.11.1", "nodejs", "20.11.1"));
     }
 }

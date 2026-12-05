@@ -279,6 +279,33 @@ impl ConsentGate {
         (resolved != root).then_some(resolved)
     }
 
+    pub fn gates_below(&self, path: &[u8]) -> bool {
+        let home: Vec<&[u8]> = gate_names(self.home.as_bytes());
+        let all: Vec<&[u8]> = gate_names(path);
+        let closed: &[GuardedArea] = if self.full_disk_access.opens_gated_areas() {
+            &[]
+        } else {
+            &GuardedArea::ALL
+        };
+        let left_out = self
+            .left_out
+            .iter()
+            .map(|folder| GuardedArea::of_folder(*folder));
+        closed.iter().copied().chain(left_out).any(|area| {
+            let expected: &[&str] = area.names();
+            all.len() < home.len() + expected.len()
+                && all
+                    .iter()
+                    .enumerate()
+                    .all(|(position, actual)| match home.get(position) {
+                        Some(name) => home_name_matches(actual, name),
+                        None => expected
+                            .get(position - home.len())
+                            .is_some_and(|name| name_matches(name, actual)),
+                    })
+        })
+    }
+
     /// The gated area that contains `path` or is `path`, when the gate is
     /// closed. The scan does not start at a root in a closed area.
     pub fn closed_area_containing(&self, path: &[u8]) -> Option<GuardedArea> {

@@ -85,6 +85,8 @@ pub use self::native::{FuzzBulkEntry, fuzz_bulk_records};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod private;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod reuse;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod top;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod walk;
@@ -100,6 +102,9 @@ mod consent_tests;
 mod phase_tests;
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod reuse_tests;
+#[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests;
 
 pub use consent::{ConsentGate, FullDiskAccess, GuardedArea};
@@ -107,16 +112,17 @@ pub use control::{CancellationToken, NoObserver, ScanClock, ScanObserver, WallSc
 pub use deferred::default_deferred_folders;
 pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{
-    CategoryBreakdown, CategoryTotal, CategoryUnavailable, DEFAULT_KIND_FILES,
-    DirectoryIndexSummary, DirectoryRecord, EntryKind, EntryRecord, IndexedDirectory,
-    KindBreakdown, KindTotal, KindUnavailable, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT,
-    MAX_HARD_LINK_OBJECTS_LIMIT, MAX_INDEXED_DIRECTORIES, MAX_LARGEST_ITEMS_LIMIT,
-    MAX_RECORDED_REGIONS_LIMIT, MAX_SCAN_WORKERS, METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES,
-    METRIC_SCAN_EXCLUSIVE_BYTES, METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation,
-    PrivateBytes, PrivateSizeUnavailable, RecognizedLocation, RegionCause, RegionKind,
-    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanError, ScanLimits, ScanObservations, ScanPhase,
-    ScanRegion, ScanRequest, ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence,
-    SharedStorageEvidence, user_scan_workers,
+    BaseChoice, CategoryBreakdown, CategoryTotal, CategoryUnavailable, ChangeBasis,
+    DEFAULT_KIND_FILES, DirectoryIndexSummary, DirectoryRecord, EntryKind, EntryRecord,
+    FullScanReason, IndexBase, IndexReuse, IndexedDirectory, KindBreakdown, KindSum, KindTotal,
+    KindUnavailable, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT, MAX_HARD_LINK_OBJECTS_LIMIT,
+    MAX_INDEXED_DIRECTORIES, MAX_LARGEST_ITEMS_LIMIT, MAX_RECORDED_REGIONS_LIMIT, MAX_SCAN_WORKERS,
+    METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES, METRIC_SCAN_EXCLUSIVE_BYTES,
+    METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation, PrivateBytes,
+    PrivateSizeUnavailable, RecognizedLocation, RegionCause, RegionKind,
+    SCAN_RESULT_SCHEMA_VERSION, ScanBasis, ScanCompletion, ScanError, ScanLimits, ScanObservations,
+    ScanPhase, ScanRegion, ScanRequest, ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence,
+    SharedStorageEvidence, SubtreeSums, user_scan_workers,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use native::DirectoryListing;
@@ -125,9 +131,11 @@ pub(crate) use native::MaterializationOff;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use native::materialization_policy_of_this_thread;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use reuse::check_base;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use walk::file_sharing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use walk::{file_private_allocation, run_scan, run_scan_with_listing};
+pub use walk::{file_private_allocation, run_scan, run_scan_with_basis, run_scan_with_listing};
 
 /// The private allocated bytes of one regular file. This build has no
 /// scanner for the host operating system, so they are unavailable.

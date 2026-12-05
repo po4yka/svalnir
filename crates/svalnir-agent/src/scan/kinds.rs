@@ -1,7 +1,7 @@
 use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::storage::PersonalKind;
 
-use super::model::{KindBreakdown, KindTotal, KindUnavailable, LargeFile};
+use super::model::{KindBreakdown, KindSum, KindTotal, KindUnavailable, LargeFile};
 use super::top::{Rank, TopList};
 
 #[derive(Clone)]
@@ -64,6 +64,44 @@ impl KindTally {
         if row.largest.admits(rank, path)
             && let Some(file) = file()
         {
+            row.largest.offer(file);
+        }
+    }
+
+    pub(super) fn sums(&self) -> Option<Vec<KindSum>> {
+        (!self.overflow).then(|| {
+            PersonalKind::ALL
+                .iter()
+                .zip(&self.rows)
+                .map(|(kind, row)| KindSum {
+                    kind: *kind,
+                    logical_bytes: row.logical,
+                    allocated_bytes: row.allocated,
+                    files: EntryCount::new(row.files),
+                })
+                .collect()
+        })
+    }
+
+    pub(super) fn add_sum(&mut self, sum: &KindSum) {
+        let Some(row) = self.row(sum.kind) else {
+            return;
+        };
+        match (
+            row.logical.checked_add(sum.logical_bytes),
+            row.allocated.checked_add(sum.allocated_bytes),
+        ) {
+            (Some(logical), Some(allocated)) => {
+                row.logical = logical;
+                row.allocated = allocated;
+                row.files = row.files.saturating_add(sum.files.get());
+            }
+            _ => self.overflow = true,
+        }
+    }
+
+    pub(super) fn offer_listed(&mut self, kind: PersonalKind, file: LargeFile) {
+        if let Some(row) = self.row(kind) {
             row.largest.offer(file);
         }
     }

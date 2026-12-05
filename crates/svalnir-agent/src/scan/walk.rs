@@ -33,6 +33,7 @@ use super::consent::{ConsentGate, GuardedArea};
 use super::control::{CancellationToken, ScanClock, ScanObserver};
 use super::index::{IndexBuilder, IndexCandidate};
 use super::kinds::KindTally;
+use super::model::{BaseChoice, ChangeBasis, IndexReuse, ScanBasis, SubtreeSums};
 use super::model::{
     CategoryBreakdown, DirectoryIndexSummary, DirectoryRecord, EntryKind, EntryRecord,
     IndexedDirectory, KindBreakdown, LargeDirectory, LargeFile, MountBoundary, PrivateAllocation,
@@ -44,6 +45,7 @@ use super::native::{self, DirectoryListing, Listing, PrivateAttributes, RawMetad
 use super::private::{
     FilePart, MAX_CLONE_FAMILIES, PrivateTally, cause_of_error, file_part, is_unsupported_request,
 };
+use super::reuse::{ReusePlan, classifier_digest, finished, raw_since, shared_plus, sums_since};
 use super::top::TopList;
 
 /// The unit of `st_blocks`, in bytes. This is not `st_blksize` and not the
@@ -234,6 +236,7 @@ struct Frame {
     /// its subtree is the addition of the second phase.
     held: Option<usize>,
     bundle: Option<ItemLabel>,
+    start: Option<SubtreeSums>,
 }
 
 /// A child directory of a deferred folder, which the first phase did not
@@ -272,6 +275,7 @@ struct HeldDirectory {
     placement: Option<Placement>,
     recognized: Option<RuleId>,
     modified: Option<WallTime>,
+    sums: Option<SubtreeSums>,
 }
 
 /// The fields of a result that do not come from the traversal.
@@ -299,6 +303,7 @@ struct FinishedDirectory {
     modified: Option<WallTime>,
     is_root: bool,
     bundle: Option<ItemLabel>,
+    sums: Option<SubtreeSums>,
 }
 
 /// The path bytes with no `/` at the end, except for the path `/`.
@@ -480,6 +485,12 @@ struct Walker<'a> {
     /// A descriptor of the root for the second phase, when the request has
     /// a deferred folder.
     root_descriptor: Option<OwnedFd>,
+    reuse: Option<ReusePlan>,
+    reused_directories: EntryCount,
+    reused_entries: EntryCount,
+    reused_logical: Bytes,
+    reused_allocated: Bytes,
+    reused_largest: TopList<LargeDirectory>,
 }
 
 impl Walker<'_> {
@@ -517,6 +528,7 @@ impl Walker<'_> {
                 .add(placement.category(), Bytes::ZERO, own, EntryCount::ZERO);
         }
         let recognized: Option<RuleId> = placement.as_ref().and_then(Placement::matched);
+        let start: Option<SubtreeSums> = self.snapshot();
         self.stack.push(Frame {
             stream,
             path_len: self.path.len(),
@@ -536,6 +548,7 @@ impl Walker<'_> {
             holds_deferred: false,
             held: None,
             bundle: None,
+            start,
         });
         if !self.deferred_folders.is_empty() {
             // A new open of the root has its own offset. A failure leaves
@@ -1071,6 +1084,9 @@ impl Walker<'_> {
         own_allocated: Bytes,
         addition: Subtree,
     ) {
+        if self.reuse_current(measured, object, depth, own_allocated, addition) {
+            return;
+        }
         if !self.second_phase && self.defers_current_directory() {
             let folder_len: usize = self.stack.last().map_or(0, |frame| frame.path_len);
             let unopened: Option<Placement> = self.place_child(None);
@@ -1172,6 +1188,7 @@ impl Walker<'_> {
         };
         self.observer.directory_opened(as_path(&self.path));
         let bundle: Option<ItemLabel> = self.bundle_label();
+        let start: Option<SubtreeSums> = self.snapshot();
         self.stack.push(Frame {
             stream,
             path_len: self.path.len(),
@@ -1191,7 +1208,242 @@ impl Walker<'_> {
             holds_deferred: false,
             held: None,
             bundle,
+            start,
         });
+    }
+
+    fn snapshot(&self) -> Option<SubtreeSums> {
+        self.index.as_ref()?;
+        let listed: u64 = u64::try_from(self.boundaries.len()).unwrap_or(u64::MAX);
+        Some(SubtreeSums {
+            totals: self.kinds,
+            shared: self.shared,
+            recognized: EntryCount::new(self.recognized),
+            boundaries: EntryCount::new(listed.saturating_add(self.boundaries_omitted.get())),
+            categories: match &self.classifier {
+                Some(_) => self.tally.totals()?,
+                None => Vec::new(),
+            },
+            kinds: match &self.personal {
+                Some(tally) => tally.sums()?,
+                None => Vec::new(),
+            },
+        })
+    }
+
+    fn add_sums(&mut self, sums: &SubtreeSums) {
+        let plus = |left: EntryCount, right: EntryCount| {
+            EntryCount::new(left.get().saturating_add(right.get()))
+        };
+        self.kinds.files = plus(self.kinds.files, sums.totals.files);
+        self.kinds.directories = plus(self.kinds.directories, sums.totals.directories);
+        self.kinds.symlinks = plus(self.kinds.symlinks, sums.totals.symlinks);
+        self.kinds.other_entries = plus(self.kinds.other_entries, sums.totals.other_entries);
+        self.shared = shared_plus(&self.shared, &sums.shared);
+        self.recognized = self.recognized.saturating_add(sums.recognized.get());
+        self.boundaries_omitted = plus(self.boundaries_omitted, sums.boundaries);
+        if self.classifier.is_some() {
+            for total in &sums.categories {
+                self.tally.add(
+                    total.category,
+                    total.logical_bytes,
+                    total.allocated_bytes,
+                    total.entries,
+                );
+            }
+        }
+        if let Some(tally) = self.personal.as_mut() {
+            for sum in &sums.kinds {
+                tally.add_sum(sum);
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one reuse of a directory, in the order of a measured directory"
+    )]
+    fn reuse_current(
+        &mut self,
+        measured: &RawMetadata,
+        object: FileObjectEvidence,
+        depth: u32,
+        own_allocated: Bytes,
+        addition: Subtree,
+    ) -> bool {
+        let Some(entry) = self.reuse.as_ref().and_then(|plan| {
+            plan.candidate(&self.path, object.inode)
+                .and_then(|position| plan.row(position).map(|row| (position, row.row.clone())))
+        }) else {
+            return false;
+        };
+        let (position, row) = entry;
+        let Some(sums) = row.sums.clone() else {
+            return false;
+        };
+        let gate_path: std::borrow::Cow<'_, [u8]> = self.consent_path();
+        let gated: bool = self.consent.as_ref().is_some_and(|gate| {
+            gate.closed_area(&gate_path).is_some()
+                || gate.left_out_area(&gate_path).is_some()
+                || gate.gates_below(&gate_path)
+        });
+        drop(gate_path);
+        if gated
+            || measured.dataless
+            || depth > self.limits.max_depth
+            || self.stack.len() >= self.descriptor_budget
+            || self.stack.iter().any(|frame| frame.object == object)
+        {
+            return false;
+        }
+        let Ok(stream) = self.open_current(measured) else {
+            return false;
+        };
+        let placement: Option<Placement> = self.place_child(Some(stream.descriptor()));
+        drop(stream);
+        let recognized: Option<RuleId> = placement.as_ref().and_then(|placement| {
+            let rule: RuleId = placement.matched()?;
+            let parent: Option<RuleId> = self
+                .stack
+                .last()
+                .and_then(|frame| frame.placement.as_ref())
+                .and_then(Placement::location);
+            (Some(rule) != parent).then_some(rule)
+        });
+        if let Some(placement) = &placement {
+            self.tally.add(
+                placement.category(),
+                addition.logical,
+                addition.allocated,
+                addition.entries,
+            );
+        }
+        self.add_sums(&sums);
+        let below = Subtree {
+            logical: row.logical_bytes,
+            allocated: sums.totals.allocated_bytes,
+            entries: row.entries,
+        };
+        let overflow: bool = match self.stack.last_mut() {
+            Some(parent) => {
+                let (sum, overflow) = parent.subtree.plus(below);
+                parent.subtree = sum;
+                overflow
+            }
+            None => false,
+        };
+        if overflow {
+            self.record(RegionCause::Overflow, None);
+        }
+        let allocated: Bytes = own_allocated
+            .checked_add(below.allocated)
+            .unwrap_or(below.allocated);
+        let descendants: Vec<IndexCandidate> = self
+            .reuse
+            .as_ref()
+            .map_or_default(|plan| plan.descendants(position));
+        if let Some(index) = self.index.as_mut() {
+            let kept: u64 = u64::try_from(descendants.len()).unwrap_or(u64::MAX);
+            index.add_omitted(sums.totals.directories.get().saturating_sub(kept));
+            for candidate in descendants {
+                index.offer(candidate);
+            }
+        }
+        let bundle: Option<ItemLabel> = self.bundle_label();
+        let modified: Option<WallTime> = wall_time_of(measured.modified);
+        self.publish_directory(&FinishedDirectory {
+            depth,
+            object,
+            logical: below.logical,
+            allocated,
+            entries: below.entries,
+            partial: overflow,
+            files: Subtree {
+                logical: row.file_logical_bytes,
+                allocated: row.file_allocated_bytes,
+                entries: row.files,
+            },
+            subdirectories: row.subdirectories,
+            category: placement.as_ref().map(Placement::category),
+            recognized,
+            modified,
+            is_root: false,
+            bundle,
+            sums: Some(sums),
+        });
+        bump(&mut self.reused_directories);
+        self.reused_entries = EntryCount::new(
+            self.reused_entries
+                .get()
+                .saturating_add(below.entries.get()),
+        );
+        self.reused_logical = Bytes::new(
+            self.reused_logical
+                .get()
+                .saturating_add(below.logical.get()),
+        );
+        self.reused_allocated =
+            Bytes::new(self.reused_allocated.get().saturating_add(allocated.get()));
+        if let Ok(path) = LosslessPath::from_bytes(self.path.as_slice()) {
+            self.reused_largest.offer(LargeDirectory {
+                path,
+                logical_bytes: below.logical,
+                allocated_bytes: allocated,
+                entries: below.entries,
+                coverage: coverage_of(overflow),
+                object,
+                modified,
+            });
+        }
+        if let Some(plan) = self.reuse.as_mut() {
+            plan.reused.insert(trimmed(&self.path).to_vec());
+        }
+        true
+    }
+
+    fn merge_base_lists(&mut self) -> Option<(ScanId, ScanTimestamp)> {
+        let plan: ReusePlan = self.reuse.take()?;
+        let lists: &ScanResult = &plan.lists;
+        let below = |path: &LosslessPath| plan.below_reused(path.as_bytes());
+        for file in lists.largest_files.iter().filter(|file| below(&file.path)) {
+            self.largest_files.offer(file.clone());
+        }
+        for directory in lists
+            .largest_directories
+            .iter()
+            .filter(|directory| below(&directory.path))
+        {
+            self.largest_directories.offer(directory.clone());
+        }
+        if let (Some(totals), Some(tally)) = (lists.kinds.totals(), self.personal.as_mut()) {
+            for total in totals {
+                for file in total.largest.iter().filter(|file| below(&file.path)) {
+                    tally.offer_listed(total.kind, file.clone());
+                }
+            }
+        }
+        for location in lists
+            .categories
+            .locations()
+            .iter()
+            .filter(|location| below(&location.path))
+        {
+            self.locations.offer(location.clone());
+        }
+        for boundary in lists
+            .boundaries
+            .iter()
+            .filter(|boundary| below(&boundary.path))
+        {
+            if self.boundaries.len() < self.limits.max_recorded_boundaries
+                && self.boundaries_omitted != EntryCount::ZERO
+            {
+                self.boundaries.push(boundary.clone());
+                self.boundaries_omitted =
+                    EntryCount::new(self.boundaries_omitted.get().saturating_sub(1));
+            }
+        }
+        Some((plan.base.clone(), plan.base_finished))
     }
 
     /// Whether the current directory is a deferred folder of the request.
@@ -1257,9 +1509,26 @@ impl Walker<'_> {
                 placement: frame.placement,
                 recognized: frame.recognized,
                 modified: frame.modified,
+                sums: frame
+                    .start
+                    .as_ref()
+                    .and_then(|start| raw_since(&self.snapshot()?, start)),
             });
             return;
         }
+        let sums: Option<SubtreeSums> = if partial || frame.held.is_some() {
+            None
+        } else {
+            frame.start.as_ref().and_then(|start| {
+                let below = ScanTotals {
+                    logical_bytes: frame.subtree.logical,
+                    allocated_bytes: frame.subtree.allocated,
+                    entries: frame.subtree.entries,
+                    ..ScanTotals::default()
+                };
+                sums_since(&self.snapshot()?, start, below)
+            })
+        };
         self.publish_directory(&FinishedDirectory {
             depth: frame.depth,
             object: frame.object,
@@ -1274,6 +1543,7 @@ impl Walker<'_> {
             modified: frame.modified,
             is_root: !has_parent,
             bundle: frame.bundle,
+            sums,
         });
     }
 
@@ -1313,6 +1583,8 @@ impl Walker<'_> {
                 modified: directory.modified,
                 category: directory.category,
                 partial: directory.partial,
+                inode: Some(directory.object.inode),
+                sums: directory.sums.clone(),
             });
         }
         if directory.is_root {
@@ -1622,6 +1894,7 @@ impl Walker<'_> {
             };
             let opened: RawMetadata =
                 native::stat_descriptor(descriptor.as_fd()).map_err(failed)?;
+            let now: Option<SubtreeSums> = self.snapshot();
             let held: &HeldDirectory = &self.held[position];
             if opened.kind != EntryKind::Directory
                 || opened.device != Some(held.object.device)
@@ -1649,6 +1922,9 @@ impl Walker<'_> {
                 holds_deferred: false,
                 held: Some(position),
                 bundle: None,
+                start: now
+                    .zip(held.sums.as_ref())
+                    .and_then(|(now, sums)| raw_since(&now, sums)),
             };
             self.stack.push(frame);
         }
@@ -1663,9 +1939,13 @@ impl Walker<'_> {
                 parent.partial |= frame.partial;
                 parent.subtree = parent.subtree.plus(frame.subtree).0;
             }
+            let now: Option<SubtreeSums> = self.snapshot();
             let Some(held) = frame.held.and_then(|position| self.held.get_mut(position)) else {
                 continue;
             };
+            held.sums = now
+                .zip(frame.start.as_ref())
+                .and_then(|(now, start)| raw_since(&now, start));
             let (sum, overflow) = held.subtree.plus(frame.subtree);
             held.subtree = sum;
             held.partial |= frame.partial || overflow;
@@ -1678,7 +1958,22 @@ impl Walker<'_> {
     fn publish_held(&mut self) {
         let mut held: Vec<HeldDirectory> = std::mem::take(&mut self.held);
         held.sort_by_key(|directory| std::cmp::Reverse(directory.depth));
+        let recognized: Vec<Vec<u8>> = held
+            .iter()
+            .filter(|directory| directory.recognized.is_some())
+            .map(|directory| directory.path.clone())
+            .collect();
         for directory in held {
+            let recognized_below: u64 = u64::try_from(
+                recognized
+                    .iter()
+                    .filter(|path| {
+                        path.as_slice() != directory.path.as_slice()
+                            && is_at_or_above(&directory.path, path)
+                    })
+                    .count(),
+            )
+            .unwrap_or(u64::MAX);
             self.path.clear();
             self.path.extend_from_slice(&directory.path);
             let mut partial: bool = directory.partial;
@@ -1703,6 +1998,19 @@ impl Walker<'_> {
                 modified: directory.modified,
                 is_root: directory.depth == 0,
                 bundle: None,
+                sums: directory.sums.filter(|_| !partial).map(|mut sums| {
+                    sums.recognized =
+                        EntryCount::new(sums.recognized.get().saturating_add(recognized_below));
+                    finished(
+                        sums,
+                        ScanTotals {
+                            logical_bytes: directory.subtree.logical,
+                            allocated_bytes: directory.subtree.allocated,
+                            entries: directory.subtree.entries,
+                            ..ScanTotals::default()
+                        },
+                    )
+                }),
             });
         }
     }
@@ -1837,6 +2145,8 @@ impl Walker<'_> {
                 .map_or_else(KindBreakdown::not_requested, KindTally::finish),
             phase: ScanPhase::Provisional,
             directory_index: None,
+            change_basis: None,
+            index_reuse: IndexReuse::NotRequested,
             index: Vec::new(),
         }
     }
@@ -1922,6 +2232,24 @@ pub fn run_scan(
     )
 }
 
+pub fn run_scan_with_basis(
+    request: &ScanRequest,
+    basis: ScanBasis,
+    cancel: &CancellationToken,
+    clock: &dyn ScanClock,
+    observer: &mut dyn ScanObserver,
+) -> Result<ScanResult, ScanError> {
+    scan_listing_with(
+        request,
+        DirectoryListing::default(),
+        cancel,
+        clock,
+        observer,
+        basis,
+        Injection::default(),
+    )
+}
+
 /// [`run_scan`] with a chosen [`DirectoryListing`]. The result does not
 /// depend on the listing: the parity tool of `svalnir-bench` compares the
 /// digests of the two listings (`docs/VALIDATION.md` section 10).
@@ -1942,6 +2270,7 @@ pub fn run_scan_with_listing(
         cancel,
         clock,
         observer,
+        ScanBasis::default(),
         Injection::default(),
     )
 }
@@ -2093,6 +2422,7 @@ pub(super) fn scan_with(
         cancel,
         clock,
         observer,
+        ScanBasis::default(),
         injection,
     )
 }
@@ -2107,6 +2437,7 @@ pub(super) fn scan_listing_with(
     cancel: &CancellationToken,
     clock: &dyn ScanClock,
     observer: &mut dyn ScanObserver,
+    basis: ScanBasis,
     injection: Injection,
 ) -> Result<ScanResult, ScanError> {
     request.limits.validate()?;
@@ -2119,6 +2450,16 @@ pub(super) fn scan_listing_with(
         metadata,
         volume,
     } = open_root(request, listing)?;
+    let classifier: Option<Classifier> = request.categories.as_ref().map(Classifier::new);
+    let levels: usize = classifier.as_ref().map_or(0, Classifier::marker_levels);
+    let (reuse, mut index_reuse): (Option<ReusePlan>, IndexReuse) = match basis.base {
+        BaseChoice::NotRequested => (None, IndexReuse::NotRequested),
+        BaseChoice::Full(reason) => (None, IndexReuse::Full { reason }),
+        BaseChoice::Index(base) => match ReusePlan::new(*base, request, &volume, levels) {
+            Ok(plan) => (Some(plan), IndexReuse::NotRequested),
+            Err(reason) => (None, IndexReuse::Full { reason }),
+        },
+    };
 
     let family_limit: usize = clone_family_limit(&injection);
     let mut walker = Walker {
@@ -2153,7 +2494,7 @@ pub(super) fn scan_listing_with(
         regions: Vec::new(),
         regions_omitted: EntryCount::ZERO,
         root: None,
-        classifier: request.categories.as_ref().map(Classifier::new),
+        classifier,
         tally: CategoryTally::default(),
         locations: TopList::new(request.limits.max_recognized_locations),
         recognized: 0,
@@ -2174,6 +2515,12 @@ pub(super) fn scan_listing_with(
         held: Vec::new(),
         second_phase: false,
         root_descriptor: None,
+        reuse,
+        reused_directories: EntryCount::ZERO,
+        reused_entries: EntryCount::ZERO,
+        reused_logical: Bytes::ZERO,
+        reused_allocated: Bytes::ZERO,
+        reused_largest: TopList::new(request.limits.max_largest_directories),
     };
     walker.push_root(stream, &metadata, volume.root_object);
     let mut completion: ScanCompletion = walker.walk();
@@ -2200,6 +2547,23 @@ pub(super) fn scan_listing_with(
         walker.publish_held();
     }
     walker.root_descriptor = None;
+    if let Some((base, base_finished)) = walker.merge_base_lists() {
+        index_reuse = IndexReuse::Reused {
+            base,
+            base_finished,
+            directories: walker.reused_directories,
+            entries: walker.reused_entries,
+            logical_bytes: walker.reused_logical,
+            allocated_bytes: walker.reused_allocated,
+            largest: std::mem::replace(&mut walker.reused_largest, TopList::new(0))
+                .into_largest_first(),
+        };
+    }
+    let private_allocation: PrivateAllocation = if walker.reused_directories == EntryCount::ZERO {
+        walker.private.finish()
+    } else {
+        PrivateAllocation::unavailable(PrivateSizeUnavailable::FromIndex)
+    };
 
     let finished: ScanTimestamp = clock.now();
     let elapsed: Option<Nanoseconds> = u64::try_from(begun.elapsed().as_nanos())
@@ -2247,7 +2611,7 @@ pub(super) fn scan_listing_with(
             ..walker.kinds
         },
         shared_storage: walker.shared,
-        private_allocation: walker.private.finish(),
+        private_allocation,
         largest_files: walker.largest_files.into_largest_first(),
         largest_directories: walker.largest_directories.into_largest_first(),
         boundaries: walker.boundaries,
@@ -2260,6 +2624,11 @@ pub(super) fn scan_listing_with(
             .map_or_else(KindBreakdown::not_requested, KindTally::finish),
         phase: ScanPhase::Final,
         directory_index,
+        change_basis: basis.event_id.map(|event_id| ChangeBasis {
+            event_id,
+            classifier: classifier_digest(request.categories.as_ref()),
+        }),
+        index_reuse,
         index,
     })
 }

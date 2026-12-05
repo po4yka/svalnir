@@ -119,6 +119,10 @@ pub trait EventStream: Send + std::fmt::Debug {
     /// Returns a [`WatchError`] when no stream runs after the call.
     fn start(&mut self, roots: &[PathBuf]) -> Result<(), WatchError>;
 
+    fn start_history(&mut self, _roots: &[PathBuf], _since: u64) -> Result<(), WatchError> {
+        Err(WatchError::Unsupported)
+    }
+
     /// Stops the stream. After the call, no callback runs.
     fn stop(&mut self);
 
@@ -177,6 +181,18 @@ impl EventStream for UnsupportedStream {
 
     fn drain(&mut self) -> EventBatch {
         EventBatch::default()
+    }
+}
+
+#[must_use]
+pub fn current_event_id() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(native::current_event_id())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 

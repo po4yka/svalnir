@@ -48,11 +48,13 @@ pub struct DirectoryRow {
     pub category: Option<String>,
     /// Whether a region below the directory is missing.
     pub partial: bool,
+    pub inode: Option<u64>,
+    pub sums: Option<String>,
 }
 
 const COLUMNS: &str = "position, parent, name, logical_bytes, allocated_bytes, entries, \
      file_logical_bytes, file_allocated_bytes, files, subdirectories, modified_unix_s, \
-     modified_subsec_ns, category, partial";
+     modified_subsec_ns, category, partial, inode, sums";
 
 fn stored(value: u64, column: &'static str) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::InvalidRow {
@@ -76,6 +78,8 @@ type RawRow = (
     Option<(i64, i64)>,
     Option<String>,
     i64,
+    Option<i64>,
+    Option<String>,
 );
 
 fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRow> {
@@ -99,11 +103,13 @@ fn raw_row(row: &Row<'_>) -> rusqlite::Result<RawRow> {
         modified,
         row.get(12)?,
         row.get(13)?,
+        row.get(14)?,
+        row.get(15)?,
     ))
 }
 
 fn decode(raw: RawRow) -> Result<DirectoryRow, StoreError> {
-    let (position, parent, name, numbers, modified, category, partial) = raw;
+    let (position, parent, name, numbers, modified, category, partial, inode, sums) = raw;
     let position_of = |value: i64, column: &'static str| {
         u32::try_from(value).map_err(|_| StoreError::InvalidRow {
             table: TABLE,
@@ -128,6 +134,8 @@ fn decode(raw: RawRow) -> Result<DirectoryRow, StoreError> {
             .transpose()?,
         category,
         partial: partial != 0,
+        inode: inode.map(|inode| loaded(inode, "inode")).transpose()?,
+        sums,
     })
 }
 
@@ -162,8 +170,9 @@ impl Store {
             let mut insert = transaction.prepare_cached(
                 "INSERT INTO scan_directory (scan_id, position, parent, name, logical_bytes, \
                  allocated_bytes, entries, file_logical_bytes, file_allocated_bytes, files, \
-                 subdirectories, modified_unix_s, modified_subsec_ns, category, partial) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 subdirectories, modified_unix_s, modified_subsec_ns, category, partial, inode, \
+                 sums) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?;
             for row in rows {
                 let modified: Option<(i64, i64)> = row.modified.map(wall_parts);
@@ -183,6 +192,8 @@ impl Store {
                     modified.map(|parts| parts.1),
                     row.category,
                     i64::from(row.partial),
+                    row.inode.map(|inode| stored(inode, "inode")).transpose()?,
+                    row.sums,
                 ])?;
             }
         }

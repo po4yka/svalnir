@@ -12,7 +12,9 @@ use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::storage::StorageCategory;
 use svalnir_core::time::WallTime;
 
-use super::model::{DirectoryIndexSummary, IndexedDirectory};
+use svalnir_core::file::InodeNumber;
+
+use super::model::{DirectoryIndexSummary, IndexedDirectory, SubtreeSums};
 
 /// The path bytes with no `/` at the end, except for the path `/`: a scan
 /// root can be given with a `/` at the end.
@@ -41,6 +43,8 @@ pub(super) struct IndexCandidate {
     pub(super) modified: Option<WallTime>,
     pub(super) category: Option<StorageCategory>,
     pub(super) partial: bool,
+    pub(super) inode: Option<InodeNumber>,
+    pub(super) sums: Option<SubtreeSums>,
 }
 
 impl IndexCandidate {
@@ -107,6 +111,10 @@ impl IndexBuilder {
         }
     }
 
+    pub(super) fn add_omitted(&mut self, count: u64) {
+        self.omitted = self.omitted.saturating_add(count);
+    }
+
     /// The rows of the index, the root first and each row after its parent,
     /// and the summary. A kept directory whose parent is not kept, which the
     /// order prevents unless a total overflowed, is omitted with the
@@ -162,6 +170,8 @@ impl IndexBuilder {
                 modified: candidate.modified,
                 category: candidate.category,
                 partial: candidate.partial,
+                inode: candidate.inode,
+                sums: candidate.sums,
             });
             positions.insert(trimmed(&candidate.path).to_vec(), position);
         }
@@ -194,6 +204,8 @@ mod tests {
             modified: None,
             category: None,
             partial: false,
+            inode: None,
+            sums: None,
         }
     }
 

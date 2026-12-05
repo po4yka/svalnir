@@ -194,6 +194,14 @@ impl Classifier {
         &self.rules
     }
 
+    pub fn marker_levels(&self) -> usize {
+        self.layouts
+            .iter()
+            .map(|layout| layout.names.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn rule(&self, id: RuleId) -> Option<&StorageRule> {
         self.rules.get(id.index())
     }

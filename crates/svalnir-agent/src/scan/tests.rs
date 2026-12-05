@@ -1554,7 +1554,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(11));
+    assert_eq!(value["schema_version"], json!(12));
     assert_eq!(value["phase"], json!("final"));
     assert_eq!(value["directory_index"], Value::Null);
     assert_eq!(value["scan_id"], json!("scan_test"));

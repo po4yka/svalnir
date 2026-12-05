@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use svalnir_core::file::{DeviceNumber, FileObjectEvidence, LosslessPath, PathError};
+use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath, PathError};
 use svalnir_core::id::ScanId;
 use svalnir_core::observation::{
     Coverage, MetricId, MetricIdError, MetricKind, Observation, Reading, Sample, Scope, Source,
@@ -26,7 +26,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 11;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 12;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -619,6 +619,7 @@ pub enum PrivateSizeUnavailable {
     InconsistentValue,
     /// A sum overflowed.
     Overflow,
+    FromIndex,
 }
 
 impl PrivateSizeUnavailable {
@@ -631,6 +632,7 @@ impl PrivateSizeUnavailable {
             Self::IdentityChanged => "identity_changed",
             Self::InconsistentValue => "inconsistent_value",
             Self::Overflow => "overflow",
+            Self::FromIndex => "from_index",
         }
     }
 
@@ -643,6 +645,7 @@ impl PrivateSizeUnavailable {
             Self::IdentityChanged => UnavailableReason::IdentityChanged,
             Self::InconsistentValue => UnavailableReason::InconsistentData,
             Self::Overflow => UnavailableReason::Overflow,
+            Self::FromIndex => UnavailableReason::NotCollected,
         }
     }
 }
@@ -845,6 +848,8 @@ pub struct ScanResult {
     /// The summary of the directory index, or `None` when the request asked
     /// for no index ([`ScanLimits::max_indexed_directories`] of 0).
     pub directory_index: Option<DirectoryIndexSummary>,
+    pub change_basis: Option<ChangeBasis>,
+    pub index_reuse: IndexReuse,
     /// The rows of the directory index, the root first, each after its
     /// parent. They are not in the JSON text of the result: the catalog
     /// store keeps them in a table of their own.
@@ -905,6 +910,96 @@ pub struct IndexedDirectory {
     pub category: Option<StorageCategory>,
     /// Whether a region below the directory is missing.
     pub partial: bool,
+    pub inode: Option<InodeNumber>,
+    pub sums: Option<SubtreeSums>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubtreeSums {
+    pub totals: ScanTotals,
+    pub shared: SharedStorageEvidence,
+    pub recognized: EntryCount,
+    pub boundaries: EntryCount,
+    pub categories: Vec<CategoryTotal>,
+    pub kinds: Vec<KindSum>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindSum {
+    pub kind: PersonalKind,
+    pub logical_bytes: Bytes,
+    pub allocated_bytes: Bytes,
+    pub files: EntryCount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeBasis {
+    pub event_id: u64,
+    pub classifier: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullScanReason {
+    NoBase,
+    BaseNotComplete,
+    NoEventStart,
+    NoIndex,
+    OtherLimits,
+    OtherVolume,
+    OtherClassifier,
+    MustScanSubdirectories,
+    EventsDropped,
+    EventIdsWrapped,
+    RootChanged,
+    Mount,
+    Unmount,
+    EventsLost,
+    TooManyChanges,
+    HistoryUnavailable,
+    HistoryTimeout,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum IndexReuse {
+    NotRequested,
+    Full {
+        reason: FullScanReason,
+    },
+    Reused {
+        base: ScanId,
+        base_finished: ScanTimestamp,
+        directories: EntryCount,
+        entries: EntryCount,
+        logical_bytes: Bytes,
+        allocated_bytes: Bytes,
+        largest: Vec<LargeDirectory>,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScanBasis {
+    pub event_id: Option<u64>,
+    pub base: BaseChoice,
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum BaseChoice {
+    #[default]
+    NotRequested,
+    Full(FullScanReason),
+    Index(Box<IndexBase>),
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexBase {
+    pub result: ScanResult,
+    pub changed: std::collections::BTreeSet<Vec<u8>>,
 }
 
 /// The totals of one storage category.

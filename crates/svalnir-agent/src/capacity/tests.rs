@@ -321,6 +321,8 @@ fn scan_of(identity: Option<VolumeIdentity>, allocated: u64, coverage: Coverage)
         kinds: crate::scan::KindBreakdown::not_requested(),
         phase: crate::scan::ScanPhase::Final,
         directory_index: None,
+        change_basis: None,
+        index_reuse: crate::scan::IndexReuse::NotRequested,
         index: Vec::new(),
     }
 }

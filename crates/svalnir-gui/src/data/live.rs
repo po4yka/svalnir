@@ -28,7 +28,8 @@ use std::{
 use svalnir_agent::{
     client::location::{self, BuildProfile},
     client::storage::{
-        FolderChoice, SavedScan, classifier_context, folder_choice_in_effect, newest_saved_scan,
+        FolderChoice, SavedScan, SystemHistory, classifier_context, folder_choice_in_effect,
+        incremental_scan, newest_saved_scan,
     },
     journal::AgentRecord,
     observe::{self, ClientClock, DiskReading, Host},
@@ -521,13 +522,33 @@ impl DataSource for LiveSource {
             deferred: account_home()
                 .map_or_else(Vec::new, |home| default_deferred_folders(root, &home)),
         };
+        let store: Option<Store> = self
+            .state_directory
+            .as_ref()
+            .map(|directory| directory.join(CATALOG_FILE))
+            .filter(|path| path.exists())
+            .and_then(|path| Store::open(&path, &StoreOptions::default()).ok());
         let mut observer = ChildObserver::new(root, progress);
-        let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut observer) {
+        let result: ScanResult = match incremental_scan(
+            store.as_ref(),
+            &request,
+            &mut SystemHistory,
+            cancel,
+            &WallScanClock,
+            &mut observer,
+        ) {
             // The identity is evidence, not a requirement: scan without it.
             Err(ScanError::VolumeMismatch) => {
                 request.volume = None;
                 observer = ChildObserver::new(root, progress);
-                run_scan(&request, cancel, &WallScanClock, &mut observer)
+                incremental_scan(
+                    store.as_ref(),
+                    &request,
+                    &mut SystemHistory,
+                    cancel,
+                    &WallScanClock,
+                    &mut observer,
+                )
             }
             other => other,
         }

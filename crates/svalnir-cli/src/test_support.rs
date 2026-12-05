@@ -593,6 +593,7 @@ fn kinds_fixture() -> KindBreakdown {
 
 /// A scan of `/data/project`. With `partial`, one directory was not
 /// readable and one file name has a terminal escape sequence.
+#[expect(clippy::too_many_lines, reason = "one literal of a whole scan result")]
 pub(crate) fn scan_result(partial: bool) -> ScanResult {
     let object = |inode: u64| FileObjectEvidence {
         device: DeviceNumber::new(42),
@@ -692,6 +693,8 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
         kinds: kinds_fixture(),
         phase: svalnir_agent::scan::ScanPhase::Final,
         directory_index: None,
+        change_basis: None,
+        index_reuse: svalnir_agent::scan::IndexReuse::NotRequested,
         index: Vec::new(),
     }
 }

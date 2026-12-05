@@ -3,17 +3,23 @@
 //! categories"), so that `svalnir scan` and the scan of the window give the
 //! same category totals for the same configuration.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use svalnir_core::config::{GuardedFolder, ValidatedConfig};
-use svalnir_core::file::LosslessPath;
+use svalnir_core::file::{InodeNumber, LosslessPath};
 use svalnir_core::id::ScanId;
 use svalnir_core::process::Uid;
-use svalnir_core::storage::ClassifierContext;
+use svalnir_core::storage::{ClassifierContext, StorageCategory};
 use svalnir_core::time::WallTime;
 
 use crate::rules::projects::storage_layouts;
-use crate::scan::{SCAN_RESULT_SCHEMA_VERSION, ScanResult};
+use crate::runtime::invalidation::history;
+use crate::scan::{
+    BaseChoice, CancellationToken, FullScanReason, IndexBase, IndexedDirectory,
+    SCAN_RESULT_SCHEMA_VERSION, ScanBasis, ScanClock, ScanError, ScanObserver, ScanRequest,
+    ScanResult, SubtreeSums, check_base, run_scan_with_basis,
+};
 use crate::store::{
     DirectoryRow, QueryLimit, RetentionPolicy, ScanQuery, ScanRecord, Store, StoreError,
     StoreOptions,
@@ -216,9 +222,129 @@ pub fn index_rows(result: &ScanResult) -> Vec<DirectoryRow> {
                 modified: directory.modified,
                 category: directory.category.map(|category| category.id().to_owned()),
                 partial: directory.partial,
+                inode: directory.inode.map(InodeNumber::get),
+                sums: directory
+                    .sums
+                    .as_ref()
+                    .and_then(|sums| serde_json::to_string(sums).ok()),
             })
         })
         .collect()
+}
+
+#[must_use]
+pub fn indexed_directories(rows: &[DirectoryRow]) -> Vec<IndexedDirectory> {
+    rows.iter()
+        .map(|row| IndexedDirectory {
+            parent: row.parent,
+            name: row.name.clone(),
+            logical_bytes: row.logical_bytes,
+            allocated_bytes: row.allocated_bytes,
+            entries: row.entries,
+            file_logical_bytes: row.file_logical_bytes,
+            file_allocated_bytes: row.file_allocated_bytes,
+            files: row.files,
+            subdirectories: row.subdirectories,
+            modified: row.modified,
+            category: row.category.as_deref().and_then(|id| {
+                StorageCategory::ALL
+                    .into_iter()
+                    .find(|category| category.id() == id)
+            }),
+            partial: row.partial,
+            inode: row.inode.map(InodeNumber::new),
+            sums: row
+                .sums
+                .as_deref()
+                .and_then(|sums| serde_json::from_str::<SubtreeSums>(sums).ok()),
+        })
+        .collect()
+}
+
+pub trait ChangeHistory {
+    fn current_event_id(&mut self) -> Option<u64>;
+
+    fn changed_since(
+        &mut self,
+        root: &LosslessPath,
+        since: u64,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeSet<Vec<u8>>, FullScanReason>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemHistory;
+
+impl ChangeHistory for SystemHistory {
+    fn current_event_id(&mut self) -> Option<u64> {
+        crate::platform::fsevents::current_event_id()
+    }
+
+    fn changed_since(
+        &mut self,
+        root: &LosslessPath,
+        since: u64,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeSet<Vec<u8>>, FullScanReason> {
+        let mut stream = crate::platform::fsevents::system_stream();
+        history::read_history(
+            stream.as_mut(),
+            root.as_bytes(),
+            since,
+            history::HISTORY_TIMEOUT,
+            cancel,
+        )
+    }
+}
+
+fn base_choice(
+    store: &Store,
+    request: &ScanRequest,
+    history: &mut dyn ChangeHistory,
+    cancel: &CancellationToken,
+) -> BaseChoice {
+    let saved: SavedScan = match newest_saved_scan(store, Some(&request.root)) {
+        Ok(Some(saved)) => saved,
+        Ok(None) | Err(_) => return BaseChoice::Full(FullScanReason::NoBase),
+    };
+    let since: u64 = match check_base(&saved.result) {
+        Ok(since) => since,
+        Err(reason) => return BaseChoice::Full(reason),
+    };
+    let mut result: ScanResult = saved.result;
+    result.index = match store.scan_directories(&saved.scan_id) {
+        Ok(rows) => indexed_directories(&rows),
+        Err(_) => return BaseChoice::Full(FullScanReason::NoIndex),
+    };
+    if !result.index.iter().any(|row| row.sums.is_some()) {
+        return BaseChoice::Full(FullScanReason::NoIndex);
+    }
+    match history.changed_since(&request.root, since, cancel) {
+        Ok(changed) => BaseChoice::Index(Box::new(IndexBase { result, changed })),
+        Err(reason) => BaseChoice::Full(reason),
+    }
+}
+
+pub fn incremental_scan(
+    store: Option<&Store>,
+    request: &ScanRequest,
+    history: &mut dyn ChangeHistory,
+    cancel: &CancellationToken,
+    clock: &dyn ScanClock,
+    observer: &mut dyn ScanObserver,
+) -> Result<ScanResult, ScanError> {
+    let event_id: Option<u64> = history.current_event_id();
+    let base: BaseChoice = match store {
+        Some(store) => base_choice(store, request, history, cancel),
+        None => BaseChoice::Full(FullScanReason::NoBase),
+    };
+    run_scan_with_basis(
+        request,
+        ScanBasis { event_id, base },
+        cancel,
+        clock,
+        observer,
+    )
 }
 
 /// Saves `result` and its directory index in `store` in one transaction.
@@ -519,5 +645,221 @@ mod tests {
             context.layouts.len(),
             crate::rules::projects::storage_layouts(&[]).len()
         );
+    }
+
+    struct FixedHistory {
+        id: u64,
+        outcome: Result<std::collections::BTreeSet<Vec<u8>>, crate::scan::FullScanReason>,
+        asked: Vec<u64>,
+    }
+
+    impl super::ChangeHistory for FixedHistory {
+        fn current_event_id(&mut self) -> Option<u64> {
+            Some(self.id)
+        }
+
+        fn changed_since(
+            &mut self,
+            _root: &svalnir_core::file::LosslessPath,
+            since: u64,
+            _cancel: &crate::scan::CancellationToken,
+        ) -> Result<std::collections::BTreeSet<Vec<u8>>, crate::scan::FullScanReason> {
+            self.asked.push(since);
+            self.outcome.clone()
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one sequence of window scans over one store"
+    )]
+    fn the_window_scan_reuses_the_saved_index_until_an_event_is_lost() {
+        use crate::scan::{
+            CancellationToken, FullScanReason, IndexReuse, NoObserver, ScanLimits, ScanRequest,
+            ScanResult, WallScanClock, run_scan,
+        };
+        use crate::store::{Store, StoreOptions};
+        use svalnir_core::file::LosslessPath;
+        use svalnir_core::id::ScanId;
+        use svalnir_core::time::WallTime;
+        let directory = tempfile::tempdir().unwrap();
+        let root: std::path::PathBuf = directory.path().canonicalize().unwrap().join("root");
+        for (relative, length) in [("a/one.txt", 4_000_usize), ("b/b1/two.txt", 9_000)] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![b'z'; length]).unwrap();
+        }
+        let mut store = Store::open_in_memory(&StoreOptions::default()).unwrap();
+        let request = |id: &str| ScanRequest {
+            scan_id: ScanId::new(id).unwrap(),
+            root: LosslessPath::from_path(&root).unwrap(),
+            limits: ScanLimits {
+                max_indexed_directories: 100,
+                ..ScanLimits::default()
+            },
+            volume: crate::platform::volume::volume_at(&root)
+                .ok()
+                .map(|mounted| mounted.identity),
+            categories: Some(classifier_context(Some(&root), Uid::new(501), None)),
+            consent: None,
+            deferred: Vec::new(),
+        };
+        let window = |store: &Store, id: &str, history: &mut FixedHistory| -> ScanResult {
+            super::incremental_scan(
+                Some(store),
+                &request(id),
+                history,
+                &CancellationToken::new(),
+                &WallScanClock,
+                &mut NoObserver,
+            )
+            .unwrap()
+        };
+        let now = WallTime::from_unix(2_000_000_000, 0).unwrap();
+        let mut history = FixedHistory {
+            id: 10,
+            outcome: Ok(std::collections::BTreeSet::new()),
+            asked: Vec::new(),
+        };
+        let first: ScanResult = window(&store, "scan_window_1", &mut history);
+        assert_eq!(
+            first.index_reuse,
+            IndexReuse::Full {
+                reason: FullScanReason::NoBase
+            }
+        );
+        assert_eq!(
+            first.change_basis.as_ref().map(|basis| basis.event_id),
+            Some(10)
+        );
+        super::save_scan(&mut store, &first, now).unwrap();
+
+        std::fs::write(root.join("b/b1/three.txt"), vec![b'y'; 7_000]).unwrap();
+        let changed: Vec<u8> = root
+            .join("b/b1")
+            .as_os_str()
+            .to_string_lossy()
+            .into_owned()
+            .into_bytes();
+        let mut history = FixedHistory {
+            id: 11,
+            outcome: Ok(std::collections::BTreeSet::from([changed])),
+            asked: Vec::new(),
+        };
+        let second: ScanResult = window(&store, "scan_window_2", &mut history);
+        assert_eq!(history.asked, vec![10]);
+        let full: ScanResult = run_scan(
+            &request("scan_full"),
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoObserver,
+        )
+        .unwrap();
+        assert!(matches!(second.index_reuse, IndexReuse::Reused { .. }));
+        assert_eq!(second.totals, full.totals);
+        assert_eq!(second.categories, full.categories);
+        super::save_scan(&mut store, &second, now).unwrap();
+
+        let mut history = FixedHistory {
+            id: 12,
+            outcome: Err(FullScanReason::MustScanSubdirectories),
+            asked: Vec::new(),
+        };
+        let third: ScanResult = window(&store, "scan_window_3", &mut history);
+        assert_eq!(history.asked, vec![11]);
+        assert_eq!(
+            third.index_reuse,
+            IndexReuse::Full {
+                reason: FullScanReason::MustScanSubdirectories
+            }
+        );
+        assert_eq!(third.totals, full.totals);
+
+        saved(
+            &mut store,
+            &root,
+            "scan_cli",
+            2_100_000_000,
+            crate::scan::SCAN_RESULT_SCHEMA_VERSION,
+        );
+        let after_cli: ScanResult = window(&store, "scan_window_4", &mut history);
+        assert_eq!(
+            after_cli.index_reuse,
+            IndexReuse::Full {
+                reason: FullScanReason::NoEventStart
+            }
+        );
+        saved(
+            &mut store,
+            &root,
+            "scan_old",
+            2_200_000_000,
+            crate::scan::SCAN_RESULT_SCHEMA_VERSION - 1,
+        );
+        let fresh = Store::open_in_memory(&StoreOptions::default()).unwrap();
+        let mut old_only = Store::open_in_memory(&StoreOptions::default()).unwrap();
+        saved(
+            &mut old_only,
+            &root,
+            "scan_old",
+            2_200_000_000,
+            crate::scan::SCAN_RESULT_SCHEMA_VERSION - 1,
+        );
+        for store in [&fresh, &old_only] {
+            let result: ScanResult = window(store, "scan_window_5", &mut history);
+            assert_eq!(
+                result.index_reuse,
+                IndexReuse::Full {
+                    reason: FullScanReason::NoBase
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_index_row_keeps_its_inode_and_sums_through_the_store() {
+        use crate::scan::{CancellationToken, NoObserver, ScanLimits, ScanRequest, WallScanClock};
+        use svalnir_core::file::LosslessPath;
+        use svalnir_core::id::ScanId;
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(directory.path().join("x/y")).unwrap();
+        std::fs::write(directory.path().join("x/y/z.txt"), b"abc").unwrap();
+        let request = ScanRequest {
+            scan_id: ScanId::new("scan_rows").unwrap(),
+            root: LosslessPath::from_path(directory.path()).unwrap(),
+            limits: ScanLimits {
+                max_indexed_directories: 10,
+                ..ScanLimits::default()
+            },
+            volume: None,
+            categories: None,
+            consent: None,
+            deferred: Vec::new(),
+        };
+        let result = crate::scan::run_scan(
+            &request,
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoObserver,
+        )
+        .unwrap();
+        assert_eq!(result.index.len(), 3);
+        assert!(
+            result
+                .index
+                .iter()
+                .all(|row| row.sums.is_some() && row.inode.is_some())
+        );
+        let mut store =
+            crate::store::Store::open_in_memory(&crate::store::StoreOptions::default()).unwrap();
+        super::save_scan(
+            &mut store,
+            &result,
+            svalnir_core::time::WallTime::from_unix(2_000_000_000, 0).unwrap(),
+        )
+        .unwrap();
+        let rows = store.scan_directories(&result.scan_id).unwrap();
+        assert_eq!(super::indexed_directories(&rows), result.index);
     }
 }

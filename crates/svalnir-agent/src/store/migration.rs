@@ -21,7 +21,7 @@ use super::error::StoreError;
 ///
 /// It is independent of the configuration, CLI, IPC, and journal versions
 /// (`docs/INTERFACES.md`, section 2).
-pub const STATE_STORE_VERSION: u32 = 3;
+pub const STATE_STORE_VERSION: u32 = 4;
 
 /// The `application_id` of a Svalnir state store: the ASCII text `SVLN`.
 pub(super) const APPLICATION_ID: i64 = 0x5356_4C4E;
@@ -38,12 +38,12 @@ pub(super) struct Migration {
 /// The migrations of this build, in order. The first one makes a new
 /// store.
 pub(super) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 3,
-    sql: SCHEMA_V3,
+    version: 4,
+    sql: SCHEMA_V4,
 }];
 
-/// Version 3: metric history samples, saved scan records, the directory
-/// index of a saved scan, and the rule totals. Version 2 had no rule totals.
+/// Version 4: metric history samples, saved scan records, the directory
+/// index of a saved scan with inodes and sums, and the rule totals.
 ///
 /// A timestamp is two columns, the Unix second and the nanosecond in the
 /// second, because the range of the core `WallTime` in nanoseconds does not
@@ -51,7 +51,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[Migration {
 /// the core `Observation`; the other sample columns are copies for the
 /// indexes and filters. An unavailable row has a reason and is never a
 /// zero value.
-const SCHEMA_V3: &str = "
+const SCHEMA_V4: &str = "
 CREATE TABLE metric_sample (
     id INTEGER PRIMARY KEY,
     metric_id TEXT NOT NULL,
@@ -100,6 +100,8 @@ CREATE TABLE scan_directory (
         CHECK (modified_subsec_ns BETWEEN 0 AND 999999999),
     category TEXT,
     partial INTEGER NOT NULL CHECK (partial IN (0, 1)),
+    inode INTEGER,
+    sums TEXT CHECK (sums IS NULL OR json_valid(sums)),
     CHECK ((modified_unix_s IS NULL) = (modified_subsec_ns IS NULL)),
     CHECK ((position = 0) = (parent IS NULL)),
     PRIMARY KEY (scan_id, position)

@@ -29,7 +29,7 @@ use objc2_core_services::{
     ConstFSEventStreamRef, FSEventStreamContext, FSEventStreamCreate, FSEventStreamEventFlags,
     FSEventStreamEventId, FSEventStreamInvalidate, FSEventStreamRef, FSEventStreamRelease,
     FSEventStreamSetDispatchQueue, FSEventStreamStart, FSEventStreamStop,
-    kFSEventStreamCreateFlagWatchRoot,
+    FSEventsGetCurrentEventId, kFSEventStreamCreateFlagWatchRoot,
 };
 
 use super::{EventBatch, EventInbox, EventStream, RawEvent, STREAM_LATENCY_SECONDS, WatchError};
@@ -171,8 +171,35 @@ unsafe extern "C-unwind" fn on_events(
     }
 }
 
+pub(super) fn current_event_id() -> u64 {
+    // SAFETY: `FSEventsGetCurrentEventId` takes no argument and reads a counter of the system.
+    unsafe { FSEventsGetCurrentEventId() }
+}
+
 impl EventStream for NativeEventStream {
     fn start(&mut self, roots: &[PathBuf]) -> Result<(), WatchError> {
+        self.start_from(roots, EVENT_ID_SINCE_NOW)
+    }
+
+    fn start_history(&mut self, roots: &[PathBuf], since: u64) -> Result<(), WatchError> {
+        self.start_from(roots, since)
+    }
+
+    fn stop(&mut self) {
+        drop(self.stream.take());
+    }
+
+    fn drain(&mut self) -> EventBatch {
+        self.inbox.take()
+    }
+}
+
+impl NativeEventStream {
+    fn start_from(
+        &mut self,
+        roots: &[PathBuf],
+        since: FSEventStreamEventId,
+    ) -> Result<(), WatchError> {
         self.stop();
         drop(self.inbox.take());
         let strings: Vec<CFRetained<CFString>> = roots
@@ -199,7 +226,7 @@ impl EventStream for NativeEventStream {
                 Some(on_events),
                 &raw mut context,
                 (*paths).as_ref(),
-                EVENT_ID_SINCE_NOW,
+                since,
                 STREAM_LATENCY_SECONDS,
                 kFSEventStreamCreateFlagWatchRoot,
             )
@@ -223,14 +250,6 @@ impl EventStream for NativeEventStream {
         stream.started = true;
         self.stream = Some(stream);
         Ok(())
-    }
-
-    fn stop(&mut self) {
-        drop(self.stream.take());
-    }
-
-    fn drain(&mut self) -> EventBatch {
-        self.inbox.take()
     }
 }
 

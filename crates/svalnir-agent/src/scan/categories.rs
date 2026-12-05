@@ -73,6 +73,21 @@ impl CategoryTally {
         }
     }
 
+    pub(super) fn totals(&self) -> Option<Vec<CategoryTotal>> {
+        (!self.overflow).then(|| {
+            StorageCategory::ALL
+                .iter()
+                .zip(&self.sums)
+                .map(|(category, sums)| CategoryTotal {
+                    category: *category,
+                    logical_bytes: sums.logical,
+                    allocated_bytes: sums.allocated,
+                    entries: sums.entries,
+                })
+                .collect()
+        })
+    }
+
     /// The breakdown. It is unavailable when a sum overflowed or when the
     /// sums of a measure are not the total of the scan.
     pub(super) fn finish(

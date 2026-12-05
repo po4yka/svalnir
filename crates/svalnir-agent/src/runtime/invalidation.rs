@@ -35,6 +35,8 @@ use svalnir_core::time::MonotonicNanos;
 
 use crate::platform::fsevents::{EventBatch, EventStream, RawEvent, WatchError, flags};
 
+pub mod history;
+
 /// The largest number of dirty regions of one root. One more region makes
 /// the root a full reconciliation.
 pub const MAX_DIRTY_REGIONS: usize = 32;
@@ -90,6 +92,20 @@ impl ReconcileReason {
             Self::EventsLost => "events_lost",
             Self::RegionLimit => "region_limit",
         }
+    }
+}
+
+pub(crate) fn local_reason(flags: u32) -> Option<ReconcileReason> {
+    if flags & flags::ROOT_CHANGED != 0 {
+        Some(ReconcileReason::RootChanged)
+    } else if flags & flags::MOUNT != 0 {
+        Some(ReconcileReason::Mount)
+    } else if flags & flags::UNMOUNT != 0 {
+        Some(ReconcileReason::Unmount)
+    } else if flags & flags::MUST_SCAN_SUBDIRS != 0 {
+        Some(ReconcileReason::MustScanSubdirectories)
+    } else {
+        None
     }
 }
 
@@ -241,19 +257,8 @@ impl CatalogInvalidation {
         if flags & (flags::USER_DROPPED | flags::KERNEL_DROPPED) != 0 {
             return self.reconcile_all(ReconcileReason::EventsDropped) || changed;
         }
-        let reason: Option<ReconcileReason> = if flags & flags::ROOT_CHANGED != 0 {
-            Some(ReconcileReason::RootChanged)
-        } else if flags & flags::MOUNT != 0 {
-            Some(ReconcileReason::Mount)
-        } else if flags & flags::UNMOUNT != 0 {
-            Some(ReconcileReason::Unmount)
-        } else if flags & flags::MUST_SCAN_SUBDIRS != 0 {
-            Some(ReconcileReason::MustScanSubdirectories)
-        } else {
-            None
-        };
         changed
-            | match reason {
+            | match local_reason(flags) {
                 Some(reason) => self.reconcile_affected(&event.path, reason),
                 None => self.mark(&event.path),
             }

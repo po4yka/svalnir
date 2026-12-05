@@ -16,7 +16,7 @@
 #              check that scripts/package.sh runs before it signs
 #   design     design-token lint of the GPUI client (scripts/design-lint.sh)
 #   comments   comment-line ratchet (scripts/comment-lint.sh, ast-grep)
-#   pins       agent skills: gpui-kit skill revision and the .agents/skills links
+#   pins/icon  agent skill pins and editable app icon assets, respectively
 #   evidence   tracked evidence of host runs: size limit and home paths
 #              (scripts/evidence.sh, with its self-test first)
 #   promotion  self-test of the exclusion and release steps of
@@ -29,7 +29,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design comments pins evidence promotion)
+readonly ALL_STEPS=(fmt clippy test doc deny typos links workflows shell design comments pins icon evidence promotion)
 
 require() {
     local tool="$1"
@@ -134,6 +134,25 @@ run_step() {
         ;;
     pins)
         check_pins
+        ;;
+    icon)
+        require jq
+        local icon="packaging/macos/AppIcon.icon" names name
+        names="$(jq -er '
+            [.. | objects | select(has("image-name")) | ."image-name"]
+            | if length > 0 and all(.[];
+                type == "string" and length > 0 and . != "." and . != ".."
+                and (contains("/") | not) and (test("[[:cntrl:]]") | not))
+              then unique[]
+              else error("expected nonempty icon asset basenames")
+              end
+        ' "$icon/icon.json")"
+        while IFS= read -r name; do
+            if [ ! -f "$icon/Assets/$name" ] || [ ! -s "$icon/Assets/$name" ]; then
+                printf 'error: %s/icon.json references missing or empty asset: %s\n' "$icon" "$name" >&2
+                return 1
+            fi
+        done <<< "$names"
         ;;
     evidence)
         require perl

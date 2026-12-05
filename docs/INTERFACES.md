@@ -42,7 +42,7 @@ Owner decision of 2026-12-02: the versions of the stored formats in the first re
 | --- | --- | --- |
 | Operation journal | `operations.sqlite` of the state directory (`user_version`) | 9 |
 | Catalog store of metric samples, scan records, directory indexes, and rule totals | `catalog.sqlite` of the state directory (`user_version`) | 4 |
-| Sealed plan and request envelope | Rows of the journal | 13 |
+| Sealed plan and request envelope | Rows of the journal | 14 |
 | Plan document | `plans/` of the state directory | 4 |
 | Saved scan result | Rows of the catalog store | 12 |
 | Duplicate result | `duplicates/` of the state directory | 1 |

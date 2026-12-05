@@ -141,7 +141,13 @@ fn each_owner_tool_rule_is_proposed_with_the_inspection_mode_only() {
     for rule in registry.owner_tools().rules() {
         // `homebrew.cleanup` has a new revision with the mode of its owner
         // operation (`rules::producers`).
-        if ["homebrew.cleanup", "simulator.devices"].contains(&rule.reference.id.as_str()) {
+        if [
+            "homebrew.cleanup",
+            "simulator.devices",
+            "container.build-cache",
+        ]
+        .contains(&rule.reference.id.as_str())
+        {
             assert_eq!(rule.modes, [RuleMode::Inspection, RuleMode::ManualEviction]);
         } else {
             assert_eq!(rule.modes, [RuleMode::Inspection]);
@@ -170,6 +176,7 @@ fn each_owner_tool_rule_is_proposed_with_the_inspection_mode_only() {
                     "homebrew-cache-root",
                     "coresimulator-device-set",
                     "coresimulator-device",
+                    "docker-desktop-build-cache",
                 ]
                 .contains(&layout.layout.as_str());
                 if !owner_layout {

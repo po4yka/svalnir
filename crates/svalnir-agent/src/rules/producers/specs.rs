@@ -817,8 +817,94 @@ const SIMULATOR_RUNTIMES_ROOT: RootSpec = RootSpec {
     units: &[],
 };
 
+const CONTAINER_ROOT: RootSpec = RootSpec {
+    sources: &[],
+    default: Some("Library/Containers/com.docker.docker/Data/vms/0/data"),
+    disabled_value: None,
+    units: &[],
+};
+
+const CONTAINER_EXECUTABLES: [Location; 4] = [
+    Location::Absolute("/opt/homebrew/bin/docker"),
+    Location::Absolute("/usr/local/bin/docker"),
+    Location::Home(".docker/bin/docker"),
+    Location::Absolute("/Applications/Docker.app/Contents/Resources/bin/docker"),
+];
+
+const CONTAINER_BOUND: &str = "The engine removes the data inside its virtual machine, so the prune is not bounded by the measured scope root, which is the directory of the disk image of Docker Desktop. The binding covers the `docker` executable only: the engine is code that the binding does not have.";
+
+pub const CONTAINER_BUILD_CACHE: ProducerSpec = ProducerSpec {
+    id: "container.build-cache",
+    producer: "container-engine",
+    base: ProducerBase::OwnerTool,
+    layout: "docker-desktop-build-cache",
+    kind: OwnerOperationKind::Prune,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: CONTAINER_BOUND,
+    root: &CONTAINER_ROOT,
+    exclusions: &[],
+    executables: &CONTAINER_EXECUTABLES,
+    interpreters: &[],
+    arguments: &[
+        Part::Literal("builder"),
+        Part::Literal("prune"),
+        Part::Literal("--force"),
+    ],
+    environment: &[HOME, SYSTEM_PATH],
+    deadline_seconds: 300,
+    effect: "The engine removes the build cache that no build uses now. It keeps images, containers, and volumes. The engine reports the size of the build cache before and after the command, and the difference is the estimate.",
+    regeneration: "A later build makes the removed layers again.",
+    whole_cache: true,
+    default_below: None,
+    guard: Guard::None,
+    processes: &["docker", "docker-buildx", "buildctl"],
+    markers: &[Marker::File("Docker.raw")],
+    lookup: "The root is the directory of the disk image of Docker Desktop, and no other place. Svalnir finds no data inside the virtual machine: the engine reports its sizes in two reads of `docker system df --format json`, one before and one after the command, and a read never starts a stopped engine.",
+    location: LocationForm::NotAccepted,
+    selected: None,
+    system_root: None,
+    selection: None,
+    estimate: Some(ToolEstimateSource::ContainerBuildCacheReport),
+};
+
+pub const CONTAINER_DANGLING_IMAGES: ProducerSpec = ProducerSpec {
+    id: "container.dangling-images",
+    producer: "container-engine",
+    base: ProducerBase::Own {
+        rebuild_cost: RebuildCost::Medium,
+    },
+    layout: "docker-desktop-images",
+    kind: OwnerOperationKind::Prune,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: CONTAINER_BOUND,
+    root: &CONTAINER_ROOT,
+    exclusions: &[],
+    executables: &CONTAINER_EXECUTABLES,
+    interpreters: &[],
+    arguments: &[
+        Part::Literal("image"),
+        Part::Literal("prune"),
+        Part::Literal("--force"),
+    ],
+    environment: &[HOME, SYSTEM_PATH],
+    deadline_seconds: 300,
+    effect: "The engine removes each dangling image: an image with no tag that no container uses. It keeps tagged images, images that a container uses, containers, volumes, and the build cache. The engine reports the size of the images before and after the command, and the difference is the estimate.",
+    regeneration: "A removed dangling image has no name. A later build or pull makes the layers again.",
+    whole_cache: true,
+    default_below: None,
+    guard: Guard::None,
+    processes: &["docker", "docker-buildx", "buildctl"],
+    markers: &[Marker::File("Docker.raw")],
+    lookup: "The root is the directory of the disk image of Docker Desktop, and no other place. Svalnir finds no data inside the virtual machine: the engine reports its sizes in two reads of `docker system df --format json`, one before and one after the command, and a read never starts a stopped engine.",
+    location: LocationForm::NotAccepted,
+    selected: None,
+    system_root: None,
+    selection: None,
+    estimate: Some(ToolEstimateSource::ContainerImageReport),
+};
+
 /// The rules of this module, in the sequence of the report.
-pub const PRODUCER_SPECS: [ProducerSpec; 14] = [
+pub const PRODUCER_SPECS: [ProducerSpec; 16] = [
     MISE_CACHE,
     MISE_INSTALLS,
     UV_CACHE,
@@ -833,4 +919,6 @@ pub const PRODUCER_SPECS: [ProducerSpec; 14] = [
     CCACHE_CACHE,
     CONDA_PACKAGES,
     SIMULATOR_RUNTIMES,
+    CONTAINER_BUILD_CACHE,
+    CONTAINER_DANGLING_IMAGES,
 ];

@@ -66,9 +66,9 @@ pub use guard::{
     homebrew_system_env, homebrew_user_env, mise_tracked_configs, mise_tracked_configs_with,
 };
 pub use specs::{
-    CCACHE_CACHE, CONDA_PACKAGES, GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE,
-    MISE_INSTALLS, NPM_CACHE, PIP_CACHE, PNPM_STORE, PRODUCER_SPECS, SIMULATOR_DEVICES,
-    SIMULATOR_RUNTIMES, UV_CACHE, YARN_CACHE,
+    CCACHE_CACHE, CONDA_PACKAGES, CONTAINER_BUILD_CACHE, CONTAINER_DANGLING_IMAGES, GO_BUILD,
+    GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE, MISE_INSTALLS, NPM_CACHE, PIP_CACHE, PNPM_STORE,
+    PRODUCER_SPECS, SIMULATOR_DEVICES, SIMULATOR_RUNTIMES, UV_CACHE, YARN_CACHE,
 };
 
 use super::caches::config::{ConfigValue, paths_of, read_source};
@@ -99,6 +99,47 @@ pub const OWN_RULE_REVISION: &str = "r1";
 /// target of a tracked link of mise is not on a local filesystem, or when
 /// its locality or the mount table is not known.
 pub const MISE_INSTALLS_REVISION: &str = "r3";
+
+pub const CONTAINER_EXTENDED_REVISION: &str = "r3";
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FIXTURE_REPORT: std::cell::Cell<Option<ToolEstimateSource>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[must_use]
+pub fn extended_revision(spec: &ProducerSpec) -> &'static str {
+    if spec.id == "container.build-cache" {
+        CONTAINER_EXTENDED_REVISION
+    } else {
+        EXTENDED_RULE_REVISION
+    }
+}
+
+#[must_use]
+pub fn scope_is_observation(rule: &RuleRef) -> bool {
+    [
+        (CONTAINER_BUILD_CACHE.id, CONTAINER_EXTENDED_REVISION),
+        (CONTAINER_DANGLING_IMAGES.id, OWN_RULE_REVISION),
+    ]
+    .contains(&(rule.id.as_str(), rule.revision.as_str()))
+}
+
+#[must_use]
+pub fn report_source(rule_id: &str) -> Option<ToolEstimateSource> {
+    #[cfg(test)]
+    if rule_id == crate::rules::fixture::OWNER_FIXTURE_RULE
+        && let Some(source) = FIXTURE_REPORT.with(std::cell::Cell::get)
+    {
+        return Some(source);
+    }
+    PRODUCER_SPECS
+        .iter()
+        .find(|spec| spec.id == rule_id)
+        .and_then(|spec| spec.estimate)
+        .filter(|source| source.is_report())
+}
 
 /// The revision of the rule of `spec` with its own declaration.
 #[must_use]
@@ -549,7 +590,7 @@ fn extended_declaration(
     spec: &ProducerSpec,
 ) -> Result<RuleDeclaration, RegistryError> {
     let mut declaration: RuleDeclaration = (**base).clone();
-    declaration.reference.revision = RuleRevisionId::new(EXTENDED_RULE_REVISION)
+    declaration.reference.revision = RuleRevisionId::new(extended_revision(spec))
         .map_err(|_| RegistryError::Declaration("the rule revision"))?;
     declaration.layouts.push(LayoutSupport {
         layout: spec.layout.to_owned(),

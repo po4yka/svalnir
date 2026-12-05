@@ -32,6 +32,17 @@ pub const MAX_SELECTION_BYTES: usize = 64;
 #[serde(rename_all = "snake_case")]
 pub enum ToolEstimateSource {
     SimctlRuntimeList,
+    ContainerBuildCacheReport,
+    ContainerImageReport,
+}
+
+impl ToolEstimateSource {
+    pub const fn is_report(self) -> bool {
+        matches!(
+            self,
+            Self::ContainerBuildCacheReport | Self::ContainerImageReport
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

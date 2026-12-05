@@ -290,6 +290,14 @@ impl OwnerToolRules {
         }
     }
 
+    pub(super) fn with_container(&self, rule: Rule) -> Self {
+        Self {
+            simulator: self.simulator.clone(),
+            container: rule,
+            homebrew: self.homebrew.clone(),
+        }
+    }
+
     /// The declaration of `simulator.devices`.
     pub fn simulator(&self) -> &Rule {
         &self.simulator

@@ -1318,3 +1318,80 @@ fn a_completed_command_records_the_tool_estimate_apart_from_the_scope_change() {
             .any(|effect| matches!(effect, ResourceEffect::ToolEstimate(_)))
     );
 }
+
+fn df_script(first: &str, second: &str, fail_from: u32, prune: &str) -> String {
+    let line = |size: &str| {
+        format!(
+            "{{\"Type\":\"Build Cache\",\"TotalCount\":\"3\",\"Active\":\"0\",\"Size\":\"{size}\",\"Reclaimable\":\"{size} (100%)\"}}"
+        )
+    };
+    format!(
+        "if [ \"$1\" = system ]; then\nn=$(cat \"$HOME/n\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$HOME/n\"\nif [ $n -ge {fail_from} ]; then exit 1; fi\nif [ $n = 1 ]; then echo '{}'; else echo '{}'; fi\nexit 0\nfi\n{prune}",
+        line(first),
+        line(second)
+    )
+}
+
+fn report_estimates(body: &str) -> (TargetEffect, Vec<u64>) {
+    crate::rules::producers::FIXTURE_REPORT.with(|cell| {
+        cell.set(Some(
+            svalnir_core::action::ToolEstimateSource::ContainerBuildCacheReport,
+        ));
+    });
+    let (mut bench, script) = owner_bench(body);
+    let owner = binding(
+        &bench,
+        &declaration(&script, 30 * SECOND),
+        OwnerOperationKind::Prune,
+    )
+    .unwrap();
+    let plan: Plan = owner_plan(&bench, "plan_report", owner);
+    let mut coordinator = bench.start();
+    let operation_id: OperationId = admitted(&mut coordinator, stored_request(&plan));
+    let view = run_owner(&mut coordinator, &bench, &operation_id);
+    crate::rules::producers::FIXTURE_REPORT.with(|cell| cell.set(None));
+    let estimates: Vec<u64> = view
+        .resource_effects
+        .iter()
+        .filter_map(|effect| match effect {
+            ResourceEffect::ToolEstimate(estimate) => Some(estimate.estimate.bytes.get()),
+            _ => None,
+        })
+        .collect();
+    (effect(&view), estimates)
+}
+
+#[test]
+fn the_engine_report_before_and_after_gives_the_estimate() {
+    let (result, estimates) = report_estimates(&df_script("2.5GB", "0.5GB", 99, PRUNE));
+    assert_eq!(result, TargetEffect::OperationCompleted);
+    assert_eq!(estimates, [2_000_000_000]);
+}
+
+#[test]
+fn a_report_that_fails_gives_no_estimate_and_the_command_completes() {
+    let (result, estimates) = report_estimates(&df_script("2.5GB", "0.5GB", 1, PRUNE));
+    assert_eq!(result, TargetEffect::OperationCompleted);
+    assert_eq!(estimates, Vec::<u64>::new());
+}
+
+#[test]
+fn a_figure_that_rises_gives_no_estimate() {
+    let (result, estimates) = report_estimates(&df_script("0.5GB", "2.5GB", 99, PRUNE));
+    assert_eq!(result, TargetEffect::OperationCompleted);
+    assert_eq!(estimates, Vec::<u64>::new());
+}
+
+#[test]
+fn a_second_report_that_fails_gives_no_estimate() {
+    let (result, estimates) = report_estimates(&df_script("2.5GB", "0.5GB", 2, PRUNE));
+    assert_eq!(result, TargetEffect::OperationCompleted);
+    assert_eq!(estimates, Vec::<u64>::new());
+}
+
+#[test]
+fn a_command_that_fails_gives_no_estimate() {
+    let (result, estimates) = report_estimates(&df_script("2.5GB", "0.5GB", 99, "exit 3"));
+    assert_ne!(result, TargetEffect::OperationCompleted);
+    assert_eq!(estimates, Vec::<u64>::new());
+}

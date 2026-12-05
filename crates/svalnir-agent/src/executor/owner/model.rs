@@ -5,6 +5,7 @@ use std::time::Duration;
 use svalnir_core::action::{
     ActionClass, DispatchConsumption, DispatchReceipt, DispatchState, ExecutorRole,
     OwnerOperationBinding, RequestEnvelope, ScopeAllocationEffect, TargetBinding, TargetResult,
+    ToolEstimate, ToolEstimateSource,
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::AdapterId;
@@ -165,6 +166,7 @@ pub enum OwnerAdmissionRefusal {
 pub struct AdmittedOwnerStep<'a> {
     envelope: &'a RequestEnvelope,
     owner: &'a OwnerOperationBinding,
+    report: Option<ToolEstimateSource>,
 }
 
 impl<'a> AdmittedOwnerStep<'a> {
@@ -199,7 +201,11 @@ impl<'a> AdmittedOwnerStep<'a> {
         if !permitted || !receipt.durability.is_durable() {
             return Err(OwnerAdmissionRefusal::NotDurable);
         }
-        Ok(Self { envelope, owner })
+        Ok(Self {
+            envelope,
+            owner,
+            report: None,
+        })
     }
 
     /// The request envelope.
@@ -210,6 +216,16 @@ impl<'a> AdmittedOwnerStep<'a> {
     /// The owner-operation binding of the target.
     pub fn owner(&self) -> &'a OwnerOperationBinding {
         self.owner
+    }
+
+    #[must_use]
+    pub fn with_report(mut self, report: Option<ToolEstimateSource>) -> Self {
+        self.report = report.filter(|source| source.is_report());
+        self
+    }
+
+    pub fn report(&self) -> Option<ToolEstimateSource> {
+        self.report
     }
 
     /// The envelope and the binding. The value is used up: one consumed
@@ -232,6 +248,7 @@ pub struct OwnerOutcome {
     /// The redacted end of the output of the command, for the log of the
     /// process. It is not in the journal.
     pub diagnostic_tail: Option<String>,
+    pub tool_estimate: Option<ToolEstimate>,
 }
 
 /// A defect of the executor: it made no target result that passes the

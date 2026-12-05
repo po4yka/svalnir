@@ -129,11 +129,7 @@ fn each_registered_rule_has_one_row_and_a_failure_does_not_stop_the_others() {
     assert_eq!(hex.kind, RuleKind::Clear);
     assert_eq!(hex.units, 1, "{hex:?}");
     assert!(matches!(hex.root, RootSummary::Resolved { .. }), "{hex:?}");
-    for rule in [
-        "xcode.inactive-derived-data",
-        "svalnir.expired-temporary",
-        "container.build-cache",
-    ] {
+    for rule in ["xcode.inactive-derived-data", "svalnir.expired-temporary"] {
         assert_eq!(
             row(&summary, rule).status,
             InspectionStatus::NotAvailable,

@@ -2,6 +2,7 @@
 //! the start, the suspended start, the supervised command, and the target
 //! result.
 
+use std::cell::Cell;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
@@ -13,9 +14,11 @@ use svalnir_core::action::{
     ActionError, ActionStage, Attribution, Checked, DispatchState, Durability, EffectEvidence,
     ErrorCode, ErrorFamily, ExecutableBinding, NativeResult, OwnerOperationBinding,
     OwnerOperationBound, RequestEnvelope, ScopeAllocationEffect, ScopeMeasurement, StopReason,
-    TargetBinding, TargetEffect, TargetResult, TargetResultRecord,
+    TargetBinding, TargetEffect, TargetResult, TargetResultRecord, ToolEstimate,
+    ToolEstimateSource,
 };
 use svalnir_core::process::Uid;
+use svalnir_core::quantity::Bytes;
 use svalnir_core::time::WallTime;
 
 use super::measure::measure_scope;
@@ -31,7 +34,16 @@ use super::verify::{
 use crate::executor::fs::{ApprovedRoots, Stop};
 use crate::journal::{DescendantChange, MAX_OWNER_DESCENDANTS, OwnerProcess};
 use crate::platform::volume::{Locality, MountTable};
+use crate::rules::owner_tools::engine::{EngineObjects, reported_size};
 use crate::scan::{CancellationToken, WallScanClock};
+
+fn objects_of(source: ToolEstimateSource) -> Option<EngineObjects> {
+    match source {
+        ToolEstimateSource::ContainerBuildCacheReport => Some(EngineObjects::BuildCache),
+        ToolEstimateSource::ContainerImageReport => Some(EngineObjects::Images),
+        ToolEstimateSource::SimctlRuntimeList => None,
+    }
+}
 
 /// The longest interval between two readings of the stop request.
 const MAX_STOP_POLL: Duration = Duration::from_millis(100);
@@ -184,6 +196,7 @@ impl OwnerExecutor {
     /// subsection of `RunOwnerOperation`). The call does not wait: the
     /// caller reads the worker with [`OwnerRun::poll`].
     pub fn begin(&self, roots: &ApprovedRoots, step: AdmittedOwnerStep<'_>) -> OwnerRun {
+        let report: Option<ToolEstimateSource> = step.report();
         let (envelope, _) = step.into_parts();
         let (events, receiver) = mpsc::channel();
         let (answer, answers) = mpsc::sync_channel(1);
@@ -193,6 +206,8 @@ impl OwnerExecutor {
             config: self.config.clone(),
             roots: roots.clone(),
             envelope: envelope.clone(),
+            report,
+            report_before: Cell::new(None),
             stop: Arc::clone(&request),
             cancel: cancel.clone(),
         };
@@ -231,6 +246,8 @@ struct Worker {
     config: OwnerExecutorConfig,
     roots: ApprovedRoots,
     envelope: RequestEnvelope,
+    report: Option<ToolEstimateSource>,
+    report_before: Cell<Option<Bytes>>,
     stop: Arc<StopCell>,
     cancel: CancellationToken,
 }
@@ -304,6 +321,7 @@ impl Worker {
             scope: None,
             exit_status: None,
             diagnostic_tail: None,
+            tool_estimate: None,
         })
     }
 
@@ -327,6 +345,7 @@ impl Worker {
             scope: None,
             exit_status: None,
             diagnostic_tail: None,
+            tool_estimate: None,
         })
     }
 
@@ -389,6 +408,17 @@ impl Worker {
         else {
             return self.skipped((code::OWNER_OPERATION_NOT_STARTED, ErrorFamily::Native));
         };
+        if let Some(halt) = supervise::requested(&self.stop) {
+            return self.stopped(halt);
+        }
+        if let Some(objects) = self.report.and_then(objects_of) {
+            self.report_before.set(reported_size(
+                &owner.executable,
+                owner.interpreter.as_ref(),
+                &self.config.home_directory.to_path_buf(),
+                objects,
+            ));
+        }
         // A stop that arrived during the checks starts no command.
         if let Some(halt) = supervise::requested(&self.stop) {
             return self.stopped(halt);
@@ -544,6 +574,7 @@ impl Worker {
             (true, false) => format!("stderr: {err}"),
             (false, false) => format!("stdout: {out} || stderr: {err}"),
         };
+        let estimate: Option<ToolEstimate> = self.estimate(owner, exit_status);
         match self
             .draft()
             .of_ending(supervised, exit_status, bound_verified)
@@ -553,9 +584,50 @@ impl Worker {
                 scope: Some(scope),
                 exit_status,
                 diagnostic_tail: Some(tail),
+                tool_estimate: estimate,
             }),
             Err(NoRecord) => Err(no_record(DispatchState::Submitted, Some(scope))),
         }
+    }
+
+    fn estimate(
+        &self,
+        owner: &OwnerOperationBinding,
+        exit_status: Option<i32>,
+    ) -> Option<ToolEstimate> {
+        let source: ToolEstimateSource = self.report?;
+        let before: Bytes = self.report_before.get()?;
+        if exit_status != Some(0) || supervise::requested(&self.stop).is_some() {
+            return None;
+        }
+        let objects: EngineObjects = objects_of(source)?;
+        let program = program(owner)?;
+        let verified: bool = program.files.iter().all(|file| {
+            check_executable(
+                file,
+                owner.owner,
+                self.config.max_executable_bytes,
+                &self.cancel,
+            )
+            .is_ok()
+        });
+        if !verified {
+            return None;
+        }
+        let after: Bytes = reported_size(
+            &owner.executable,
+            owner.interpreter.as_ref(),
+            &self.config.home_directory.to_path_buf(),
+            objects,
+        )?;
+        let freed: u64 = before
+            .get()
+            .checked_sub(after.get())
+            .filter(|bytes| *bytes > 0)?;
+        Some(ToolEstimate {
+            source,
+            bytes: Bytes::new(freed),
+        })
     }
 
     /// The checks before the start, in the sequence of the specification,
@@ -599,7 +671,9 @@ impl Worker {
             .ok_or((code::SCOPE_NOT_MEASURED, ErrorFamily::Evidence))?;
         // The plan does not authorize data or entries that appeared after
         // it was made.
-        if !before.fits_in(&owner.charge) {
+        if !crate::rules::producers::scope_is_observation(&owner.rule)
+            && !before.fits_in(&owner.charge)
+        {
             return Err((code::TARGET_GREW, ErrorFamily::Evidence));
         }
         // The root can be replaced during the measurement.

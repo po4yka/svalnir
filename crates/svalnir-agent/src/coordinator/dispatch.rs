@@ -905,7 +905,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let Some(rule) = rule else {
             return Ok(false);
         };
-        if let Some((code, family)) = self.fresh_refusal(rule, use_path) {
+        let observed: bool = matches!(binding, TargetBinding::OwnerOperation(_))
+            && crate::rules::producers::scope_is_observation(rule);
+        if let Some((code, family)) = self.fresh_refusal(rule, use_path, observed) {
             let error = Self::step_error(active, step, code, family, ActionStage::Dispatch);
             self.end_without_call(
                 active,
@@ -1172,6 +1174,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 scope,
                 exit_status,
                 diagnostic_tail,
+                tool_estimate,
             }) => {
                 if let Some(scope) = scope {
                     active
@@ -1205,7 +1208,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                         );
                     }
                 }
-                let estimate =
+                let estimate = tool_estimate.or_else(|| {
                     active
                         .plan
                         .targets
@@ -1217,7 +1220,8 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                                 owner.tool_estimate
                             }
                             _ => None,
-                        });
+                        })
+                });
                 if let Some(estimate) = estimate
                     && matches!(result.effect, TargetEffect::OperationCompleted)
                 {
@@ -1430,7 +1434,12 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// was made inhibits the step, and nothing stops the producer or the
     /// process that uses the target. Each later step has its own check.
     /// `Some` is the code and the family of the refusal.
-    fn fresh_refusal(&self, rule: &RuleRef, path: &Path) -> Option<(&'static str, ErrorFamily)> {
+    fn fresh_refusal(
+        &self,
+        rule: &RuleRef,
+        path: &Path,
+        observed: bool,
+    ) -> Option<(&'static str, ErrorFamily)> {
         match self.authority.producer_activity(rule) {
             ProducerActivity::Inactive => {}
             ProducerActivity::Active => {
@@ -1439,6 +1448,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             ProducerActivity::Unknown => {
                 return Some((code::PRODUCER_ACTIVITY_UNKNOWN, ErrorFamily::Evidence));
             }
+        }
+        if observed {
+            return None;
         }
         match self.authority.unit_use(path) {
             UnitUse::NotInUse => None,
@@ -1482,9 +1494,13 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             return Ok(StepEnd::Stop(reason, None));
         }
         let admitted: Option<Admitted<'_>> = match &binding {
-            TargetBinding::OwnerOperation(_) => AdmittedOwnerStep::new(&envelope, &receipt)
+            TargetBinding::OwnerOperation(owner) => AdmittedOwnerStep::new(&envelope, &receipt)
                 .ok()
-                .map(Admitted::Owner),
+                .map(|step| {
+                    Admitted::Owner(step.with_report(crate::rules::producers::report_source(
+                        owner.rule.id.as_str(),
+                    )))
+                }),
             _ => AdmittedStep::new(&envelope, &receipt)
                 .ok()
                 .map(Admitted::File),

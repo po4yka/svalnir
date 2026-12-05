@@ -181,7 +181,7 @@ fn each_declaration_is_complete_and_has_fixed_arguments() {
         assert!(producer.rule().modes.contains(&RuleMode::ManualEviction));
         assert!(!producer.rule().modes.contains(&RuleMode::AutomaticEviction));
         let revision: &str = if producer.extends() {
-            EXTENDED_RULE_REVISION
+            super::extended_revision(spec)
         } else {
             super::own_revision(spec)
         };
@@ -634,7 +634,10 @@ fn each_spec_names_the_scope_root_to_its_producer() {
             in_arguments
                 || in_environment
                 || spec.id == "simulator.devices"
-                || spec.selection.is_some(),
+                || spec.selection.is_some()
+                || spec
+                    .estimate
+                    .is_some_and(svalnir_core::action::ToolEstimateSource::is_report),
             "{}",
             spec.id
         );
@@ -1970,4 +1973,87 @@ fn a_device_set_that_is_a_link_refuses_the_runtime() {
             ..
         }))
     ));
+}
+
+fn container_root(home: &Home) -> PathBuf {
+    let root: PathBuf = home
+        .path
+        .join("Library/Containers/com.docker.docker/Data/vms/0/data");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Docker.raw"), vec![1_u8; 4096]).unwrap();
+    root
+}
+
+#[test]
+fn the_container_rules_prune_with_fixed_arguments_and_report_their_estimate() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let script: PathBuf = write_owner_script(&home.tools, "docker", "exit 0").unwrap();
+    let root: PathBuf = container_root(&home);
+    for (id, arguments, source) in [
+        (
+            "container.build-cache",
+            ["builder", "prune", "--force"],
+            svalnir_core::action::ToolEstimateSource::ContainerBuildCacheReport,
+        ),
+        (
+            "container.dangling-images",
+            ["image", "prune", "--force"],
+            svalnir_core::action::ToolEstimateSource::ContainerImageReport,
+        ),
+    ] {
+        let rule = registry.producer(id).unwrap();
+        assert_eq!(rule.spec().estimate, Some(source), "{id}");
+        assert_eq!(super::report_source(id), Some(source), "{id}");
+        let binding = bind(rule, &home, false).unwrap().binding;
+        assert_eq!(binding.operation, OwnerOperationKind::Prune, "{id}");
+        assert_eq!(binding.arguments, arguments, "{id}");
+        assert_eq!(binding.root_path.to_path_buf(), root, "{id}");
+        assert_eq!(binding.executable.path.to_path_buf(), script, "{id}");
+        assert!(binding.tool_estimate.is_none(), "{id}");
+        assert!(
+            binding_agrees(&binding, rule.operation(), &home.path),
+            "{id}"
+        );
+    }
+    assert_eq!(super::report_source("simulator.runtimes"), None);
+}
+
+#[test]
+fn an_engine_executable_that_the_group_can_change_gives_no_binding() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let script: PathBuf = write_owner_script(&home.tools, "docker", "exit 0").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o777)).unwrap();
+    container_root(&home);
+    for id in ["container.build-cache", "container.dangling-images"] {
+        let rule = registry.producer(id).unwrap();
+        assert!(
+            matches!(bind(rule, &home, false), Err(ProducerBindError::Bind(_))),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn only_the_two_container_rules_have_a_scope_that_is_an_observation() {
+    let rule = |id: &str, revision: &str| svalnir_core::rule::RuleRef {
+        id: id.parse().unwrap(),
+        revision: svalnir_core::id::RuleRevisionId::new(revision).unwrap(),
+    };
+    for (id, revision, observed) in [
+        ("container.build-cache", "r3", true),
+        ("container.dangling-images", "r1", true),
+        ("container.build-cache", "r2", false),
+        ("container.dangling-images", "r2", false),
+        ("simulator.runtimes", "r1", false),
+        ("homebrew.cleanup", "r2", false),
+        (crate::rules::fixture::OWNER_FIXTURE_RULE, "r1", false),
+    ] {
+        assert_eq!(
+            super::scope_is_observation(&rule(id, revision)),
+            observed,
+            "{id} {revision}"
+        );
+    }
 }

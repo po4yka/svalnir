@@ -1,5 +1,5 @@
 //! The usage report of a container engine for `container.build-cache`
-//! revision `r2` (`docs/CLEANUP_RULES.md` section 12, `container.build-cache`).
+//! revisions `r2` and `r3` (`docs/CLEANUP_RULES.md` section 12, `container.build-cache`).
 //!
 //! The report runs one fixed read query of the engine, `docker system df
 //! --format json`, and reports the totals and the reclaimable figures that
@@ -206,10 +206,26 @@ pub(crate) fn run_trusted_query(
     (query_arguments, max_output): (&[&str], usize),
 ) -> Result<(PathBuf, QueryOutput), &'static str> {
     let (executable, interpreter) = trusted(tool, principal)?;
+    run_bound_query(
+        &executable,
+        interpreter.as_ref(),
+        home,
+        tool.deadline,
+        (query_arguments, max_output),
+    )
+}
+
+pub(crate) fn run_bound_query(
+    executable: &ExecutableBinding,
+    interpreter: Option<&InterpreterBinding>,
+    home: &Path,
+    deadline: Duration,
+    (query_arguments, max_output): (&[&str], usize),
+) -> Result<(PathBuf, QueryOutput), &'static str> {
     let executable_path: PathBuf = executable.path.to_path_buf();
     // A script starts with its bound interpreter, as the owner executor
     // starts it, and the main text of the process is the interpreter.
-    let (program, object, mut arguments): (PathBuf, _, Vec<std::ffi::OsString>) = match &interpreter
+    let (program, object, mut arguments): (PathBuf, _, Vec<std::ffi::OsString>) = match interpreter
     {
         Some(interpreter) => {
             let path: PathBuf = interpreter.executable.path.to_path_buf();
@@ -240,7 +256,7 @@ pub(crate) fn run_trusted_query(
         environment: &environment,
         directory: home,
         max_output,
-        deadline: tool.deadline,
+        deadline,
     };
     match run_read_query(&query) {
         Ok(output) => Ok((executable_path, output)),
@@ -248,6 +264,29 @@ pub(crate) fn run_trusted_query(
         Err(QueryFailure::ExecutableChanged) => Err("tool_not_trusted"),
         Err(_) => Err("query_failed"),
     }
+}
+
+pub(crate) fn reported_size(
+    executable: &ExecutableBinding,
+    interpreter: Option<&InterpreterBinding>,
+    home: &Path,
+    objects: EngineObjects,
+) -> Option<Bytes> {
+    let (_, output) = run_bound_query(
+        executable,
+        interpreter,
+        home,
+        USAGE_DEADLINE,
+        (&USAGE_ARGUMENTS, MAX_USAGE_OUTPUT),
+    )
+    .ok()?;
+    if output.code != 0 || output.truncated {
+        return None;
+    }
+    parse_usage(&output.stdout)?
+        .into_iter()
+        .find(|figure| figure.objects == objects)?
+        .size_bytes
 }
 
 #[must_use]

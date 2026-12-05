@@ -293,7 +293,7 @@ pub struct RootSpec {
     pub sources: &'static [ConfigSource],
     /// The default location relative to the home directory. A discovery
     /// hint only.
-    pub default: &'static str,
+    pub default: Option<&'static str>,
     /// A value of a source that turns the cache off, as `GOCACHE=off`.
     pub disabled_value: Option<&'static str>,
     /// The units.
@@ -387,7 +387,7 @@ pub const PNPM: CacheSpec = CacheSpec {
     producer: "pnpm",
     roots: &[RootSpec {
         sources: &PNPM_SOURCES,
-        default: "Library/pnpm/store",
+        default: Some("Library/pnpm/store"),
         disabled_value: None,
         units: &[
             UnitSpec {
@@ -423,7 +423,7 @@ pub const YARN: CacheSpec = CacheSpec {
                 "cache-folder",
                 false,
             )],
-            default: "Library/Caches/Yarn",
+            default: Some("Library/Caches/Yarn"),
             disabled_value: None,
             units: &[UnitSpec {
                 relative: "v6",
@@ -438,7 +438,7 @@ pub const YARN: CacheSpec = CacheSpec {
                 "globalFolder",
                 false,
             )],
-            default: ".yarn/berry",
+            default: Some(".yarn/berry"),
             disabled_value: None,
             units: &[UnitSpec {
                 relative: "cache",
@@ -461,7 +461,7 @@ pub const GO: CacheSpec = CacheSpec {
     producer: "go",
     roots: &[RootSpec {
         sources: &[source(GO_ENV, ConfigFormat::Assignment, "GOCACHE", false)],
-        default: "Library/Caches/go-build",
+        default: Some("Library/Caches/go-build"),
         disabled_value: Some("off"),
         units: &[UnitSpec {
             relative: "",
@@ -513,7 +513,7 @@ pub const UV: CacheSpec = CacheSpec {
             "cache-dir",
             true,
         )],
-        default: ".cache/uv",
+        default: Some(".cache/uv"),
         disabled_value: None,
         units: &[UnitSpec {
             relative: "",
@@ -570,7 +570,7 @@ pub const HOMEBREW: CacheSpec = CacheSpec {
                 false,
             ),
         ],
-        default: "Library/Caches/Homebrew",
+        default: Some("Library/Caches/Homebrew"),
         disabled_value: None,
         units: &[UnitSpec {
             relative: "downloads",
@@ -613,7 +613,7 @@ pub const COCOAPODS: CacheSpec = CacheSpec {
             "cache_root",
             true,
         )],
-        default: "Library/Caches/CocoaPods",
+        default: Some("Library/Caches/CocoaPods"),
         disabled_value: None,
         units: &[UnitSpec {
             relative: "Pods",
@@ -678,7 +678,7 @@ fn declaration(spec: &CacheSpec) -> Result<RuleDeclaration, RegistryError> {
             .map(|root| {
                 Ok(ApprovedRoot {
                     base: RootBase::ProducerConfiguration,
-                    relative: path(root.default)?,
+                    relative: path(root.default.ok_or(RegistryError::Declaration("a root"))?)?,
                 })
             })
             .collect::<Result<Vec<ApprovedRoot>, RegistryError>>()?,

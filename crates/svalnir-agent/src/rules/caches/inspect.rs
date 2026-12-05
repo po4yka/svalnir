@@ -324,7 +324,10 @@ pub fn resolve(
         }
     }
     let Some((first, value)) = found.first() else {
-        return (RootResolution::Default, Some(home.join(root.default)));
+        return (
+            RootResolution::Default,
+            root.default.map(|default| home.join(default)),
+        );
     };
     let agrees: bool = found.iter().all(|(_, other)| match (value, other) {
         (Configured::Path(first), Configured::Path(other)) => first == other,

@@ -65,8 +65,9 @@ pub use guard::{
     homebrew_system_env, homebrew_user_env, mise_tracked_configs, mise_tracked_configs_with,
 };
 pub use specs::{
-    CCACHE_CACHE, GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE, MISE_INSTALLS, NPM_CACHE,
-    PIP_CACHE, PNPM_STORE, PRODUCER_SPECS, SIMULATOR_DEVICES, UV_CACHE, YARN_CACHE,
+    CCACHE_CACHE, CONDA_PACKAGES, GO_BUILD, GO_MODULES, HOMEBREW_CLEANUP, MISE_CACHE,
+    MISE_INSTALLS, NPM_CACHE, PIP_CACHE, PNPM_STORE, PRODUCER_SPECS, SIMULATOR_DEVICES, UV_CACHE,
+    YARN_CACHE,
 };
 
 use super::caches::config::{ConfigValue, paths_of, read_source};
@@ -230,10 +231,14 @@ pub const OWNER_SCOPE_NOT_FIXED_ROOT: &str = "owner_scope_not_fixed_root";
 /// configured location: `simulator.devices` acts on the default device set
 /// of the user, which `simctl` uses with no option.
 fn fixed_scope_root(spec: &ProducerSpec, home: &Path) -> Option<PathBuf> {
-    (spec.root.sources.is_empty()
-        && spec.default_below.is_none()
-        && spec.location == LocationForm::NotAccepted)
-        .then(|| home.join(spec.root.default))
+    spec.root
+        .default
+        .filter(|_| {
+            spec.root.sources.is_empty()
+                && spec.default_below.is_none()
+                && spec.location == LocationForm::NotAccepted
+        })
+        .map(|default| home.join(default))
 }
 
 /// The stable code of a guard that refuses the operation.
@@ -398,8 +403,12 @@ const GIBIBYTE: u64 = 1 << 30;
 fn declared_root(spec: &ProducerSpec) -> Result<ApprovedRoot, RegistryError> {
     Ok(ApprovedRoot {
         base: RootBase::ProducerConfiguration,
-        relative: LosslessPath::from_bytes(spec.root.default)
-            .map_err(|_| RegistryError::Declaration("a root"))?,
+        relative: spec
+            .root
+            .default
+            .or_else(|| spec.root.sources.first().map(|source| source.file))
+            .and_then(|relative| LosslessPath::from_bytes(relative).ok())
+            .ok_or(RegistryError::Declaration("a root"))?,
     })
 }
 

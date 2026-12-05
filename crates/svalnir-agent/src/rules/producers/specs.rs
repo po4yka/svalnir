@@ -68,7 +68,7 @@ const FROM_FILES: &str = "The root comes from the configuration files of the pro
 /// configuration key for it.
 const MISE_CACHE_ROOT: RootSpec = RootSpec {
     sources: &[],
-    default: "Library/Caches/mise",
+    default: Some("Library/Caches/mise"),
     disabled_value: None,
     units: &[],
 };
@@ -76,7 +76,7 @@ const MISE_CACHE_ROOT: RootSpec = RootSpec {
 /// The directory of the installed tool versions of mise.
 const MISE_INSTALLS_ROOT: RootSpec = RootSpec {
     sources: &[],
-    default: ".local/share/mise/installs",
+    default: Some(".local/share/mise/installs"),
     disabled_value: None,
     units: &[],
 };
@@ -90,7 +90,7 @@ const GO_MODULE_ROOT: RootSpec = RootSpec {
         tilde: false,
         list: false,
     }],
-    default: "go/pkg/mod",
+    default: Some("go/pkg/mod"),
     disabled_value: None,
     units: &[],
 };
@@ -121,7 +121,7 @@ const NPM_ROOT: RootSpec = RootSpec {
         tilde: true,
         list: false,
     }],
-    default: ".npm",
+    default: Some(".npm"),
     disabled_value: None,
     units: &[],
 };
@@ -131,7 +131,7 @@ const NPM_ROOT: RootSpec = RootSpec {
 /// command gives `--isolated`, so pip reads no configuration file.
 const PIP_ROOT: RootSpec = RootSpec {
     sources: &[],
-    default: "Library/Caches/pip",
+    default: Some("Library/Caches/pip"),
     disabled_value: None,
     units: &[],
 };
@@ -553,7 +553,7 @@ pub const PIP_CACHE: ProducerSpec = ProducerSpec {
 
 const CCACHE_ROOT: RootSpec = RootSpec {
     sources: &[],
-    default: "Library/Caches/ccache",
+    default: Some("Library/Caches/ccache"),
     disabled_value: None,
     units: &[],
 };
@@ -607,10 +607,75 @@ pub const CCACHE_CACHE: ProducerSpec = ProducerSpec {
     selected: None,
 };
 
+const CONDA_ROOT: RootSpec = RootSpec {
+    sources: &[ConfigSource {
+        file: ".condarc",
+        format: ConfigFormat::YamlFirstOfSequence,
+        key: "pkgs_dirs",
+        tilde: true,
+        list: false,
+    }],
+    default: None,
+    disabled_value: None,
+    units: &[],
+};
+
+pub const CONDA_PACKAGES: ProducerSpec = ProducerSpec {
+    id: "conda.packages",
+    producer: "conda",
+    base: ProducerBase::Own {
+        rebuild_cost: RebuildCost::Medium,
+    },
+    layout: "conda-pkgs-root",
+    kind: OwnerOperationKind::Prune,
+    bound: OwnerOperationBound::Unbounded,
+    bound_reason: "conda reads its configuration files, which the binding does not have, and the interpreter loads modules of conda. conda checks only the environments that it lists for links into the package cache.",
+    root: &CONDA_ROOT,
+    exclusions: &[],
+    executables: &[
+        Location::Home("miniforge3/bin/conda"),
+        Location::Home("miniconda3/bin/conda"),
+        Location::Home("anaconda3/bin/conda"),
+        Location::Absolute("/opt/homebrew/Caskroom/miniforge/base/bin/conda"),
+        Location::Absolute("/opt/homebrew/Caskroom/miniconda/base/bin/conda"),
+    ],
+    interpreters: &[
+        (Location::Home("miniforge3/bin/python"), None),
+        (Location::Home("miniconda3/bin/python"), None),
+        (Location::Home("anaconda3/bin/python"), None),
+        (
+            Location::Absolute("/opt/homebrew/Caskroom/miniforge/base/bin/python"),
+            None,
+        ),
+        (
+            Location::Absolute("/opt/homebrew/Caskroom/miniconda/base/bin/python"),
+            None,
+        ),
+    ],
+    arguments: &[
+        Part::Literal("clean"),
+        Part::Literal("--packages"),
+        Part::Literal("--tarballs"),
+        Part::Literal("--yes"),
+    ],
+    environment: &[HOME, SYSTEM_PATH, ("CONDA_PKGS_DIRS", Part::ScopeRoot)],
+    deadline_seconds: 300,
+    effect: "conda removes each extracted package that no listed environment uses and each downloaded package archive of the package cache. The environment names the measured root as the one package cache.",
+    regeneration: "A later install downloads each removed package again and needs a channel that still has it.",
+    whole_cache: true,
+    default_below: None,
+    guard: Guard::None,
+    processes: &["conda", "mamba", "python*", "Python"],
+    markers: &[Marker::File("urls.txt")],
+    lookup: "The root is the first entry of `pkgs_dirs` of `~/.condarc`, or a configured location; the rule has no default root. Svalnir runs no query and gives the root to conda in `CONDA_PKGS_DIRS`.",
+    location: LocationForm::Itself,
+    selected: None,
+};
+
 /// The device set of the simulator devices of the user.
 const SIMULATOR_DEVICES_ROOT: RootSpec = RootSpec {
     sources: &[],
-    default: "Library/Developer/CoreSimulator/Devices",
+    default: Some("Library/Developer/CoreSimulator/Devices"),
     disabled_value: None,
     units: &[],
 };
@@ -670,7 +735,7 @@ pub const SIMULATOR_DEVICES: ProducerSpec = ProducerSpec {
 };
 
 /// The rules of this module, in the sequence of the report.
-pub const PRODUCER_SPECS: [ProducerSpec; 12] = [
+pub const PRODUCER_SPECS: [ProducerSpec; 13] = [
     MISE_CACHE,
     MISE_INSTALLS,
     UV_CACHE,
@@ -683,4 +748,5 @@ pub const PRODUCER_SPECS: [ProducerSpec; 12] = [
     PIP_CACHE,
     SIMULATOR_DEVICES,
     CCACHE_CACHE,
+    CONDA_PACKAGES,
 ];

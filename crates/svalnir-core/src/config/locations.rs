@@ -9,7 +9,7 @@ pub const MAX_CACHE_LOCATIONS: usize = 64;
 
 const MAX_CLEAR_LOCATIONS: usize = 16;
 
-pub const CACHE_LOCATION_RULES: [(&str, usize); 24] = [
+pub const CACHE_LOCATION_RULES: [(&str, usize); 25] = [
     ("cargo.registry-cache", MAX_CLEAR_LOCATIONS),
     ("gradle.caches", MAX_CLEAR_LOCATIONS),
     ("maven.repository", MAX_CLEAR_LOCATIONS),
@@ -34,6 +34,7 @@ pub const CACHE_LOCATION_RULES: [(&str, usize); 24] = [
     ("npm.content-cache", 1),
     ("yarn.cache", 1),
     ("pip.cache", 1),
+    ("conda.packages", 1),
 ];
 
 fn path_problem(path: &ConfigPath) -> Option<&'static str> {

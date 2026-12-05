@@ -182,6 +182,32 @@ fn one(text: &str, format: ConfigFormat, key: &str) -> Vec<String> {
 }
 
 #[test]
+fn the_sequence_format_gives_the_first_entry_of_a_top_level_sequence() {
+    let format = ConfigFormat::YamlFirstOfSequence;
+    let block = "envs_dirs:\n  - /envs\npkgs_dirs:\n  # cache\n  - '~/pkgs' # first\n  - /other\n";
+    assert_eq!(one(block, format, "pkgs_dirs"), ["~/pkgs"]);
+    let column = "pkgs_dirs:\n- /pkgs\n";
+    assert_eq!(one(column, format, "pkgs_dirs"), ["/pkgs"]);
+    let flow = "pkgs_dirs: [ \"/flow\", /second ]\n";
+    assert_eq!(one(flow, format, "pkgs_dirs"), ["/flow"]);
+    assert_eq!(
+        one("pkgs_dirs: []\n", format, "pkgs_dirs"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        one("pkgs_dirs:\nchannels: []\n", format, "pkgs_dirs"),
+        Vec::<String>::new()
+    );
+    assert_eq!(one("pkgs_dirs: /scalar\n", format, "pkgs_dirs"), [""]);
+    assert_eq!(one("pkgs_dirs: [/open\n", format, "pkgs_dirs"), [""]);
+    assert_eq!(one("pkgs_dirs:\n  nested: /x\n", format, "pkgs_dirs"), [""]);
+    assert_eq!(
+        one("other:\n  pkgs_dirs:\n    - /x\n", format, "pkgs_dirs"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn each_format_gives_the_top_level_values_of_its_key() {
     let ini = "\u{feff}; comment\nstore-dir = ~/a ; moved\nstore-dir=\"~/b;c\"\n[section]\nstore-dir=~/c\n";
     assert_eq!(one(ini, ConfigFormat::Ini, "store-dir"), ["~/a", "~/b;c"]);
@@ -268,7 +294,9 @@ fn a_tool_that_is_not_installed_has_its_default_root_absent() {
             assert_eq!(report.resolution, RootResolution::Default, "{}", spec.id);
             assert_eq!(
                 report.path.as_deref(),
-                Some(home.path.join(root.default).as_path())
+                root.default
+                    .map(|default| home.path.join(default))
+                    .as_deref()
             );
             assert_eq!(report.outcome, RootOutcome::Absent, "{}", spec.id);
             assert_eq!(report.units, []);

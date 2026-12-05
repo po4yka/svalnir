@@ -35,6 +35,7 @@ pub enum ConfigFormat {
     /// `key: value` lines with no indentation, as `.yarnrc.yml` of Yarn 2
     /// and later and `config.yaml` of `CocoaPods`.
     YamlTopLevel,
+    YamlFirstOfSequence,
     /// `key = "value"` lines, as `uv.toml`. The first `[table]` line ends
     /// the top level.
     TomlTopLevel,
@@ -149,6 +150,9 @@ pub fn find_values(text: &str, format: ConfigFormat, key: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     // A byte order mark is not a part of the first key.
     let text: &str = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if format == ConfigFormat::YamlFirstOfSequence {
+        return first_sequence_items(text, key);
+    }
     for line in text.lines() {
         let trimmed: &str = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -171,7 +175,7 @@ pub fn find_values(text: &str, format: ConfigFormat, key: &str) -> Vec<String> {
                 .split_once(char::is_whitespace)
                 .filter(|(name, _)| unquote(name) == key)
                 .map(|(_, value)| value),
-            ConfigFormat::YamlTopLevel => {
+            ConfigFormat::YamlTopLevel | ConfigFormat::YamlFirstOfSequence => {
                 // A line with indentation is in a nested map.
                 if line.starts_with(char::is_whitespace) {
                     continue;
@@ -193,6 +197,56 @@ pub fn find_values(text: &str, format: ConfigFormat, key: &str) -> Vec<String> {
     found
 }
 
+fn first_sequence_items(text: &str, key: &str) -> Vec<String> {
+    let format: ConfigFormat = ConfigFormat::YamlFirstOfSequence;
+    let mut found: Vec<String> = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.starts_with(char::is_whitespace) || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if unquote(name.trim()) != key {
+            continue;
+        }
+        let value: &str = strip_comment(value.trim(), format);
+        if let Some(inner) = value.strip_prefix('[') {
+            let Some(items) = inner.strip_suffix(']') else {
+                found.push(String::new());
+                continue;
+            };
+            if let Some(first) = items
+                .split(',')
+                .map(str::trim)
+                .find(|item| !item.is_empty())
+            {
+                found.push(unquote(first).to_owned());
+            }
+            continue;
+        }
+        if !value.is_empty() {
+            found.push(String::new());
+            continue;
+        }
+        while let Some(next) = lines.peek() {
+            let trimmed: &str = next.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                lines.next();
+                continue;
+            }
+            if let Some(item) = trimmed.strip_prefix("- ") {
+                found.push(unquote(strip_comment(item.trim(), format)).to_owned());
+            } else if next.starts_with(char::is_whitespace) {
+                found.push(String::new());
+            }
+            break;
+        }
+    }
+    found
+}
+
 /// `value` with a trailing comment removed. A value in quotes ends at its
 /// closing quote. In an unquoted value, a comment of the `ini` syntax of
 /// npm starts at the first `;` or `#`; in the other syntaxes, a comment
@@ -206,13 +260,14 @@ fn strip_comment(value: &str, format: ConfigFormat) -> &str {
     }
     let start: Option<usize> = match format {
         ConfigFormat::Ini => value.find([';', '#']),
-        ConfigFormat::YamlTopLevel | ConfigFormat::TomlTopLevel | ConfigFormat::SpaceSeparated => {
-            value
-                .char_indices()
-                .zip(value.chars().skip(1))
-                .find(|((_, before), after)| before.is_whitespace() && *after == '#')
-                .map(|((index, _), _)| index)
-        }
+        ConfigFormat::YamlTopLevel
+        | ConfigFormat::YamlFirstOfSequence
+        | ConfigFormat::TomlTopLevel
+        | ConfigFormat::SpaceSeparated => value
+            .char_indices()
+            .zip(value.chars().skip(1))
+            .find(|((_, before), after)| before.is_whitespace() && *after == '#')
+            .map(|((index, _), _)| index),
         ConfigFormat::Assignment => None,
     };
     start.map_or(value, |start| value[..start].trim_end())

@@ -1431,3 +1431,59 @@ fn the_ccache_rule_clears_the_marked_cache_named_in_its_environment() {
         crate::rules::caches::LocationForm::NotAccepted
     );
 }
+
+#[test]
+fn the_conda_rule_takes_its_root_from_condarc_or_a_location_and_has_no_default() {
+    let home = Home::new();
+    let registry: ReviewedRules = home.registry();
+    let script: PathBuf = write_owner_script(&home.tools, "conda", "exit 0").unwrap();
+    let conda = registry.producer("conda.packages").unwrap();
+    fs::create_dir_all(home.path.join(".conda/pkgs")).unwrap();
+    fs::write(home.path.join(".conda/pkgs/urls.txt"), b"").unwrap();
+    let report = conda.scope(&home.host());
+    assert_eq!(report.path, None);
+    assert_eq!(report.outcome, RootOutcome::NoPath);
+    let root: PathBuf = home.path.join("conda-pkgs");
+    fs::create_dir_all(&root).unwrap();
+    home.write(
+        ".condarc",
+        b"channels:\n  - conda-forge\npkgs_dirs:\n  - ~/conda-pkgs # first\n  - /opt/other\n",
+    );
+    assert_eq!(
+        conda.scope(&home.host()).outcome,
+        RootOutcome::Refused(OWNER_SCOPE_UNMARKED)
+    );
+    fs::write(
+        root.join("urls.txt"),
+        b"https://conda.anaconda.org/x.conda\n",
+    )
+    .unwrap();
+    let report = conda.scope(&home.host());
+    assert_eq!(report.path.as_deref(), Some(root.as_path()));
+    assert_eq!(report.outcome, RootOutcome::Examined);
+    let binding = bind(conda, &home, false).unwrap().binding;
+    assert_eq!(binding.executable.path.to_path_buf(), script);
+    assert_eq!(
+        binding.arguments,
+        ["clean", "--packages", "--tarballs", "--yes"]
+    );
+    assert_eq!(binding.operation, OwnerOperationKind::Prune);
+    assert_eq!(binding.bound, OwnerOperationBound::Unbounded);
+    assert!(
+        binding
+            .environment
+            .iter()
+            .any(|entry| entry.name == "CONDA_PKGS_DIRS" && Path::new(&entry.value) == root)
+    );
+    assert!(binding_agrees(&binding, conda.operation(), &home.path));
+    home.write(".condarc", b"pkgs_dirs: ~/conda-pkgs\n");
+    assert_eq!(conda.scope(&home.host()).path, None);
+    let located: PathBuf = home.path.join("Located");
+    fs::create_dir_all(&located).unwrap();
+    fs::write(located.join("urls.txt"), b"").unwrap();
+    home.write(".condarc", b"pkgs_dirs: []\n");
+    let entries = [entry("conda.packages", located.clone())];
+    let report = conda.scope(&home.host_with(&entries));
+    assert_eq!(report.path.as_deref(), Some(located.as_path()));
+    assert_eq!(report.outcome, RootOutcome::Examined);
+}

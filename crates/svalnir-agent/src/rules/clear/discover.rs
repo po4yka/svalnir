@@ -32,7 +32,7 @@ use crate::rules::nested_git::{
 };
 use crate::rules::projects::UnitRecheck;
 use crate::rules::unit::{
-    Assessment, Collector, ObjectKind, ObjectSnapshot, RootView, UnitUnderMeasurement,
+    Assessment, Bounds, Collector, ObjectKind, ObjectSnapshot, RootView, UnitUnderMeasurement,
     elapsed_between, establish_charge, list_root, lstat, reason_of, target_evidence,
 };
 use crate::rules::xcode::ProducerProcesses;
@@ -115,26 +115,30 @@ impl ClearRule {
         // the cut list shows as superseded is superseded.
         let standings: Option<Vec<VersionStanding>> =
             super::version_standings(self.spec, &root.path, &names);
-        for (index, name) in names.into_iter().enumerate() {
-            let standing: Option<VersionStanding> = standings
-                .as_ref()
-                .and_then(|standings| standings.get(index).copied());
-            if !collector.has_candidate_room() {
-                completion = DiscoveryCompletion::CandidateLimitReached;
-                break;
-            }
-            if let Err(stopped) = collector.bounds.take_unit() {
-                completion = stopped;
-                break;
-            }
-            let (assessment, stopped) =
-                self.assess(input, &root, (name, standing), &mut collector)?;
-            if let Some(stopped) = stopped {
-                completion = stopped;
-                break;
-            }
-            collector.add(self.rule(), &root, assessment)?;
-        }
+        let items: Vec<(PathBuf, Option<VersionStanding>)> = names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let standing: Option<VersionStanding> = standings
+                    .as_ref()
+                    .and_then(|standings| standings.get(index).copied());
+                (name, standing)
+            })
+            .collect();
+        collector.assess_units(
+            self.rule(),
+            &root,
+            &items,
+            &mut completion,
+            |(name, standing), bounds, observed_at| {
+                self.assess(
+                    input,
+                    &root,
+                    (name.clone(), *standing),
+                    (bounds, observed_at),
+                )
+            },
+        )?;
         collector.finish(self.rule(), &root, completion)
     }
 
@@ -145,7 +149,7 @@ impl ClearRule {
         input: &ClearDiscoveryInput<'_>,
         root: &RootView,
         (name, standing): (PathBuf, Option<VersionStanding>),
-        collector: &mut Collector<'_>,
+        (bounds, observed_at): (&mut Bounds<'_>, Option<WallTime>),
     ) -> Result<(Assessment, Option<DiscoveryCompletion>), DiscoveryError> {
         let spec: &ClearSpec = self.spec;
         let path: PathBuf = root.path.join(&name);
@@ -237,7 +241,7 @@ impl ClearRule {
                     repositories: policy.as_ref(),
                 },
                 self.rule(),
-                &mut collector.bounds,
+                bounds,
                 &mut |relative: &Path, kind: EntryKind| {
                     (kind != EntryKind::Directory && has_refused_name(refuse, relative))
                         .then_some(SkipReason::ProtectedData)
@@ -247,13 +251,13 @@ impl ClearRule {
                 return Ok((assessment, stopped));
             }
         } else {
-            self.measure_file(&mut assessment, &path, &before, collector.bounds.wall_now());
+            self.measure_file(&mut assessment, &path, &before, bounds.wall_now());
         }
         if !assessment.reasons.is_empty() {
             return Ok((assessment, None));
         }
-        let now: Option<MonotonicNanos> = collector.bounds.monotonic_now();
-        self.assess_age(&mut assessment, &before, input.evidence, now, collector);
+        let now: Option<MonotonicNanos> = bounds.monotonic_now();
+        self.assess_age(&mut assessment, &before, input.evidence, now, observed_at);
         if lstat(&path).ok().as_ref() != Some(&before) {
             assessment.eligibility.identity_matches = Fact::NotSatisfied;
             assessment.reasons.insert(SkipReason::IdentityChanged);
@@ -334,7 +338,7 @@ impl ClearRule {
         before: &ObjectSnapshot,
         evidence: ProducerEvidence,
         now: Option<MonotonicNanos>,
-        collector: &Collector<'_>,
+        observed_at: Option<WallTime>,
     ) {
         let rule = self.rule();
         let required: Nanoseconds = rule.retention.minimum_age.max(rule.activity.quiescence);
@@ -350,7 +354,7 @@ impl ClearRule {
                 .map_or(own, |content| content.max(own))
         });
         let mut inactive_for: Option<Nanoseconds> = None;
-        let age: Fact = match (newest, collector.observed_at()) {
+        let age: Fact = match (newest, observed_at) {
             (Some(newest), Some(wall)) if newest > wall => {
                 assessment.reasons.insert(SkipReason::FutureTimestamp);
                 Fact::Unknown

@@ -1079,12 +1079,12 @@ fn the_quiet_period_of_the_settings_is_its_duration() {
 /// A Git source that counts its reads.
 struct Counted<'a> {
     inner: GitHeadActivity<'a>,
-    reads: std::cell::Cell<u32>,
+    reads: std::sync::atomic::AtomicU32,
 }
 
 impl HeadActivity for Counted<'_> {
     fn head_activity(&self, repository: &Repository) -> SourceReading {
-        self.reads.set(self.reads.get() + 1);
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.head_activity(repository)
     }
 }
@@ -1103,7 +1103,7 @@ fn the_inspection_reads_the_git_source_one_time_for_each_git_directory() {
     old_project(&home, "solo", at(BASE));
     let head = Counted {
         inner: GitHeadActivity::new(Ok(&home.git)),
-        reads: std::cell::Cell::new(0),
+        reads: std::sync::atomic::AtomicU32::new(0),
     };
     let transcripts = ClaudeTranscripts::for_home(Some(&home.path));
     let inspection = home.inspect_sources(
@@ -1126,7 +1126,7 @@ fn the_inspection_reads_the_git_source_one_time_for_each_git_directory() {
         .count();
     assert_eq!(measured, 3, "{:#?}", inspection.units);
     // Two units in `mono` share one Git directory.
-    assert_eq!(head.reads.get(), 2);
+    assert_eq!(head.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[test]

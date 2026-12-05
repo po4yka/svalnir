@@ -31,6 +31,7 @@ use crate::rules::model::{DiscoveryScope, RootBinding};
 use crate::rules::unit::{
     ObjectKind, ObjectSnapshot, RecordRead, RootView, WalkStop, lstat, read_record, walk_local,
 };
+use crate::rules::workers;
 use crate::scan::{
     CancellationToken, NoObserver, PrivateBytes, ScanClock, ScanCompletion, ScanLimits,
     ScanObserver, ScanRequest, ScanResult, run_scan,
@@ -689,10 +690,8 @@ impl Inspector<'_> {
         if is_in_project(path, self.home) {
             return Err(refused("root_in_project"));
         }
-        let units: Vec<CacheUnitReport> = root
-            .units
-            .iter()
-            .map(|unit| CacheUnitReport {
+        let units: Vec<CacheUnitReport> =
+            workers::UnitPool::new(root.units.len()).run(root.units, |_, unit| CacheUnitReport {
                 path: if unit.relative.is_empty() {
                     path.to_path_buf()
                 } else {
@@ -700,8 +699,7 @@ impl Inspector<'_> {
                 },
                 layout: unit.layout,
                 outcome: self.unit(&view, unit),
-            })
-            .collect();
+            });
         view.verify_unchanged()
             .map_err(|error| refused(refusal_name(&error)))?;
         Ok(units)

@@ -33,12 +33,12 @@
 //! and the newest time is at least the quiet period old. Each other case is
 //! `active`: an unknown last activity is never quiet.
 
-use std::cell::OnceCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -132,20 +132,20 @@ pub enum AgentListing {
 }
 
 /// The evidence of the reflog of `HEAD` for one repository.
-pub trait HeadActivity {
+pub trait HeadActivity: Sync {
     /// The newest modification time of the reflog of `HEAD` and of `HEAD`.
     fn head_activity(&self, repository: &Repository) -> SourceReading;
 }
 
 /// The evidence of the Claude Code transcripts for one project root.
-pub trait TranscriptActivity {
+pub trait TranscriptActivity: Sync {
     /// The newest modification time of a transcript of `root` or of a
     /// directory below it.
     fn transcript_activity(&self, root: &Path) -> SourceReading;
 }
 
 /// The evidence of the Paseo agents.
-pub trait AgentStatus {
+pub trait AgentStatus: Sync {
     /// The listing of the agents.
     fn agent_listing(&self) -> AgentListing;
 }
@@ -711,7 +711,7 @@ pub struct ClaudeTranscripts {
     projects: Option<Vec<PathBuf>>,
     /// The folders, each with the index of its `projects` directory, read on
     /// the first use.
-    folders: OnceCell<Result<Vec<(usize, OsString)>, &'static str>>,
+    folders: OnceLock<Result<Vec<(usize, OsString)>, &'static str>>,
 }
 
 impl ClaudeTranscripts {
@@ -721,7 +721,7 @@ impl ClaudeTranscripts {
     pub fn for_home(home: Option<&Path>) -> Self {
         Self {
             projects: home.map(|home| vec![home.join(".claude/projects")]),
-            folders: OnceCell::new(),
+            folders: OnceLock::new(),
         }
     }
 

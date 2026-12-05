@@ -862,7 +862,7 @@ pub type SharedEnvironment = std::sync::Arc<dyn DiscoveryEnvironment + Send + Sy
 #[derive(Debug, Clone, Copy)]
 pub struct SourceEnvironment<S>(pub S);
 
-impl<S: ProcessSource> ScanClock for SourceEnvironment<S> {
+impl<S: ProcessSource + Sync> ScanClock for SourceEnvironment<S> {
     fn now(&self) -> crate::scan::ScanTimestamp {
         crate::scan::ScanTimestamp {
             wall: self.0.wall_now().ok(),
@@ -871,7 +871,7 @@ impl<S: ProcessSource> ScanClock for SourceEnvironment<S> {
     }
 }
 
-impl<S: ProcessSource> DiscoveryEnvironment for SourceEnvironment<S> {
+impl<S: ProcessSource + Sync> DiscoveryEnvironment for SourceEnvironment<S> {
     fn xcode_evidence(&self, principal: Uid) -> XcodeEvidence {
         xcode_evidence(&self.0, principal)
     }

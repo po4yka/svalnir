@@ -38,6 +38,7 @@ use super::model::{
     SkipReason, SkippedUnit, TargetEvidence, UnitMeasurement,
 };
 use super::nested_git;
+use super::workers;
 use crate::platform::volume::{Locality, MountTable};
 use crate::scan::{
     CancellationToken, EntryKind, EntryRecord, PrivateBytes, RegionCause, ScanCompletion,
@@ -474,6 +475,9 @@ pub(super) struct Bounds<'a> {
     started: Instant,
     units_examined: u64,
     entries_examined: u64,
+    entry_limit: u64,
+    by_share: bool,
+    share_exhausted: bool,
 }
 
 impl<'a> Bounds<'a> {
@@ -484,7 +488,35 @@ impl<'a> Bounds<'a> {
             started: Instant::now(),
             units_examined: 0,
             entries_examined: 0,
+            entry_limit: control.limits.max_entries.get(),
+            by_share: false,
+            share_exhausted: false,
         })
+    }
+
+    fn settle(&mut self, measured: Measured) -> Measured {
+        if self.by_share
+            && matches!(
+                measured,
+                Measured::Stopped(DiscoveryCompletion::EntryLimitReached)
+            )
+        {
+            self.share_exhausted = true;
+            return Measured::Rejected(BTreeSet::from([SkipReason::MeasurementIncomplete]));
+        }
+        measured
+    }
+
+    fn for_unit(&self, share: u64) -> Self {
+        Self {
+            control: self.control,
+            started: self.started,
+            units_examined: 0,
+            entries_examined: 0,
+            entry_limit: share,
+            by_share: true,
+            share_exhausted: false,
+        }
     }
 
     pub(super) fn control(&self) -> &'a DiscoveryControl<'a> {
@@ -511,11 +543,7 @@ impl<'a> Bounds<'a> {
     }
 
     fn remaining_entries(&self) -> u64 {
-        self.control
-            .limits
-            .max_entries
-            .get()
-            .saturating_sub(self.entries_examined)
+        self.entry_limit.saturating_sub(self.entries_examined)
     }
 
     /// The reason the discovery must stop before more work, if there is
@@ -744,6 +772,13 @@ impl ScanObserver for UnitObserver<'_> {
     }
 }
 
+struct UnitRun {
+    assessment: Option<Assessment>,
+    stopped: Option<DiscoveryCompletion>,
+    entries: u64,
+    exhausted: bool,
+}
+
 /// The result of the measurement of one unit, with what the observer
 /// found besides the measurement.
 #[derive(Debug)]
@@ -823,8 +858,15 @@ fn measure_unit(
     classify: Classifier<'_>,
     (principal, defer_repositories, hard_links): (Uid, bool, &HardLinkPolicy),
 ) -> Result<MeasuredUnit, DiscoveryError> {
-    if let Some(completion) = bounds.stop() {
-        return Ok(MeasuredUnit::only(Measured::Stopped(completion)));
+    match bounds.stop() {
+        Some(DiscoveryCompletion::EntryLimitReached) if bounds.by_share => {
+            bounds.share_exhausted = true;
+            return Ok(MeasuredUnit::only(Measured::Rejected(BTreeSet::from([
+                SkipReason::MeasurementIncomplete,
+            ]))));
+        }
+        Some(completion) => return Ok(MeasuredUnit::only(Measured::Stopped(completion))),
+        None => {}
     }
     let ceiling: WorkCharge = rule.budget.per_candidate;
     // An unrecognized policy is neither the confined nor the shared policy:
@@ -909,8 +951,9 @@ fn measure_unit(
         link_names: observer.link_names,
         shared,
     };
+    let measured: Measured = bounds.settle(scan.conclude(unit, &ceiling));
     Ok(MeasuredUnit {
-        measured: scan.conclude(unit, &ceiling),
+        measured,
         newest_change,
         repository_marker,
     })
@@ -1361,6 +1404,102 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
+    pub(super) fn assess_units<T, A>(
+        &mut self,
+        rule: &Rule,
+        root: &RootView,
+        items: &[T],
+        completion: &mut DiscoveryCompletion,
+        assess: A,
+    ) -> Result<(), DiscoveryError>
+    where
+        T: Sync,
+        A: Fn(
+                &T,
+                &mut Bounds<'a>,
+                Option<WallTime>,
+            ) -> Result<(Assessment, Option<DiscoveryCompletion>), DiscoveryError>
+            + Sync
+            + Send,
+    {
+        let unit_room: u64 = u64::from(self.bounds.control.limits.max_units)
+            .saturating_sub(self.bounds.units_examined);
+        let count: usize = items
+            .len()
+            .min(usize::try_from(unit_room).unwrap_or(usize::MAX));
+        let units: u64 = u64::try_from(count).unwrap_or(u64::MAX).max(1);
+        let budget: u64 = self.bounds.remaining_entries();
+        let observed_at: Option<WallTime> = self.observed_at;
+        let pool: workers::UnitPool = workers::UnitPool::new(count);
+        let mut exhausted: bool = false;
+        let mut start: usize = 0;
+        while start < count {
+            if !self.has_candidate_room() {
+                *completion = DiscoveryCompletion::CandidateLimitReached;
+                return Ok(());
+            }
+            let candidate_room: usize = self
+                .bounds
+                .control
+                .limits
+                .max_candidates
+                .saturating_sub(self.candidates.len());
+            let size: usize = pool.workers().saturating_mul(4).min(candidate_room).max(1);
+            let end: usize = (start + size).min(count);
+            let base: &Self = self;
+            let runs: Vec<Result<UnitRun, DiscoveryError>> =
+                pool.run(&items[start..end], |index: usize, item: &T| {
+                    let position: u64 = u64::try_from(start + index).unwrap_or(u64::MAX);
+                    let share: u64 = budget / units + u64::from(position < budget % units);
+                    let mut bounds: Bounds<'a> = base.bounds.for_unit(share);
+                    if let Err(stopped) = bounds.take_unit() {
+                        return Ok(UnitRun {
+                            assessment: None,
+                            stopped: Some(stopped),
+                            entries: 0,
+                            exhausted: false,
+                        });
+                    }
+                    let (assessment, stopped) = assess(item, &mut bounds, observed_at)?;
+                    Ok(UnitRun {
+                        assessment: Some(assessment),
+                        stopped,
+                        entries: bounds.entries_examined,
+                        exhausted: bounds.share_exhausted,
+                    })
+                });
+            start = end;
+            for run in runs {
+                if !self.has_candidate_room() {
+                    *completion = DiscoveryCompletion::CandidateLimitReached;
+                    return Ok(());
+                }
+                let run: UnitRun = run?;
+                self.bounds.units_examined = self.bounds.units_examined.saturating_add(1);
+                self.bounds.entries_examined =
+                    self.bounds.entries_examined.saturating_add(run.entries);
+                exhausted |= run.exhausted;
+                if let Some(stopped) = run.stopped {
+                    *completion = stopped;
+                    return Ok(());
+                }
+                if let Some(assessment) = run.assessment {
+                    self.add(rule, root, assessment)?;
+                }
+            }
+        }
+        if count < items.len() {
+            if !self.has_candidate_room() {
+                *completion = DiscoveryCompletion::CandidateLimitReached;
+            } else if let Err(stopped) = self.bounds.take_unit() {
+                *completion = stopped;
+            }
+        } else if exhausted && *completion == DiscoveryCompletion::Finished {
+            *completion = DiscoveryCompletion::EntryLimitReached;
+        }
+        Ok(())
+    }
+
     /// The result. The root is examined again: a root that changed makes
     /// the result unusable.
     pub(super) fn finish(
@@ -1702,5 +1841,72 @@ mod link_names_tests {
         removed.note(object(10), 2, 4096);
         removed.note(object(10), 2, 4096);
         assert!(!removed.are_confined());
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::rules::model::DiscoveryLimits;
+    use crate::rules::registry::ReviewedRules;
+    use crate::rules::workers::{UnitPool, with_unit_workers};
+    use crate::scan::{CancellationToken, WallScanClock};
+
+    #[test]
+    fn a_cancel_during_the_walks_stops_each_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let base: PathBuf = fs::canonicalize(directory.path()).unwrap();
+        let units: Vec<PathBuf> = (0..6)
+            .map(|unit| {
+                let path: PathBuf = base.join(format!("u{unit}"));
+                fs::create_dir(&path).unwrap();
+                for file in 0..1500 {
+                    fs::write(path.join(file.to_string()), b"x").unwrap();
+                }
+                path
+            })
+            .collect();
+        let registry: ReviewedRules = ReviewedRules::new().unwrap();
+        let rule: &Rule = registry.cache("go.build-cache").unwrap().rule();
+        let cancel: CancellationToken = CancellationToken::new();
+        let control: DiscoveryControl<'_> = DiscoveryControl {
+            limits: DiscoveryLimits::default(),
+            cancel: &cancel,
+            clock: &WallScanClock,
+        };
+        let seen: AtomicU64 = AtomicU64::new(0);
+        let principal: Uid = Uid::new(fs::metadata(&base).unwrap().uid());
+        let pool: UnitPool = with_unit_workers(4, || UnitPool::new(units.len()));
+        let runs: Vec<(u64, bool)> = pool.run(&units, |_, path| {
+            let mut bounds: Bounds<'_> = Bounds::new(&control).unwrap();
+            let snapshot: ObjectSnapshot = lstat(path).unwrap();
+            let mut classify = |_: &Path, _: EntryKind| -> Option<SkipReason> {
+                if seen.fetch_add(1, Ordering::SeqCst) == 50 {
+                    cancel.cancel();
+                }
+                None
+            };
+            let unit: MeasuredUnit = measure_unit(
+                path,
+                &snapshot,
+                rule,
+                &mut bounds,
+                &mut classify,
+                (principal, false, &HardLinkPolicy::Refuse),
+            )
+            .unwrap();
+            (
+                bounds.entries_examined,
+                matches!(
+                    unit.measured,
+                    Measured::Stopped(DiscoveryCompletion::Cancelled)
+                ),
+            )
+        });
+        assert!(runs.iter().all(|(_, cancelled)| *cancelled), "{runs:?}");
+        let total: u64 = runs.iter().map(|(entries, _)| entries).sum();
+        assert!(total < 1_500, "{total}");
     }
 }

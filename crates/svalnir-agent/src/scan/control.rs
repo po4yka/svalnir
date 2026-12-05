@@ -41,7 +41,7 @@ impl CancellationToken {
 /// The host monotonic timeline belongs to the clock adapter of the
 /// platform. A scan does not define a second timeline: the caller gives a
 /// clock that reads that adapter.
-pub trait ScanClock {
+pub trait ScanClock: Sync {
     /// The time now. A value that the clock cannot give is `None`.
     fn now(&self) -> ScanTimestamp;
 }

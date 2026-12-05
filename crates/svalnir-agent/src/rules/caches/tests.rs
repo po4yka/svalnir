@@ -344,6 +344,26 @@ fn a_configured_pnpm_store_is_measured_with_its_private_figure() {
 }
 
 #[test]
+fn an_inspection_has_the_same_result_with_one_worker_and_with_more() {
+    use crate::rules::workers::with_unit_workers;
+
+    let home = Home::new();
+    home.write(
+        ".npmrc",
+        b"registry=https://registry.example\nstore-dir=~/stores/pnpm\n",
+    );
+    home.write("stores/pnpm/v10/files/00/content", &[7_u8; 4096]);
+    home.directory("stores/pnpm/v10/index");
+    let one = with_unit_workers(1, || home.inspect("pnpm.content-store"));
+    let many = with_unit_workers(4, || home.inspect("pnpm.content-store"));
+    assert_eq!(one, many);
+    assert!(matches!(
+        one.roots[0].units[0].outcome,
+        UnitOutcome::Measured(_)
+    ));
+}
+
+#[test]
 fn a_pnpm_unit_with_no_marker_is_not_measured() {
     let home = Home::new();
     home.write("Library/pnpm/store/v10/other", b"x");

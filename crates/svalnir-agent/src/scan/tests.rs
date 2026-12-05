@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -1362,13 +1362,12 @@ fn a_name_that_is_not_utf8_keeps_its_bytes() {
 
 /// A clock that gives a new known time for each call.
 struct StepClock {
-    calls: Cell<u64>,
+    calls: AtomicU64,
 }
 
 impl ScanClock for StepClock {
     fn now(&self) -> ScanTimestamp {
-        let call: u64 = self.calls.get();
-        self.calls.set(call + 1);
+        let call: u64 = self.calls.fetch_add(1, Ordering::SeqCst);
         ScanTimestamp {
             wall: Some(
                 WallTime::from_unix(1_800_000_000 + i64::try_from(call).unwrap(), 0).unwrap(),
@@ -1382,7 +1381,7 @@ impl ScanClock for StepClock {
 fn the_result_has_the_times_of_the_clock_of_the_caller() {
     let tree = TempTree::new("clock");
     let clock = StepClock {
-        calls: Cell::new(0),
+        calls: AtomicU64::new(0),
     };
     let result: ScanResult = run_scan(
         &request(&tree.root, ScanLimits::default()),
@@ -1392,7 +1391,7 @@ fn the_result_has_the_times_of_the_clock_of_the_caller() {
     )
     .unwrap();
 
-    assert_eq!(clock.calls.get(), 2);
+    assert_eq!(clock.calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         result.started.monotonic_ns,
         Some(MonotonicNanos::new(5_000))
@@ -1414,13 +1413,12 @@ fn the_result_has_the_times_of_the_clock_of_the_caller() {
 /// A clock that gives only a wall-clock time, one second later for each
 /// call, and one time that goes back.
 struct WallStepClock {
-    calls: Cell<i64>,
+    calls: AtomicI64,
 }
 
 impl ScanClock for WallStepClock {
     fn now(&self) -> ScanTimestamp {
-        let call: i64 = self.calls.get();
-        self.calls.set(call + 1);
+        let call: i64 = self.calls.fetch_add(1, Ordering::SeqCst);
         // The second call is one hour before the start.
         let seconds: i64 = if call == 1 { -3_600 } else { call };
         ScanTimestamp {
@@ -1440,7 +1438,7 @@ fn the_longest_duration_stops_the_scan_on_the_clock_of_the_caller() {
     // 1,000, 2,000, 3,000, and 4,000 ns after the start, so the fourth
     // name is not read.
     let clock = StepClock {
-        calls: Cell::new(0),
+        calls: AtomicU64::new(0),
     };
     let stopped: ScanResult = run_scan(
         &request(
@@ -1465,7 +1463,7 @@ fn the_longest_duration_stops_the_scan_on_the_clock_of_the_caller() {
     assert_eq!(stopped.regions[0].cause, RegionCause::Deadline);
     assert_eq!(stopped.regions[0].cause.kind(), RegionKind::Incomplete);
     // The start, four checks, and the finish.
-    assert_eq!(clock.calls.get(), 6);
+    assert_eq!(clock.calls.load(Ordering::SeqCst), 6);
     assert_eq!(stopped.limits.max_duration, Some(Nanoseconds::new(3_500)));
 
     // A limit of zero stops the scan before the first name.
@@ -1479,7 +1477,7 @@ fn the_longest_duration_stops_the_scan_on_the_clock_of_the_caller() {
         ),
         &CancellationToken::new(),
         &StepClock {
-            calls: Cell::new(0),
+            calls: AtomicU64::new(0),
         },
         &mut NoObserver,
     )
@@ -1499,7 +1497,7 @@ fn the_longest_duration_stops_the_scan_on_the_clock_of_the_caller() {
         ),
         &CancellationToken::new(),
         &StepClock {
-            calls: Cell::new(0),
+            calls: AtomicU64::new(0),
         },
         &mut NoObserver,
     )
@@ -1518,7 +1516,7 @@ fn a_clock_with_only_a_wall_time_measures_the_longest_duration() {
     // and 3 s after the start: the limit of 2.5 s stops the scan before
     // the third name.
     let clock = WallStepClock {
-        calls: Cell::new(0),
+        calls: AtomicI64::new(0),
     };
     let stopped: ScanResult = run_scan(
         &request(

@@ -43,7 +43,7 @@ use crate::rules::model::{
 };
 use crate::rules::nested_git::RepositoryPolicy;
 use crate::rules::unit::{
-    Assessment, Collector, ObjectKind, ObjectSnapshot, RootView, UnitUnderMeasurement,
+    Assessment, Bounds, Collector, ObjectKind, ObjectSnapshot, RootView, UnitUnderMeasurement,
     elapsed_between, establish_charge, lstat, target_evidence,
 };
 use crate::scan::CancellationToken;
@@ -333,22 +333,13 @@ impl ProjectRule {
         let root: RootView = RootView::open(&scope, mounts)?;
         let mut collector: Collector<'_> = Collector::new(&control)?;
         let mut completion: DiscoveryCompletion = completion_of(outcome);
-        for unit in units {
-            if let Err(stopped) = collector.bounds.take_unit() {
-                completion = stopped;
-                break;
-            }
-            if !collector.has_candidate_room() {
-                completion = DiscoveryCompletion::CandidateLimitReached;
-                break;
-            }
-            let (assessment, stopped) = self.assess(input, &root, unit, &mut collector)?;
-            if let Some(stopped) = stopped {
-                completion = stopped;
-                break;
-            }
-            collector.add(self.rule(), &root, assessment)?;
-        }
+        collector.assess_units(
+            self.rule(),
+            &root,
+            units,
+            &mut completion,
+            |unit, bounds, observed_at| self.assess(input, &root, unit, (bounds, observed_at)),
+        )?;
         let discovery = collector.finish(self.rule(), &root, completion)?;
         let candidates: Vec<DiscoveredCandidate> = discovery.candidates;
         Ok((
@@ -368,7 +359,7 @@ impl ProjectRule {
         input: &ProjectDiscoveryInput<'_>,
         root: &RootView,
         unit: &ProjectUnitReport,
-        collector: &mut Collector<'_>,
+        (bounds, observed_at): (&mut Bounds<'_>, Option<WallTime>),
     ) -> Result<(Assessment, Option<DiscoveryCompletion>), DiscoveryError> {
         let relative: PathBuf = unit
             .path
@@ -443,7 +434,7 @@ impl ProjectRule {
                 repositories: policy.as_ref(),
             },
             self.rule(),
-            &mut collector.bounds,
+            bounds,
             &mut |_, _| None,
         )?;
         if stopped.is_some() {
@@ -458,7 +449,7 @@ impl ProjectRule {
             unit.recency.as_ref(),
             input.request.include_active,
             input.request.keep_newest_checkouts,
-            collector.observed_at(),
+            observed_at,
         );
         if lstat(&unit.path).ok().as_ref() != Some(&before) {
             assessment.eligibility.identity_matches = Fact::NotSatisfied;

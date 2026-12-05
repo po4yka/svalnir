@@ -285,6 +285,140 @@ fn a_proposed_clear_rule_is_not_examined_for_a_manual_eviction() {
 // Families
 // ---------------------------------------------------------------------
 
+fn limited(home: &Home, max_entries: u64, cancel: &CancellationToken) -> EvictionDiscovery {
+    let host: DiscoveryHost = home.host();
+    manual_registry().discover_for_eviction(
+        &EvictionRequest {
+            host: &host,
+            purpose: &RuleMode::ManualEviction,
+            rules: Some(&[RuleId::new(super::CARGO_REGISTRY.id).unwrap()]),
+            volumes: None,
+            known: None,
+            limits: DiscoveryLimits {
+                max_entries: svalnir_core::quantity::EntryCount::new(max_entries),
+                ..DiscoveryLimits::default()
+            },
+            cancel,
+            projects: None,
+        },
+        &month_later(),
+    )
+}
+
+fn shape(home: &Home, discovery: &EvictionDiscovery) -> (bool, Vec<String>, Vec<String>) {
+    (
+        discovery.complete,
+        candidates(home, discovery),
+        discovery
+            .roots
+            .iter()
+            .map(|report| format!("{:?}", report.result))
+            .collect(),
+    )
+}
+
+fn many_units() -> Home {
+    let home = Home::new();
+    home.write(".cargo/registry/index/index.crates.io-1/config.json", b"{}");
+    home.write(".cargo/registry/cache/a/one.crate", b"crate");
+    for name in ["b", "c", "d", "e", "f"] {
+        for file in 0..5 {
+            home.write(
+                &format!(".cargo/registry/cache/{name}/{file}.crate"),
+                b"crate",
+            );
+        }
+    }
+    home
+}
+
+#[test]
+fn the_units_of_a_discovery_have_equal_entry_shares_and_the_same_result_with_any_worker_count() {
+    use crate::rules::workers::with_unit_workers;
+
+    let home = many_units();
+    let cancel = CancellationToken::new();
+    for budget in [24_u64, 30, 1_000_000] {
+        let one = with_unit_workers(1, || limited(&home, budget, &cancel));
+        let many = with_unit_workers(4, || limited(&home, budget, &cancel));
+        assert_eq!(shape(&home, &one), shape(&home, &many), "{budget}");
+    }
+    let small = with_unit_workers(4, || limited(&home, 24, &cancel));
+    assert_eq!(
+        candidates(&home, &small),
+        [".cargo/registry/cache/a"],
+        "{small:?}"
+    );
+    let root: PathBuf = home.path.join(".cargo/registry/cache");
+    assert_eq!(
+        skip_reasons(&small, &root, "b"),
+        [SkipReason::MeasurementIncomplete]
+    );
+    let full = with_unit_workers(4, || limited(&home, 1_000_000, &cancel));
+    assert_eq!(candidates(&home, &full).len(), 6, "{full:?}");
+}
+
+fn equal_units(count: usize) -> Home {
+    let home = Home::new();
+    home.write(".cargo/registry/index/index.crates.io-1/config.json", b"{}");
+    for unit in 0..count {
+        for file in 0..5 {
+            home.write(
+                &format!(".cargo/registry/cache/u{unit}/{file}.crate"),
+                b"crate",
+            );
+        }
+    }
+    home
+}
+
+#[test]
+fn the_first_units_get_the_remainder_of_the_entry_budget() {
+    use crate::rules::workers::with_unit_workers;
+
+    let home = equal_units(6);
+    let cancel = CancellationToken::new();
+    let needed: u64 = (1_u64..40)
+        .find(|share| {
+            let all = with_unit_workers(1, || limited(&home, share * 6, &cancel));
+            candidates(&home, &all).len() == 6
+        })
+        .unwrap();
+    assert_eq!(needed, 5);
+    let budget: u64 = 6 * (needed - 1) + 3;
+    let root: PathBuf = home.path.join(".cargo/registry/cache");
+    for workers in [1, 4] {
+        let result = with_unit_workers(workers, || limited(&home, budget, &cancel));
+        assert_eq!(
+            candidates(&home, &result),
+            [
+                ".cargo/registry/cache/u0",
+                ".cargo/registry/cache/u1",
+                ".cargo/registry/cache/u2"
+            ],
+            "{workers} {needed} {result:?}"
+        );
+        for later in ["u3", "u4", "u5"] {
+            assert_eq!(
+                skip_reasons(&result, &root, later),
+                [SkipReason::MeasurementIncomplete]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cancel_stops_each_worker_of_a_discovery() {
+    use crate::rules::workers::with_unit_workers;
+
+    let home = many_units();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let discovery = with_unit_workers(4, || limited(&home, 1_000_000, &cancel));
+    assert!(!discovery.complete, "{discovery:?}");
+    assert!(candidates(&home, &discovery).is_empty(), "{discovery:?}");
+}
+
 #[test]
 fn cargo_clears_the_archives_and_the_sources_and_keeps_git_bin_and_index() {
     let home = Home::new();

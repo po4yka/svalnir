@@ -115,6 +115,8 @@ pub mod regret;
 #[cfg(unix)]
 mod unit;
 #[cfg(unix)]
+pub(crate) mod workers;
+#[cfg(unix)]
 pub mod worktrees;
 #[cfg(unix)]
 mod xcode;

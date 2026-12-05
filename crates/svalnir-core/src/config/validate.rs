@@ -11,12 +11,14 @@ use super::reader::{Context, Read, TableReader, join_path};
 use super::schema::{
     AgentConfig, AppBudget, AppBudgetId, AutomaticMode, BundleId, CacheCleanup, Cleanup,
     CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, GuardedFolder, History,
-    MAX_QUIET_PERIOD, MIN_QUIET_PERIOD, MemoryGuard, Privacy, Profile, ProjectCleanup, Protections,
-    RestartPolicy, SCHEMA_VERSION, ScanSettings, ValidatedConfig, VolumeSelector,
+    IdleSessionEntry, MAX_IDLE_PERIOD, MAX_QUIET_PERIOD, MIN_IDLE_PERIOD, MIN_QUIET_PERIOD,
+    MemoryGuard, Privacy, Profile, ProjectCleanup, Protections, RestartPolicy, SCHEMA_VERSION,
+    ScanSettings, ValidatedConfig, VolumeSelector,
 };
 use super::template::{TEMPLATE_REVISION, Template};
 use crate::id::RuleId;
 use crate::quantity::{Bytes, EntryCount};
+use crate::session::{AGENT_TABLE, AgentKind};
 
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
@@ -769,6 +771,70 @@ fn read_app_budgets(context: &mut Context, table: &mut TableReader<'_>) -> (Vec<
     (budgets, count)
 }
 
+fn read_idle_session(
+    context: &mut Context,
+    mut table: TableReader<'_>,
+    seen: &mut BTreeSet<AgentKind>,
+) -> Option<IdleSessionEntry> {
+    let agent_text = table.text(context, "agent");
+    let agent: Option<AgentKind> =
+        table
+            .require(context, "agent", agent_text)
+            .and_then(|(path, text)| {
+                let kinds: Vec<&str> = AGENT_TABLE
+                    .iter()
+                    .map(|entry| entry.kind.as_str())
+                    .collect();
+                let Some(agent) = AGENT_TABLE
+                    .iter()
+                    .map(|entry| entry.kind)
+                    .find(|kind| kind.as_str() == text)
+                else {
+                    context.report(
+                        FindingCode::UnknownValue,
+                        &path,
+                        format!("use one of {}", kinds.join(", ")),
+                    );
+                    return None;
+                };
+                if !seen.insert(agent) {
+                    context.report(
+                        FindingCode::DuplicateIdentifier,
+                        &path,
+                        "an earlier entry has the same `agent`",
+                    );
+                }
+                Some(agent)
+            });
+    let period_path: String = table.key_path("idle_period");
+    let period_read = match table.duration(context, "idle_period") {
+        Read::Valid(period) if !(MIN_IDLE_PERIOD..=MAX_IDLE_PERIOD).contains(&period) => {
+            context.report(
+                FindingCode::OutOfRange,
+                &period_path,
+                "must be from 30m to 7d",
+            );
+            Read::Invalid
+        }
+        other => other,
+    };
+    let idle_period: Option<Duration> = table.require(context, "idle_period", period_read);
+    table.finish(context);
+    Some(IdleSessionEntry {
+        agent: agent?,
+        idle_period: idle_period?,
+    })
+}
+
+fn read_idle_sessions(context: &mut Context, table: &mut TableReader<'_>) -> Vec<IdleSessionEntry> {
+    let mut seen: BTreeSet<AgentKind> = BTreeSet::new();
+    table
+        .table_array(context, "idle_sessions", AGENT_TABLE.len())
+        .into_iter()
+        .filter_map(|entry| read_idle_session(context, entry, &mut seen))
+        .collect()
+}
+
 fn read_memory_guard(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -816,6 +882,7 @@ fn read_memory_guard(
     let protected_executable_paths: Vec<ConfigPath> = read_paths(context, executable_texts);
     let (app_budgets, budget_tables): (Vec<AppBudget>, bool) =
         read_app_budgets(context, &mut table);
+    let idle_sessions: Vec<IdleSessionEntry> = read_idle_sessions(context, &mut table);
     table.finish(context);
 
     let enabled: bool = value_or(enabled, defaults.enabled);
@@ -850,6 +917,7 @@ fn read_memory_guard(
         protected_bundle_ids,
         protected_executable_paths,
         app_budgets,
+        idle_sessions,
     };
     (memory_guard, grace)
 }

@@ -54,6 +54,7 @@ mod candidates;
 mod command_line;
 mod context;
 mod derived;
+mod idle_sessions;
 mod inventory;
 #[cfg(target_os = "macos")]
 mod launchd;
@@ -108,6 +109,7 @@ pub use derived::{
     CpuSample, CpuUsage, DerivedMetrics, DerivedUnavailable, FootprintGrowth, FootprintSample,
     GrowthWindow, cpu_usage, derive_between, footprint_growth,
 };
+pub use idle_sessions::idle_session_candidates;
 pub use inventory::{
     ADAPTER_ID, ADAPTER_REVISION, CLOCK_DOMAIN, CollectError, CollectionContext, DISK_READ_METRIC,
     DISK_WRITTEN_METRIC, ForegroundState, Omissions, ProcessCollector, ProcessMetrics,

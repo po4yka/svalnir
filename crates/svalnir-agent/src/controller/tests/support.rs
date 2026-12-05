@@ -426,7 +426,7 @@ fn source() -> Source {
     }
 }
 
-fn observation<T>(
+pub(crate) fn observation<T>(
     metric_id: MetricId,
     scope: Scope,
     value: Option<T>,
@@ -517,6 +517,7 @@ pub(crate) fn memory(
             sample: sample(at),
         }],
         applications,
+        session_processes: Vec::new(),
         inventory: Some(InventoryEvidence {
             coverage: Coverage::Complete,
             sample: sample(at),

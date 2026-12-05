@@ -1991,3 +1991,54 @@ fn a_cache_location_with_a_problem_has_a_finding() {
         &at(0, "extra"),
     );
 }
+
+#[test]
+fn an_idle_session_entry_names_an_agent_and_an_idle_period() {
+    let config: ValidatedConfig = valid(example(POLICY_SPEC));
+    let entries = &config.memory_guard().idle_sessions;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].agent, crate::session::AgentKind::ClaudeCode);
+    assert_eq!(entries[0].idle_period, Duration::from_mins(45));
+    let none: ValidatedConfig = valid(&spec_with(
+        "[[memory_guard.idle_sessions]]\nagent = \"claude_code\"\nidle_period = \"45m\"\n",
+        "",
+    ));
+    assert_eq!(none.memory_guard().idle_sessions, Vec::new());
+}
+
+#[test]
+fn an_idle_period_below_thirty_minutes_is_out_of_range() {
+    assert_one(
+        &spec_with("idle_period = \"45m\"", "idle_period = \"29m\""),
+        FindingCode::OutOfRange,
+        "memory_guard.idle_sessions[0].idle_period",
+    );
+    assert_one(
+        &spec_with("idle_period = \"45m\"", "idle_period = \"8d\""),
+        FindingCode::OutOfRange,
+        "memory_guard.idle_sessions[0].idle_period",
+    );
+    valid(&spec_with("idle_period = \"45m\"", "idle_period = \"30m\""));
+}
+
+#[test]
+fn an_idle_session_entry_needs_a_known_and_unique_agent() {
+    assert_one(
+        &spec_with("agent = \"claude_code\"", "agent = \"cursor\""),
+        FindingCode::UnknownValue,
+        "memory_guard.idle_sessions[0].agent",
+    );
+    assert_one(
+        &spec_with("idle_period = \"45m\"\n", ""),
+        FindingCode::MissingKey,
+        "memory_guard.idle_sessions[0].idle_period",
+    );
+    assert_one(
+        &spec_with(
+            "idle_period = \"45m\"\n",
+            "idle_period = \"45m\"\n\n[[memory_guard.idle_sessions]]\nagent = \"claude_code\"\nidle_period = \"1h\"\n",
+        ),
+        FindingCode::DuplicateIdentifier,
+        "memory_guard.idle_sessions[1].agent",
+    );
+}

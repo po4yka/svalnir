@@ -183,6 +183,17 @@ The command reads the key from the configuration revision in effect at each call
 
 The key binds a request that a client marks as a request of a coding agent: the MCP server marks each of its `apply` requests, and a coding agent in a shell that follows the skill of the product gives `--coding-agent`. A process of the same user that runs `clean apply` with no `--coding-agent` is not bound by the key, as [THREAT_MODEL.md](THREAT_MODEL.md) section 3 states for each same-user client. The command reads the key before it writes the request, and the agent does not read the key at admission. So a request that reached the queue before a revision with `false` took effect is executed, and a `config apply` between the read and the write of one request does not stop that request. This build has the key in code; no host run examined it.
 
+### Idle coding-agent sessions
+
+The optional `[[memory_guard.idle_sessions]]` array (backlog task `SES-12`, owner decisions of 2026-11-30 and 2026-12-01) makes the background processes of an idle coding-agent session preferred candidates of the memory guard in a pressure incident (section 10). It has at most one entry for each agent kind. With no entry, the guard gives no session candidate, and the agent reads no session marker for the guard.
+
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `agent` | String | Yes | The kind of the coding agent: a kind of the agent table of [RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 11 (`claude_code`, `gemini_cli`). An unknown kind is `unknown_value`, and a second entry for the same kind is `duplicate_identifier` |
+| `idle_period` | Duration | Yes | How long the session record must report the idle state before the processes of the session are candidates. The minimum is `30m` and the maximum is `7d` (`out_of_range`) |
+
+An entry is not a trigger and not a timer: it changes the candidate order of a memory incident only. An entry for a kind with no session record source (`gemini_cli`) is valid and gives no candidate, because no record reports the idle state of such a session.
+
 ## 4. Illustrative complete policy values
 
 The following expands the README example with proposed explicit bounds and timing fields. Numbers demonstrate relationships, not suitable settings for every Mac. Application identity, rule readiness, grants, and actual release defaults still need implementation and validation.
@@ -259,6 +270,10 @@ footprint_recover = "3GiB"
 over_limit_for = "30s"
 cooldown = "10m"
 restart = "never"
+
+[[memory_guard.idle_sessions]]
+agent = "claude_code"
+idle_period = "45m"
 
 [cleanup.projects]
 quiet_period = "24h"
@@ -443,12 +458,13 @@ All overlapping memory trigger episodes share the principal's incident ceiling. 
 
 Prefer configured disposable workloads and explicitly configured applications before broadly eligible background applications, then use declared termination priority, verified budget violation, footprint, and deterministic identity tie-breaking. A managed job ranks before a broadly eligible application. The configuration has no declared termination priority field yet, so the evaluation does not use one. Unknown optional growth does not become a fabricated zero; unknown required attribution blocks selection.
 
-Owner decision of 2026-11-30 (planned, not in this build and not in the configuration parser): an optional table of the memory guard makes the background processes of an idle coding-agent session preferred candidates ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 11). An entry names the kind of the coding agent and an idle period with a minimum of 30 minutes. These rules apply:
+Owner decision of 2026-11-30, in code by backlog task `SES-12` and not validated on a host: the optional `[[memory_guard.idle_sessions]]` array (section 3, "Idle coding-agent sessions") makes the background processes of an idle coding-agent session preferred candidates ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 11). An entry names the kind of the coding agent and an idle period with a minimum of 30 minutes. These rules apply:
 
 - The session attribution changes the candidate order only. It is not a trigger: with no pressure incident, nothing is stopped, and no timer ends a session.
-- A candidate of an idle session ranks after the configured disposable workloads and the explicitly configured applications, and before the broadly eligible background applications. A session is idle when its record reports the idle state for the idle period or longer.
+- A candidate of an idle session ranks after the applications with a budget and the managed jobs, and before the broadly eligible background applications. Among the session candidates, the larger footprint ranks first. A session is idle when its record reports the idle state for the idle period or longer. Only the global pressure trigger admits a session candidate; an application budget never does.
+- A session candidate is one process of the user with a marker of the kind of the entry, attributed `attached` to an open session of that kind, with no application or job association. The `eligible_groups` key does not apply to it: the entry is the selection.
 - The agent process of the session is not a candidate through this table. A session that is busy, and a session whose state or attribution is `unknown`, give no preferred candidate.
-- **Target form.** Owner decision of 2026-12-01: the guard can select one process target for this table, a background process of an idle session with its session marker, and not the instance of a terminal or of an editor that the process can be a member of. This changes the rule that a guard selects an application or a job instance and never one process ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 3); that rule applies until backlog task `SES-12` changes it with its implementation. The limit of the rule "System executable" stays manual only. Until `SES-12` is in code, the table gives no candidate.
+- **Target form.** Owner decision of 2026-12-01: the guard can select one process target for this table, a background process of an idle session with its session marker, and not the instance of a terminal or of an editor that the process can be a member of. This changes the rule that a guard selects an application or a job instance and never one process ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 3). The plan seals the session facts of the process, and the executor reads them again before each signal: a fact that changed or is not known gives no signal. The limit of the rule "System executable" stays manual only.
 - Each hard protection applies with no exception. The limit of the rule "System executable" for a manual stop ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 8) does not apply to an automatic plan.
 - The incident ceiling, the cooldowns, the observation windows, the foreground protection, and the `[protections]` table apply as for each other candidate.
 

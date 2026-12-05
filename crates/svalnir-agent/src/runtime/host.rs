@@ -26,6 +26,7 @@ use svalnir_core::policy::{
 };
 use svalnir_core::process::{Pid, Uid};
 use svalnir_core::quantity::{Bytes, Nanoseconds};
+use svalnir_core::session::attribute_sessions;
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
@@ -50,7 +51,8 @@ use crate::platform::memory::context::{Clock as HostClock, CollectionContext};
 use crate::platform::memory::{collect_memory_snapshot, collect_pressure};
 use crate::platform::process::{
     CollectionContext as ProcessContext, DarwinProcessSource, ProcessCollector, ProcessSnapshot,
-    ProcessSource, application_candidates, control_plane_of_this_process, instance_count,
+    ProcessSource, application_candidates, control_plane_of_this_process, idle_session_candidates,
+    instance_count, session_records, session_snapshot,
 };
 use crate::platform::sleep::SleepContinuity;
 use crate::platform::volume::{MountedVolume, collect_capacity, volume_at};
@@ -387,6 +389,7 @@ fn startup_data_volume() -> Option<MountedVolume> {
     }
 }
 
+    home_directory: LosslessPath,
 /// The evidence that the process inventory is complete. A denied identity
 /// query is a process of a different user, which is out of the scope of
 /// the inventory. A query that failed for a different cause can be a
@@ -508,6 +511,24 @@ impl Collector for SystemCollector {
         let sleep: Reading<Nanoseconds> = observed.as_ref().map_or(
             Reading::Unavailable(UnavailableReason::NotCollected),
             |observation| observation.reading.clone(),
+                if memory
+                    .pressure
+                    .as_ref()
+                    .and_then(|pressure| pressure.value())
+                    .is_some_and(|state| *state != PressureState::Normal)
+                {
+                    let report = attribute_sessions(&session_snapshot(&DarwinProcessSource::new()));
+                    let home: std::path::PathBuf = self.home_directory.to_path_buf();
+                    memory.session_processes = idle_session_candidates(
+                        &processes,
+                        &report,
+                        &session_records(&report, Some(&home)),
+                        &ProtectionContext {
+                            principal: self.principal,
+                            control_plane: control_plane.as_deref(),
+                        },
+                    );
+                }
         );
         sample.sleep_time = observed;
         if !sleep.is_available() {
@@ -659,6 +680,7 @@ pub fn system_parts(
         )),
         footprint: Box::new(ProcessFootprint),
         store,
+        home_directory: home_directory.clone(),
         capabilities: Some(capability_summary(state_directory)),
     };
     Ok(SystemParts {

@@ -134,6 +134,11 @@ pub enum ReasonDetail {
     ExceedsIncidentLimit,
     PassCountExhausted,
     ApplicationSlotsExhausted,
+
+    SessionNotIdle,
+    SessionAgentProcess,
+    SessionUnknown,
+    SessionProcessInInstance,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

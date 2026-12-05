@@ -47,7 +47,8 @@ pub(super) fn check_leftover<S: ProcessSource>(
         return SessionCheck::NotInReport;
     };
     let facts: SessionFacts = SessionFacts::of(current);
-    if facts == *sealed && facts.is_leftover() {
+    let idle_session: bool = sealed.attribution == SessionAttribution::Attached && !sealed.leftover;
+    if facts == *sealed && (facts.is_leftover() || idle_session) {
         return SessionCheck::Same;
     }
     if current.markers != sealed.markers {

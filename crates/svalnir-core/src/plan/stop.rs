@@ -1,5 +1,6 @@
 use super::context::{
-    PlanBuildError, PlanContext, PlanOutcome, PlanParts, PlanPreview, SizeEstimate, TargetPreview,
+    AutomaticSeal, PlanBuildError, PlanContext, PlanOutcome, PlanParts, PlanPreview, SizeEstimate,
+    TargetPreview,
 };
 use super::mode::{PlanMode, StopKind};
 use super::protections::{ProcessProtection, process_protection};
@@ -367,6 +368,7 @@ fn build_process_targets_plan(
     limits: &StopLimits,
     inputs: &[ProcessTargetInput<'_>],
     leftovers_only: bool,
+    automatic: Option<&AutomaticSeal>,
 ) -> Result<PlanOutcome, PlanBuildError> {
     context.validity()?;
     context.canonical_authority()?;
@@ -440,17 +442,20 @@ fn build_process_targets_plan(
     let plan: Option<Plan> = if targets.is_empty() {
         None
     } else {
-        Some(context.seal(PlanParts {
-            targets,
-            steps,
-            limits: PlanLimits {
-                work: None,
-                execution_deadline: limits.execution_deadline,
-                grace: strategy.grace(),
-                verification_window: limits.verification_window,
-                escalation: kind.escalation(),
+        Some(context.seal_automatic(
+            PlanParts {
+                targets,
+                steps,
+                limits: PlanLimits {
+                    work: None,
+                    execution_deadline: limits.execution_deadline,
+                    grace: strategy.grace(),
+                    verification_window: limits.verification_window,
+                    escalation: kind.escalation(),
+                },
             },
-        })?)
+            automatic,
+        )?)
     };
     Ok(PlanOutcome {
         mode,
@@ -485,6 +490,7 @@ pub fn build_leftover_stop_plan(
         &request.limits,
         &inputs,
         true,
+        None,
     )
 }
 
@@ -524,5 +530,43 @@ pub fn build_session_end_plan(
         &request.limits,
         &inputs,
         false,
+        None,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct IdleSessionStopRequest<'a> {
+    pub target: LeftoverTarget<'a>,
+    pub protection: &'a ProtectionContext<'a>,
+    pub strategy: StopStrategy,
+    pub limits: StopLimits,
+    pub automatic: AutomaticSeal,
+}
+
+pub fn build_idle_session_stop_plan(
+    context: &PlanContext<'_>,
+    request: &IdleSessionStopRequest<'_>,
+) -> Result<PlanOutcome, PlanBuildError> {
+    let facts: &SessionFacts = &request.target.facts;
+    if facts.markers.is_empty()
+        || facts.leftover
+        || facts.attribution != crate::session::SessionAttribution::Attached
+    {
+        return Err(PlanBuildError::Plan(PlanError::Binding));
+    }
+    let input: ProcessTargetInput<'_> = ProcessTargetInput {
+        target_id: &request.target.target_id,
+        process: request.target.process,
+        facts: Some(facts),
+        steps: &request.target.steps,
+    };
+    build_process_targets_plan(
+        context,
+        request.protection,
+        request.strategy,
+        &request.limits,
+        std::slice::from_ref(&input),
+        false,
+        Some(&request.automatic),
     )
 }

@@ -18,7 +18,8 @@ use super::window::{
     QualificationWindow, QualifyingSample, WindowEvidence, WindowReport, WindowStep, advance,
 };
 use crate::config::{
-    AppBudget, BundleId, EligibleGroup, GlobalTrigger, MemoryGuard, ValidatedConfig,
+    AppBudget, BundleId, EligibleGroup, GlobalTrigger, IdleSessionEntry, MemoryGuard,
+    ValidatedConfig,
 };
 use crate::file::LosslessPath;
 use crate::grant::ProtectionTable;
@@ -26,6 +27,7 @@ use crate::id::{ApplicationInstanceId, MembershipSnapshotId};
 use crate::observation::{Coverage, MetricId, Observation, Sample, Scope, ScopeKind, metric};
 use crate::process::{ProcessAssociation, ProcessIdentity, VerifiedMembership};
 use crate::quantity::{Bytes, Nanoseconds};
+use crate::session::{AgentKind, SessionAttribution, SessionFacts, SessionState};
 use crate::state::PressureState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,6 +48,34 @@ pub struct ApplicationCandidate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionProcessCandidate {
+    pub candidate_id: MembershipSnapshotId,
+    pub process: ProcessIdentity,
+    pub kind: AgentKind,
+    pub facts: SessionFacts,
+    pub state: SessionState,
+    pub agent_process: bool,
+    pub idle_for: Option<Nanoseconds>,
+    pub foreground: ForegroundStatus,
+    pub footprint: Observation<Bytes>,
+    pub hard_protection: ProtectionFact,
+}
+
+impl SessionProcessCandidate {
+    pub fn name(&self) -> String {
+        let executable: String = self.process.executable.as_ref().map_or_else(
+            || format!("pid {}", self.process.pid.get()),
+            |executable| {
+                let bytes: &[u8] = executable.path.as_bytes();
+                let last: &[u8] = bytes.rsplit(|byte| *byte == b'/').next().unwrap_or(bytes);
+                String::from_utf8_lossy(last).into_owned()
+            },
+        );
+        format!("{} session: {executable}", self.kind.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryEvidence {
     pub coverage: Coverage,
     pub sample: Sample,
@@ -56,6 +86,7 @@ pub struct MemorySnapshot {
     pub pressure: Option<Observation<PressureState>>,
     pub corroborating: Vec<CorroboratingEvidence>,
     pub applications: Vec<ApplicationCandidate>,
+    pub session_processes: Vec<SessionProcessCandidate>,
     pub inventory: Option<InventoryEvidence>,
     pub application_list_may_be_stale: bool,
 }
@@ -64,10 +95,12 @@ impl MemorySnapshot {
     fn bounded(&self) -> (Cow<'_, Self>, bool) {
         if self.corroborating.len() <= MAX_CORROBORATING
             && self.applications.len() <= MAX_APPLICATION_CANDIDATES
+            && self.session_processes.len() <= MAX_APPLICATION_CANDIDATES
         {
             return (Cow::Borrowed(self), false);
         }
-        let cut: bool = self.applications.len() > MAX_APPLICATION_CANDIDATES;
+        let cut: bool = self.applications.len() > MAX_APPLICATION_CANDIDATES
+            || self.session_processes.len() > MAX_APPLICATION_CANDIDATES;
         let mut bounded: Self = self.clone();
         bounded.corroborating.truncate(MAX_CORROBORATING);
         if bounded.applications.len() > MAX_APPLICATION_CANDIDATES {
@@ -76,6 +109,14 @@ impl MemorySnapshot {
                 .sort_by(|left, right| left.membership_snapshot.cmp(&right.membership_snapshot));
             bounded.applications.truncate(MAX_APPLICATION_CANDIDATES);
             bounded.application_list_may_be_stale = true;
+        }
+        if bounded.session_processes.len() > MAX_APPLICATION_CANDIDATES {
+            bounded
+                .session_processes
+                .sort_by(|left, right| left.candidate_id.cmp(&right.candidate_id));
+            bounded
+                .session_processes
+                .truncate(MAX_APPLICATION_CANDIDATES);
         }
         (Cow::Owned(bounded), cut)
     }
@@ -176,6 +217,7 @@ pub struct MemoryEvaluation {
 pub enum ApplicationKind {
     Application,
     ManagedJob,
+    SessionProcess,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -897,6 +939,7 @@ struct ApplicationChecks<'a> {
 struct Checked<'a> {
     decision: ApplicationDecision,
     identity: Option<Identity<'a>>,
+    session: Option<&'a SessionProcessCandidate>,
     group_eligible: bool,
     budget: Option<&'a BudgetTrigger>,
 }
@@ -917,6 +960,7 @@ impl<'a> ApplicationChecks<'a> {
         let group: EligibleGroup = match kind {
             ApplicationKind::Application => EligibleGroup::BackgroundUserApplications,
             ApplicationKind::ManagedJob => EligibleGroup::ManagedJobs,
+            ApplicationKind::SessionProcess => return false,
         };
         self.guard.eligible_groups.contains(&group)
     }
@@ -1075,8 +1119,155 @@ impl<'a> ApplicationChecks<'a> {
         Checked {
             decision,
             identity,
+            session: None,
             group_eligible,
             budget,
+        }
+    }
+
+    fn session_reasons(&self, candidate: &SessionProcessCandidate) -> Vec<Explanation> {
+        use DecisionReason as Reason;
+        use ReasonDetail as Detail;
+        let mut reasons: Vec<Explanation> = Vec::new();
+        let mut add = |reason: Reason, detail: Detail| {
+            push_reason(&mut reasons, Explanation::new(reason, detail));
+        };
+        let process: &ProcessIdentity = &candidate.process;
+        let processes: &[ProcessIdentity] = std::slice::from_ref(process);
+        match candidate.hard_protection {
+            ProtectionFact::Protected => add(Reason::HardProtected, Detail::ProductProtection),
+            ProtectionFact::Unknown => add(Reason::MetricUnavailable, Detail::ProtectionUnknown),
+            ProtectionFact::NotProtected => {}
+        }
+        let protections = self.context.config.protections();
+        let bundle_protected: bool = claimed_bundle_ids(processes).any(|claimed| {
+            protections
+                .protected_bundle_ids
+                .iter()
+                .chain(&self.guard.protected_bundle_ids)
+                .any(|protected| bundle_matches(protected, claimed))
+        });
+        if bundle_protected {
+            add(Reason::UserExcluded, Detail::ProtectedBundleId);
+        }
+        match &process.executable {
+            Some(executable) => {
+                if self.protected_paths.covers(&executable.path) {
+                    add(Reason::UserExcluded, Detail::ProtectedExecutablePath);
+                }
+                if !is_canonical(&executable.path) {
+                    add(Reason::MetricUnavailable, Detail::PathNotCanonical);
+                }
+            }
+            None => add(Reason::MetricUnavailable, Detail::ExecutableUnknown),
+        }
+        if self.protected_paths.unresolved {
+            add(Reason::MetricUnavailable, Detail::HomeDirectoryUnknown);
+        }
+        if self.guard.protect_foreground {
+            match candidate.foreground {
+                ForegroundStatus::Foreground => {
+                    add(Reason::UserExcluded, Detail::ForegroundProtected);
+                }
+                ForegroundStatus::Unknown => {
+                    add(Reason::MetricUnavailable, Detail::ForegroundUnknown);
+                }
+                ForegroundStatus::Background => {}
+            }
+        }
+        if process.uid != self.context.principal {
+            add(Reason::TargetNotEligible, Detail::OtherUser);
+        }
+        if !matches!(process.association, ProcessAssociation::Unattributed) {
+            add(Reason::TargetNotEligible, Detail::SessionProcessInInstance);
+        }
+        let entry: Option<&IdleSessionEntry> = self
+            .guard
+            .idle_sessions
+            .iter()
+            .find(|entry| entry.agent == candidate.kind);
+        let Some(entry) = entry else {
+            add(Reason::TargetNotEligible, Detail::GroupNotEligible);
+            return reasons;
+        };
+        if candidate.agent_process {
+            add(Reason::TargetNotEligible, Detail::SessionAgentProcess);
+        }
+        let marked: bool = candidate.facts.markers.of(candidate.kind).is_some();
+        match (candidate.facts.attribution, candidate.state) {
+            (SessionAttribution::Unknown, _) | (_, SessionState::Unknown) => {
+                add(Reason::MetricUnavailable, Detail::SessionUnknown);
+            }
+            (SessionAttribution::Attached, SessionState::Open)
+                if marked && !candidate.facts.leftover =>
+            {
+                let idle: bool = candidate
+                    .idle_for
+                    .is_some_and(|idle_for| idle_for >= nanoseconds(entry.idle_period));
+                if !idle {
+                    add(Reason::TargetNotEligible, Detail::SessionNotIdle);
+                }
+            }
+            _ => add(Reason::TargetNotEligible, Detail::SessionNotIdle),
+        }
+        reasons
+    }
+
+    fn check_session(&self, candidate: &'a SessionProcessCandidate) -> Checked<'a> {
+        let mut reasons: Vec<Explanation> = self.session_reasons(candidate);
+        let mut add = |explanation: Explanation| push_reason(&mut reasons, explanation);
+        if self.list_cut {
+            add(Explanation::new(
+                DecisionReason::MetricStale,
+                ReasonDetail::ApplicationListCut,
+            ));
+        }
+        let scope: Scope = Scope::process(candidate.process.generation_id.clone());
+        let assessed = assess(
+            &candidate.footprint,
+            &metric::PROCESS_FOOTPRINT_BYTES,
+            ScopeCheck::Exact(&scope),
+            self.context.clock,
+            self.max_age,
+        );
+        let footprint: Option<Bytes> = assessed.as_ref().ok().map(|usable| *usable.value);
+        let problem: Option<EvidenceProblem> = assessed.err();
+        if let Some(problem) = &problem {
+            add(problem.explanation());
+        }
+        let name: String = candidate.name();
+        let cooldown: Option<Explanation> = self
+            .evaluation
+            .next_state
+            .cooldowns
+            .iter()
+            .filter(|entry| entry.application.eq_ignore_ascii_case(&name))
+            .find_map(|entry| entry.cooldown.reason(self.context.clock));
+        if let Some(explanation) = cooldown {
+            add(explanation);
+        }
+        let decision: ApplicationDecision = ApplicationDecision {
+            membership_snapshot: candidate.candidate_id.clone(),
+            instance_id: None,
+            kind: Some(ApplicationKind::SessionProcess),
+            name: Some(name),
+            process_count: 1,
+            foreground: candidate.foreground,
+            budget_id: None,
+            footprint,
+            evidence: evidence_report(&candidate.footprint, self.context.clock, problem),
+            decision: decision_of(&reasons),
+            reasons,
+            rank: None,
+            admission: Vec::new(),
+            first_intervention: false,
+        };
+        Checked {
+            decision,
+            identity: None,
+            session: Some(candidate),
+            group_eligible: false,
+            budget: None,
         }
     }
 
@@ -1090,7 +1281,9 @@ impl<'a> ApplicationChecks<'a> {
                 budget_id: budget.budget_id.clone(),
             });
         }
-        if checked.group_eligible && self.evaluation.global.state == TriggerState::Ready {
+        if (checked.group_eligible || checked.session.is_some())
+            && self.evaluation.global.state == TriggerState::Ready
+        {
             admission.push(AdmissionTrigger::GlobalPressure);
         }
         admission
@@ -1107,17 +1300,25 @@ fn budget_violation(checked: &Checked<'_>) -> bool {
     }
 }
 
-fn rank_key<'a>(checked: &'a Checked<'_>) -> (bool, bool, bool, Reverse<Bytes>, &'a str) {
+fn rank_key<'a>(checked: &'a Checked<'_>) -> (bool, u8, bool, Reverse<Bytes>, &'a str) {
+    let tier: u8 = match (checked.session, checked.identity) {
+        (Some(_), _) => 1,
+        (None, Some(identity)) if identity.kind == ApplicationKind::ManagedJob => 0,
+        (None, _) => 2,
+    };
     (
         checked.budget.is_none(),
-        checked
-            .identity
-            .is_none_or(|identity| identity.kind != ApplicationKind::ManagedJob),
+        tier,
         !budget_violation(checked),
         Reverse(checked.decision.footprint.unwrap_or(Bytes::ZERO)),
-        checked
-            .identity
-            .map_or("", |identity| identity.instance_id.as_str()),
+        checked.session.map_or_else(
+            || {
+                checked
+                    .identity
+                    .map_or("", |identity| identity.instance_id.as_str())
+            },
+            |session| session.candidate_id.as_str(),
+        ),
     )
 }
 
@@ -1147,6 +1348,12 @@ pub fn plan_intervention(
         .applications
         .iter()
         .map(|candidate| checks.check(candidate))
+        .chain(
+            snapshot
+                .session_processes
+                .iter()
+                .map(|candidate| checks.check_session(candidate)),
+        )
         .collect();
     for entry in &mut checked {
         if entry.decision.decision == CandidateDecision::Eligible {
@@ -1210,7 +1417,7 @@ fn first_intervention(
                     push_reason(&mut blocked_by, *reason);
                 }
             }
-            if entry.group_eligible {
+            if entry.group_eligible || entry.session.is_some() {
                 for reason in &evaluation.global.reasons {
                     push_reason(&mut blocked_by, *reason);
                 }

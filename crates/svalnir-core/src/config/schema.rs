@@ -224,7 +224,18 @@ pub struct MemoryGuard {
     pub protected_bundle_ids: Vec<BundleId>,
     pub protected_executable_paths: Vec<ConfigPath>,
     pub app_budgets: Vec<AppBudget>,
+    pub idle_sessions: Vec<IdleSessionEntry>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleSessionEntry {
+    pub agent: crate::session::AgentKind,
+    pub idle_period: Duration,
+}
+
+pub const MIN_IDLE_PERIOD: Duration = Duration::from_mins(30);
+
+pub const MAX_IDLE_PERIOD: Duration = Duration::from_hours(7 * 24);
 
 pub const MIN_QUIET_PERIOD: Duration = Duration::from_hours(1);
 

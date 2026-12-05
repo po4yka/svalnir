@@ -732,6 +732,59 @@ fn process_content(escalation: Escalation) -> PlanContent {
     content
 }
 
+#[test]
+fn an_automatic_process_target_is_one_process_of_an_idle_session_only() {
+    use crate::session::{SessionAttribution, SessionFacts, SessionMarkers};
+    let with = |trigger: TriggerClass, facts: Option<SessionFacts>| {
+        let mut content = process_content(Escalation::None);
+        if trigger != TriggerClass::Manual {
+            content.trigger = super::automatic(trigger);
+            content.principal.role = ClientRole::Agent;
+            content.authority.action_grants = vec![super::grant_ref()];
+        }
+        if let TargetBinding::Process(binding) = &mut content.targets[0].binding {
+            binding.session = facts;
+        }
+        Plan::seal(content)
+    };
+    let attached = SessionFacts {
+        markers: SessionMarkers::from_names(["CLAUDE_CODE_CHILD_SESSION"]),
+        attribution: SessionAttribution::Attached,
+        leftover: false,
+    };
+    let leftover = SessionFacts {
+        attribution: SessionAttribution::Detached,
+        leftover: true,
+        ..attached.clone()
+    };
+    with(TriggerClass::GlobalCriticalMemory, Some(attached.clone())).unwrap();
+    assert_eq!(
+        with(TriggerClass::GlobalCriticalMemory, Some(leftover.clone())).unwrap_err(),
+        PlanError::Binding
+    );
+    assert_eq!(
+        with(TriggerClass::GlobalCriticalMemory, None).unwrap_err(),
+        PlanError::Trigger
+    );
+    let unmarked = SessionFacts {
+        markers: SessionMarkers::default(),
+        ..attached.clone()
+    };
+    assert_eq!(
+        with(TriggerClass::GlobalCriticalMemory, Some(unmarked)).unwrap_err(),
+        PlanError::Binding
+    );
+    assert_eq!(
+        with(TriggerClass::ApplicationBudget, Some(attached.clone())).unwrap_err(),
+        PlanError::Trigger
+    );
+    assert_eq!(
+        with(TriggerClass::Manual, Some(attached)).unwrap_err(),
+        PlanError::Binding
+    );
+    with(TriggerClass::Manual, Some(leftover)).unwrap();
+}
+
 fn sealed_process(
     change: impl FnOnce(&mut crate::process::ProcessIdentity),
 ) -> Result<Plan, PlanError> {

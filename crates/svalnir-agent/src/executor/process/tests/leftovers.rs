@@ -15,10 +15,12 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use svalnir_core::action::{
-    ActionClass, Checked, DispatchReceipt, EnvelopeContent, Escalation, ProcessBinding,
-    RequestEnvelope, TargetBinding, TargetEffect, TargetResult,
+    ActionClass, Checked, ClientRole, DispatchReceipt, EnvelopeContent, Escalation, ProcessBinding,
+    RequestEnvelope, Reservation, TargetBinding, TargetEffect, TargetResult, Trigger, TriggerClass,
 };
+use svalnir_core::authority::{ActionGrantRef, Generation};
 use svalnir_core::file::{FileObjectEvidence, LosslessPath};
+use svalnir_core::id::{ActionGrantId, DecisionId, IncidentId};
 use svalnir_core::observation::UnavailableReason;
 use svalnir_core::policy::ProtectionFact;
 use svalnir_core::process::{Pid, ProcessAssociation, ProcessIdentity, Uid};
@@ -162,7 +164,11 @@ fn leftover_facts() -> SessionFacts {
 
 /// The envelope of the graceful step of a process target with the sealed
 /// facts of a leftover, on the clock of this host.
-fn envelope(mut planned: ProcessIdentity) -> RequestEnvelope {
+fn envelope(planned: ProcessIdentity) -> RequestEnvelope {
+    Checked::new(envelope_content(planned, leftover_facts())).unwrap()
+}
+
+fn envelope_content(mut planned: ProcessIdentity, facts: SessionFacts) -> EnvelopeContent {
     let source: DarwinProcessSource = DarwinProcessSource::new();
     let now: MonotonicNanos = source.monotonic_now().unwrap();
     let later: MonotonicNanos = now.checked_add(Nanoseconds::new(60_000_000_000)).unwrap();
@@ -180,8 +186,33 @@ fn envelope(mut planned: ProcessIdentity) -> RequestEnvelope {
     planned.association = ProcessAssociation::Unattributed;
     content.target.binding = TargetBinding::Process(ProcessBinding {
         process: planned,
-        session: Some(leftover_facts()),
+        session: Some(facts),
     });
+    content
+}
+
+fn idle_session_envelope(planned: ProcessIdentity) -> RequestEnvelope {
+    let facts = SessionFacts {
+        markers: SessionMarkers::from_names(["GEMINI_CLI"]),
+        attribution: SessionAttribution::Attached,
+        leftover: false,
+    };
+    let mut content: EnvelopeContent = envelope_content(planned, facts);
+    let incident: IncidentId = IncidentId::new("incident_1").unwrap();
+    content.trigger = Trigger {
+        class: TriggerClass::GlobalCriticalMemory,
+        incident_id: Some(incident.clone()),
+        decision_id: Some(DecisionId::new("decision_1").unwrap()),
+        budget_generation: Some(Generation::new(1)),
+    };
+    content.principal.role = ClientRole::Agent;
+    content.authority.action_grants = vec![ActionGrantRef {
+        grant_id: ActionGrantId::new("grant_1").unwrap(),
+        generation: Generation::new(1),
+    }];
+    content.limits.reservation = Reservation::ApplicationSlot {
+        incident_id: Some(incident),
+    };
     Checked::new(content).unwrap()
 }
 
@@ -252,6 +283,25 @@ fn a_leftover_of_a_session_that_opened_again_gets_no_signal() {
     };
     let executor: Executor = executor(source);
     let report: StepReport = begin(&executor, &envelope(planned));
+    let result: &TargetResult = &report.members[0].result;
+    assert_eq!(result.effect, TargetEffect::Skipped, "{result:?}");
+    assert_eq!(
+        result.failure.as_ref().map(|error| error.code.as_str()),
+        Some(code::SESSION_CHANGED)
+    );
+    assert!(is_running(&child), "the executor signaled the child");
+}
+
+#[test]
+fn a_process_of_an_idle_session_that_is_detached_now_gets_no_signal() {
+    let child: ChildGuard = spawn(true);
+    let planned: ProcessIdentity = identity(DarwinProcessSource::new(), child.pid());
+    let source = ListedSource {
+        pids: vec![child.pid()],
+        ..ListedSource::default()
+    };
+    let executor: Executor = executor(source);
+    let report: StepReport = begin(&executor, &idle_session_envelope(planned));
     let result: &TargetResult = &report.members[0].result;
     assert_eq!(result.effect, TargetEffect::Skipped, "{result:?}");
     assert_eq!(

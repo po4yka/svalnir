@@ -719,6 +719,7 @@ mod tests {
                     control_plane,
                 },
             ),
+            session_processes: Vec::new(),
             inventory: inventory_evidence(&snapshot, &epoch),
             application_list_may_be_stale: snapshot.application_list_may_be_stale,
         };

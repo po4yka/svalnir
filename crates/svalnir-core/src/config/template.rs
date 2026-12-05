@@ -98,6 +98,7 @@ impl Template {
                 observe_after_action: Duration::from_secs(15),
                 recovery_stable_for: Duration::from_mins(1),
                 max_applications_per_incident: NonZeroU32::MIN.saturating_add(2),
+                idle_sessions: Vec::new(),
                 protect_foreground: true,
                 allow_force_quit: false,
                 allow_volatile_journal_on_critical: false,

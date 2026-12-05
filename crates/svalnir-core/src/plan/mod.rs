@@ -24,8 +24,8 @@ pub use cleanup::{
     build_duplicate_plan, split_batches,
 };
 pub use context::{
-    PlanBatch, PlanBuildError, PlanContext, PlanOutcome, PlanPreview, SizeEstimate, TargetPreview,
-    manual_plan_lifetime,
+    AutomaticSeal, PlanBatch, PlanBuildError, PlanContext, PlanOutcome, PlanPreview, SizeEstimate,
+    TargetPreview, manual_plan_lifetime,
 };
 pub use explain::{
     Consequence, ESTIMATE_STATEMENT, ExpiryView, MemberView, PlanExplanation, PlanSummary,
@@ -38,8 +38,9 @@ pub use protections::{
 };
 pub use reason::{Omission, OmissionReason};
 pub use stop::{
-    LeftoverStopRequest, LeftoverTarget, SessionEndRequest, SessionEndTarget, StopLimits,
-    StopRequest, StopStepIds, StopStrategy, build_leftover_stop_plan, build_session_end_plan,
+    IdleSessionStopRequest, LeftoverStopRequest, LeftoverTarget, SessionEndRequest,
+    SessionEndTarget, StopLimits, StopRequest, StopStepIds, StopStrategy,
+    build_idle_session_stop_plan, build_leftover_stop_plan, build_session_end_plan,
     build_stop_plan,
 };
 pub use uninstall::{UninstallPlanRequest, UninstallTarget, build_uninstall_plan};

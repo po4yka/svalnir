@@ -28,7 +28,7 @@ use crate::policy::{
 use crate::process::{ProcessAssociation, ProcessIdentity, Uid, VerifiedMembership};
 use crate::quantity::{EntryCount, Nanoseconds};
 use crate::rule::{HardLinkPolicy, RuleRef};
-use crate::session::SessionFacts;
+use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
 pub const PLAN_SCHEMA_VERSION: u32 = 13;
@@ -584,14 +584,16 @@ pub(super) fn check_process_binding(
     executor: &ExecutorRole,
     trigger: &TriggerClass,
 ) -> Result<(), PlanError> {
-    if !matches!(trigger, TriggerClass::Manual) {
-        return Err(PlanError::Trigger);
-    }
-    if binding
-        .session
-        .as_ref()
-        .is_some_and(|facts| !facts.is_leftover())
-    {
+    let facts_agree: bool = match (trigger, &binding.session) {
+        (TriggerClass::Manual, facts) => facts.as_ref().is_none_or(SessionFacts::is_leftover),
+        (TriggerClass::GlobalCriticalMemory, Some(facts)) => {
+            !facts.markers.is_empty()
+                && facts.attribution == SessionAttribution::Attached
+                && !facts.leftover
+        }
+        _ => return Err(PlanError::Trigger),
+    };
+    if !facts_agree {
         return Err(PlanError::Binding);
     }
     let process: &ProcessIdentity = &binding.process;

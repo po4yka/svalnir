@@ -107,6 +107,12 @@ impl PlanContext<'_> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomaticSeal {
+    pub trigger: Trigger,
+    pub action_grants: Vec<ActionGrantRef>,
+}
+
 pub(super) struct PlanParts {
     pub(super) targets: Vec<PlanTarget>,
     pub(super) steps: Vec<PlannedStep>,
@@ -115,7 +121,15 @@ pub(super) struct PlanParts {
 
 impl PlanContext<'_> {
     pub(super) fn seal(&self, parts: PlanParts) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, None, None, None)
+        self.seal_content(parts, None, None, None, None)
+    }
+
+    pub(super) fn seal_automatic(
+        &self,
+        parts: PlanParts,
+        automatic: Option<&AutomaticSeal>,
+    ) -> Result<Plan, PlanBuildError> {
+        self.seal_content(parts, None, None, None, automatic)
     }
 
     pub(super) fn seal_with_uninstall(
@@ -123,7 +137,7 @@ impl PlanContext<'_> {
         parts: PlanParts,
         uninstall: UninstallBinding,
     ) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, None, None, Some(uninstall))
+        self.seal_content(parts, None, None, Some(uninstall), None)
     }
 
     pub(super) fn seal_with_worktree(
@@ -131,7 +145,7 @@ impl PlanContext<'_> {
         parts: PlanParts,
         worktree: WorktreeBinding,
     ) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, Some(worktree), None, None)
+        self.seal_content(parts, Some(worktree), None, None, None)
     }
 
     pub(super) fn seal_with_duplicates(
@@ -139,7 +153,7 @@ impl PlanContext<'_> {
         parts: PlanParts,
         duplicates: DuplicateBinding,
     ) -> Result<Plan, PlanBuildError> {
-        self.seal_content(parts, None, Some(duplicates), None)
+        self.seal_content(parts, None, Some(duplicates), None, None)
     }
 
     fn seal_content(
@@ -148,13 +162,18 @@ impl PlanContext<'_> {
         worktree: Option<WorktreeBinding>,
         duplicates: Option<DuplicateBinding>,
         uninstall: Option<UninstallBinding>,
+        automatic: Option<&AutomaticSeal>,
     ) -> Result<Plan, PlanBuildError> {
+        let mut authority: AuthorityBinding = self.canonical_authority()?;
+        if let Some(automatic) = automatic {
+            authority.action_grants.clone_from(&automatic.action_grants);
+        }
         let record: PlanContent = PlanContent {
             schema_version: PLAN_SCHEMA_VERSION,
             plan_id: self.plan_id.clone(),
             principal: self.principal.clone(),
-            trigger: Trigger::manual(),
-            authority: self.canonical_authority()?,
+            trigger: automatic.map_or_else(Trigger::manual, |automatic| automatic.trigger.clone()),
+            authority,
             executor: ExecutorRole::User,
             targets: parts.targets,
             steps: parts.steps,

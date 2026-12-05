@@ -616,6 +616,7 @@ fn policy_snapshots(seconds: u64) -> Result<(DiskSnapshot, MemorySnapshot), Suit
             seconds,
         )?)],
         applications: Vec::new(),
+        session_processes: Vec::new(),
         inventory: Some(InventoryEvidence {
             coverage: Coverage::Complete,
             sample: sample(seconds)?,

@@ -18,17 +18,18 @@ use svalnir_core::grant::{
 };
 use svalnir_core::id::{DecisionId, IncidentId, PlanId, RuleId, StepId, TargetId, VolumeId};
 use svalnir_core::plan::{
-    CleanupEntry, CleanupLimits, CleanupRequest, ModeSelection, PlanBuildError, PlanContext,
-    PlanOutcome, RuleEvidence, StopLimits, StopRequest, StopStepIds, StopStrategy,
-    build_cleanup_plan, build_stop_plan,
+    AutomaticSeal, CleanupEntry, CleanupLimits, CleanupRequest, IdleSessionStopRequest,
+    LeftoverTarget, ModeSelection, PlanBuildError, PlanContext, PlanOutcome, RuleEvidence,
+    StopLimits, StopRequest, StopStepIds, StopStrategy, build_cleanup_plan,
+    build_idle_session_stop_plan, build_stop_plan,
 };
 use svalnir_core::policy::{
     AdmissionTrigger, ApplicationCandidate, ApplicationCooldown, AssumedGrants, CapacityDomainKey,
     CleanupCandidate, Cooldown, CooldownCause, CooldownStatus, DecisionReason, DiskEvaluation,
     DiskIncident, DiskSnapshot, EvaluationContext, Explanation, ForceEscalation, GrantBasis,
     MemoryEvaluation, PolicyId, ProtectionContext, ReasonDetail, RuleAllowance, RuleReadiness,
-    TriggerState, VolumeTrigger, WorkUsage, evaluate_disk_guard, evaluate_memory_guard,
-    plan_cleanup, plan_intervention,
+    SessionProcessCandidate, TriggerState, VolumeTrigger, WorkUsage, evaluate_disk_guard,
+    evaluate_memory_guard, plan_cleanup, plan_intervention,
 };
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{Rule, RuleMode, RuleRef, RuleRefusal};
@@ -1042,22 +1043,37 @@ impl<'a> Run<'a> {
         incident_id: &IncidentId,
         generation: Generation,
     ) -> Result<Plan, String> {
+        let seal: AutomaticSeal = self.automatic_seal(guard, trigger, incident_id, generation)?;
+        let mut content: PlanContent = PlanContent::clone(built);
+        content.trigger = seal.trigger;
+        content.authority.action_grants = seal.action_grants;
+        Plan::seal(content).map_err(|error| error.to_string())
+    }
+
+    fn automatic_seal(
+        &mut self,
+        guard: Guard,
+        trigger: &TriggerKey,
+        incident_id: &IncidentId,
+        generation: Generation,
+    ) -> Result<AutomaticSeal, String> {
         let grant: &ActionGrant = self
             .grant(guard)
             .ok_or("the guard has no grant in effect")?;
+        let action_grants = vec![grant.reference()];
         let sequence: u64 = self.next_sequence();
         let decision_id: DecisionId =
             DecisionId::new(format!("decision-{}-{sequence}", self.input.epoch))
                 .map_err(|error| error.to_string())?;
-        let mut content: PlanContent = PlanContent::clone(built);
-        content.trigger = Trigger {
-            class: trigger.class(),
-            incident_id: Some(incident_id.clone()),
-            decision_id: Some(decision_id),
-            budget_generation: Some(generation),
-        };
-        content.authority.action_grants = vec![grant.reference()];
-        Plan::seal(content).map_err(|error| error.to_string())
+        Ok(AutomaticSeal {
+            trigger: Trigger {
+                class: trigger.class(),
+                incident_id: Some(incident_id.clone()),
+                decision_id: Some(decision_id),
+                budget_generation: Some(generation),
+            },
+            action_grants,
+        })
     }
 
     fn plan_ids(&mut self, guard: Guard) -> Result<(PlanId, String), String> {
@@ -1134,15 +1150,25 @@ impl<'a> Run<'a> {
                 return;
             }
         };
-        let plan: Result<Plan, String> = self.build_stop(&selection).and_then(|built| {
-            self.automatic_plan(
-                guard,
-                &built,
-                &selection.trigger,
-                &record.incident_id,
-                record.budget.generation,
-            )
-        });
+        let plan: Result<Plan, String> = match selection.candidate {
+            StopTarget::Application(_) => self.build_stop(&selection, None).and_then(|built| {
+                self.automatic_plan(
+                    guard,
+                    &built,
+                    &selection.trigger,
+                    &record.incident_id,
+                    record.budget.generation,
+                )
+            }),
+            StopTarget::SessionProcess(_) => self
+                .automatic_seal(
+                    guard,
+                    &selection.trigger,
+                    &record.incident_id,
+                    record.budget.generation,
+                )
+                .and_then(|seal| self.build_stop(&selection, Some(seal))),
+        };
         match plan {
             Ok(plan) => self.commit_memory(plan, selection, record),
             Err(detail) => self.block(guard, BlockedReason::PlanNotBuilt { detail }),
@@ -1193,10 +1219,18 @@ impl<'a> Run<'a> {
         {
             return Err(BlockedReason::JournalUnavailable);
         }
-        let candidate: &'a ApplicationCandidate = snapshot
+        let candidate: StopTarget<'a> = snapshot
             .applications
             .iter()
             .find(|candidate| &candidate.membership_snapshot == target)
+            .map(StopTarget::Application)
+            .or_else(|| {
+                snapshot
+                    .session_processes
+                    .iter()
+                    .find(|candidate| &candidate.candidate_id == target)
+                    .map(StopTarget::SessionProcess)
+            })
             .ok_or(BlockedReason::NoEligibleTarget)?;
         Ok(Selection {
             candidate,
@@ -1218,7 +1252,11 @@ impl<'a> Run<'a> {
     }
 
     /// Builds the stop plan of a selection with the plan builder.
-    fn build_stop(&mut self, selection: &Selection<'_>) -> Result<Plan, String> {
+    fn build_stop(
+        &mut self,
+        selection: &Selection<'_>,
+        seal: Option<AutomaticSeal>,
+    ) -> Result<Plan, String> {
         let grace: Nanoseconds = selection.strategy.grace().unwrap_or(Nanoseconds::ZERO);
         let deadline: Nanoseconds = Nanoseconds::new(
             grace
@@ -1232,29 +1270,51 @@ impl<'a> Run<'a> {
             .plan_context(plan_id, authority)
             .ok_or("no policy revision is in effect")?;
         let id = |suffix: &str| format!("{text}-{suffix}");
-        let request: StopRequest<'_> = StopRequest {
-            target_id: TargetId::new(id("app")).map_err(|error| error.to_string())?,
-            candidate: selection.candidate,
-            protection: &ProtectionContext {
-                principal: self.input.principal,
-                control_plane: self.input.control_plane,
-            },
-            strategy: selection.strategy,
-            steps: StopStepIds {
-                graceful: StepId::new(id("graceful")).map_err(|error| error.to_string())?,
-                force: StepId::new(id("force")).map_err(|error| error.to_string())?,
-            },
-            limits: StopLimits {
-                execution_deadline: deadline,
-                verification_window: VERIFICATION_WINDOW,
-                max_grace: grace.max(Nanoseconds::new(1)),
-                max_verification_window: VERIFICATION_WINDOW,
-                max_execution_deadline: deadline,
-            },
+        let protection: ProtectionContext<'_> = ProtectionContext {
+            principal: self.input.principal,
+            control_plane: self.input.control_plane,
         };
-        let outcome: PlanOutcome =
-            build_stop_plan(&context, &request).map_err(|error| error.to_string())?;
-        built_plan(outcome)
+        let steps: StopStepIds = StopStepIds {
+            graceful: StepId::new(id("graceful")).map_err(|error| error.to_string())?,
+            force: StepId::new(id("force")).map_err(|error| error.to_string())?,
+        };
+        let limits: StopLimits = StopLimits {
+            execution_deadline: deadline,
+            verification_window: VERIFICATION_WINDOW,
+            max_grace: grace.max(Nanoseconds::new(1)),
+            max_verification_window: VERIFICATION_WINDOW,
+            max_execution_deadline: deadline,
+        };
+        let outcome: Result<PlanOutcome, PlanBuildError> = match selection.candidate {
+            StopTarget::Application(candidate) => build_stop_plan(
+                &context,
+                &StopRequest {
+                    target_id: TargetId::new(id("app")).map_err(|error| error.to_string())?,
+                    candidate,
+                    protection: &protection,
+                    strategy: selection.strategy,
+                    steps,
+                    limits,
+                },
+            ),
+            StopTarget::SessionProcess(candidate) => build_idle_session_stop_plan(
+                &context,
+                &IdleSessionStopRequest {
+                    target: LeftoverTarget {
+                        target_id: TargetId::new(id("session"))
+                            .map_err(|error| error.to_string())?,
+                        process: &candidate.process,
+                        facts: candidate.facts.clone(),
+                        steps,
+                    },
+                    protection: &protection,
+                    strategy: selection.strategy,
+                    limits,
+                    automatic: seal.ok_or("no automatic seal for an idle-session stop")?,
+                },
+            ),
+        };
+        built_plan(outcome.map_err(|error| error.to_string())?)
     }
 
     /// Reserves one slot of the incident for `plan` and makes the apply
@@ -2159,11 +2219,17 @@ impl<'a> Run<'a> {
 /// The application that the memory guard selected, with the trigger and
 /// the strategy of its plan.
 struct Selection<'s> {
-    candidate: &'s ApplicationCandidate,
+    candidate: StopTarget<'s>,
     trigger: TriggerKey,
     /// The cooldown key of the application.
     application: Option<String>,
     strategy: StopStrategy,
+}
+
+#[derive(Clone, Copy)]
+enum StopTarget<'s> {
+    Application(&'s ApplicationCandidate),
+    SessionProcess(&'s SessionProcessCandidate),
 }
 
 /// The targets of one eviction plan: the targets of the first batch that

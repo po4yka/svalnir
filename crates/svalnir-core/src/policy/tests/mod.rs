@@ -1,6 +1,7 @@
 mod disk;
 mod memory;
 mod protection;
+mod sessions;
 mod simulate;
 mod window;
 
@@ -258,6 +259,7 @@ fn memory_snapshot(
         pressure: Some(pressure_observation(state, seconds)),
         corroborating: vec![corroboration(seconds)],
         applications,
+        session_processes: Vec::new(),
         inventory: Some(InventoryEvidence {
             coverage: Coverage::Complete,
             sample: sample_at(&format!("s_inventory_{seconds}"), seconds),

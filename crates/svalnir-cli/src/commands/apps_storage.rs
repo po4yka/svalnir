@@ -1,13 +1,11 @@
-use std::path::PathBuf;
-
 use serde::Serialize;
 use svalnir_agent::apps::orphans::{
-    DEFAULT_ORPHAN_QUIET, LocationOutcome, ORPHAN_EVIDENCE, OrphanReport, OrphanRequest,
-    orphan_report,
+    DEFAULT_ORPHAN_QUIET, HostLaunchServices, LaunchServicesState, LocationOutcome,
+    ORPHAN_EVIDENCE, OrphanReport, OrphanRequest, orphan_report,
 };
+use svalnir_agent::apps::storage::{ApplicationStorage, STORAGE_NOTE, SizeView, storage_rows};
 use svalnir_agent::apps::{
-    Application, FolderReading, HostSignatures, Inventory, InventoryRequest, SizeReading,
-    read_inventory,
+    FolderReading, HostSignatures, Inventory, InventoryRequest, read_inventory,
 };
 use svalnir_agent::scan::{CancellationToken, FullDiskAccess, WallScanClock};
 use svalnir_core::app::AppFolder;
@@ -15,27 +13,6 @@ use svalnir_core::app::AppFolder;
 use super::{CommandFailure, Invocation};
 use crate::output::{ErrorBody, ErrorFamily, ErrorStage, ExitStatus, Kind};
 use crate::text::{human_bytes, put_line};
-
-const STORAGE_NOTE: &str = "The bundle size and the data size are separate measures of allocated bytes; the data size counts only the entries that evidence connects to the application. The time of the last use is not read in this build. The command changes nothing.";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct SizeView {
-    pub(crate) bytes: u64,
-    pub(crate) complete: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ApplicationStorage {
-    pub(crate) name: String,
-    pub(crate) identifier: Option<String>,
-    pub(crate) path: PathBuf,
-    pub(crate) folder: AppFolder,
-    pub(crate) apple: bool,
-    pub(crate) bundle_size: Option<SizeView>,
-    pub(crate) data_size: Option<SizeView>,
-    pub(crate) data_entries: usize,
-    pub(crate) last_used: Option<String>,
-}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct StorageView {
@@ -46,56 +23,9 @@ pub(crate) struct StorageView {
     pub(crate) note: &'static str,
 }
 
-fn size_of(reading: &SizeReading) -> Option<SizeView> {
-    reading.allocated().map(|(bytes, complete)| SizeView {
-        bytes: bytes.get(),
-        complete,
-    })
-}
-
-fn data_size(application: &Application) -> Option<SizeView> {
-    let mut total: Option<SizeView> = None;
-    for entry in &application.data {
-        let size: SizeView = size_of(&entry.size).unwrap_or(SizeView {
-            bytes: 0,
-            complete: false,
-        });
-        let sum: &mut SizeView = total.get_or_insert(SizeView {
-            bytes: 0,
-            complete: true,
-        });
-        sum.bytes = sum.bytes.saturating_add(size.bytes);
-        sum.complete &= size.complete;
-    }
-    total
-}
-
-fn row(application: &Application) -> ApplicationStorage {
-    ApplicationStorage {
-        name: application.info.name().to_owned(),
-        identifier: application.identifier().map(str::to_owned),
-        path: application.path.clone(),
-        folder: application.folder,
-        apple: application.apple,
-        bundle_size: size_of(&application.size),
-        data_size: data_size(application),
-        data_entries: application.data.len(),
-        last_used: None,
-    }
-}
-
-fn total(row: &ApplicationStorage) -> u64 {
-    row.bundle_size
-        .map_or(0, |size| size.bytes)
-        .saturating_add(row.data_size.map_or(0, |size| size.bytes))
-}
-
 pub(crate) fn storage_view(inventory: &Inventory) -> StorageView {
-    let mut applications: Vec<ApplicationStorage> =
-        inventory.applications.iter().map(row).collect();
-    applications.sort_by(|a, b| total(b).cmp(&total(a)).then(a.path.cmp(&b.path)));
     StorageView {
-        applications,
+        applications: storage_rows(inventory),
         folders: inventory.folders.clone(),
         truncated: inventory.truncated,
         full_disk_access: inventory.full_disk_access,
@@ -214,6 +144,19 @@ fn render_orphans(report: &OrphanReport) -> String {
             report.recent_left_out
         );
     }
+    if report.launch_services_claimed > 0 {
+        put_line!(
+            out,
+            "  Left out because Launch Services knows an application for the name: {}",
+            report.launch_services_claimed
+        );
+    }
+    if report.launch_services == LaunchServicesState::Unavailable {
+        put_line!(
+            out,
+            "  Launch Services could not be read; only the inventory claims names."
+        );
+    }
     put_line!(out, "Evidence: {ORPHAN_EVIDENCE}");
     put_line!(out, "Note: {}", report.note);
     out
@@ -249,6 +192,7 @@ pub(crate) fn orphans(invocation: &mut Invocation<'_>) -> Result<ExitStatus, Com
             quiet: DEFAULT_ORPHAN_QUIET,
             measure: true,
             limits: request.limits,
+            launch_services: &HostLaunchServices,
         },
         &cancel,
         &WallScanClock,

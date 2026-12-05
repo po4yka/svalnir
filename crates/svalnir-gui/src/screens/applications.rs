@@ -156,16 +156,23 @@ pub struct ApplicationsScreen {
     activation: u64,
     /// The layout state of the window, for the sidebar width.
     nav: NavLayout,
+    storage: Entity<super::app_storage::AppStorageView>,
 }
 
 impl ApplicationsScreen {
     /// Creates the screen and observes the model.
     pub fn new(model: Entity<AppModel>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let storage = cx.new(|_| super::app_storage::AppStorageView::new(model.clone()));
+        cx.observe(&storage, |_, _, cx| cx.notify()).detach();
+        if model.read(cx).fixture_name().is_some() {
+            storage.update(cx, super::app_storage::AppStorageView::read);
+        }
         Self {
             model,
             activation: 1,
             nav: NavLayout::default(),
+            storage,
         }
     }
 
@@ -682,7 +689,18 @@ impl Render for ApplicationsScreen {
         let sessions = shown(&model.sessions, SystemTime::now(), |sessions| {
             sessions.captured_at
         });
-        let cards: Vec<(CardWidth, AnyElement)> = vec![
+        let storage_cards = super::app_storage::storage_cards(
+            &self.storage,
+            !table_fits(
+                card_content_width(window, &self.nav),
+                super::app_storage::STORAGE_SPAN,
+            ),
+            cx.theme().is_dark(),
+            &mono,
+            tokens,
+            cx,
+        );
+        let mut cards: Vec<(CardWidth, AnyElement)> = vec![
             (
                 CardWidth::Full,
                 groups_card(compact, &processes, &entity, model, &mono, tokens),
@@ -705,6 +723,7 @@ impl Render for ApplicationsScreen {
             (CardWidth::Share, relaunch_card(&controller, &mono, tokens)),
             (CardWidth::Share, control_card(tokens)),
         ];
+        cards.splice(2..2, storage_cards);
         screen("Applications", cards, self.activation, cx.reduce_motion())
     }
 }

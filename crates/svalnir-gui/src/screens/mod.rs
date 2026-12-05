@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod agent_state;
+pub mod app_storage;
 pub mod applications;
 pub mod automation;
 pub mod cleanup;

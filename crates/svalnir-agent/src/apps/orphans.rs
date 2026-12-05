@@ -24,7 +24,38 @@ pub const MAX_ORPHAN_ENTRIES: usize = 1_024;
 pub const MAX_LOCATION_CHILDREN: usize = 16_384;
 
 pub const ORPHAN_EVIDENCE: &str = "No installed application and no application group of the inventory claims the name. This is weak evidence: an application on another volume, a command-line tool, or a later installation can own the data.";
-pub const ORPHAN_NOTE: &str = "A read-only report. Svalnir reads no Launch Services record in this build, and the report has no removal mode: a person can put an entry in a manual Trash plan. Apple identifiers are left out.";
+pub const ORPHAN_NOTE: &str = "A read-only report with no removal mode: a person can put an entry in a manual Trash plan. Apple identifiers are left out.";
+
+pub trait LaunchServices: std::fmt::Debug {
+    fn registered(&self, identifier: &str) -> Option<bool>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostLaunchServices;
+
+impl LaunchServices for HostLaunchServices {
+    #[cfg(target_os = "macos")]
+    fn registered(&self, identifier: &str) -> Option<bool> {
+        let name = objc2_foundation::NSString::from_str(identifier);
+        Some(
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .URLForApplicationWithBundleIdentifier(&name)
+                .is_some(),
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn registered(&self, _identifier: &str) -> Option<bool> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchServicesState {
+    Read,
+    Unavailable,
+}
 
 #[derive(Debug, Clone)]
 pub struct OrphanRequest<'a> {
@@ -35,6 +66,7 @@ pub struct OrphanRequest<'a> {
     pub quiet: Duration,
     pub measure: bool,
     pub limits: MeasureLimits,
+    pub launch_services: &'a dyn LaunchServices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -71,7 +103,8 @@ pub struct OrphanReport {
     pub recent_left_out: u64,
     pub truncated: bool,
     pub quiet_period_s: u64,
-    pub launch_services: &'static str,
+    pub launch_services: LaunchServicesState,
+    pub launch_services_claimed: u64,
     pub note: &'static str,
 }
 
@@ -114,6 +147,47 @@ impl Claims {
     }
 }
 
+fn launch_services_claims(
+    services: &dyn LaunchServices,
+    name: &str,
+    state: &mut LaunchServicesState,
+) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    (3..=parts.len()).rev().any(|count| {
+        let registered: Option<bool> = services.registered(&parts[..count].join("."));
+        if registered.is_none() {
+            *state = LaunchServicesState::Unavailable;
+        }
+        registered.unwrap_or(false)
+    })
+}
+
+fn child_names(path: &Path, reading: &mut LocationReading) -> Option<Vec<String>> {
+    let children = match std::fs::read_dir(path) {
+        Ok(children) => children,
+        Err(error) => {
+            reading.outcome = if error.kind() == std::io::ErrorKind::NotFound {
+                LocationOutcome::Absent
+            } else {
+                LocationOutcome::NotReadable
+            };
+            return None;
+        }
+    };
+    let mut names: Vec<String> = Vec::new();
+    for child in children.flatten() {
+        if names.len() >= MAX_LOCATION_CHILDREN {
+            reading.truncated = true;
+            break;
+        }
+        if let Ok(name) = child.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Some(names)
+}
+
 fn is_apple_name(name: &str) -> bool {
     let lower: String = name.to_ascii_lowercase();
     is_apple_identifier(&lower)
@@ -151,7 +225,8 @@ pub fn orphan_report(
         recent_left_out: 0,
         truncated: false,
         quiet_period_s: request.quiet.as_secs(),
-        launch_services: "not_read",
+        launch_services: LaunchServicesState::Read,
+        launch_services_claimed: 0,
         note: ORPHAN_NOTE,
     };
     for location in ORPHAN_LOCATIONS {
@@ -167,29 +242,10 @@ pub fn orphan_report(
             report.locations.push(reading);
             continue;
         }
-        let children = match std::fs::read_dir(&path) {
-            Ok(children) => children,
-            Err(error) => {
-                reading.outcome = if error.kind() == std::io::ErrorKind::NotFound {
-                    LocationOutcome::Absent
-                } else {
-                    LocationOutcome::NotReadable
-                };
-                report.locations.push(reading);
-                continue;
-            }
+        let Some(names) = child_names(&path, &mut reading) else {
+            report.locations.push(reading);
+            continue;
         };
-        let mut names: Vec<String> = Vec::new();
-        for child in children.flatten() {
-            if names.len() >= MAX_LOCATION_CHILDREN {
-                reading.truncated = true;
-                break;
-            }
-            if let Ok(name) = child.file_name().into_string() {
-                names.push(name);
-            }
-        }
-        names.sort();
         for name in names {
             if !has_identifier_form(&name) || is_apple_name(&name) || claims.claims(&name) {
                 continue;
@@ -208,6 +264,10 @@ pub fn orphan_report(
             };
             if !quiet {
                 report.recent_left_out += 1;
+                continue;
+            }
+            if launch_services_claims(request.launch_services, &name, &mut report.launch_services) {
+                report.launch_services_claimed += 1;
                 continue;
             }
             if report.entries.len() >= MAX_ORPHAN_ENTRIES {
@@ -244,6 +304,15 @@ mod tests {
     use crate::apps::tests::{FakeSignatures, Fixture, make_bundle, make_data};
     use crate::scan::WallScanClock;
 
+    #[derive(Debug)]
+    struct FakeLaunchServices(Option<&'static str>);
+
+    impl LaunchServices for FakeLaunchServices {
+        fn registered(&self, identifier: &str) -> Option<bool> {
+            self.0.map(|known| known.eq_ignore_ascii_case(identifier))
+        }
+    }
+
     fn age(path: &Path, days: u64) {
         let time: SystemTime = SystemTime::now() - Duration::from_secs(days * 86_400);
         std::fs::File::open(path)
@@ -272,7 +341,8 @@ mod tests {
             &CancellationToken::new(),
             &WallScanClock,
         );
-        let entries: [(&str, u64); 7] = [
+        let entries: [(&str, u64); 8] = [
+            ("Caches/com.example.Registered.helper", 90),
             ("Caches/com.example.Owned", 90),
             ("Caches/com.example.Owned.helper", 90),
             ("Caches/com.example.Gone", 90),
@@ -295,6 +365,7 @@ mod tests {
                 quiet: DEFAULT_ORPHAN_QUIET,
                 measure: true,
                 limits: MeasureLimits::default(),
+                launch_services: &FakeLaunchServices(Some("com.example.Registered")),
             },
             &CancellationToken::new(),
             &WallScanClock,
@@ -306,6 +377,8 @@ mod tests {
             .collect();
         assert_eq!(names, ["com.example.Gone"]);
         assert_eq!(report.recent_left_out, 1);
+        assert_eq!(report.launch_services_claimed, 1);
+        assert_eq!(report.launch_services, LaunchServicesState::Read);
         assert_eq!(report.entries[0].evidence, ORPHAN_EVIDENCE);
         assert!(report.entries[0].size.allocated().is_some());
 
@@ -318,9 +391,14 @@ mod tests {
                 quiet: DEFAULT_ORPHAN_QUIET,
                 measure: false,
                 limits: MeasureLimits::default(),
+                launch_services: &FakeLaunchServices(None),
             },
             &CancellationToken::new(),
             &WallScanClock,
+        );
+        assert_eq!(
+            without_access.launch_services,
+            LaunchServicesState::Unavailable
         );
         assert!(
             without_access

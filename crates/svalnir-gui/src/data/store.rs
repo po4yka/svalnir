@@ -459,6 +459,10 @@ impl AppModel {
         })
     }
 
+    pub fn source(&self) -> Arc<dyn DataSource> {
+        Arc::clone(&self.source)
+    }
+
     /// Creates the model, starts the first load, and starts the poll loop.
     pub fn new(source: Arc<dyn DataSource>, cx: &mut Context<Self>) -> Self {
         Self::new_seeded(source, 0, cx)

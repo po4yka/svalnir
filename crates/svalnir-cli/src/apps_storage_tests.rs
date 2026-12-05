@@ -83,7 +83,7 @@ fn apps_orphans_lists_an_old_unclaimed_entry_only() {
         .collect();
     assert_eq!(names, ["com.example.Gone"], "{result}");
     assert_eq!(result["recent_left_out"], 1);
-    assert_eq!(result["launch_services"], "not_read");
+    assert_eq!(result["launch_services"], "read");
     assert!(
         result["entries"][0]["evidence"]
             .as_str()

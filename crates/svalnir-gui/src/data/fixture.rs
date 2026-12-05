@@ -1070,6 +1070,10 @@ impl DataSource for FixtureSource {
         Some(PathBuf::from("/Users/fixture"))
     }
 
+    fn application_storage(&self) -> Result<super::app_storage::AppStorageSnapshot, String> {
+        Ok(super::app_storage::fixture(SystemTime::now()))
+    }
+
     fn trash(&self) -> Result<super::model::TrashSnapshot, String> {
         use svalnir_agent::capacity::{
             TRASH_LABEL, TRASH_NOTE, TrashFigures, TrashLocation, TrashReading, TrashReport,

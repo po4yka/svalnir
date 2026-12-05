@@ -458,6 +458,15 @@ impl DataSource for LiveSource {
         live_records::diagnostics(self.state_directory.as_deref())
     }
 
+    fn application_storage(&self) -> Result<super::app_storage::AppStorageSnapshot, String> {
+        let gate: ConsentGate = consent_gate(self.state_directory.as_deref())
+            .ok_or_else(|| "the home directory is not known".to_owned())?;
+        Ok(super::app_storage::read_host(
+            &gate.home.to_path_buf(),
+            gate.full_disk_access,
+        ))
+    }
+
     fn trash(&self) -> Result<super::model::TrashSnapshot, String> {
         let gate: ConsentGate = consent_gate(self.state_directory.as_deref())
             .ok_or_else(|| "the home directory is not known".to_owned())?;

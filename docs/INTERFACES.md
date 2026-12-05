@@ -114,7 +114,7 @@ The following preserves the README command families and adds operation/configura
 | `processes top/show/sessions/stop` | Rank, inspect, and control verified application/process targets, and list coding-agent sessions |
 | `apps uninstall APP [--entry PATH]... [--without PATH]...` | Make the manual Trash plan of one installed application and of its selected data; `clean apply` applies it ([ACTION_CONTRACTS.md](ACTION_CONTRACTS.md) section 7, "Uninstall plan of one application") |
 | `apps storage` | List the applications of the application inventory with the allocated size of each bundle and the total of its data entries, as two separate measures; read-only ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8) |
-| `apps orphans` | List the Library entries whose names have the form of a bundle identifier that no installed application claims and that did not change in 30 days; read-only, weak evidence ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8) |
+| `apps orphans` | List the Library entries whose names have the form of a bundle identifier that no installed application or Launch Services record claims and that did not change in 30 days; read-only, weak evidence ([RESOURCE_MODEL.md](RESOURCE_MODEL.md) section 8) |
 | `operations show/wait/cancel/acknowledge` | Query an admitted operation, await its result, inhibit future steps, or acknowledge an unknown outcome |
 | `agent install/status/pause/resume/uninstall` | Manage Svalnir's own background lifecycle |
 | `setup` | Guide the first run: the capability report, the project folders, and a proposal of the search roots |

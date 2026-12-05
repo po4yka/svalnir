@@ -1,5 +1,6 @@
 //! The data layer: snapshot types, the sources, and the model that polls them.
 
+pub mod app_storage;
 pub mod first_run;
 pub mod fixture;
 mod fixture_records;
@@ -170,6 +171,10 @@ pub trait DataSource: Send + Sync + Debug {
     /// Returns the reason when the store exists and cannot be read.
     fn newest_saved_scan(&self, _root: &Path) -> Result<Option<ScanSummary>, String> {
         Ok(None)
+    }
+
+    fn application_storage(&self) -> Result<app_storage::AppStorageSnapshot, String> {
+        Err("not read".to_owned())
     }
 
     /// The label of the source for the status line.

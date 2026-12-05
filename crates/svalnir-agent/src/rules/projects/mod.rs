@@ -156,7 +156,7 @@ pub const PROJECT_RULE_ID: &str = "project.dependency-directory";
 /// JavaScript and web tools (backlog task `RULE-03`). Revision `r10` gives
 /// the layouts of [`SHARED_HARD_LINK_LAYOUTS`] the shared hard-link policy
 /// (backlog task `EXE-05`).
-pub const PROJECT_RULE_REVISION: &str = "r14";
+pub const PROJECT_RULE_REVISION: &str = "r15";
 
 /// The layouts with the confined hard-link policy (`docs/CLEANUP_RULES.md`
 /// section 6, "Hard links in a unit"): the documentation of the producer

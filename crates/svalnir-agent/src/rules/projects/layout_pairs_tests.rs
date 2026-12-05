@@ -334,6 +334,19 @@ const LAYOUT_PAIRS: &[LayoutPair] = &[
         &[".shadow-cljs/data/file.bin"],
     ),
     pair(
+        "jekyll-site",
+        "_config.yml",
+        "_site",
+        &["_site/data/file.bin", "_site/index.html"],
+    ),
+    pair("mdbook-output", "book.toml", "book", &["book/index.html"]),
+    pair(
+        "quarto-scratch",
+        "_quarto.yml",
+        ".quarto",
+        &[".quarto/data/file.bin"],
+    ),
+    pair(
         "gradle-project-cache",
         "build.gradle",
         ".gradle",

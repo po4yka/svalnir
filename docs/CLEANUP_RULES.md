@@ -765,7 +765,7 @@ The registry of this build has one revision of each rule identity below, with th
 | `uv.cache` | `r2` | `uv-cache`, `uv-cache-root` |
 | `homebrew.download-cache` | `r1` | `homebrew-downloads` |
 | `cocoapods.cache` | `r1` | `cocoapods-download-cache` |
-| `project.dependency-directory` | `r14` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
+| `project.dependency-directory` | `r15` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
 | `simulator.devices` | `r2` | `coresimulator-device`, `coresimulator-runtime`, `coresimulator-device-set` |
 | `container.build-cache` | `r2` | `docker-desktop-disk`, `colima-disk` |
 | `homebrew.cleanup` | `r2` | `homebrew-cellar-keg`, `homebrew-cache-root` |
@@ -1054,6 +1054,9 @@ The layout is for a manual eviction only. The discovery for an automatic evictio
 | `jekyll-cache` | `.jekyll-cache` | `_config.yml`, `_config.yaml`, or `_config.toml` | None | None | `jekyll clean` | The allocated size |
 | `hugo-resources` | `resources/_gen` | `hugo.toml`, `hugo.yaml`, `hugo.yml`, `hugo.json`, or `config.toml` | None | None | `hugo` | The allocated size |
 | `mkdocs-site` | `site` | `mkdocs.yml` or `mkdocs.yaml` | `search/search_index.json` | None | `mkdocs build` | The allocated size |
+| `jekyll-site` | `_site` | `_config.yml` or `_config.toml` | None | None | `jekyll build` | The allocated size |
+| `mdbook-output` | `book` | `book.toml` | None | None | `mdbook build` | The allocated size |
+| `quarto-scratch` | `.quarto` | `_quarto.yml` or `_quarto.yaml` | None | None | The next `quarto render` or `quarto preview` | The allocated size |
 
 The allocated size is not exclusive storage (section 7). The rules of the table:
 
@@ -1112,6 +1115,8 @@ The allocated size is not exclusive storage (section 7). The rules of the table:
 | `build` of a Gradle subproject with no build file of its own | The directory is a subproject only when `settings.gradle` or `settings.gradle.kts` of an ancestor declares it, and that needs an evaluation of a Gradle script, which the rule does not run. A user-configured layout can name it |
 
 **Content signature:** A layout can have a content signature in place of the project marker, for a manual plan with `--allow-unmarked` only (backlog task `RULE-05`, decision of 2026-11-30). Only `cargo-target` has one. A directory `target` with no project marker of a layout of its directory and with a regular file `CACHEDIR.TAG` is a unit of `cargo-target+unmarked`. The unit passes only when the first 43 bytes of `CACHEDIR.TAG` are `Signature: 8a477f597d28d172789f06886806bc55` (the cache directory tag) and the name of each entry of the unit is one of the internal entries of Cargo: `CACHEDIR.TAG`, `.rustc_info.json`, `.future-incompat-report.json`, `debug`, `release`, `doc`, `package`, `tmp`, or a name of a target triple that matches `*-apple-*`, `*-unknown-*`, `*-linux-*`, `*-windows-*`, or `wasm32-*`. Otherwise the unit is refused with `content_signature_mismatch`, and a unit with more entries than the bound of a directory listing is refused with `unit_not_readable`. A directory `target` with no `CACHEDIR.TAG` stays an ordinary directory. The check before each step reads the signature again. Each other check of an unmarked unit applies unchanged. A custom profile directory of Cargo (for example `target/profiling`) is not an internal entry, so such a unit is refused.
+
+**Layouts of revision `r15`:** Revision `r15` (backlog task `RULE-04`, the documentation generators) adds `jekyll-site`, `mdbook-output`, and `quarto-scratch`. The source check of 2026-12-05 read the source of each producer: Jekyll commit `97c3bdc822df` (`lib/jekyll/configuration.rb`: the default `destination` is `_site` in the site directory, and `keep_files` keeps `.git` and `.svn` in it, which the repository check refuses); mdBook commit `9392ef3b8aae` (`crates/mdbook-core/src/config.rs`: the default `build-dir` is `book` beside `book.toml`); and Quarto commit `9645858036b8` (`src/project/project-scratch.ts`: the scratch directory `.quarto` of a project, which `src/project/project-gitignore.ts` adds to `.gitignore`). `book` is a generic name, so a directory `book` with no `book.toml` beside it is not listed. A `build-dir` or a `destination` of the configuration is not read. The frozen results `_freeze` of Quarto are not a unit: a removal can need each computation to run again, and some cannot run again.
 
 **Layouts of revision `r14`:** Revision `r14` (backlog task `RULE-04`, the JVM family) adds `scala-cli-build`, `clojure-cpcache`, and `shadow-cljs-cache`. The source check of 2026-12-05 read the source of each producer: Scala CLI commit `42ccd7813705` (`SharedWorkspaceOptions.scala`: the workspace directory, where `.scala-build` is written); the Clojure CLI installer, commit `09ff71f800a0` (`src/main/resources/clojure/install/clojure`: in a directory with `deps.edn` that it can write, the classpath cache is `.cpcache`); and shadow-cljs commit `edd727a39753` (`src/main/shadow/cljs/devtools/config.clj`: the default `:cache-root` is `.shadow-cljs`, and a user configuration is `~/.shadow-cljs/config.edn`, so a unit with `config.edn` is refused). No producer writes a file in its directory that the layout can use as evidence, so each layout relies on its project marker and on Git.
 

@@ -289,7 +289,7 @@ const fn with_project_file(layout: ProjectLayout, project_file: &'static str) ->
 use DirectoryName::{Distinctive, Generic};
 
 /// The number of built-in layouts.
-pub const PROJECT_LAYOUT_COUNT: usize = 112;
+pub const PROJECT_LAYOUT_COUNT: usize = 115;
 
 /// The built-in layouts, in the sequence of the specification. For two
 /// layouts with the same directory, the first one whose marker is present
@@ -1588,6 +1588,30 @@ pub static PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
             "The next `mkdocs build` makes the site again. A hidden entry that a person put in the directory, which `mkdocs build` keeps, is lost; a Git repository in it refuses the unit.",
         ),
         "search/search_index.json",
+    ),
+    plain(
+        "_site",
+        "jekyll-site",
+        &[file("_config.yml"), file("_config.toml")],
+        Distinctive,
+        "Remove the directory, then run `jekyll build`. Svalnir does not run it.",
+        "The next `jekyll build` makes the site again. A deployment that uses this directory has no files until then.",
+    ),
+    plain(
+        "book",
+        "mdbook-output",
+        &[file("book.toml")],
+        Generic,
+        "Remove the directory, then run `mdbook build`. Svalnir does not run it.",
+        "The next `mdbook build` makes the book again. A deployment that uses this directory has no files until then.",
+    ),
+    plain(
+        ".quarto",
+        "quarto-scratch",
+        &[file("_quarto.yml"), file("_quarto.yaml")],
+        Distinctive,
+        "Remove the directory. The next `quarto render` or `quarto preview` makes it again. Svalnir does not run them.",
+        "The next render of the project indexes each document again. The frozen results in `_freeze` stay.",
     ),
 ];
 

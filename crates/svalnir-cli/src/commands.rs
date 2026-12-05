@@ -81,6 +81,7 @@ pub(crate) mod processes;
 pub(crate) mod resources;
 pub(crate) mod rule_growth;
 pub(crate) mod scan;
+pub(crate) mod scan_history;
 #[cfg(unix)]
 pub(crate) mod selection;
 pub(crate) mod session;

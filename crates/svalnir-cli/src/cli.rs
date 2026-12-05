@@ -167,7 +167,11 @@ impl Command {
     pub fn path(&self) -> &'static str {
         match self {
             Self::Status => "status",
-            Self::Scan(_) => "scan",
+            Self::Scan(arguments) => match arguments.command {
+                Some(ScanCommand::List(_)) => "scan list",
+                Some(ScanCommand::Diff(_)) => "scan diff",
+                None => "scan",
+            },
             Self::Report(_) => "report",
             Self::Duplicates { command } => match command {
                 DuplicatesCommand::Find(_) => "duplicates find",
@@ -287,9 +291,15 @@ pub enum CliCommand {
 }
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct ScanArgs {
-    /// Root of the storage scope.
-    pub path: PathBuf,
+    #[command(subcommand)]
+    pub command: Option<ScanCommand>,
+    #[arg(
+        required = true,
+        help = "Root of the storage scope. Give a directory named `list` or `diff` as `./list` or `./diff`."
+    )]
+    pub path: Option<PathBuf>,
     /// Retain the scan catalog for later reports and plans.
     #[arg(long)]
     pub save: bool,
@@ -305,6 +315,34 @@ pub struct ScanArgs {
     pub workers: Option<u32>,
     #[command(flatten)]
     pub review: FileReviewArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScanCommand {
+    #[command(
+        about = "List the saved scans, newest first, with the root, the time, the totals, and the coverage. Read-only."
+    )]
+    List(ScanListArgs),
+    #[command(
+        about = "Compare two saved scans of one root: the change of the totals, of each storage category, and of each direct child of the root. Read-only."
+    )]
+    Diff(ScanDiffArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ScanListArgs {
+    #[arg(long, value_name = "N", help = "The largest number of saved scans to list, from 1 to 100.", default_value_t = svalnir_agent::client::scan_compare::DEFAULT_SCAN_LIST_LIMIT, value_parser = clap::value_parser!(u32).range(1..=i64::from(svalnir_agent::client::scan_compare::MAX_SCAN_LIST_LIMIT)))]
+    pub limit: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct ScanDiffArgs {
+    #[arg(help = "The ID of the earlier saved scan.")]
+    pub before: String,
+    #[arg(
+        help = "The ID of the later saved scan. Each change is its figure minus the figure of the earlier scan."
+    )]
+    pub after: String,
 }
 
 /// The duplicate detection and its saved results.

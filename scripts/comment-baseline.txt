@@ -341,7 +341,7 @@
 120 crates/svalnir-bench/src/suites.rs
 26 crates/svalnir-cli/src/app_tests.rs
 33 crates/svalnir-cli/src/clear_evict_tests.rs
-352 crates/svalnir-cli/src/cli.rs
+351 crates/svalnir-cli/src/cli.rs
 69 crates/svalnir-cli/src/commands.rs
 95 crates/svalnir-cli/src/commands/agent.rs
 92 crates/svalnir-cli/src/commands/apply.rs

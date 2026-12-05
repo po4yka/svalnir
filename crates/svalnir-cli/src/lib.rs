@@ -89,6 +89,9 @@ mod parity_tests;
 mod project_evict_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod scan_history_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod session_end_tests;
 #[cfg(test)]
 #[cfg(unix)]

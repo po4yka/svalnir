@@ -329,6 +329,7 @@ The CLI will use **`clap` with its derive API**, plus `clap_complete` for shell 
 | `svalnir status` | Summarize disk, memory, agent, and policy state |
 | `svalnir scan PATH` | Analyze a selected storage scope |
 | `svalnir report --scan ID` | Inspect a recorded scan |
+| `svalnir scan list`, `svalnir scan diff A B` | List the saved scans, and compare the totals, the categories, and the direct children of the root of two saved scans |
 | `svalnir disk [--warn-below SIZE]` | Show the free and available space of the volume of the home directory; with `--warn-below`, warn only when space is low |
 | `svalnir clean inspect` | Inspect the units of one cleanup rule; read-only |
 | `svalnir clean plan` | Prepare a bounded cleanup plan |

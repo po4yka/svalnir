@@ -27,6 +27,7 @@ pub mod history;
 pub mod link;
 pub mod location;
 pub mod report;
+pub mod scan_compare;
 pub mod session_end;
 pub mod setup;
 #[cfg(unix)]

@@ -36,7 +36,7 @@ use super::capacity::{self, CapacityRequest, CapacityView};
 use super::session;
 use super::trash::TrashView;
 use super::{CommandFailure, Invocation};
-use crate::cli::{FileReviewArgs, ProposalOption, ReportArgs, ScanArgs};
+use crate::cli::{FileReviewArgs, ProposalOption, ReportArgs, ScanArgs, ScanCommand};
 use crate::environment::Environment;
 use crate::host::Host;
 use crate::interrupt::Interrupt;
@@ -397,7 +397,7 @@ fn storage_part(
 }
 
 /// The serialized name of a plain enumeration value.
-fn wire_name<T: Serialize>(value: &T) -> String {
+pub(super) fn wire_name<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         _ => "unknown".to_owned(),
@@ -1340,7 +1340,25 @@ pub(crate) fn scan(
     arguments: &ScanArgs,
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
-    let root: PathBuf = invocation.environment.resolve(&arguments.path, &["path"])?;
+    let path: &PathBuf = match (&arguments.command, &arguments.path) {
+        (Some(ScanCommand::List(list)), _) => return super::scan_history::list(list, invocation),
+        (Some(ScanCommand::Diff(diff)), _) => return super::scan_history::diff(diff, invocation),
+        (None, Some(path)) => path,
+        (None, None) => {
+            return Err(ErrorBody {
+                code: "invalid_arguments".into(),
+                family: ErrorFamily::Request,
+                stage: ErrorStage::Arguments,
+                message: "`svalnir scan` needs a PATH, `list`, or `diff`".to_owned(),
+                fields: &["path"],
+                operation_id: None,
+                plan_id: None,
+                next_action: NextAction::CorrectRequest,
+            }
+            .into());
+        }
+    };
+    let root: PathBuf = invocation.environment.resolve(path, &["path"])?;
     let max_duration: Option<Nanoseconds> = arguments
         .max_duration
         .map(|limit| Nanoseconds::try_from(limit).unwrap_or(Nanoseconds::new(u64::MAX)));

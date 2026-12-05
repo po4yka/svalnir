@@ -316,6 +316,24 @@ const LAYOUT_PAIRS: &[LayoutPair] = &[
         &[".pyre/data/file.bin"],
     ),
     pair(
+        "scala-cli-build",
+        "project.scala",
+        ".scala-build",
+        &[".scala-build/data/file.bin"],
+    ),
+    pair(
+        "clojure-cpcache",
+        "deps.edn",
+        ".cpcache",
+        &[".cpcache/data/file.bin"],
+    ),
+    pair(
+        "shadow-cljs-cache",
+        "shadow-cljs.edn",
+        ".shadow-cljs",
+        &[".shadow-cljs/data/file.bin"],
+    ),
+    pair(
         "gradle-project-cache",
         "build.gradle",
         ".gradle",

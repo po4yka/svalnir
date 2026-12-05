@@ -289,7 +289,7 @@ const fn with_project_file(layout: ProjectLayout, project_file: &'static str) ->
 use DirectoryName::{Distinctive, Generic};
 
 /// The number of built-in layouts.
-pub const PROJECT_LAYOUT_COUNT: usize = 109;
+pub const PROJECT_LAYOUT_COUNT: usize = 112;
 
 /// The built-in layouts, in the sequence of the specification. For two
 /// layouts with the same directory, the first one whose marker is present
@@ -1252,6 +1252,33 @@ pub static PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         Distinctive,
         "Stop the editor, then remove the directory. Metals makes it again at its next start. Svalnir does not run it.",
         "The next start of Metals asks to import the build again and shows again the notifications that a person dismissed. The logs and the reports of Metals are lost.",
+    ),
+    plain(
+        ".scala-build",
+        "scala-cli-build",
+        &[file("project.scala"), file("*.scala"), file("*.sc")],
+        Distinctive,
+        "Remove the directory. The next `scala-cli compile` or `scala-cli run` makes it again. Svalnir does not run them.",
+        "The next run of Scala CLI compiles each source again and writes the build server files again.",
+    ),
+    plain(
+        ".cpcache",
+        "clojure-cpcache",
+        &[file("deps.edn")],
+        Distinctive,
+        "Remove the directory. The next run of `clojure` or `clj` computes the classpath again. Svalnir does not run them.",
+        "The next run of the Clojure CLI computes the classpath of the project again and downloads each dependency that the local repository does not have.",
+    ),
+    with_protected(
+        plain(
+            ".shadow-cljs",
+            "shadow-cljs-cache",
+            &[file("shadow-cljs.edn")],
+            Distinctive,
+            "Stop the shadow-cljs server, then remove the directory. The next build makes it again. Svalnir does not run them.",
+            "The next build of shadow-cljs compiles each namespace again, which can take a long time in a large project.",
+        ),
+        &["config.edn"],
     ),
     // Mill 1 writes `out/mill-out-lock`; `out` is a generic name.
     with_inner(

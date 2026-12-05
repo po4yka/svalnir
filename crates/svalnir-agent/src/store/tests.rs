@@ -282,7 +282,7 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     const FAILING: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 3,
+            version: 4,
             sql: "CREATE TABLE extra (a INTEGER) STRICT; \
                   INSERT INTO extra VALUES (1); \
                   INSERT INTO no_such_table VALUES (1);",
@@ -298,9 +298,9 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     let error = Store::open_with_migrations(&path, &options(), FAILING).unwrap_err();
     assert!(matches!(
         &error,
-        StoreError::Migration { version: 3, source } if matches!(**source, StoreError::Sqlite(_))
+        StoreError::Migration { version: 4, source } if matches!(**source, StoreError::Sqlite(_))
     ));
-    assert_eq!(user_version(&path), 2);
+    assert_eq!(user_version(&path), 3);
     let extra_tables: i64 = Connection::open(&path)
         .unwrap()
         .query_row(
@@ -312,7 +312,7 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     assert_eq!(extra_tables, 0);
 
     let store = Store::open(&path, &options()).unwrap();
-    assert_eq!(store.version().unwrap(), 2);
+    assert_eq!(store.version().unwrap(), 3);
     assert_eq!(store.sample_count().unwrap(), EntryCount::new(2));
 }
 
@@ -321,15 +321,15 @@ fn a_failed_migration_of_a_new_database_keeps_the_steps_before_it() {
     const FAILING: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 3,
+            version: 4,
             sql: "CREATE TABLE extra (a INTEGER) STRICT; SELECT * FROM no_such_table;",
         },
     ];
     let directory = TempDir::new();
     let path = directory.database();
     let error = Store::open_with_migrations(&path, &options(), FAILING).unwrap_err();
-    assert!(matches!(error, StoreError::Migration { version: 3, .. }));
-    assert_eq!(user_version(&path), 2);
+    assert!(matches!(error, StoreError::Migration { version: 4, .. }));
+    assert_eq!(user_version(&path), 3);
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_later_migration_runs_on_an_existing_store_and_an_older_build_refuses_it() {
     const NEXT: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 3,
+            version: 4,
             sql: "CREATE TABLE extra (a INTEGER) STRICT;",
         },
     ];
@@ -349,15 +349,15 @@ fn a_later_migration_runs_on_an_existing_store_and_an_older_build_refuses_it() {
     }
     {
         let store = Store::open_with_migrations(&path, &options(), NEXT).unwrap();
-        assert_eq!(store.version().unwrap(), 3);
+        assert_eq!(store.version().unwrap(), 4);
         assert_eq!(store.sample_count().unwrap(), EntryCount::new(2));
     }
     let error = Store::open(&path, &options()).unwrap_err();
     assert!(matches!(
         error,
         StoreError::NewerVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         }
     ));
 }
@@ -367,14 +367,14 @@ fn a_migration_list_that_is_out_of_order_is_refused() {
     const UNORDERED: &[Migration] = &[
         MIGRATIONS[0],
         Migration {
-            version: 4,
+            version: 5,
             sql: "CREATE TABLE extra (a INTEGER) STRICT;",
         },
     ];
     let directory = TempDir::new();
     let path = directory.database();
     let error = Store::open_with_migrations(&path, &options(), UNORDERED).unwrap_err();
-    assert!(matches!(error, StoreError::MigrationOrder { version: 4 }));
+    assert!(matches!(error, StoreError::MigrationOrder { version: 5 }));
     // The refusal comes before the store opens the file.
     assert!(!path.exists());
 }

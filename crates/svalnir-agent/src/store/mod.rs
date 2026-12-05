@@ -57,6 +57,7 @@ mod error;
 mod migration;
 mod query;
 mod retention;
+mod rule_total;
 mod sample;
 mod scan;
 #[cfg(test)]
@@ -75,6 +76,9 @@ pub use self::migration::STATE_STORE_VERSION;
 use self::migration::{MIGRATIONS, Migration};
 pub use self::query::{QueryLimit, TimeOrder, TimeRange};
 pub use self::retention::{DEFAULT_MAX_BATCHES, RetentionPolicy, RetentionReport};
+pub use self::rule_total::{
+    MAX_RULE_TOTALS, RULE_TOTAL_INTERVAL_S, RULE_TOTAL_RETENTION_S, RuleGrowth, RuleTotal,
+};
 pub use self::sample::{EncodedSample, MAX_SAMPLE_BATCH, SampleQuery, SampleRow};
 pub use self::scan::{MAX_SCAN_RESULT_BYTES, ScanQuery, ScanRecord, ScanSummary};
 

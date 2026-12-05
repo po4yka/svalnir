@@ -957,6 +957,7 @@ P3 · M · M4 · merges 1
 - **Changes**: `svalnir-agent` (`capacity`, `store`), `svalnir-cli`. Specification first: `docs/RESOURCE_MODEL.md`.
 - **Safety**: The history is bounded. The note authorizes no action.
 - **Accept**: With a controlled clock and injected totals: the retention bound and the growth order.
+- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --all` writes the unit total of each rule into the catalog store (version 3, table `rule_total`) at most one time each hour, with a retention of 30 days and at most 256 rules (`store::rule_total`). `report` has `capacity.rule_growth` (capacity schema version 4): at most five rules with the largest growth in the window and a note for a growth above 5 GB. Tests cover the hourly bound, the retention, and the growth order.
 - **Depends**: `CLN-01`.
 
 ### CLN-18 — Projects view

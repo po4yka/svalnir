@@ -21,7 +21,7 @@ use super::error::StoreError;
 ///
 /// It is independent of the configuration, CLI, IPC, and journal versions
 /// (`docs/INTERFACES.md`, section 2).
-pub const STATE_STORE_VERSION: u32 = 2;
+pub const STATE_STORE_VERSION: u32 = 3;
 
 /// The `application_id` of a Svalnir state store: the ASCII text `SVLN`.
 pub(super) const APPLICATION_ID: i64 = 0x5356_4C4E;
@@ -38,12 +38,12 @@ pub(super) struct Migration {
 /// The migrations of this build, in order. The first one makes a new
 /// store.
 pub(super) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 2,
-    sql: SCHEMA_V2,
+    version: 3,
+    sql: SCHEMA_V3,
 }];
 
-/// Version 2: metric history samples, saved scan records, and the
-/// directory index of a saved scan. Version 1 had no directory index.
+/// Version 3: metric history samples, saved scan records, the directory
+/// index of a saved scan, and the rule totals. Version 2 had no rule totals.
 ///
 /// A timestamp is two columns, the Unix second and the nanosecond in the
 /// second, because the range of the core `WallTime` in nanoseconds does not
@@ -51,7 +51,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[Migration {
 /// the core `Observation`; the other sample columns are copies for the
 /// indexes and filters. An unavailable row has a reason and is never a
 /// zero value.
-const SCHEMA_V2: &str = "
+const SCHEMA_V3: &str = "
 CREATE TABLE metric_sample (
     id INTEGER PRIMARY KEY,
     metric_id TEXT NOT NULL,
@@ -106,6 +106,14 @@ CREATE TABLE scan_directory (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX scan_directory_by_parent
     ON scan_directory (scan_id, parent);
+CREATE TABLE rule_total (
+    rule_id TEXT NOT NULL,
+    captured_unix_s INTEGER NOT NULL,
+    unit_bytes INTEGER NOT NULL CHECK (unit_bytes >= 0),
+    units INTEGER NOT NULL CHECK (units >= 0),
+    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    PRIMARY KEY (rule_id, captured_unix_s)
+) STRICT, WITHOUT ROWID;
 ";
 
 /// Reads the recorded version without a change to the database.

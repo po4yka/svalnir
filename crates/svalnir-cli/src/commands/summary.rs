@@ -1,8 +1,8 @@
 //! `clean inspect --all`: the inspection summary of each rule of the
 //! registry (`docs/CLEANUP_RULES.md` section 13, "Inspection summary").
 //!
-//! The command is read-only, as `clean inspect --rule`: it writes no file,
-//! needs no state directory, makes no plan, and removes nothing.
+//! It writes only the rule totals into a catalog store that exists, needs
+//! no state directory, makes no plan, and removes nothing.
 
 use serde::Serialize;
 use svalnir_agent::client::cleanup::MiseRequest;
@@ -12,6 +12,7 @@ use svalnir_agent::client::cleanup::summary::{
 use svalnir_agent::protection::ProtectedLocations;
 use svalnir_agent::rules::{DiscoveryHost, ReviewedRules, SharedEnvironment};
 use svalnir_agent::scan::CancellationToken;
+use svalnir_agent::store::{MAX_RULE_TOTALS, RuleTotal};
 use svalnir_core::config::ValidatedConfig;
 
 use super::{CommandFailure, Invocation, session};
@@ -28,6 +29,48 @@ struct SummaryView {
     #[serde(flatten)]
     summary: InspectionSummary,
     note: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    growth_record: Option<&'static str>,
+}
+
+fn rule_totals(records: &[RuleRecord]) -> Vec<RuleTotal> {
+    records
+        .iter()
+        .take(MAX_RULE_TOTALS)
+        .map(|record| RuleTotal {
+            rule_id: record.rule.reference.id.as_str().to_owned(),
+            unit_bytes: record
+                .units
+                .iter()
+                .filter_map(|unit| unit.reclaim.as_ref())
+                .fold(0_u64, |sum, reclaim| {
+                    sum.saturating_add(reclaim.bytes.get())
+                }),
+            units: u64::try_from(record.units.len()).unwrap_or(u64::MAX),
+            complete: record.complete,
+        })
+        .collect()
+}
+
+fn record_totals(environment: &Environment, records: &[RuleRecord]) -> &'static str {
+    let Ok(path) = environment.catalog_path() else {
+        return "no_catalog_store";
+    };
+    let Ok(mut store) = super::capacity::existing_catalog(&path) else {
+        return "no_catalog_store";
+    };
+    let Some(now) = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+    else {
+        return "failed";
+    };
+    match store.record_rule_totals(now, &rule_totals(records)) {
+        Ok(true) => "recorded",
+        Ok(false) => "not_due",
+        Err(_) => "failed",
+    }
 }
 
 fn status_label(status: &InspectionStatus) -> String {
@@ -179,6 +222,7 @@ pub(crate) fn inspect_all(
         all: true,
         summary: summary::summarize(&records),
         note: NOTE,
+        growth_record: Some(record_totals(environment, &records)),
     };
     invocation.emit(Kind::Report, &view, SummaryView::render)?;
     Ok(ExitStatus::Success)

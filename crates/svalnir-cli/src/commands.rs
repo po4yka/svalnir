@@ -77,6 +77,7 @@ pub(crate) mod plan_view;
 pub(crate) mod policy;
 pub(crate) mod processes;
 pub(crate) mod resources;
+pub(crate) mod rule_growth;
 pub(crate) mod scan;
 #[cfg(unix)]
 pub(crate) mod selection;

@@ -40,7 +40,7 @@ use crate::text::{
 };
 
 /// The version of the field set of the capacity part.
-pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 3;
+pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 4;
 
 /// The number of the newest saved scans that a report examines for a scan
 /// of the startup data volume.
@@ -102,6 +102,7 @@ pub(crate) struct CapacityView {
     /// when the volume has no capacity reading or the groups were not
     /// read.
     groups: Option<CapacityGroups>,
+    rule_growth: Option<super::rule_growth::RuleGrowthView>,
 }
 
 /// The inputs of the capacity part, so that a test can give each one.
@@ -119,6 +120,7 @@ pub(crate) struct CapacityInputs<'a> {
     pub(crate) groups: Option<GroupReadings>,
     /// The local snapshots of the volume.
     pub(crate) snapshots: SnapshotReading,
+    pub(crate) rule_growth: Option<Vec<svalnir_agent::store::RuleGrowth>>,
 }
 
 /// The volume of a disk reading.
@@ -184,6 +186,7 @@ pub(crate) fn assemble(inputs: CapacityInputs<'_>) -> CapacityView {
         time_to_threshold,
         threshold_source: inputs.threshold_source,
         groups,
+        rule_growth: inputs.rule_growth.map(super::rule_growth::growth_view),
     }
 }
 
@@ -202,6 +205,14 @@ fn template_values() -> (Option<Bytes>, Duration) {
 }
 
 /// The wall-clock time `window` before now.
+fn rule_growth_since(
+    store: &Result<Store, (HistoryUnavailable, Option<String>)>,
+    window: Nanoseconds,
+) -> Option<Vec<svalnir_agent::store::RuleGrowth>> {
+    let from: WallTime = window_start(window)?;
+    store.as_ref().ok()?.rule_growth(from.unix_seconds()).ok()
+}
+
 fn window_start(window: Nanoseconds) -> Option<WallTime> {
     let now: WallTime = WallTime::try_from(SystemTime::now()).ok()?;
     let seconds: i64 = i64::try_from(window.get() / 1_000_000_000).ok()?;
@@ -232,7 +243,7 @@ fn newest_scan_of(store: &Store, volume: &VolumeIdentity) -> Option<ScanResult> 
 }
 
 /// Opens the catalog store when it exists. A report never creates it.
-fn existing_catalog(path: &Path) -> Result<Store, (HistoryUnavailable, Option<String>)> {
+pub(crate) fn existing_catalog(path: &Path) -> Result<Store, (HistoryUnavailable, Option<String>)> {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err((HistoryUnavailable::NoCatalogStore, None)),
@@ -303,6 +314,7 @@ pub(crate) fn collect(
                 time_to_threshold: None,
                 threshold_source,
                 groups: None,
+                rule_growth: None,
             };
         }
     };
@@ -361,6 +373,7 @@ pub(crate) fn collect(
         None => read_snapshots(&NoSnapshotTools, Path::new("/")),
     };
     assemble(CapacityInputs {
+        rule_growth: rule_growth_since(&store, window),
         groups,
         snapshots,
         context: host.context(),
@@ -672,6 +685,9 @@ impl CapacityView {
         if let Some(forecast) = &self.time_to_threshold {
             render_forecast(out, forecast);
         }
+        if let Some(growth) = &self.rule_growth {
+            growth.render(out);
+        }
     }
 }
 
@@ -767,6 +783,7 @@ pub(crate) mod tests {
             threshold_source: ThresholdSource::ConfigurationTemplate,
             limits: EstimateLimits::for_sample_interval(Nanoseconds::new(MINUTE)),
             groups: None,
+            rule_growth: None,
             snapshots: svalnir_agent::capacity::snapshots::read_snapshots(
                 &svalnir_agent::capacity::snapshots::NoSnapshotTools,
                 std::path::Path::new("/"),
@@ -821,7 +838,7 @@ pub(crate) mod tests {
     #[test]
     fn the_structured_output_has_a_versioned_field_set() {
         let value = serde_json::to_value(view()).unwrap();
-        assert_eq!(value["schema_version"], 3);
+        assert_eq!(value["schema_version"], 4);
         assert!(value["groups"].is_null());
         assert_eq!(value["selector"], "startup-data");
         assert_eq!(value["window_ns"], "86400000000000");

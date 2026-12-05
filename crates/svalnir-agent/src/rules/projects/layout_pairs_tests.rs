@@ -347,6 +347,24 @@ const LAYOUT_PAIRS: &[LayoutPair] = &[
         &[".quarto/data/file.bin"],
     ),
     pair(
+        "mix-cover",
+        "mix.exs",
+        "cover",
+        &["cover/Elixir.App.coverdata"],
+    ),
+    pair(
+        "clangd-index",
+        "compile_commands.json",
+        ".cache/clangd/index",
+        &[".cache/clangd/index/main.cpp.0123456789ABCDEF.idx"],
+    ),
+    pair(
+        "ccls-cache",
+        ".ccls",
+        ".ccls-cache",
+        &[".ccls-cache/data/file.bin"],
+    ),
+    pair(
         "gradle-project-cache",
         "build.gradle",
         ".gradle",

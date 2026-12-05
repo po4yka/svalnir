@@ -289,7 +289,7 @@ const fn with_project_file(layout: ProjectLayout, project_file: &'static str) ->
 use DirectoryName::{Distinctive, Generic};
 
 /// The number of built-in layouts.
-pub const PROJECT_LAYOUT_COUNT: usize = 115;
+pub const PROJECT_LAYOUT_COUNT: usize = 118;
 
 /// The built-in layouts, in the sequence of the specification. For two
 /// layouts with the same directory, the first one whose marker is present
@@ -984,6 +984,26 @@ pub static PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         ),
         "CMakeCache.txt",
     ),
+    plain(
+        ".cache/clangd/index",
+        "clangd-index",
+        &[
+            file("compile_commands.json"),
+            file("compile_flags.txt"),
+            file("build/compile_commands.json"),
+        ],
+        Generic,
+        "Stop the editor, then remove the directory. clangd indexes the project again at its next start. Svalnir does not run it.",
+        "The next start of clangd indexes each file of the project again in the background, which can take a long time in a large project.",
+    ),
+    plain(
+        ".ccls-cache",
+        "ccls-cache",
+        &[file(".ccls"), file("compile_commands.json")],
+        Distinctive,
+        "Stop the editor, then remove the directory. ccls indexes the project again at its next start. Svalnir does not run it.",
+        "The next start of ccls indexes each file of the project again, which can take a long time in a large project.",
+    ),
     // `sphinx-quickstart` with separate source and build directories puts
     // `conf.py` in `source`; `make html` writes the doctrees in `build`.
     with_inner(
@@ -1024,6 +1044,14 @@ pub static PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
             "The next `dune build` compiles the project again. The development tools that dune built in `_build/.dev-tools.locks` are built again.",
         ),
         "log",
+    ),
+    plain(
+        "cover",
+        "mix-cover",
+        &[file("mix.exs")],
+        Generic,
+        "Remove the directory, then run `mix test --cover`. Svalnir does not run it.",
+        "The next `mix test --cover` runs the tests again and writes the coverage report again.",
     ),
     // `make html` of `sphinx-quickstart` writes the doctrees in `_build`.
     with_inner(

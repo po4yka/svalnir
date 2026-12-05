@@ -215,6 +215,8 @@ pub const RBENV_VERSIONS_RULE_ID: &str = "rbenv.versions";
 pub const NODENV_VERSIONS_RULE_ID: &str = "nodenv.versions";
 pub const RUSTUP_TOOLCHAINS_RULE_ID: &str = "rustup.toolchains";
 pub const ANDROID_AVD_RULE_ID: &str = "android.avd";
+pub const NVM_VERSIONS_RULE_ID: &str = "nvm.versions";
+pub const USER_JDKS_RULE_ID: &str = "java.user-jdks";
 
 /// The versioned installation of each rule of this module that has one
 /// (`docs/CLEANUP_RULES.md` section 12, "Superseded versions").
@@ -2308,6 +2310,46 @@ pub const ANDROID_AVD: ClearSpec = ClearSpec {
     regeneration: "No tool makes a removed device again with its data: a person makes a new device with Android Studio or `avdmanager create avd`.",
 };
 
+pub const NVM_VERSIONS: ClearSpec = ClearSpec {
+    id: NVM_VERSIONS_RULE_ID,
+    producer: "nvm",
+    location: LocationForm::NotAccepted,
+    layout: "nvm-versions-v1",
+    roots: &[".nvm/versions/node"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("LICENSE"),
+    marker: RootMarker::None,
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`nvm install VERSION` downloads a removed version again. A project that names the version fails until then.",
+};
+
+pub const USER_JDKS: ClearSpec = ClearSpec {
+    id: USER_JDKS_RULE_ID,
+    producer: "jdk",
+    location: LocationForm::NotAccepted,
+    layout: "user-jdks-v1",
+    roots: &["Library/Java/JavaVirtualMachines"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("Contents/Info.plist"),
+    marker: RootMarker::None,
+    processes: &["java"],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each JDK stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "The tool that installed the JDK, for example an IDE, downloads it again. A build that names this JDK fails until then.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
 pub const COMPOSER_FILES: ClearSpec = ClearSpec {
@@ -2408,6 +2450,8 @@ pub const CLEAR_SPECS: &[ClearSpec] = &[
     NODENV_VERSIONS,
     RUSTUP_TOOLCHAINS,
     ANDROID_AVD,
+    NVM_VERSIONS,
+    USER_JDKS,
 ];
 
 const MINUTE: u64 = 60_000_000_000;

@@ -1293,8 +1293,8 @@ fn each_rustup_toolchain_is_a_unit_and_the_settings_file_is_the_marker() {
     .unwrap();
     assert!(stable.default);
     assert_eq!(
-        stable.owner_command,
-        "rustup toolchain uninstall stable-aarch64-apple-darwin"
+        stable.owner_command.as_deref(),
+        Some("rustup toolchain uninstall stable-aarch64-apple-darwin")
     );
 }
 
@@ -1322,10 +1322,47 @@ fn the_version_inventory_rules_have_the_inspection_mode_only() {
         "nodenv.versions",
         "rustup.toolchains",
         "android.avd",
+        "nvm.versions",
+        "java.user-jdks",
     ] {
         let rule = registry.clear_rule(id).unwrap().rule();
         assert_eq!(rule.modes, [RuleMode::Inspection], "{id}");
         assert!(super::is_inspection_only(spec(id)), "{id}");
         assert!(super::is_inventory_rule(id), "{id}");
     }
+}
+
+#[test]
+fn each_nvm_version_and_each_user_jdk_with_its_evidence_is_a_unit() {
+    let home = Home::new();
+    home.write(".nvm/versions/node/v20.11.1/LICENSE", b"l");
+    home.write(".nvm/versions/node/v18.19.0/LICENSE", b"l");
+    home.directory(".nvm/versions/node/v16.0.0/bin");
+    home.write(".nvm/alias/default", b"20\n");
+    let root: PathBuf = home.path.join(".nvm/versions/node");
+    let discovery = home.manual("nvm.versions");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [".nvm/versions/node/v18.19.0", ".nvm/versions/node/v20.11.1",]
+    );
+    assert_eq!(skipped(&discovery, &root, "v16.0.0").len(), 1);
+    assert!(
+        super::version_entry("nvm.versions", &root.join("v20.11.1"))
+            .unwrap()
+            .default
+    );
+    let jdks = "Library/Java/JavaVirtualMachines";
+    home.write(
+        &format!("{jdks}/temurin-21.jdk/Contents/Info.plist"),
+        b"<plist/>",
+    );
+    home.directory(&format!("{jdks}/broken.jdk/Contents"));
+    let root: PathBuf = home.path.join(jdks);
+    let discovery = home.manual("java.user-jdks");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [format!("{jdks}/temurin-21.jdk")]
+    );
+    assert_eq!(skipped(&discovery, &root, "broken.jdk").len(), 1);
+    assert_running_producer_blocks(&home, "java.user-jdks", 1);
 }

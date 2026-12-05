@@ -472,7 +472,10 @@ fn mark_label(mark: Option<VersionMark>) -> &'static str {
 fn version_label(version: Option<&VersionEntry>) -> String {
     version.map_or_else(String::new, |version| {
         let default: &str = if version.default { "   default" } else { "" };
-        format!("{default}   owner command: {}", version.owner_command)
+        match &version.owner_command {
+            Some(command) => format!("{default}   owner command: {command}"),
+            None => default.to_owned(),
+        }
     })
 }
 

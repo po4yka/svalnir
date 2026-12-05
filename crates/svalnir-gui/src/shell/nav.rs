@@ -88,6 +88,7 @@ impl Screen {
                 Section::LargestItems,
                 Section::Cleanup,
             ],
+            Self::Applications => &[Section::Sessions],
             _ => &[],
         }
     }
@@ -168,6 +169,7 @@ pub enum Section {
     LargestItems,
     /// Storage: the cleanup rules and their manual plans.
     Cleanup,
+    Sessions,
 }
 
 impl Section {
@@ -183,6 +185,7 @@ impl Section {
             Self::FolderSizes => "Folder sizes",
             Self::LargestItems => "Largest items",
             Self::Cleanup => "Cleanup",
+            Self::Sessions => "Coding-agent sessions",
         }
     }
 
@@ -198,6 +201,7 @@ impl Section {
             Self::StorageStartupVolume | Self::FolderSizes | Self::LargestItems | Self::Cleanup => {
                 Screen::Storage
             }
+            Self::Sessions => Screen::Applications,
         }
     }
 
@@ -216,6 +220,7 @@ impl Section {
             Self::FolderSizes => "nav-storage-folder-sizes",
             Self::LargestItems => "nav-storage-largest-items",
             Self::Cleanup => "nav-storage-cleanup",
+            Self::Sessions => "nav-applications-sessions",
         }
     }
 }
@@ -465,10 +470,10 @@ mod tests {
                 ids.push(section.id());
             }
         }
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len(), 11);
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len(), 11);
         let titles: Vec<&str> = Screen::Overview
             .sections()
             .iter()

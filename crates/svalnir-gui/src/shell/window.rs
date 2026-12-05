@@ -38,6 +38,29 @@ use gpui_kit::{
 };
 use std::time::SystemTime;
 
+#[derive(Debug)]
+pub struct FrontWindow(pub gpui_kit::WeakEntity<MainWindow>);
+
+impl gpui_kit::Global for FrontWindow {}
+
+pub fn scroll_front_window(section: Section, cx: &mut gpui_kit::App) {
+    let Some(view) = cx
+        .try_global::<FrontWindow>()
+        .and_then(|front| front.0.upgrade())
+    else {
+        return;
+    };
+    let Some(handle) = cx.windows().first().copied() else {
+        return;
+    };
+    let scrolled = handle.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| view.scroll_to_section(section, window, cx));
+    });
+    if scrolled.is_err() {
+        tracing::debug!("the window closed before it showed the section");
+    }
+}
+
 /// The main window view. It keeps one entity per screen so that screen state
 /// survives navigation.
 #[derive(Debug)]

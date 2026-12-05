@@ -1613,6 +1613,7 @@ P3 · S · M4 · merges 1
 - **Changes**: `svalnir-gui` (`status_item`). Specification first: `DESIGN.md`.
 - **Accept**: Model tests for the three cases.
 - **Depends**: `SES-07`.
+- **State**: In code on 2026-12-05, not validated on a host. The menu of the item has the row "N processes of closed sessions", with "(stale)" after a stale reading, and no row for a count of 0 or a reading that is unavailable or loading. Its command `ShowSessions` opens the main window and scrolls it to the new section `Section::Sessions` of Applications. Model tests cover the three cases. No screenshot of the menu was taken.
 
 ### SES-12 — Idle coding-agent session as a preferred candidate of the memory guard
 

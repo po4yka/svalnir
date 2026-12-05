@@ -689,7 +689,10 @@ impl Render for ApplicationsScreen {
             ),
             (
                 CardWidth::Full,
-                super::sessions::sessions_card(&sessions, &entity, model, &mono, tokens),
+                super::sessions::anchored(
+                    &self.nav,
+                    super::sessions::sessions_card(&sessions, &entity, model, &mono, tokens),
+                ),
             ),
             (
                 CardWidth::Share,

@@ -17,6 +17,7 @@ use crate::{
     data::{
         model::{AgentSnapshot, AgentState, HostSnapshot, Loadable, Measured, PressureLevel},
         records::{PauseRow, ThresholdQuantity},
+        sessions::SessionsSnapshot,
         store::{AppModel, Topic},
     },
     screens::automation::{PAUSE_HOUR, pause_summary},
@@ -30,6 +31,7 @@ use crate::{
 use gpui_kit::{App, Entity, Global, Subscription};
 use std::{rc::Rc, time::SystemTime};
 use svalnir_core::policy::PolicyId;
+use svalnir_core::session::SessionState;
 
 /// A command of the menu of the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ pub enum MenuCommand {
     Resume,
     /// Open the main window, or bring it to the front.
     OpenWindow,
+    ShowSessions,
     /// Open the About dialog in the main window.
     About,
     /// Quit the client. The agent continues.
@@ -50,11 +53,12 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Each command, in the order of its tag.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PauseHour,
         Self::PauseOpen,
         Self::Resume,
         Self::OpenWindow,
+        Self::ShowSessions,
         Self::About,
         Self::Quit,
     ];
@@ -438,6 +442,40 @@ pub fn request_line(verb: Option<&str>, pill: &str) -> String {
     }
 }
 
+#[must_use]
+pub fn leftover_rows(sessions: &Loadable<SessionsSnapshot>) -> Vec<MenuRow> {
+    let (snapshot, stale) = match sessions {
+        Loadable::Ready(snapshot) => (snapshot, false),
+        Loadable::Stale(snapshot) => (snapshot, true),
+        Loadable::Loading | Loadable::Unavailable(_) => return Vec::new(),
+    };
+    let count: usize = snapshot
+        .cards
+        .iter()
+        .filter(|card| card.state == SessionState::Closed)
+        .flat_map(|card| &card.processes)
+        .filter(|process| process.leftover)
+        .count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let suffix: &str = if stale { " (stale)" } else { "" };
+    vec![
+        MenuRow::Info {
+            title: format!("Leftovers of closed sessions: {count}{suffix}"),
+            detail: Some(
+                "Processes of coding-agent sessions whose agent ended. Nothing stops them without a request."
+                    .to_owned(),
+            ),
+        },
+        MenuRow::Command {
+            title: "Show Sessions",
+            command: MenuCommand::ShowSessions,
+            enabled: true,
+        },
+    ]
+}
+
 /// The paint of the grid and the tone of the pressure dot of `model`.
 fn grid_and_tone(
     model: &AppModel,
@@ -543,6 +581,11 @@ pub fn status_view(model: &AppModel, now: SystemTime) -> StatusView {
 
     let pause_text: String = push_pause_rows(model, now, &mut rows);
     rows.push(MenuRow::Separator);
+    let leftovers: Vec<MenuRow> = leftover_rows(&model.sessions);
+    if !leftovers.is_empty() {
+        rows.extend(leftovers);
+        rows.push(MenuRow::Separator);
+    }
     rows.push(MenuRow::Command {
         title: "Open Svalnir",
         command: MenuCommand::OpenWindow,
@@ -582,7 +625,10 @@ pub const fn pause_action(command: MenuCommand) -> Option<Action> {
         }),
         MenuCommand::PauseOpen => Some(Action::Pause { duration: None }),
         MenuCommand::Resume => Some(Action::Resume),
-        MenuCommand::OpenWindow | MenuCommand::About | MenuCommand::Quit => None,
+        MenuCommand::OpenWindow
+        | MenuCommand::ShowSessions
+        | MenuCommand::About
+        | MenuCommand::Quit => None,
     }
 }
 
@@ -626,6 +672,10 @@ pub fn run_command(command: MenuCommand, cx: &mut App) {
     }
     match command {
         MenuCommand::OpenWindow => show_window(cx),
+        MenuCommand::ShowSessions => {
+            show_window(cx);
+            crate::shell::window::scroll_front_window(crate::shell::nav::Section::Sessions, cx);
+        }
         MenuCommand::About => {
             show_window(cx);
             crate::screens::about::open_about_in_front(&model, cx);
@@ -730,7 +780,7 @@ pub fn install_surface(
     cx: &mut App,
 ) {
     model.update(cx, |model, cx| {
-        model.set_standing_topics(&[Topic::Automation], cx);
+        model.set_standing_topics(&[Topic::Automation, Topic::Sessions], cx);
     });
     let observe: Subscription = cx.observe(&model, |_, cx| update_item(cx));
     cx.set_global(StatusItem {
@@ -804,6 +854,61 @@ mod tests {
         assert_eq!(agent_line(&Loadable::Loading).0, "Agent: not read yet");
     }
 
+    fn sessions(scenario: crate::data::fixture::FixtureScenario) -> Loadable<SessionsSnapshot> {
+        crate::data::sessions::fixture(scenario, SystemTime::UNIX_EPOCH)
+            .map_or_else(Loadable::Unavailable, |snapshot| {
+                Loadable::Ready(std::sync::Arc::new(snapshot))
+            })
+    }
+
+    #[test]
+    fn the_leftover_line_counts_the_processes_of_closed_sessions() {
+        use crate::data::fixture::FixtureScenario;
+        let rows = leftover_rows(&sessions(FixtureScenario::Healthy));
+        assert_eq!(
+            rows.first(),
+            Some(&MenuRow::Info {
+                title: "Leftovers of closed sessions: 3".to_owned(),
+                detail: Some(
+                    "Processes of coding-agent sessions whose agent ended. Nothing stops them without a request."
+                        .to_owned()
+                ),
+            })
+        );
+        assert_eq!(
+            rows.get(1),
+            Some(&MenuRow::Command {
+                title: "Show Sessions",
+                command: MenuCommand::ShowSessions,
+                enabled: true,
+            })
+        );
+        let Loadable::Ready(snapshot) = sessions(FixtureScenario::Healthy) else {
+            panic!("the healthy fixture has sessions");
+        };
+        let stale = leftover_rows(&Loadable::Stale(snapshot));
+        assert!(matches!(
+            stale.first(),
+            Some(MenuRow::Info { title, .. }) if title == "Leftovers of closed sessions: 3 (stale)"
+        ));
+    }
+
+    #[test]
+    fn no_leftover_line_for_a_count_of_zero() {
+        let rows = leftover_rows(&sessions(
+            crate::data::fixture::FixtureScenario::AgentAbsent,
+        ));
+        assert_eq!(rows, Vec::new());
+    }
+
+    #[test]
+    fn no_leftover_line_without_a_reading() {
+        let unavailable = sessions(crate::data::fixture::FixtureScenario::Unavailable);
+        assert!(matches!(unavailable, Loadable::Unavailable(_)));
+        assert_eq!(leftover_rows(&unavailable), Vec::new());
+        assert_eq!(leftover_rows(&Loadable::Loading), Vec::new());
+    }
+
     #[test]
     fn a_tag_maps_back_to_its_command() {
         for command in MenuCommand::ALL {
@@ -811,7 +916,7 @@ mod tests {
         }
         assert_eq!(MenuCommand::from_tag(0), None);
         assert_eq!(MenuCommand::from_tag(-1), None);
-        assert_eq!(MenuCommand::from_tag(7), None);
+        assert_eq!(MenuCommand::from_tag(8), None);
     }
 
     fn filled(paints: &[CellPaint]) -> usize {

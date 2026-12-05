@@ -21,6 +21,7 @@ use crate::{
         sessions::{RecordLine, SessionCard, SessionsSnapshot, kind_label},
         store::AppModel,
     },
+    shell::nav::{NavLayout, Section},
     theme::tokens::{self, Tokens},
     ui::{
         action_button::{ActionButton, ButtonVariant},
@@ -371,6 +372,18 @@ fn session_card(
         content = content.child(control);
     }
     inset(content, tokens)
+}
+
+pub fn anchored(nav: &NavLayout, card: AnyElement) -> AnyElement {
+    div()
+        .id(Section::Sessions.id())
+        .test_support()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(nav.marker(Section::Sessions))
+        .child(card)
+        .into_any_element()
 }
 
 /// The "Coding-agent sessions" card of the Applications screen.

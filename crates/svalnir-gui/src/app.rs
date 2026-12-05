@@ -1191,6 +1191,7 @@ pub fn open_main_window_with_model(
         }
         cx.new(|cx| MainWindow::new(model, window, cx))
     })
+    .inspect(|(_, view)| cx.set_global(crate::shell::window::FrontWindow(view.downgrade())))
 }
 
 /// The activation policy of the client with `windows` open windows: with

@@ -126,4 +126,4 @@ jobs:
           echo "$RUNNER_TEMP/ast-grep" >> "$GITHUB_PATH"
       - name: Add Go binaries to PATH
         run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - run: scripts/check.sh typos links workflows shell design comments pins evidence
+      - run: scripts/check.sh typos links workflows shell design comments pins icon evidence

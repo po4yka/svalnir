@@ -1073,6 +1073,15 @@ fn render_application_caches(out: &mut String, inspection: &AppCacheInspection) 
                 OwnerEvidence::NoOwnerFound => "no owner found".to_owned(),
             };
             put_line!(out, "    Unit: {}   {size}   {owner}", unit.path.display());
+            if let Some(family) = unit.family {
+                put_line!(
+                    out,
+                    "      {} ({}): {}",
+                    family.display_name,
+                    family.kind,
+                    family.consequence
+                );
+            }
         }
         if root.units_omitted > 0 {
             put_line!(out, "    Units not listed: {}", root.units_omitted);

@@ -43,6 +43,8 @@ pub(crate) mod agent;
 pub(crate) mod apply;
 #[cfg(unix)]
 pub(crate) mod apps;
+#[cfg(unix)]
+pub(crate) mod apps_storage;
 pub(crate) mod authority;
 pub(crate) mod capacity;
 #[cfg(unix)]
@@ -288,6 +290,14 @@ fn dispatch_read_only(
         } => sessions::sessions(arguments, invocation),
         Command::Scan(arguments) => scan::scan(arguments, invocation),
         Command::Report(arguments) => scan::report(arguments, invocation),
+        #[cfg(unix)]
+        Command::Apps {
+            command: AppsCommand::Storage,
+        } => apps_storage::storage(invocation),
+        #[cfg(unix)]
+        Command::Apps {
+            command: AppsCommand::Orphans,
+        } => apps_storage::orphans(invocation),
         #[cfg(unix)]
         Command::Duplicates {
             command: DuplicatesCommand::Find(arguments),

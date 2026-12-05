@@ -69,6 +69,7 @@
 #[cfg(unix)]
 pub mod app_caches;
 #[cfg(unix)]
+pub mod cache_families;
 pub mod cache_variables;
 pub mod caches;
 #[cfg(unix)]

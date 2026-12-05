@@ -1,0 +1,140 @@
+# The explanation catalog of the cache families that the inspection of
+# `application.cache-inventory` shows (docs/CLEANUP_RULES.md, backlog task
+# APP-04). Each sentence is written for Svalnir from the documentation of
+# the producer. An entry explains a unit; it authorizes no removal.
+
+[[family]]
+key = "google-chrome"
+identifiers = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary"]
+aliases = []
+display_name = "Google Chrome"
+kind = "browser"
+consequence = "Chrome downloads web content and builds its code caches again, so pages can load more slowly until the cache fills."
+
+[[family]]
+key = "microsoft-edge"
+identifiers = ["com.microsoft.edgemac", "com.microsoft.edgemac.Beta"]
+aliases = []
+display_name = "Microsoft Edge"
+kind = "browser"
+consequence = "Edge downloads web content and builds its code caches again, so pages can load more slowly until the cache fills."
+
+[[family]]
+key = "brave"
+identifiers = ["com.brave.Browser"]
+aliases = []
+display_name = "Brave"
+kind = "browser"
+consequence = "Brave downloads web content and builds its code caches again, so pages can load more slowly until the cache fills."
+
+[[family]]
+key = "firefox"
+identifiers = ["org.mozilla.firefox"]
+aliases = ["Firefox"]
+display_name = "Firefox"
+kind = "browser"
+consequence = "Firefox downloads web content again into its disk cache; the profile with bookmarks, history, and passwords is not in this cache."
+
+[[family]]
+key = "arc"
+identifiers = ["company.thebrowser.Browser"]
+aliases = []
+display_name = "Arc"
+kind = "browser"
+consequence = "Arc downloads web content and builds its code caches again, so pages can load more slowly until the cache fills."
+
+[[family]]
+key = "visual-studio-code"
+identifiers = ["com.microsoft.VSCode", "com.microsoft.VSCode.ShipIt", "com.microsoft.VSCodeInsiders"]
+aliases = []
+display_name = "Visual Studio Code"
+kind = "editor"
+consequence = "Visual Studio Code builds its caches again and downloads a pending update package again; settings and extensions are not in this cache."
+
+[[family]]
+key = "jetbrains"
+identifiers = []
+aliases = ["JetBrains"]
+display_name = "JetBrains IDEs"
+kind = "editor"
+consequence = "A JetBrains IDE builds its indexes and caches again when it opens a project, which can take minutes for a large project."
+
+[[family]]
+key = "slack"
+identifiers = ["com.tinyspeck.slackmacgap"]
+aliases = []
+display_name = "Slack"
+kind = "communication"
+consequence = "Slack downloads messages, images, and files again from its servers when it shows them."
+
+[[family]]
+key = "discord"
+identifiers = ["com.hnc.Discord"]
+aliases = []
+display_name = "Discord"
+kind = "communication"
+consequence = "Discord downloads images, media, and application code again from its servers when it needs them."
+
+[[family]]
+key = "zoom"
+identifiers = ["us.zoom.xos"]
+aliases = []
+display_name = "Zoom"
+kind = "communication"
+consequence = "Zoom downloads its cached resources again; recordings that Zoom saves to the Documents folder are not in this cache."
+
+[[family]]
+key = "telegram"
+identifiers = ["ru.keepcoder.Telegram"]
+aliases = []
+display_name = "Telegram"
+kind = "communication"
+consequence = "Telegram downloads media again from its servers when a chat shows it; a message that only the device keeps, such as a secret chat, can be in its data and not in this cache."
+
+[[family]]
+key = "spotify"
+identifiers = ["com.spotify.client"]
+aliases = []
+display_name = "Spotify"
+kind = "media"
+consequence = "Spotify streams audio again and fills its cache as it plays; downloaded playlists can need a new download."
+
+[[family]]
+key = "figma"
+identifiers = ["com.figma.Desktop"]
+aliases = []
+display_name = "Figma"
+kind = "design"
+consequence = "Figma downloads fonts, images, and files again from its servers when a file opens."
+
+[[family]]
+key = "docker-desktop"
+identifiers = ["com.docker.docker"]
+aliases = []
+display_name = "Docker Desktop"
+kind = "developer_tool"
+consequence = "Docker Desktop downloads its cached update and resource files again; images and containers are in the virtual disk, not in this cache."
+
+[[family]]
+key = "homebrew"
+identifiers = []
+aliases = ["Homebrew"]
+display_name = "Homebrew"
+kind = "package_manager"
+consequence = "Homebrew downloads bottles and sources again when it installs or upgrades a formula or a cask."
+
+[[family]]
+key = "pip"
+identifiers = []
+aliases = ["pip"]
+display_name = "pip"
+kind = "package_manager"
+consequence = "pip downloads packages and builds wheels again on the next install."
+
+[[family]]
+key = "yarn"
+identifiers = []
+aliases = ["Yarn"]
+display_name = "Yarn"
+kind = "package_manager"
+consequence = "Yarn downloads packages again on the next install that needs them."

@@ -269,6 +269,8 @@ pub struct AppCacheUnit {
     pub owner: OwnerEvidence,
     /// The result.
     pub outcome: AppCacheUnitOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<&'static super::cache_families::CacheFamily>,
 }
 
 /// The report of one root.
@@ -498,6 +500,7 @@ fn examine_root(
             path: unit_path,
             layout: report.layout,
             owner: installed.evidence(&name),
+            family: super::cache_families::family_of(&name),
             name,
             outcome,
         });

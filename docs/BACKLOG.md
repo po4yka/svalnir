@@ -677,6 +677,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: `svalnir apps storage` prints the inventory in text and JSON. The Applications screen gets a second view "Storage" beside the process groups: a table with the application, the bundle size, the data size, a two-part bar, and the time of the last use when it is available.
 - **Changes**: `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md` (Applications).
 - **Accept**: JSON schema test; C-GUI screenshots.
+- **State**: Partly in code on 2026-12-05, not validated on a host. `svalnir apps storage` prints the inventory with the bundle size, the data size, and the folder of each application in text and JSON, sorted by the sum of the sizes; `last_used` is `null` in this build. A JSON schema test covers it. The Storage view of the Applications screen, the Finder icon, and the `DESIGN.md` exception are not done.
 - **Depends**: `APP-01`, `STOR-11`.
 
 ### APP-03 — Read-only inventory of application caches
@@ -698,6 +699,7 @@ P3 · M · M4 · merges 1
 - **Changes**: `svalnir-agent`, a tracked data file. Specification first: `docs/CLEANUP_RULES.md`.
 - **Safety**: C-ORIGIN: each sentence is written for Svalnir from the documentation of the producer.
 - **Accept**: A test checks that each entry has all fields and a unique key.
+- **State**: In code on 2026-12-05, not validated on a host. `crates/svalnir-agent/data/cache-families.toml` has 17 cache families, parsed by `rules::cache_families`; a unit of `application.cache-inventory` has `family` when its name matches an identifier or an alias, and `clean inspect` prints the display name, the kind, and the consequence. A test checks the fields, the unique keys and identifiers, and the lookup.
 - **Depends**: `APP-03`.
 
 ### APP-05 — Uninstall plan for one application
@@ -720,6 +722,7 @@ P3 · L · M4 · merges 4
 - **Changes**: `svalnir-agent` (inventory), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/RESOURCE_MODEL.md`.
 - **Safety**: The absence of an application is weak evidence: an application on another volume or a command-line tool can own the data. Each row states this.
 - **Accept**: Fixtures: an owned entry, an orphan, a recently changed orphan (not listed), and an Apple identifier (not listed).
+- **State**: Partly in code on 2026-12-05, not validated on a host. `svalnir apps orphans` (`apps::orphans`) lists the entries of the seven Library locations whose name has the form of a bundle identifier that no installed application and no application group claims, that is not an Apple identifier, and that did not change in 30 days; each row has the weak-evidence statement, and a guarded location without Full Disk Access is `consent_required`. A fixture test covers an owned entry, an orphan, a recent orphan, and an Apple identifier. Launch Services records are not read (`launch_services: not_read`), and the GUI part is not done.
 - **Depends**: `APP-01`, `ACC-02`.
 
 ### APP-07 — Owner operations for a package-manager uninstall

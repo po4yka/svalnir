@@ -47,6 +47,9 @@ mod text;
 mod app_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
+mod apps_storage_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod clear_evict_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

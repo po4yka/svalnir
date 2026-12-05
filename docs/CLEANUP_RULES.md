@@ -1403,6 +1403,8 @@ A name has the form of a bundle identifier when it is a valid identifier ([RESOU
 
 **Required evidence:** None for this revision, which removes nothing. A mode beyond inspection needs a rule of its own for each cache family (section 10).
 
+**Explanation catalog.** The tracked file `crates/svalnir-agent/data/cache-families.toml` has one entry for each known cache family: a unique key, the bundle identifiers, the aliases (a folder name that is not an identifier, for example `JetBrains`), a display name, a kind, and one sentence on the consequence of a removal. Each sentence is written for Svalnir from the documentation of the producer (C-ORIGIN). The inspection of `application.cache-inventory` adds the entry whose identifier or alias is the name of a unit, compared with the case of ASCII letters folded, as `family`. An entry explains a unit; it is not owner evidence and authorizes no removal. A test checks that each entry has all fields, a unique key, and a name that no other entry has, and that no identifier is an Apple identifier.
+
 ### Clear rules
 
 A clear rule is for a producer that has no cleanup command that is safe to run. The rule removes the contents of one cache directory of the producer, also data that a project uses now, so that the next build downloads or makes that data again. The rules use the eviction path of this specification (owner decision of 2026-11-22). Owner statement of 2026-11-30: each rule is an implementation of this project, written from the documentation of its producer; it is not a port, and it has no code and no rule text of another project. The code is in `svalnir-agent` (`rules::clear`).

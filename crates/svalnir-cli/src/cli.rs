@@ -197,6 +197,12 @@ impl Command {
             Self::Apps {
                 command: AppsCommand::Uninstall(_),
             } => "apps uninstall",
+            Self::Apps {
+                command: AppsCommand::Storage,
+            } => "apps storage",
+            Self::Apps {
+                command: AppsCommand::Orphans,
+            } => "apps orphans",
             Self::Operations { command } => match command {
                 OperationsCommand::Show(_) => "operations show",
                 OperationsCommand::Wait(_) => "operations wait",
@@ -711,6 +717,14 @@ pub enum AppsCommand {
     /// Make the manual Trash plan of one application and of its selected
     /// data. `svalnir clean apply --plan PLAN_ID` applies it.
     Uninstall(AppsUninstallArgs),
+    #[command(
+        about = "List the installed applications with the size of each bundle and of its data. Read-only."
+    )]
+    Storage,
+    #[command(
+        about = "List the Library entries whose names have the form of a bundle identifier that no installed application claims and that did not change in 30 days. Read-only."
+    )]
+    Orphans,
 }
 
 /// The arguments of `apps uninstall`.

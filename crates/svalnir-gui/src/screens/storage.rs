@@ -1842,9 +1842,15 @@ impl StorageScreen {
                 }
             }
         }
+        let segment_paths: Vec<Option<PathBuf>> = (0..items.len())
+            .map(|index| segment_path(&segments, summary, index))
+            .collect();
+        let reclaim: Vec<u64> =
+            super::reclaim_mark::reclaim_by_segment(&segment_paths, &self.model.read(cx).cleanup);
         let rows: Vec<LegendRow> = items
             .iter()
-            .map(|item| {
+            .zip(&reclaim)
+            .map(|(item, reclaim)| {
                 let (text, unit) = format_bytes(item.bytes);
                 LegendRow {
                     name: item.label.clone().into(),
@@ -1859,11 +1865,9 @@ impl StorageScreen {
                         .change
                         .and_then(change_text)
                         .map(|(text, larger)| (text.into(), larger)),
+                    reclaim: super::reclaim_mark::reclaim_text(*reclaim).map(Into::into),
                 }
             })
-            .collect();
-        let segment_paths: Vec<Option<PathBuf>> = (0..items.len())
-            .map(|index| segment_path(&segments, summary, index))
             .collect();
         let this: Entity<Self> = cx.entity();
         let ring_this: Entity<Self> = this.clone();
@@ -2042,6 +2046,7 @@ impl StorageScreen {
                 chart_rows,
             );
             let per_cell: u64 = bytes_per_cell(&items, &field);
+            super::reclaim_mark::apply_reclaim(&mut field, &reclaim, per_cell);
             self.apply_fill_in(&mut field, summary, window, cx);
             if self.gate(window, cx).continuous() {
                 field.phase = Some(self.phase);

@@ -26,6 +26,7 @@ use std::{
     sync::Arc,
     time::SystemTime,
 };
+use svalnir_agent::rules::projects_view::projects_view;
 use svalnir_agent::{
     client::cleanup::{
         self, EvictDiscovery, ManualPlanError, ManualPlanInputs, MiseRequest, ProjectRoots,
@@ -443,12 +444,12 @@ fn inspect_projects(
     registry: &ReviewedRules,
     cancel: &CancellationToken,
     inspection: &mut RuleInspection,
-) {
+) -> Option<svalnir_agent::rules::projects::ProjectInspection> {
     let roots: ProjectRoots = match host.project_roots(true) {
         Ok(roots) => roots,
         Err(code) => {
             inspection.problem = Some(format!("{} ({code}).", super::reason_of(code)));
-            return;
+            return None;
         }
     };
     let result = cleanup::inspect_projects(
@@ -472,6 +473,7 @@ fn inspect_projects(
         };
         push_unit(inspection, project_facts(registry, unit, row));
     }
+    Some(result)
 }
 
 /// The facts of a unit of `project.dependency-directory` for the cleanup
@@ -516,12 +518,12 @@ fn inspect_worktrees(
     registry: &ReviewedRules,
     cancel: &CancellationToken,
     inspection: &mut RuleInspection,
-) {
+) -> Option<svalnir_agent::rules::worktrees::WorktreeInspection> {
     let roots: ProjectRoots = match host.project_roots(false) {
         Ok(roots) => roots,
         Err(code) => {
             inspection.problem = Some(format!("{} ({code}).", super::reason_of(code)));
-            return;
+            return None;
         }
     };
     let discovery = host.inspection();
@@ -567,6 +569,7 @@ fn inspect_worktrees(
             );
         }
     }
+    Some(result)
 }
 
 fn clear_root_row(root: &ClearRootEntry) -> RootRow {
@@ -682,6 +685,33 @@ fn xcode_inspection(registry: &ReviewedRules) -> RuleInspection {
 /// not a snapshot.
 pub(super) const INSPECTION_CANCELLED: &str = "The inspection was cancelled.";
 
+fn worktree_inspection(
+    host: &Host,
+    registry: &ReviewedRules,
+    cancel: &CancellationToken,
+) -> (
+    RuleInspection,
+    Option<svalnir_agent::rules::worktrees::WorktreeInspection>,
+) {
+    // The linked Git worktrees.
+    let worktrees: &Rule = registry.worktrees().rule();
+    // Each worktree that the mark permits has its own plan control; the
+    // plan needs the state `manual_action_validated` of the layout.
+    let mut worktree: RuleInspection = empty_inspection(
+        worktrees,
+        RuleFamily::Worktree,
+        Some(PlanKind::Worktree),
+        worktrees
+            .permits(
+                svalnir_agent::rules::worktrees::WORKTREE_LAYOUT,
+                &svalnir_core::rule::RuleMode::ManualTrash,
+            )
+            .is_ok(),
+    );
+    let report = inspect_worktrees(host, registry, cancel, &mut worktree);
+    (worktree, report)
+}
+
 /// Inspects each rule of `registry`. Read-only. Each inspection of a rule
 /// takes `cancel` and stops at its next check; `cancel` is also read between
 /// the rules.
@@ -717,7 +747,7 @@ pub(super) fn inspect_rules(
         cleanup::permits_evict(registry, projects),
     );
     project.project_options = true;
-    inspect_projects(&host, registry, cancel, &mut project);
+    let project_report = inspect_projects(&host, registry, cancel, &mut project);
     rules.push(project);
     stopped()?;
     // The package and build caches, with the owner command of a producer.
@@ -778,28 +808,16 @@ pub(super) fn inspect_rules(
         stopped()?;
         rules.push(inspect_clear(&host, registry, clear, cancel));
     }
-    // The linked Git worktrees.
-    let worktrees: &Rule = registry.worktrees().rule();
-    // Each worktree that the mark permits has its own plan control; the
-    // plan needs the state `manual_action_validated` of the layout.
-    let mut worktree: RuleInspection = empty_inspection(
-        worktrees,
-        RuleFamily::Worktree,
-        Some(PlanKind::Worktree),
-        worktrees
-            .permits(
-                svalnir_agent::rules::worktrees::WORKTREE_LAYOUT,
-                &svalnir_core::rule::RuleMode::ManualTrash,
-            )
-            .is_ok(),
-    );
-    inspect_worktrees(&host, registry, cancel, &mut worktree);
+    let (worktree, worktree_report) = worktree_inspection(&host, registry, cancel);
     rules.push(worktree);
     stopped()?;
     rules.push(xcode_inspection(registry));
     let mut snapshot = CleanupSnapshot {
         rules,
         captured_at: SystemTime::now(),
+        projects: project_report
+            .zip(worktree_report)
+            .map(|(projects, worktrees)| projects_view(&projects, &worktrees)),
     };
     super::cleanup::assign_classes(&mut snapshot, registry);
     Ok(snapshot)

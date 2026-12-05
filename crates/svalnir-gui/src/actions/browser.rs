@@ -367,6 +367,7 @@ mod tests {
                 ),
             ],
             captured_at: SystemTime::now(),
+            projects: None,
         }
     }
 
@@ -476,6 +477,7 @@ mod tests {
         let snapshot = CleanupSnapshot {
             rules: vec![rule("a.rule", units)],
             captured_at: SystemTime::now(),
+            projects: None,
         };
         let view = browse(&snapshot, &BrowserState::default());
         assert_eq!(view.matched, 250);

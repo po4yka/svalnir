@@ -14,5 +14,7 @@ pub mod first_run;
 pub mod history;
 pub mod memory;
 pub mod overview;
+pub mod projects;
+pub mod reclaim_mark;
 pub mod sessions;
 pub mod storage;

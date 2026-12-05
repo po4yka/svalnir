@@ -37,6 +37,7 @@ pub struct LegendRow {
     /// The change since an earlier scan as signed text, with whether the
     /// item is larger (`foreground`) or smaller (`muted-foreground`).
     pub delta: Option<(SharedString, bool)>,
+    pub reclaim: Option<SharedString>,
 }
 
 /// The number of columns for a width.
@@ -175,6 +176,9 @@ impl RenderOnce for Legend {
                 if let Some((text, _)) = &row.delta {
                     label = format!("{label}, {text} since the earlier scan");
                 }
+                if let Some(reclaim) = &row.reclaim {
+                    label = format!("{label}, {reclaim}");
+                }
                 let foreground: Hsla = to_hsla(tokens.foreground);
                 let path: Option<PathBuf> = self.paths.get(index).cloned().flatten();
                 let row = h_flex()
@@ -234,6 +238,16 @@ impl RenderOnce for Legend {
                     .children(row.density.clone().map(|text| {
                         div()
                             .id(SharedString::from(format!("{}-density", self.id_of(index))))
+                            .test_support()
+                            .aria_label(text.clone())
+                            .font_family(mono.clone())
+                            .text_size(tokens::TEXT_CAPTION)
+                            .text_color(muted)
+                            .child(text)
+                    }))
+                    .children(row.reclaim.clone().map(|text| {
+                        div()
+                            .id(SharedString::from(format!("{}-reclaim", self.id_of(index))))
                             .test_support()
                             .aria_label(text.clone())
                             .font_family(mono.clone())

@@ -405,6 +405,7 @@ fn category_band(
                 activatable: false,
                 density: None,
                 delta: None,
+                reclaim: None,
             }
         })
         .collect();

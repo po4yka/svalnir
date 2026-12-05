@@ -182,6 +182,7 @@ pub struct LedSegment {
     pub density: Option<f32>,
     /// The cells at the end of the segment that the scan ghost hatches.
     pub growth_cells: u32,
+    pub reclaim_cells: u32,
     /// Whether the scan ghost draws the dashed line of a smaller item.
     pub shrunk: bool,
     /// The end of the segment for the ghost.
@@ -207,6 +208,7 @@ impl LedSegment {
             dimmed: false,
             density: None,
             growth_cells: 0,
+            reclaim_cells: 0,
             shrunk: false,
             end_edge: EndEdge::Right,
             hover: 0.0,
@@ -509,6 +511,15 @@ pub fn paint_led_field(
                     window.paint_quad(
                         fill(cell_bounds(x, y), style.lattice).corner_radii(cell_radii),
                     );
+                    continue;
+                }
+                if !hatched && in_last_cells(r, segment.end_edge, segment.reclaim_cells, x, y) {
+                    let color: Hsla = if (x + y) % 3 == 0 {
+                        mix_color(lit, dim, segment.dim_amount())
+                    } else {
+                        style.lattice
+                    };
+                    window.paint_quad(fill(cell_bounds(x, y), color).corner_radii(cell_radii));
                     continue;
                 }
                 let tone: CellTone = if in_label {

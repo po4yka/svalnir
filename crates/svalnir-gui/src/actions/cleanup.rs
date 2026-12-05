@@ -159,6 +159,17 @@ pub struct UnitRow {
     pub facts: UnitFacts,
 }
 
+impl UnitRow {
+    #[must_use]
+    pub const fn counts_for_reclaim(&self) -> bool {
+        self.reason.is_none()
+            && matches!(
+                self.size_kind,
+                SizeKind::PrivateAllocated | SizeKind::AllocatedUpperBound
+            )
+    }
+}
+
 /// The facts of one unit for the cleanup browser (`DESIGN.md`, "Cleanup
 /// browser"). A fact that the inspection does not give is `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -340,13 +351,7 @@ impl RuleInspection {
     /// unit has such a figure, or the sum is 0: the rule then has no tile.
     #[must_use]
     pub fn reclaim_figure(&self) -> Option<u64> {
-        let figures = self.units.iter().filter(|unit| {
-            unit.reason.is_none()
-                && matches!(
-                    unit.size_kind,
-                    SizeKind::PrivateAllocated | SizeKind::AllocatedUpperBound
-                )
-        });
+        let figures = self.units.iter().filter(|unit| unit.counts_for_reclaim());
         let sum: u64 = figures
             .filter_map(|unit| unit.size)
             .fold(0_u64, u64::saturating_add);
@@ -384,6 +389,7 @@ pub struct CleanupSnapshot {
     pub rules: Vec<RuleInspection>,
     /// The wall-clock time of the read.
     pub captured_at: SystemTime,
+    pub projects: Option<svalnir_agent::rules::projects_view::ProjectsView>,
 }
 
 /// The options of the plan of one rule.

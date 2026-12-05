@@ -1945,6 +1945,11 @@ fn rules_body(
                 .iter()
                 .map(|rule| rule_block(rule, model_entity, model, mono, tokens)),
         )
+        .children(super::projects::projects_block(
+            snapshot.projects.as_ref(),
+            mono,
+            tokens,
+        ))
         .child(browser_card(
             snapshot,
             model_entity,

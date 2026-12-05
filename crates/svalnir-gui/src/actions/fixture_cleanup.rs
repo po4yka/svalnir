@@ -472,12 +472,70 @@ fn project_unit_facts(unit: &mut UnitRow, days: u64) {
     };
 }
 
+fn fixture_projects() -> svalnir_agent::rules::projects_view::ProjectsView {
+    use std::path::PathBuf;
+
+    use svalnir_agent::rules::projects::RecencyState;
+    use svalnir_agent::rules::projects_view::{CheckoutRow, ProjectRow, ProjectsView};
+    use svalnir_agent::rules::worktrees::{Landed, WorktreeVerdict};
+    let project = |path: &str, activity: RecencyState, units: u64, bytes: u64| ProjectRow {
+        project: PathBuf::from(path),
+        repository: Some(PathBuf::from(path)),
+        checkouts: Vec::new(),
+        activity: Some(activity),
+        units,
+        unit_bytes: bytes,
+        units_not_measured: 0,
+    };
+    let mut shop = project(
+        "/Users/fixture/Projects/web-shop",
+        RecencyState::Quiet,
+        3,
+        2_400_000_000,
+    );
+    shop.checkouts = vec![
+        CheckoutRow {
+            path: Some(PathBuf::from("/Users/fixture/Projects/web-shop-fix-cart")),
+            branch: Some("fix-cart".to_owned()),
+            verdict: WorktreeVerdict::NoWorkSeen,
+            landed: Some(Landed::Yes),
+        },
+        CheckoutRow {
+            path: Some(PathBuf::from("/Users/fixture/Projects/web-shop-search")),
+            branch: Some("search".to_owned()),
+            verdict: WorktreeVerdict::HasWork,
+            landed: Some(Landed::No),
+        },
+    ];
+    let mut api = project(
+        "/Users/fixture/Projects/api",
+        RecencyState::Busy,
+        2,
+        860_000_000,
+    );
+    api.units_not_measured = 1;
+    ProjectsView {
+        projects: vec![
+            shop,
+            api,
+            project(
+                "/Users/fixture/Projects/notes-app",
+                RecencyState::Active,
+                1,
+                120_000_000,
+            ),
+        ],
+        truncated: false,
+    }
+}
+
 /// The snapshot of the fixture rules.
 #[must_use]
 pub fn snapshot() -> CleanupSnapshot {
     let mut snapshot = CleanupSnapshot {
         rules: inspections(),
         captured_at: SystemTime::now(),
+        projects: Some(fixture_projects()),
     };
     for rule in &mut snapshot.rules {
         if rule.rule == "project.dependency-directory" {

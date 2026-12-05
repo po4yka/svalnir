@@ -765,7 +765,7 @@ The registry of this build has one revision of each rule identity below, with th
 | `uv.cache` | `r2` | `uv-cache`, `uv-cache-root` |
 | `homebrew.download-cache` | `r1` | `homebrew-downloads` |
 | `cocoapods.cache` | `r1` | `cocoapods-download-cache` |
-| `project.dependency-directory` | `r12` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
+| `project.dependency-directory` | `r13` | `user-configured`, each layout of the table "Layouts" of section 12, and the unmarked layout name (the layout name with `+unmarked`) of each layout of "Unmarked directories" of section 12 |
 | `simulator.devices` | `r2` | `coresimulator-device`, `coresimulator-runtime`, `coresimulator-device-set` |
 | `container.build-cache` | `r2` | `docker-desktop-disk`, `colima-disk` |
 | `homebrew.cleanup` | `r2` | `homebrew-cellar-keg`, `homebrew-cache-root` |
@@ -991,6 +991,9 @@ The layout is for a manual eviction only. The discovery for an automatic evictio
 | `tox` | `.tox` | `tox.ini`, `pyproject.toml`, or `setup.cfg` | None | None | `tox --recreate` | None, as `python-venv` |
 | `nox` | `.nox` | `noxfile.py` | None | None | The next run of `nox` | None, as `python-venv` |
 | `pixi` | `.pixi` | `pixi.toml` or `pyproject.toml` | `.gitignore` | `config.toml` | `pixi install` | None: Pixi links the files of an environment from its package cache with hard links |
+| `coverage-html` | `htmlcov` | `.coveragerc`, `pyproject.toml`, `setup.cfg`, or `tox.ini` | `status.json` | None | `coverage html` | The allocated size |
+| `pdm-build` | `.pdm-build` | `pyproject.toml` | None | None | The next `pdm build` | The allocated size |
+| `pyre` | `.pyre` | `.pyre_configuration` | None | None | `pyre stop`, then the next run of Pyre | The allocated size |
 | `gradle-project-cache` | `.gradle` | `build.gradle`, `build.gradle.kts`, `settings.gradle`, or `settings.gradle.kts` | None | None | `gradle --stop`, then a removal | The allocated size |
 | `kotlin-project-data` | `.kotlin` | `settings.gradle` or `settings.gradle.kts` | None | None | `gradle --stop`, then a removal | The allocated size |
 | `android-cxx` | `.cxx` | As `gradle-project-cache` | None | None | The next Gradle build or sync of the module | The allocated size |
@@ -1106,6 +1109,8 @@ The allocated size is not exclusive storage (section 7). The rules of the table:
 | `build` of a Gradle subproject with no build file of its own | The directory is a subproject only when `settings.gradle` or `settings.gradle.kts` of an ancestor declares it, and that needs an evaluation of a Gradle script, which the rule does not run. A user-configured layout can name it |
 
 **Content signature:** A layout can have a content signature in place of the project marker, for a manual plan with `--allow-unmarked` only (backlog task `RULE-05`, decision of 2026-11-30). Only `cargo-target` has one. A directory `target` with no project marker of a layout of its directory and with a regular file `CACHEDIR.TAG` is a unit of `cargo-target+unmarked`. The unit passes only when the first 43 bytes of `CACHEDIR.TAG` are `Signature: 8a477f597d28d172789f06886806bc55` (the cache directory tag) and the name of each entry of the unit is one of the internal entries of Cargo: `CACHEDIR.TAG`, `.rustc_info.json`, `.future-incompat-report.json`, `debug`, `release`, `doc`, `package`, `tmp`, or a name of a target triple that matches `*-apple-*`, `*-unknown-*`, `*-linux-*`, `*-windows-*`, or `wasm32-*`. Otherwise the unit is refused with `content_signature_mismatch`, and a unit with more entries than the bound of a directory listing is refused with `unit_not_readable`. A directory `target` with no `CACHEDIR.TAG` stays an ordinary directory. The check before each step reads the signature again. Each other check of an unmarked unit applies unchanged. A custom profile directory of Cargo (for example `target/profiling`) is not an internal entry, so such a unit is refused.
+
+**Layouts of revision `r13`:** Revision `r13` (backlog task `RULE-04`, the Python family) adds `coverage-html`, `pdm-build`, and `pyre`. The source check of 2026-12-05 read the source of each producer: coverage.py commit `8630005093b2` (`coverage/config.py`: the default `html_dir` is `htmlcov`; `coverage/html.py`: the report writes `status.json` in the directory, and a `.gitignore` of `*` only in a directory that was empty, so the layout does not use that file as evidence); pdm-backend commit `49fc8db6c1c1` (`src/pdm/backend/base.py`: the build context uses `.pdm-build` in the project and excludes it from each archive); and Pyre commit `d5614e0a75f5` (`client/find_directories.py`: the log directory `.pyre` beside the nearest `.pyre_configuration`). `.pdm-build` and `.pyre` have no file that their producer always writes, so they rely on their project marker and on Git. A running Pyre server keeps its socket and logs in `.pyre`; the use check refuses the unit while the server has a file of it open.
 
 **Revision `r12`:** Revision `r12` (backlog task `RULE-05`) adds the unmarked layout name `cargo-target+unmarked` with the content signature above and the `confined` hard-link policy of `cargo-target`. It adds no layout.
 

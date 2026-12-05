@@ -1202,6 +1202,7 @@ P3 · L · M4 · merges 1
 - **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12.
 - **Accept**: As `RULE-03`.
 - **Depends**: `RULE-02`.
+- **State**: Partly in code on 2026-12-05, not validated on a host. Python family: revision `r13` of `project.dependency-directory` adds `coverage-html` (`htmlcov` with the inner marker `status.json`), `pdm-build` (`.pdm-build`), and `pyre` (`.pyre` beside `.pyre_configuration`), each `proposed`, with the source check of each producer in `docs/CLEANUP_RULES.md` section 12 and a fixture pair for each layout. Not done: the families JVM, Elixir, Haskell, native build systems, game engines, infrastructure tools, and documentation generators.
 
 ### RULE-05 — Build directories found by content, for a manual plan only
 

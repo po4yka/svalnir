@@ -289,12 +289,12 @@ const fn with_project_file(layout: ProjectLayout, project_file: &'static str) ->
 use DirectoryName::{Distinctive, Generic};
 
 /// The number of built-in layouts.
-pub const PROJECT_LAYOUT_COUNT: usize = 106;
+pub const PROJECT_LAYOUT_COUNT: usize = 109;
 
 /// The built-in layouts, in the sequence of the specification. For two
 /// layouts with the same directory, the first one whose marker is present
 /// gives the unit.
-pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
+pub static PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
     // pnpm and Bun link package files from a store with hard links or
     // clones, so the size of the directory is not its exclusive storage.
     unmarked(
@@ -860,6 +860,38 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         ),
         &["config.toml"],
     ))),
+    with_inner(
+        plain(
+            "htmlcov",
+            "coverage-html",
+            &[
+                file(".coveragerc"),
+                file("pyproject.toml"),
+                file("setup.cfg"),
+                file("tox.ini"),
+            ],
+            Distinctive,
+            "Remove the directory, then run `coverage html`. Svalnir does not run it.",
+            "The next `coverage html` writes the report again from the data file `.coverage`. With no data file, the tests must run again first.",
+        ),
+        "status.json",
+    ),
+    plain(
+        ".pdm-build",
+        "pdm-build",
+        &[file("pyproject.toml")],
+        Distinctive,
+        "Remove the directory. The next `pdm build` makes it again. Svalnir does not run it.",
+        "The next build of the package makes the build files again.",
+    ),
+    plain(
+        ".pyre",
+        "pyre",
+        &[file(".pyre_configuration")],
+        Distinctive,
+        "Run `pyre stop`, then remove the directory. The next run of Pyre makes it again. Svalnir does not run them.",
+        "The next run of Pyre starts its server again and checks each file again, which can take a long time in a large project.",
+    ),
     unmarked(
         plain(
             ".gradle",

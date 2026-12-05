@@ -298,6 +298,24 @@ const LAYOUT_PAIRS: &[LayoutPair] = &[
         &[".pixi/data/file.bin", ".pixi/.gitignore"],
     ),
     pair(
+        "coverage-html",
+        ".coveragerc",
+        "htmlcov",
+        &["htmlcov/index.html", "htmlcov/status.json"],
+    ),
+    pair(
+        "pdm-build",
+        "pyproject.toml",
+        ".pdm-build",
+        &[".pdm-build/data/file.bin"],
+    ),
+    pair(
+        "pyre",
+        ".pyre_configuration",
+        ".pyre",
+        &[".pyre/data/file.bin"],
+    ),
+    pair(
         "gradle-project-cache",
         "build.gradle",
         ".gradle",

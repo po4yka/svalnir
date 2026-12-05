@@ -877,6 +877,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: A segment of the folder chart shows the part of it that eligible units of the summary of `CLN-01` cover, as a texture at the end of the segment. The legend row adds "NN reclaimable (estimate)".
 - **Changes**: `svalnir-gui`. Specification first: `DESIGN.md`.
 - **Accept**: C-GUI screenshots; a segment with no unit has no mark.
+- **State**: In code on 2026-12-05, not validated on a host. The folder chart of Storage (band, tiles, and columns) stripes the cells at the end of a segment for the bytes of the eligible units of the cleanup inspection below its folder, and the legend row adds "NN reclaimable (estimate)" (`screens::reclaim_mark`, `LedSegment::reclaim_cells`). The ring has no mark. A unit test covers a segment with units, a segment with no unit, and a chart with no inspection. Fixture screenshots in both themes and with Reduce Motion were taken on 2026-12-05.
 - **Depends**: `CLN-01`.
 
 ### CLN-09 — Approval queue for several rule plans
@@ -981,7 +982,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: `clean inspect --projects` and a GUI view give one row for each project in the search roots: its repository, its checkouts, the activity state, the unit total, and, for a linked worktree, the branch, the verdict, and the fact `landed`.
 - **Changes**: `svalnir-agent` (`rules`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/INTERFACES.md`, `DESIGN.md`.
 - **Accept**: A fixture root with two repositories gives the rows; C-GUI screenshots.
-- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --projects` (`rules::projects_view`) joins the inspections of `project.dependency-directory` and `git.linked-worktree` over the same search roots as one row for each project directory or repository: the repository, the checkouts with the branch, the verdict, and `landed`, the busiest activity state, and the unit total. A CLI test with two fixture repositories gives the rows. The GUI view and its screenshots are not done.
+- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --projects` (`rules::projects_view`) joins the inspections of `project.dependency-directory` and `git.linked-worktree` over the same search roots as one row for each project directory or repository: the repository, the checkouts with the branch, the verdict, and `landed`, the busiest activity state, and the unit total. A CLI test with two fixture repositories gives the rows. The Cleanup section of Storage shows the table "Projects" from the same join of the inspection of the window (`screens::projects`). Fixture screenshots in both themes and with Reduce Motion were taken on 2026-12-05.
 - **Depends**: `CLN-01`, `WT-04`, `CLN-16`.
 
 ### CLN-19 — Small inputs and notes of the inspection
@@ -992,7 +993,7 @@ P3 · S · M4 · merges 3
 - **Changes**: `svalnir-core` (`config`), `svalnir-agent` (`rules::projects`, `notify`), `svalnir-cli`. Specification first: `docs/POLICY_SPEC.md` section 3, `docs/CLEANUP_RULES.md`.
 - **Safety**: The value of an environment variable is not printed in a log.
 - **Accept**: A fixture for each part; split the task into four changes.
-- **State**: Parts (a), (b), and (d) in code on 2026-12-05, not validated on a host. (a) `[cleanup.projects].busy_markers` (`MAX_BUSY_MARKERS` 8, relative paths) gives the state `busy` with the reason `busy_marker` at discovery and inspection, not in the check before each step. (b) `rules::cache_variables` has the list of variables for 28 rules; `clean inspect` adds `environment_note` with the names only. (d) `doctor` and the inspection of `project.dependency-directory` print `paseo_agents` (`PaseoAgents::off_with_trusted_executable`). (c) is not done: it waits for the banners of the agent. The text of `docs/CLEANUP_RULES.md` waits for the owner of that file.
+- **State**: Parts (a), (b), and (d) in code on 2026-12-05, not validated on a host. (a) `[cleanup.projects].busy_markers` (`MAX_BUSY_MARKERS` 8, relative paths) gives the state `busy` with the reason `busy_marker` at discovery and inspection, not in the check before each step. (b) `rules::cache_variables` has the list of variables for 28 rules; `clean inspect` adds `environment_note` with the names only. (d) `doctor` and the inspection of `project.dependency-directory` print `paseo_agents` (`PaseoAgents::off_with_trusted_executable`). (c) is blocked: it needs the banners of the agent, which come after the first release (owner decision of 2026-11-20).
 - **Depends**: (c) needs `CLN-01` and the banner work of the agent.
 
 ### CLN-20 — Scheduled eviction under approved rules
@@ -1026,7 +1027,7 @@ P3 · M · M4 · merges 2
 - **Changes**: `svalnir-agent` (`journal`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md`.
 - **Safety**: C-ACCT: the four byte figures are never added together.
 - **Accept**: Fixture operations of each class give the counters; a prune keeps them.
-- **State**: In code on 2026-12-05, not validated on a host. Journal version 9 has the table `operation_totals` (action class, year); a prune folds each deleted operation into it (`journal::totals`), and `OperationJournal::operation_totals` adds the live operations. The byte figures come from the work charge of the sealed plan for each verified `Removed` or `Trashed` result; a result with no readable charge counts in `unmeasured_results`. `history --totals` shows the rows.
+- **State**: In code on 2026-12-05, not validated on a host. Journal version 9 has the table `operation_totals` (action class, year); a prune folds each deleted operation into it (`journal::totals`), and `OperationJournal::operation_totals` adds the live operations. The byte figures come from the work charge of the sealed plan for each verified `Removed` or `Trashed` result; a result with no readable charge counts in `unmeasured_results`. `history --totals` shows the rows. History shows the totals in a stat row; fixture screenshots in both themes and with Reduce Motion were taken on 2026-12-05.
 - **Depends**: `HIST-01`.
 
 ## EXE: Executor and admission contracts

@@ -309,6 +309,55 @@ pub fn copy_text(text: &str, cx: &gpui_kit::App) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod quick_look;
+
+pub trait PreviewPort: Send + Sync + std::fmt::Debug {
+    fn preview(&self, path: &std::path::Path) -> Result<(), String>;
+}
+
+pub fn preview_check(path: &std::path::Path) -> Result<(), String> {
+    reveal_check(path)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemPreview;
+
+impl PreviewPort for SystemPreview {
+    fn preview(&self, path: &std::path::Path) -> Result<(), String> {
+        preview_check(path)?;
+        #[cfg(target_os = "macos")]
+        {
+            quick_look::show(path)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err("Quick Look exists only on macOS".to_owned())
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PreviewOpener(pub std::sync::Arc<dyn PreviewPort>);
+
+impl gpui_kit::Global for PreviewOpener {}
+
+pub fn install_preview_port(port: std::sync::Arc<dyn PreviewPort>, cx: &mut gpui_kit::App) {
+    cx.set_global(PreviewOpener(port));
+}
+
+pub fn preview_file(path: &std::path::Path, cx: &gpui_kit::App) -> Result<(), String> {
+    match cx.try_global::<PreviewOpener>() {
+        Some(opener) => opener.0.preview(path),
+        None => Err("the client has no port for Quick Look".to_owned()),
+    }
+}
+
 /// The key of the recent scan roots in the preferences of the client.
 pub const RECENT_ROOTS_KEY: &str = "RecentScanRoots";
 

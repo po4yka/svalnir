@@ -20,7 +20,7 @@ use crate::{
     },
     ui::chart_tip::TipContent,
     ui::row_actions::{
-        ExcludeHandler, PathSource, fixed, path_keys, path_menu, path_menu_with_exclude,
+        ExcludeHandler, PathSource, listed_menu, path_keys, path_menu_with_exclude, preview_keys,
     },
     ui::{
         action_button::{ActionButton, ButtonSize, ButtonVariant},
@@ -2520,12 +2520,12 @@ impl StorageScreen {
             .test_support()
             .aria_label(if focused {
                 format!(
-                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them, Space selects the marked item for a Trash plan, Option-Command-R shows it in Finder, and Option-Command-C copies its path.",
+                    "{count} items. Marked: {}. The arrow keys, Home, and End move between them, Space selects the marked item for a Trash plan, Option-Command-R shows it in Finder, Option-Command-C copies its path, and Command-Y shows a marked file in Quick Look.",
                     rows[mark].name
                 )
             } else {
                 format!(
-                    "{count} items. The arrow keys, Home, and End move between them, Space selects the marked item for a Trash plan, Option-Command-R shows it in Finder, and Option-Command-C copies its path."
+                    "{count} items. The arrow keys, Home, and End move between them, Space selects the marked item for a Trash plan, Option-Command-R shows it in Finder, Option-Command-C copies its path, and Command-Y shows a marked file in Quick Look."
                 )
             })
             .track_focus(&focus)
@@ -2559,7 +2559,10 @@ impl StorageScreen {
                 });
                 window.refresh();
             });
-        let mut list = path_keys(list, marked_path);
+        let mut list = path_keys(list, Rc::clone(&marked_path));
+        if which == 0 {
+            list = preview_keys(list, marked_path);
+        }
         for (index, item) in rows.iter().enumerate() {
             list = list.child(self.largest_row(
                 (which, id, index),
@@ -2630,9 +2633,10 @@ impl StorageScreen {
             row = row.bg(to_hsla(tokens.surface_raised));
         }
         large_row(
-            path_menu(
+            listed_menu(
                 row.child(selection_mark(chosen, tokens)),
-                fixed(item.path.clone()),
+                item.path.clone(),
+                which == 0,
             ),
             item,
             &size,

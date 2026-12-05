@@ -1343,6 +1343,7 @@ pub fn run() -> ExitCode {
         crate::platform::install_settings_port(Arc::new(crate::platform::SystemSettings), cx);
         // The same holds for Finder and the pasteboard.
         crate::platform::install_desktop_port(Arc::new(crate::platform::SystemDesktop), cx);
+        crate::platform::install_preview_port(Arc::new(crate::platform::SystemPreview), cx);
         crate::platform::install_preferences_port(Arc::new(crate::platform::SystemPreferences), cx);
         if options.reduce_motion {
             set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);

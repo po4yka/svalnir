@@ -20,7 +20,9 @@ use crate::data::model::{ChildSize, ScanSummary, SizeMetric};
 use crate::theme::tokens::{self, Tokens, to_hsla};
 use crate::ui::action_button::{ActionButton, ButtonSize, ButtonVariant};
 use crate::ui::data_state::{UNAVAILABLE_TEXT, date_text, format_bytes};
-use crate::ui::row_actions::{PathSource, RowAction, fixed, path_keys, path_menu, perform};
+use crate::ui::row_actions::{
+    PathSource, RowAction, listed_menu, path_keys, perform, preview_keys,
+};
 use svalnir_core::storage::StorageCategory;
 
 /// The most rows that the table draws; the filter finds the others.
@@ -369,6 +371,7 @@ impl StorageScreen {
         let key_open: Vec<bool> = openable.clone();
         let marked_paths: Vec<PathBuf> = paths.clone();
         let mark_this: Entity<Self> = this.clone();
+        let file_this: Entity<Self> = this.clone();
         let marked_path: PathSource = Rc::new(move |cx| {
             let mark: usize = mark_this.read(cx).table.mark.min(count.saturating_sub(1));
             marked_paths.get(mark).cloned()
@@ -383,11 +386,11 @@ impl StorageScreen {
             .test_support()
             .aria_label(if focused && count > 0 {
                 format!(
-                    "{count} rows. Marked: {marked_name}. The arrow keys, Home, and End move between them, Space shows the details of the marked row, and Enter opens a marked folder."
+                    "{count} rows. Marked: {marked_name}. The arrow keys, Home, and End move between them, Space shows the details of the marked row, Enter opens a marked folder, and Command-Y shows a marked file in Quick Look."
                 )
             } else {
                 format!(
-                    "{count} rows. The arrow keys, Home, and End move between them, Space shows the details of the marked row, and Enter opens a marked folder."
+                    "{count} rows. The arrow keys, Home, and End move between them, Space shows the details of the marked row, Enter opens a marked folder, and Command-Y shows a marked file in Quick Look."
                 )
             })
             .track_focus(&focus)
@@ -436,6 +439,18 @@ impl StorageScreen {
                 window.refresh();
             });
         let mut list = path_keys(list, marked_path);
+        let marked_files: Vec<Option<PathBuf>> = rows
+            .iter()
+            .filter_map(|&index| summary.children.get(index))
+            .map(|child| (!child.is_directory && child.group.is_none()).then(|| child.path.clone()))
+            .collect();
+        list = preview_keys(
+            list,
+            Rc::new(move |cx| {
+                let mark: usize = file_this.read(cx).table.mark.min(count.saturating_sub(1));
+                marked_files.get(mark).cloned().flatten()
+            }),
+        );
         if rows.is_empty() {
             list = list.child(
                 div()
@@ -566,7 +581,11 @@ impl StorageScreen {
                 .child(column_cell(TableColumn::Items, mono_cell(items)))
                 .child(column_cell(TableColumn::Modified, mono_cell(modified)))
                 .child(column_cell(TableColumn::Category, mono_cell(category)));
-            list = list.child(path_menu(row, fixed(child.path.clone())));
+            list = list.child(listed_menu(
+                row,
+                child.path.clone(),
+                !child.is_directory && child.group.is_none(),
+            ));
         }
 
         let all: usize = summary.children.len();

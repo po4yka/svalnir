@@ -31,7 +31,8 @@ gpui_kit::actions!(
         /// Shows the path of the focused row in Finder (Option-Command-R).
         ShowInFinder,
         /// Copies the path of the focused row as text (Option-Command-C).
-        CopyPath
+        CopyPath,
+        PreviewFile
     ]
 );
 
@@ -46,6 +47,8 @@ pub const SHOW_IN_FINDER_KEYS: &str = "alt-cmd-r";
 /// The keys of "Copy path", as "Copy as Pathname" in Finder.
 pub const COPY_PATH_KEYS: &str = "alt-cmd-c";
 
+pub const PREVIEW_KEYS: &str = "cmd-y";
+
 /// One action of the path group of a row menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowAction {
@@ -53,6 +56,7 @@ pub enum RowAction {
     ShowInFinder,
     /// Write the path to the pasteboard as plain text.
     CopyPath,
+    Preview,
 }
 
 impl RowAction {
@@ -65,6 +69,7 @@ impl RowAction {
         match self {
             Self::ShowInFinder => "Show in Finder",
             Self::CopyPath => "Copy path",
+            Self::Preview => "Preview",
         }
     }
 
@@ -74,6 +79,7 @@ impl RowAction {
         match self {
             Self::ShowInFinder => SHOW_IN_FINDER_KEYS,
             Self::CopyPath => COPY_PATH_KEYS,
+            Self::Preview => PREVIEW_KEYS,
         }
     }
 
@@ -81,6 +87,7 @@ impl RowAction {
         match self {
             Self::ShowInFinder => Box::new(ShowInFinder),
             Self::CopyPath => Box::new(CopyPath),
+            Self::Preview => Box::new(PreviewFile),
         }
     }
 }
@@ -90,6 +97,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(SHOW_IN_FINDER_KEYS, ShowInFinder, Some(PATH_ROW_CONTEXT)),
         KeyBinding::new(COPY_PATH_KEYS, CopyPath, Some(PATH_ROW_CONTEXT)),
+        KeyBinding::new(PREVIEW_KEYS, PreviewFile, Some(PATH_ROW_CONTEXT)),
     ]);
 }
 
@@ -112,6 +120,8 @@ pub fn run(action: RowAction, path: &Path, cx: &App) -> Result<(), String> {
             crate::platform::copy_text(text, cx)
                 .map_err(|reason| format!("The path was not copied: {reason}."))
         }
+        RowAction::Preview => crate::platform::preview_file(path, cx)
+            .map_err(|reason| format!("Quick Look did not show the file: {reason}.")),
     }
 }
 
@@ -145,7 +155,7 @@ pub fn perform(action: RowAction, path: &Path, window: &mut Window, cx: &mut App
     let toast: Result<String, String> = match (run(action, path, cx), action) {
         (Err(sentence), _) => Err(sentence),
         (Ok(()), RowAction::CopyPath) => Ok(COPIED_SENTENCE.to_owned()),
-        (Ok(()), RowAction::ShowInFinder) => Ok(String::new()),
+        (Ok(()), RowAction::ShowInFinder | RowAction::Preview) => Ok(String::new()),
     };
     match &toast {
         Err(sentence) => window.push_notification(Notification::error(sentence.clone()), cx),
@@ -250,6 +260,37 @@ pub fn path_keys<E: InteractiveElement>(element: E, source: PathSource) -> E {
         })
 }
 
+pub fn preview_group(menu: PopupMenu, path: &Path) -> PopupMenu {
+    let path: PathBuf = path.to_path_buf();
+    let action: RowAction = RowAction::Preview;
+    menu.separator().item(
+        PopupMenuItem::new(action.label())
+            .action(action.boxed())
+            .on_click(move |_, window, cx| perform(action, &path, window, cx)),
+    )
+}
+
+pub fn preview_keys<E: InteractiveElement>(element: E, source: PathSource) -> E {
+    element.on_action(move |_: &PreviewFile, window, cx| match source(cx) {
+        Some(path) => perform(RowAction::Preview, &path, window, cx),
+        None => cx.propagate(),
+    })
+}
+
+pub fn listed_menu<E>(element: E, path: PathBuf, file: bool) -> ContextMenu<E>
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    element.context_menu(move |menu, _, _| {
+        let menu: PopupMenu = path_group(menu, Some(&path));
+        if file {
+            preview_group(menu, &path)
+        } else {
+            menu
+        }
+    })
+}
+
 /// Adds the row menu with the path group to `element`. The menu reads the
 /// path from `source` when it opens.
 pub fn path_menu<E>(element: E, source: PathSource) -> ContextMenu<E>
@@ -333,6 +374,7 @@ mod tests {
             assert!(action.keys().starts_with("alt-cmd-"), "{}", action.keys());
         }
         assert_ne!(SHOW_IN_FINDER_KEYS, COPY_PATH_KEYS);
+        assert_eq!(RowAction::Preview.keys(), "cmd-y");
     }
 
     #[test]
@@ -349,5 +391,6 @@ mod tests {
     fn the_menu_labels_are_in_sentence_case() {
         assert_eq!(RowAction::ShowInFinder.label(), "Show in Finder");
         assert_eq!(RowAction::CopyPath.label(), "Copy path");
+        assert_eq!(RowAction::Preview.label(), "Preview");
     }
 }

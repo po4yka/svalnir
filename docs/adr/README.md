@@ -35,3 +35,4 @@ What a change to the code must keep, and what the decision costs.
 | [0003](0003-path-text-comparison.md) | Path text comparison in protections and plans | Accepted |
 | [0004](0004-input-grammars.md) | Input grammars and user-visible text | Accepted |
 | [0005](0005-process-evidence.md) | Process evidence across boots and races | Accepted |
+| [0006](0006-quick-look-panel.md) | Quick Look panel with no responder-chain controller | Accepted |

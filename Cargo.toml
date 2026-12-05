@@ -70,6 +70,7 @@ objc2-foundation = "0.3.2"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDate", "CFString", "CFURL", "CFUserNotification"] }
 objc2-app-kit = "0.3.2"
 objc2-core-services = { version = "0.3.2", default-features = false, features = ["std", "dispatch2", "FSEvents"] }
+objc2-quick-look-ui = { version = "0.3.2", default-features = false, features = ["std", "objc2-app-kit", "QLPreviewPanel", "QLPreviewItem"] }
 dispatch2 = "0.3.1"
 libc = "0.2.191"
 

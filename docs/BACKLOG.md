@@ -110,7 +110,7 @@ The owner answered the points that blocked four Milestone 4 tasks.
 
 ## Open owner steps
 
-Date: 2026-12-04, revision `366bc84`. The code of each Milestone 3 task and of each P1 and P2 task of Milestone 4 is on `main`. No task is validated on a host. The steps below need the owner: a session can prepare a step, but only the owner starts it. The "State" line of each task has the detail.
+Date: 2026-12-05, revision `00f3c38`. The code of each Milestone 3 task and of each task of Milestone 4 is on `main`, some P3 tasks in part. No task is validated on a host. The steps below need the owner: a session can prepare a step, but only the owner starts it. The "State" line of each task has the detail.
 
 1. Approve the performance budgets (`REL-05`). Before the approval, measure each timing figure again on a host with no other load, and measure the frame time of the window, which has no measurement. The proposal is [val-15-budget-proposal.md](validation/val-15-budget-proposal.md). After the approval, [VALIDATION.md section 10](VALIDATION.md#10-performance-evidence) gets the limits.
 2. Run the promotion of `xcode.inactive-derived-data` (`REL-01`): `scripts/xcode-promotion-run.sh` in the account of the owner, with the procedure of [VALIDATION.md section 13](VALIDATION.md#13-rule-promotion-record-and-host-procedure). Record the run in [`docs/evidence/`](evidence/README.md) (`REL-03`). No session starts this run.
@@ -122,7 +122,7 @@ Date: 2026-12-04, revision `366bc84`. The code of each Milestone 3 task and of e
    - A host run of the code after host run 5: the `REL` tasks and the Milestone 4 tasks. Defect D-21 (an urgent dialog that closed before its timeout) has no cause in the code, so this run examines it again.
 5. Complete the first-release acceptance of [VALIDATION.md section 9](VALIDATION.md#9-release-gates-and-traceability): the installed workflow with standing policies, and the evidence for the gates G-01 to G-09 (G-04 is `excluded`). Each gate stays unverified until these runs have records.
 
-The code work that remains: the 35 P3 tasks of Milestone 4 with no "State" line, and the 24 tasks after the first release.
+The code work that remains (2026-12-05): each P3 task of Milestone 4 has code on `main`, and the "State" line of each task says what is left. Parts of `RULE-04`, `RULE-05`, `RULE-09`, `RULE-12`, `RULE-16`, and `RULE-23` are still open, each with its reason, and `CLN-19` (c) waits for the banners of the agent, which come after the first release. The 24 tasks after the first release and the 7 `CMT` tasks are not started.
 
 ## Areas
 

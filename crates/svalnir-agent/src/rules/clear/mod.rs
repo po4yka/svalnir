@@ -44,6 +44,7 @@
 //! `protected_data`.
 
 mod discover;
+mod inventory;
 mod workspace;
 
 #[cfg(test)]
@@ -77,6 +78,7 @@ use svalnir_core::rule::{
 
 pub use discover::recheck_unit;
 pub(in crate::rules) use discover::{ClearDiscoveryInput, ProducerEvidence};
+pub use inventory::{MAX_DEFAULT_RECORD_BYTES, VersionEntry, is_inventory_rule, version_entry};
 pub use workspace::{FolderState, MAX_WORKSPACE_RECORD_BYTES, WorkspaceFolder, workspace_folder};
 
 use super::caches::LocationForm;
@@ -208,6 +210,11 @@ pub const EDITOR_CACHES_RULE_ID: &str = "editor.caches";
 pub const EDITOR_WORKSPACE_STORAGE_RULE_ID: &str = "editor.workspace-storage";
 pub const COMPOSER_FILES_RULE_ID: &str = "composer.files";
 pub const CABAL_PACKAGES_RULE_ID: &str = "cabal.packages";
+pub const PYENV_VERSIONS_RULE_ID: &str = "pyenv.versions";
+pub const RBENV_VERSIONS_RULE_ID: &str = "rbenv.versions";
+pub const NODENV_VERSIONS_RULE_ID: &str = "nodenv.versions";
+pub const RUSTUP_TOOLCHAINS_RULE_ID: &str = "rustup.toolchains";
+pub const ANDROID_AVD_RULE_ID: &str = "android.avd";
 
 /// The versioned installation of each rule of this module that has one
 /// (`docs/CLEANUP_RULES.md` section 12, "Superseded versions").
@@ -518,6 +525,7 @@ pub enum RootMarker {
     /// An entry of the root with one of these names, a regular file or a
     /// directory, not a symbolic link.
     AnyEntry(&'static [&'static str]),
+    SiblingFile(&'static str),
 }
 
 /// The largest number of children of a root that the marker check reads.
@@ -575,6 +583,9 @@ pub fn has_marker(marker: RootMarker, root: &Path) -> bool {
             .iter()
             .any(|child| is_directory(&child.path()) && is_entry(&child.path().join(name))),
         RootMarker::AnyEntry(names) => names.iter().any(|name| is_entry(&root.join(name))),
+        RootMarker::SiblingFile(name) => root.parent().is_some_and(|parent| {
+            std::fs::symlink_metadata(parent.join(name)).is_ok_and(|metadata| metadata.is_file())
+        }),
     }
 }
 
@@ -2197,6 +2208,106 @@ pub const EDITOR_WORKSPACE_STORAGE: ClearSpec = ClearSpec {
     regeneration: "No tool makes an entry again: it can hold the unsaved state, the local history, and the chat history of the editor for one folder.",
 };
 
+pub const PYENV_VERSIONS: ClearSpec = ClearSpec {
+    id: PYENV_VERSIONS_RULE_ID,
+    producer: "pyenv",
+    location: LocationForm::NotAccepted,
+    layout: "pyenv-versions-v1",
+    roots: &[".pyenv/versions"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("shims"),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`pyenv install VERSION` builds a removed version again. A project that names the version fails until then.",
+};
+
+pub const RBENV_VERSIONS: ClearSpec = ClearSpec {
+    id: RBENV_VERSIONS_RULE_ID,
+    producer: "rbenv",
+    location: LocationForm::NotAccepted,
+    layout: "rbenv-versions-v1",
+    roots: &[".rbenv/versions"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("shims"),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`rbenv install VERSION` builds a removed version again. A project that names the version fails until then.",
+};
+
+pub const NODENV_VERSIONS: ClearSpec = ClearSpec {
+    id: NODENV_VERSIONS_RULE_ID,
+    producer: "nodenv",
+    location: LocationForm::NotAccepted,
+    layout: "nodenv-versions-v1",
+    roots: &[".nodenv/versions"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::Sibling("shims"),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`nodenv install VERSION` downloads a removed version again. A project that names the version fails until then.",
+};
+
+pub const RUSTUP_TOOLCHAINS: ClearSpec = ClearSpec {
+    id: RUSTUP_TOOLCHAINS_RULE_ID,
+    producer: "rustup",
+    location: LocationForm::NotAccepted,
+    layout: "rustup-toolchains-v1",
+    roots: &[".rustup/toolchains"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::None,
+    marker: RootMarker::SiblingFile("settings.toml"),
+    processes: &[],
+    rebuild_cost: RebuildCost::Medium,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "`rustup toolchain install NAME` downloads a removed toolchain again. A project with a `rust-toolchain.toml` that names it installs it again at its next build.",
+};
+
+pub const ANDROID_AVD: ClearSpec = ClearSpec {
+    id: ANDROID_AVD_RULE_ID,
+    producer: "android-emulator",
+    location: LocationForm::NotAccepted,
+    layout: "android-avd-v1",
+    roots: &[".android/avd"],
+    configuration: None,
+    keep: &[],
+    refuse_names: &[],
+    units: UnitForm::Directory,
+    guard: UnitGuard::RequiredFile("config.ini"),
+    marker: RootMarker::None,
+    processes: &["qemu-system-aarch64", "qemu-system-x86_64", "emulator"],
+    rebuild_cost: RebuildCost::High,
+    minimum_age: QUIET_HOUR,
+    eviction: false,
+    kept: "Each installed version stays: the rule has the inspection mode only and no removal mode.",
+    regeneration: "No tool makes a removed device again with its data: a person makes a new device with Android Studio or `avdmanager create avd`.",
+};
+
 /// The specifications of this module, in the sequence of the registry
 /// table of section 10.
 pub const COMPOSER_FILES: ClearSpec = ClearSpec {
@@ -2292,6 +2403,11 @@ pub const CLEAR_SPECS: &[ClearSpec] = &[
     EDITOR_WORKSPACE_STORAGE,
     COMPOSER_FILES,
     CABAL_PACKAGES,
+    PYENV_VERSIONS,
+    RBENV_VERSIONS,
+    NODENV_VERSIONS,
+    RUSTUP_TOOLCHAINS,
+    ANDROID_AVD,
 ];
 
 const MINUTE: u64 = 60_000_000_000;

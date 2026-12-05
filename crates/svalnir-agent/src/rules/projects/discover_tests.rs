@@ -1664,3 +1664,62 @@ fn a_target_stops_the_selection_and_an_unreachable_target_takes_each_candidate()
     assert_eq!(elsewhere.selected.len(), 0);
     assert_eq!(elsewhere.other_volume.len(), 3);
 }
+
+#[test]
+fn a_signed_target_directory_is_a_manual_candidate_and_the_recheck_reads_the_signature() {
+    let mut world = World::new();
+    let project: PathBuf = world.home.project_files(
+        "app",
+        &[],
+        "/target/\n",
+        &["target/debug/app", "target/.rustc_info.json"],
+    );
+    world.home.write(
+        "Code/app/target/CACHEDIR.TAG",
+        b"Signature: 8a477f597d28d172789f06886806bc55\n",
+    );
+    assert_eq!(world.discover(false).candidates.len(), 0);
+    world.allow_unmarked = true;
+    let discovery = world.discover(false);
+    let unit: PathBuf = project.join("target");
+    assert_eq!(eligible(&discovery), std::slice::from_ref(&unit));
+    assert_eq!(
+        discovery.candidates[0].candidate.layout,
+        "cargo-target+unmarked"
+    );
+    let evidence = FixtureEnvironment::days_later(30);
+    let none = complete(Vec::new(), &evidence);
+    assert_eq!(
+        recheck(
+            &world.home,
+            "cargo-target+unmarked",
+            &unit,
+            &none,
+            &evidence
+        ),
+        UnitRecheck::Passed
+    );
+    world.home.write("Code/app/target/notes.txt", b"mine");
+    assert_eq!(
+        recheck(
+            &world.home,
+            "cargo-target+unmarked",
+            &unit,
+            &none,
+            &evidence
+        ),
+        UnitRecheck::Refused("content_signature_mismatch")
+    );
+    fs::remove_file(unit.join("notes.txt")).unwrap();
+    world.home.write("Code/app/Cargo.toml", b"[package]\n");
+    assert_eq!(
+        recheck(
+            &world.home,
+            "cargo-target+unmarked",
+            &unit,
+            &none,
+            &evidence
+        ),
+        UnitRecheck::Refused("unit_layout_changed")
+    );
+}

@@ -431,6 +431,13 @@ fn clear_markers(layout: &str, marker: RootMarker) -> Vec<MarkerRequirement> {
                 .map(|name| alternative(MarkerForm::Entry, Some(name)))
                 .collect(),
         )],
+        RootMarker::SiblingFile(name) => {
+            vec![requirement(
+                MarkerPlace::BesideRoot,
+                layout,
+                vec![file(name)],
+            )]
+        }
         RootMarker::NuGetPackage => vec![requirement(
             MarkerPlace::Root,
             layout,

@@ -1207,3 +1207,125 @@ fn the_composer_and_cabal_rules_are_proposed_and_manual_only() {
         assert!(rule.modes.contains(&RuleMode::ManualEviction), "{id}");
     }
 }
+
+#[test]
+fn each_installed_version_of_a_version_manager_is_a_unit_of_its_inventory() {
+    let home = Home::new();
+    for (rule, manager) in [
+        ("pyenv.versions", ".pyenv"),
+        ("rbenv.versions", ".rbenv"),
+        ("nodenv.versions", ".nodenv"),
+    ] {
+        home.directory(&format!("{manager}/shims"));
+        home.write(&format!("{manager}/versions/1.2.3/bin/tool"), b"t");
+        home.write(&format!("{manager}/versions/2.0.0/bin/tool"), b"t");
+        home.write(&format!("{manager}/version"), b"2.0.0\n");
+        let root: PathBuf = home.path.join(format!("{manager}/versions"));
+        let discovery = home.manual(rule);
+        assert_eq!(
+            candidates(&home, &discovery),
+            [
+                format!("{manager}/versions/1.2.3"),
+                format!("{manager}/versions/2.0.0"),
+            ],
+            "{rule}"
+        );
+        assert!(
+            super::version_entry(rule, &root.join("2.0.0"))
+                .unwrap()
+                .default
+        );
+        assert!(
+            !super::version_entry(rule, &root.join("1.2.3"))
+                .unwrap()
+                .default
+        );
+        fs::remove_dir(home.path.join(format!("{manager}/shims"))).unwrap();
+        let discovery = home.manual(rule);
+        assert_eq!(
+            *root_result(&discovery, &root),
+            RootResult::Refused("clear_root_unmarked"),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn each_rustup_toolchain_is_a_unit_and_the_settings_file_is_the_marker() {
+    let home = Home::new();
+    home.write(
+        ".rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
+        b"r",
+    );
+    home.write(
+        ".rustup/toolchains/nightly-aarch64-apple-darwin/bin/rustc",
+        b"r",
+    );
+    let root: PathBuf = home.path.join(".rustup/toolchains");
+    let discovery = home.manual("rustup.toolchains");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+    home.directory(".rustup/settings.toml");
+    let discovery = home.manual("rustup.toolchains");
+    assert_eq!(
+        *root_result(&discovery, &root),
+        RootResult::Refused("clear_root_unmarked")
+    );
+    fs::remove_dir(home.path.join(".rustup/settings.toml")).unwrap();
+    home.write(
+        ".rustup/settings.toml",
+        b"version = \"12\"\ndefault_toolchain = \"stable-aarch64-apple-darwin\"\n",
+    );
+    let discovery = home.manual("rustup.toolchains");
+    assert_eq!(
+        candidates(&home, &discovery),
+        [
+            ".rustup/toolchains/nightly-aarch64-apple-darwin",
+            ".rustup/toolchains/stable-aarch64-apple-darwin",
+        ]
+    );
+    let stable = super::version_entry(
+        "rustup.toolchains",
+        &root.join("stable-aarch64-apple-darwin"),
+    )
+    .unwrap();
+    assert!(stable.default);
+    assert_eq!(
+        stable.owner_command,
+        "rustup toolchain uninstall stable-aarch64-apple-darwin"
+    );
+}
+
+#[test]
+fn each_android_virtual_device_with_its_configuration_is_a_unit() {
+    let home = Home::new();
+    home.write(".android/avd/Pixel_8.avd/config.ini", b"hw.cpu.arch=arm64");
+    home.write(".android/avd/Pixel_8.avd/userdata-qemu.img", b"u");
+    home.write(".android/avd/Pixel_8.ini", b"path=x");
+    home.write(".android/avd/Broken.avd/userdata.img", b"u");
+    let root: PathBuf = home.path.join(".android/avd");
+    let discovery = home.manual("android.avd");
+    assert_eq!(candidates(&home, &discovery), [".android/avd/Pixel_8.avd"]);
+    assert_eq!(skipped(&discovery, &root, "Pixel_8.ini").len(), 1);
+    assert_eq!(skipped(&discovery, &root, "Broken.avd").len(), 1);
+    assert_running_producer_blocks(&home, "android.avd", 1);
+}
+
+#[test]
+fn the_version_inventory_rules_have_the_inspection_mode_only() {
+    let registry: ReviewedRules = ReviewedRules::new().unwrap();
+    for id in [
+        "pyenv.versions",
+        "rbenv.versions",
+        "nodenv.versions",
+        "rustup.toolchains",
+        "android.avd",
+    ] {
+        let rule = registry.clear_rule(id).unwrap().rule();
+        assert_eq!(rule.modes, [RuleMode::Inspection], "{id}");
+        assert!(super::is_inspection_only(spec(id)), "{id}");
+        assert!(super::is_inventory_rule(id), "{id}");
+    }
+}

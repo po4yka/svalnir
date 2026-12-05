@@ -182,8 +182,8 @@ fn the_registry_has_twenty_rules_and_each_layout_is_proposed() {
     assert_eq!(rules.len(), 21 + clear);
     let statuses = registry.statuses();
     // One layout for each of the two rules, two for `pnpm.content-store`
-    // and for `yarn.cache`, one for each other cache rule, 121 for
-    // `project.dependency-directory` (the catalog, the fourteen unmarked layout
+    // and for `yarn.cache`, one for each other cache rule, 122 for
+    // `project.dependency-directory` (the catalog, the fifteen unmarked layout
     // names, and `user-configured`), two for `simulator.devices` and for
     // `container.build-cache` and for
     // `models.store-inventory`, and one for `homebrew.cleanup` and for
@@ -192,7 +192,7 @@ fn the_registry_has_twenty_rules_and_each_layout_is_proposed() {
     // of the scope root of each of the twelve rules with an owner operation.
     // A clear rule has one layout, and `xcode.inactive-derived-data` has a
     // second layout for an orphan project directory.
-    assert_eq!(statuses.len(), 154 + clear);
+    assert_eq!(statuses.len(), 155 + clear);
     for status in &statuses {
         assert_eq!(status.lifecycle, LifecycleState::Proposed);
         assert_eq!(status.permitted_modes.len(), 0);

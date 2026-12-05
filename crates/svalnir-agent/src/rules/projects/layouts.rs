@@ -219,6 +219,24 @@ const fn plain(
     }
 }
 
+pub(super) const CONTENT_SIGNATURES: &[(&str, &[&str])] = &[("cargo-target", CARGO_TARGET_ENTRIES)];
+
+const CARGO_TARGET_ENTRIES: &[&str] = &[
+    "CACHEDIR.TAG",
+    ".rustc_info.json",
+    ".future-incompat-report.json",
+    "debug",
+    "release",
+    "doc",
+    "package",
+    "tmp",
+    "*-apple-*",
+    "*-unknown-*",
+    "*-linux-*",
+    "*-windows-*",
+    "wasm32-*",
+];
+
 /// The layout `layout`, whose producer writes `.gitignore` with the first
 /// rule `*` at the top of the unit.
 const fn self_ignored(layout: ProjectLayout) -> ProjectLayout {
@@ -329,16 +347,19 @@ pub const PROJECT_LAYOUTS: [ProjectLayout; PROJECT_LAYOUT_COUNT] = [
         "Manifest.lock",
     ),
     // Cargo writes `CACHEDIR.TAG` in each target directory that it makes.
-    with_inner(
-        plain(
-            "target",
-            "cargo-target",
-            &[file("Cargo.toml")],
-            Generic,
-            "Run `cargo clean` in the workspace, or remove the directory. Svalnir does not run them.",
-            "The next build compiles the workspace and its dependencies again. A program in `target/release` that a person runs from there is not available until the next release build.",
+    unmarked(
+        with_inner(
+            plain(
+                "target",
+                "cargo-target",
+                &[file("Cargo.toml")],
+                Generic,
+                "Run `cargo clean` in the workspace, or remove the directory. Svalnir does not run them.",
+                "The next build compiles the workspace and its dependencies again. A program in `target/release` that a person runs from there is not available until the next release build.",
+            ),
+            "CACHEDIR.TAG",
         ),
-        "CACHEDIR.TAG",
+        "cargo-target+unmarked",
     ),
     plain(
         "target",

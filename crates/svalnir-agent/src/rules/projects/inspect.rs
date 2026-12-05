@@ -742,6 +742,7 @@ struct Layout<'a> {
     unmarked: Option<&'static str>,
     /// True for a layout of the configuration.
     configured: bool,
+    signature: &'a [&'a str],
 }
 
 impl<'a> Layout<'a> {
@@ -769,6 +770,10 @@ impl<'a> Layout<'a> {
                 Unmarked::ManualOnly { layout } => Some(layout),
             },
             configured: false,
+            signature: super::layouts::CONTENT_SIGNATURES
+                .iter()
+                .find(|(id, _)| *id == layout.layout)
+                .map_or(&[][..], |(_, entries)| entries),
         }
     }
 
@@ -802,6 +807,7 @@ impl<'a> Layout<'a> {
                 .and_then(|period| Nanoseconds::try_from(period).ok()),
             unmarked: None,
             configured: true,
+            signature: &[],
         }
     }
 
@@ -1517,7 +1523,11 @@ impl<'a> Inspector<'a> {
         names: &BTreeSet<OsString>,
         parts: &[&OsStr],
     ) -> Option<(Layout<'a>, Option<&'static str>)> {
-        match choose_in(&self.layouts, self.host.principal, project, names, parts)? {
+        let Some(chosen) = choose_in(&self.layouts, self.host.principal, project, names, parts)
+        else {
+            return self.signed(project, parts);
+        };
+        match chosen {
             Chosen::Marked(layout) => Some((layout.clone(), None)),
             Chosen::Distinctive(layout) => {
                 let unmarked: Option<&'static str> =
@@ -1526,6 +1536,61 @@ impl<'a> Inspector<'a> {
             }
         }
     }
+}
+
+impl<'a> Inspector<'a> {
+    fn signed(
+        &self,
+        project: &Path,
+        parts: &[&OsStr],
+    ) -> Option<(Layout<'a>, Option<&'static str>)> {
+        if !self.allow_unmarked || parts.first().is_some_and(|first| is_skipped(first)) {
+            return None;
+        }
+        let path: PathBuf = parts
+            .iter()
+            .fold(project.to_path_buf(), |path, part| path.join(part));
+        if !is_plain_file(&path, CACHEDIR_TAG) {
+            return None;
+        }
+        self.layouts
+            .iter()
+            .find(|layout| !layout.signature.is_empty() && layout.has_directory(parts))
+            .map(|layout| (layout.clone(), layout.unmarked))
+    }
+}
+
+const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
+const CACHEDIR_SIGNATURE: &[u8; 43] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+fn content_signature(unit: &Path, entries: &[&str]) -> Result<(), &'static str> {
+    use std::io::Read as _;
+    if !is_plain_file(unit, CACHEDIR_TAG) {
+        return Err("content_signature_mismatch");
+    }
+    let mut tag: [u8; 43] = [0; 43];
+    fs::File::open(unit.join(CACHEDIR_TAG))
+        .and_then(|mut file| file.read_exact(&mut tag))
+        .map_err(|_| "content_signature_mismatch")?;
+    if &tag != CACHEDIR_SIGNATURE {
+        return Err("content_signature_mismatch");
+    }
+    let limit: usize = crate::rules::worktrees::MAX_DIRECTORY_ENTRIES;
+    let listing = fs::read_dir(unit).map_err(|_| "unit_not_readable")?;
+    for (index, entry) in listing.enumerate() {
+        let entry = entry.map_err(|_| "unit_not_readable")?;
+        if index >= limit {
+            return Err("unit_not_readable");
+        }
+        let name: OsString = entry.file_name();
+        if !entries
+            .iter()
+            .any(|pattern| glob_matches(pattern.as_bytes(), name.as_encoded_bytes(), false))
+        {
+            return Err("content_signature_mismatch");
+        }
+    }
+    Ok(())
 }
 
 /// The layout of `layouts` that gives a unit of the directory `parts`
@@ -1668,6 +1733,9 @@ fn unit_shape(
         && !is_plain_file(path, inner)
     {
         return plain("unsupported_layout");
+    }
+    if marker == MarkerCheck::AbsenceAllowed && !layout.signature.is_empty() {
+        content_signature(path, layout.signature).or_else(plain)?;
     }
     if let Some(file) = layout.project_file
         && !is_plain_file(project, file)

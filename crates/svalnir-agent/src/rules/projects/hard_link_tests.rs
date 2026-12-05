@@ -85,7 +85,10 @@ fn only_cargo_target_is_confined_and_only_the_store_linked_layouts_are_shared() 
         .iter()
         .find(|rule| rule.reference.id.as_str() == super::PROJECT_RULE_ID)
         .unwrap();
-    assert_eq!(CONFINED_HARD_LINK_LAYOUTS, ["cargo-target"]);
+    assert_eq!(
+        CONFINED_HARD_LINK_LAYOUTS,
+        ["cargo-target", "cargo-target+unmarked"]
+    );
     // The shared layouts are exactly the layouts linked from a store.
     let linked: Vec<&str> = super::layouts::PROJECT_LAYOUTS
         .iter()
@@ -94,14 +97,15 @@ fn only_cargo_target_is_confined_and_only_the_store_linked_layouts_are_shared() 
         .collect();
     assert_eq!(SHARED_HARD_LINK_LAYOUTS, linked.as_slice());
     for support in &rule.layouts {
-        let expected: HardLinkPolicy = if support.layout == "cargo-target" {
-            HardLinkPolicy::Confined
-        } else if SHARED_HARD_LINK_LAYOUTS.contains(&support.layout.as_str()) {
-            HardLinkPolicy::Shared
-        } else {
-            // Each unmarked layout and `user-configured` refuse.
-            HardLinkPolicy::Refuse
-        };
+        let expected: HardLinkPolicy =
+            if CONFINED_HARD_LINK_LAYOUTS.contains(&support.layout.as_str()) {
+                HardLinkPolicy::Confined
+            } else if SHARED_HARD_LINK_LAYOUTS.contains(&support.layout.as_str()) {
+                HardLinkPolicy::Shared
+            } else {
+                // Each unmarked layout and `user-configured` refuse.
+                HardLinkPolicy::Refuse
+            };
         assert_eq!(support.hard_links, expected, "{}", support.layout);
     }
     assert_eq!(

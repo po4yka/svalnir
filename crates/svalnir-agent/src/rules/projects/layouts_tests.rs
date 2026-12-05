@@ -172,7 +172,8 @@ fn the_unmarked_layouts_are_the_reviewed_distinctive_layouts() {
             Unmarked::ManualOnly { layout: name } => Some((layout.layout, name)),
         })
         .collect();
-    let expected: [&str; 14] = [
+    let expected: [&str; 15] = [
+        "cargo-target",
         "python-venv",
         "node-modules",
         "pycache",
@@ -203,12 +204,15 @@ fn the_unmarked_layouts_are_the_reviewed_distinctive_layouts() {
             .iter()
             .find(|entry| entry.layout == layout)
             .unwrap();
-        assert_eq!(entry.name, Distinctive, "{layout}");
+        let signed: bool = super::layouts::CONTENT_SIGNATURES
+            .iter()
+            .any(|(id, _)| *id == layout);
+        assert_eq!(entry.name == Distinctive, !signed, "{layout}");
     }
-    // `.build`, `DerivedData`, and each generic name have no unmarked
+    // `.build`, `DerivedData`, and each other generic name have no unmarked
     // units.
     for layout in PROJECT_LAYOUTS.iter().filter(|layout| {
-        layout.name == DirectoryName::Generic
+        (layout.name == DirectoryName::Generic && layout.layout != "cargo-target")
             || matches!(layout.directory, ".build" | "DerivedData")
     }) {
         assert_eq!(layout.unmarked, Unmarked::Never, "{}", layout.layout);
@@ -1467,4 +1471,58 @@ fn the_four_unmarked_layouts_of_revision_r11_need_the_option() {
             report.outcome
         );
     }
+}
+
+const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n# Cargo\n";
+
+fn signed_target(home: &Home, name: &str, tag: &[u8], extra: &[&str]) -> PathBuf {
+    let project: PathBuf = home.project_files(
+        name,
+        &[],
+        "/target/\n",
+        &["target/debug/app", "target/.rustc_info.json"],
+    );
+    home.write(&format!("Code/{name}/target/CACHEDIR.TAG"), tag);
+    for file in extra {
+        home.write(&format!("Code/{name}/target/{file}"), b"x");
+    }
+    project
+}
+
+#[test]
+fn a_target_directory_with_the_cargo_signature_is_an_unmarked_unit_with_the_option() {
+    let home = Home::new();
+    let valid: PathBuf = signed_target(&home, "valid", TAG, &["aarch64-apple-darwin/debug/x"]);
+    let wrong: PathBuf = signed_target(&home, "wrong", b"Signature: 0000\n", &[]);
+    let foreign: PathBuf = signed_target(&home, "foreign", TAG, &["notes.txt"]);
+    let untagged: PathBuf =
+        home.project_files("untagged", &[], "/target/\n", &["target/debug/app"]);
+    let marked: PathBuf = home.project_files("marked", &["Cargo.toml"], "/target/\n", &[]);
+    home.write("Code/marked/target/CACHEDIR.TAG", TAG);
+    let inspection: ProjectInspection = home.inspect(&quiet());
+    for project in [&valid, &wrong, &foreign, &untagged] {
+        assert!(!is_listed(&inspection, &project.join("target")));
+    }
+    let inspection: ProjectInspection = home.inspect_table(&PROJECT_LAYOUTS, &[], true);
+    let report = unit(&inspection, &valid.join("target"));
+    assert_eq!(report.layout, "cargo-target+unmarked");
+    assert_eq!(
+        report.marker_allowance,
+        Some(super::PROJECT_MARKER_ABSENT_ALLOWED)
+    );
+    assert!(
+        matches!(report.outcome, ProjectUnitOutcome::Measured(_)),
+        "{:?}",
+        report.outcome
+    );
+    for project in [&wrong, &foreign] {
+        let report = unit(&inspection, &project.join("target"));
+        assert_eq!(report.layout, "cargo-target+unmarked");
+        assert_eq!(refusal(report), "content_signature_mismatch");
+    }
+    assert!(!is_listed(&inspection, &untagged.join("target")));
+    assert_eq!(
+        unit(&inspection, &marked.join("target")).layout,
+        "cargo-target"
+    );
 }

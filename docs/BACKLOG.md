@@ -1199,6 +1199,7 @@ P3 · M · M4 · merges 1
 - **Behavior**: A layout form with a content signature in place of a name: for example a directory with a valid `CACHEDIR.TAG` file and the internal files of one build tool. The unit is for a manual plan only, as the unmarked layouts are.
 - **Changes**: `svalnir-agent` (`rules::projects`). Specification first: `docs/CLEANUP_RULES.md` section 12.
 - **Accept**: Fixtures: a valid signature, a tag file with wrong content, and a directory with the tag and foreign files (refused).
+- **State**: In code on 2026-12-05, not validated on a host. `cargo-target` has a content signature (revision r12 of `project.dependency-directory`): with `--allow-unmarked`, a directory `target` with no project marker and a valid `CACHEDIR.TAG` is a unit of `cargo-target+unmarked` (manual plan only, `confined` hard-link policy) when each of its entries is an internal entry of Cargo; a tag with wrong content or a foreign entry gives `content_signature_mismatch`, and the check before each step reads the signature again (`docs/CLEANUP_RULES.md` section 12, "Content signature"). Fixture tests cover a valid signature, a wrong tag, a foreign entry, a directory with no tag, and the recheck. Not done: a content signature for other build tools, and a directory found by content with a name other than `target`.
 
 ### RULE-06 — Clear rules for JavaScript, TypeScript, and web tool caches
 
@@ -1307,6 +1308,7 @@ P3 · M · M4 · merges 4
 - **Behavior**: Inspection-only rules for the fixed documented locations of installed language versions and SDK parts: version managers, toolchain managers, JDK folders, Android virtual devices (with "running" from process evidence), and the installed tool versions of `mise.installs` with the target of each `latest` link. Each lists the versions with their size, marks the default or in-use version from the configuration files, and prints the owner command that removes one. Svalnir makes no statement about which version is safe to remove.
 - **Changes**: `svalnir-agent` (`rules`). Specification first: `docs/CLEANUP_RULES.md`.
 - **Accept**: Fixture installs give the lists with a bound of entries; no tool runs.
+- **State**: In code on 2026-12-05, not validated on a host (first group). Five inspection-only rules of `rules::clear` (`pyenv.versions`, `rbenv.versions`, `nodenv.versions`, `rustup.toolchains`, `android.avd`) list the installed versions and the virtual devices at their documented roots, mark the default from the file `version` of the manager or the `default_toolchain` of `settings.toml` (`rules::clear::version_entry`, at most 16 KiB), block each device with `active_producer` while an emulator process runs, and give the owner command in the field `version` of `clean inspect`; no tool runs, and fixture tests cover each rule (`docs/CLEANUP_RULES.md` section 12, "Inventories of toolchains and version managers"). Not done: the JDK folders, the installed tools of `mise.installs` with the target of each `latest` link, nvm, SDKMAN!, and asdf.
 
 ### RULE-17 — Inventory of local model stores
 

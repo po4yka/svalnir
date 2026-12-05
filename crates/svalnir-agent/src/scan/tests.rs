@@ -1554,7 +1554,7 @@ fn the_result_round_trips_as_json() {
     );
 
     let value: Value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value["schema_version"], json!(10));
+    assert_eq!(value["schema_version"], json!(11));
     assert_eq!(value["phase"], json!("final"));
     assert_eq!(value["directory_index"], Value::Null);
     assert_eq!(value["scan_id"], json!("scan_test"));
@@ -3017,4 +3017,92 @@ fn each_pool_thread_turns_off_the_materialization_of_dataless_files() {
     // 1 is `IOPOL_MATERIALIZE_DATALESS_FILES_OFF`.
     assert!(policies.iter().all(|policy| *policy == 1), "{policies:?}");
     assert!(super::batch::scan_pool(1).is_none());
+}
+
+#[test]
+fn kind_totals_equal_a_hand_count_and_each_list_keeps_its_bound() {
+    use svalnir_core::storage::PersonalKind;
+
+    use super::{KindBreakdown, KindUnavailable, MAX_LARGEST_ITEMS_LIMIT};
+
+    let tree = TempTree::new("kinds");
+    tree.file("a.mp4", 8_192);
+    tree.file("b.MOV", 4_096);
+    tree.file("c.mkv", 12_288);
+    tree.file("Pictures/photo.png", 4_096);
+    let song: PathBuf = tree.file("Music/song.mp3", 4_096);
+    fs::hard_link(&song, tree.path("Music/again.mp3")).unwrap();
+    tree.file("x.zip", 4_096);
+    tree.file("tool.dmg", 8_192);
+    tree.file("paper.pdf", 4_096);
+    tree.file("notes.txt", 100);
+    tree.file("model.gguf", 4_096);
+    tree.file("Linux.utm/clip.mp4", 4_096);
+    let allocated =
+        |relative: &str| Bytes::new(fs::metadata(tree.path(relative)).unwrap().blocks() * 512);
+    let sum = |names: &[&str]| {
+        names.iter().fold(Bytes::ZERO, |total, name| {
+            total.checked_add(allocated(name)).unwrap()
+        })
+    };
+
+    let not_asked: ScanResult = scan(&tree.root);
+    assert_eq!(not_asked.kinds, KindBreakdown::not_requested());
+
+    let result: ScanResult = scan_limited(
+        &tree.root,
+        ScanLimits {
+            kind_files: Some(2),
+            ..ScanLimits::default()
+        },
+    );
+    let totals = result.kinds.totals().unwrap();
+    assert_eq!(
+        totals.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        PersonalKind::ALL.to_vec()
+    );
+    let expected: [(PersonalKind, &[&str], u64); 6] = [
+        (PersonalKind::Video, &["a.mp4", "b.MOV", "c.mkv"], 24_576),
+        (PersonalKind::Image, &["Pictures/photo.png"], 4_096),
+        (PersonalKind::Audio, &["Music/song.mp3"], 4_096),
+        (PersonalKind::Archive, &["x.zip"], 4_096),
+        (PersonalKind::InstallerImage, &["tool.dmg"], 8_192),
+        (PersonalKind::Document, &["paper.pdf", "notes.txt"], 4_196),
+    ];
+    for (row, (kind, names, logical)) in totals.iter().zip(expected) {
+        assert_eq!(row.kind, kind);
+        assert_eq!(row.logical_bytes, Bytes::new(logical), "{kind:?}");
+        assert_eq!(row.allocated_bytes, sum(names), "{kind:?}");
+        assert_eq!(row.files, EntryCount::new(names.len() as u64), "{kind:?}");
+        let listed: usize = names.len().min(2);
+        assert_eq!(row.largest.len(), listed, "{kind:?}");
+        assert_eq!(
+            row.largest_omitted,
+            EntryCount::new((names.len() - listed) as u64)
+        );
+    }
+    let video: Vec<LosslessPath> = totals[0]
+        .largest
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    assert_eq!(
+        video,
+        vec![lossless(&tree.path("c.mkv")), lossless(&tree.path("a.mp4"))]
+    );
+
+    let too_large = ScanLimits {
+        kind_files: Some(MAX_LARGEST_ITEMS_LIMIT + 1),
+        ..ScanLimits::default()
+    };
+    assert!(matches!(
+        too_large.validate(),
+        Err(ScanError::LimitTooLarge {
+            field: "kind_files"
+        })
+    ));
+    let overflow = KindBreakdown::Unavailable {
+        cause: KindUnavailable::Overflow,
+    };
+    assert_eq!(overflow.totals(), None);
 }

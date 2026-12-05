@@ -852,6 +852,7 @@ fn measure_unit(
         // The agent measures with one worker.
         workers: 1,
         max_indexed_directories: 0,
+        kind_files: None,
     };
     let request: ScanRequest = ScanRequest {
         scan_id: ScanId::new(UNIT_SCAN_ID)

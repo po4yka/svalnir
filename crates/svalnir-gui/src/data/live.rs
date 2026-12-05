@@ -5,7 +5,7 @@ use super::{
     DataSource,
     model::{
         AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
-        ChildSize, FolderIndex, GapRow, GuardRow, HostSnapshot, LargeItem, Measured,
+        ChildSize, FolderIndex, GapRow, GuardRow, HostSnapshot, KindRow, LargeItem, Measured,
         OperationPhase, OperationRow, PROVISIONAL_OPEN_SHOWN, PressureLevel, ProvisionalNote,
         ScanEnd, ScanProgress, ScanSummary, ServiceSnapshot,
     },
@@ -35,10 +35,10 @@ use svalnir_agent::{
     platform::{process::ProcessSnapshot, volume},
     runtime::{AgentStatus, RunState, journal_path},
     scan::{
-        CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, DirectoryRecord,
-        EntryKind, EntryRecord, MAX_INDEXED_DIRECTORIES, NoObserver, RegionCause, ScanCompletion,
-        ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult, WallScanClock,
-        default_deferred_folders, run_scan,
+        CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, DEFAULT_KIND_FILES,
+        DirectoryRecord, EntryKind, EntryRecord, LargeFile, MAX_INDEXED_DIRECTORIES, NoObserver,
+        RegionCause, ScanCompletion, ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult,
+        WallScanClock, default_deferred_folders, run_scan,
     },
     store::{DirectoryRow, Store, StoreOptions},
 };
@@ -493,6 +493,7 @@ impl DataSource for LiveSource {
                 // The index lets the screen open a folder with no new scan
                 // (`SCAN-07`).
                 max_indexed_directories: MAX_INDEXED_DIRECTORIES,
+                kind_files: Some(DEFAULT_KIND_FILES),
                 ..ScanLimits::default()
             },
             volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
@@ -1035,6 +1036,18 @@ fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
     summary
 }
 
+fn large_file(file: &LargeFile) -> LargeItem {
+    LargeItem {
+        label: file.label.map(ItemLabel::display_name),
+        ..large_item(
+            &file.path,
+            (file.logical_bytes.get(), file.allocated_bytes.get()),
+            file.modified,
+            Some(file.kind.id()),
+        )
+    }
+}
+
 fn summarize(
     root: &Path,
     result: &ScanResult,
@@ -1090,19 +1103,7 @@ fn summarize(
         elapsed: result.elapsed.map(Duration::from),
         finished_at: SystemTime::now(),
         categories: category_state(&result.categories),
-        largest_files: result
-            .largest_files
-            .iter()
-            .map(|file| LargeItem {
-                label: file.label.map(ItemLabel::display_name),
-                ..large_item(
-                    &file.path,
-                    (file.logical_bytes.get(), file.allocated_bytes.get()),
-                    file.modified,
-                    Some(file.kind.id()),
-                )
-            })
-            .collect(),
+        largest_files: result.largest_files.iter().map(large_file).collect(),
         largest_directories: result
             .largest_directories
             .iter()
@@ -1118,6 +1119,19 @@ fn summarize(
                 )
             })
             .collect(),
+        kinds: result.kinds.totals().map(|totals| {
+            totals
+                .iter()
+                .map(|total| KindRow {
+                    kind: total.kind,
+                    logical: total.logical_bytes.get(),
+                    allocated: total.allocated_bytes.get(),
+                    files: total.files.get(),
+                    largest: total.largest.iter().map(large_file).collect(),
+                    omitted: total.largest_omitted.get(),
+                })
+                .collect()
+        }),
         scan_id: None,
         save_problem: None,
         saved: false,

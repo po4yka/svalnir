@@ -89,7 +89,7 @@ Options:
   --open-prune         With --fixture only: open the confirmation of the
                        deletion of the history older than 30 days
   --section NAME       Scroll to a section of its screen at launch
-                       (cleanup, largest-items)
+                       (cleanup, largest-items, by-kind)
   --open-plan RULE     With --fixture only: open the plan confirmation of the
                        cleanup rule RULE on Storage; `git.linked-worktree`
                        opens the worktree with no work seen, and
@@ -421,9 +421,10 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<LaunchOption
                 options.section = Some(match name.as_str() {
                     "cleanup" => Section::Cleanup,
                     "largest-items" => Section::LargestItems,
+                    "by-kind" => Section::FilesByKind,
                     other => {
                         return Err(format!(
-                            "unknown section `{other}`; use cleanup or largest-items"
+                            "unknown section `{other}`; use cleanup, largest-items, or by-kind"
                         ));
                     }
                 });

@@ -16,7 +16,9 @@ use svalnir_core::observation::{
 };
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
-use svalnir_core::storage::{ClassifierContext, Confidence, FileKind, ItemLabel, StorageCategory};
+use svalnir_core::storage::{
+    ClassifierContext, Confidence, FileKind, ItemLabel, PersonalKind, StorageCategory,
+};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
 use thiserror::Error;
@@ -24,7 +26,7 @@ use thiserror::Error;
 use super::consent::{ConsentGate, GuardedArea};
 
 /// The version of the serialized [`ScanResult`].
-pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 10;
+pub const SCAN_RESULT_SCHEMA_VERSION: u32 = 11;
 
 /// The metric name of the logical-size total of a scan.
 pub const METRIC_SCAN_LOGICAL_BYTES: &str = "scan.logical_bytes";
@@ -51,6 +53,7 @@ pub const MAX_SCAN_WORKERS: u32 = 8;
 /// The largest value of [`ScanLimits::max_indexed_directories`]: the bound
 /// of the directory index of one scan (owner decision of 2026-11-30).
 pub const MAX_INDEXED_DIRECTORIES: usize = 200_000;
+pub const DEFAULT_KIND_FILES: usize = 50;
 /// The most workers of a scan that the user starts
 /// ([`user_scan_workers`]).
 const USER_SCAN_WORKERS: u32 = 4;
@@ -116,6 +119,7 @@ pub struct ScanLimits {
     /// scan (`docs/RESOURCE_MODEL.md` section 8, "Directory index"). 0
     /// keeps no index. The index keeps the largest directories first.
     pub max_indexed_directories: usize,
+    pub kind_files: Option<usize>,
 }
 
 impl Default for ScanLimits {
@@ -132,6 +136,7 @@ impl Default for ScanLimits {
             max_duration: None,
             workers: 1,
             max_indexed_directories: 0,
+            kind_files: None,
         }
     }
 }
@@ -171,6 +176,12 @@ impl ScanLimits {
         }
         if self.max_indexed_directories > MAX_INDEXED_DIRECTORIES {
             return too_large("max_indexed_directories");
+        }
+        if self
+            .kind_files
+            .is_some_and(|bound| bound > MAX_LARGEST_ITEMS_LIMIT)
+        {
+            return too_large("kind_files");
         }
         Ok(())
     }
@@ -827,6 +838,7 @@ pub struct ScanResult {
     /// or why the scan has none. A category is an attribution for a person:
     /// it is not a policy input and never permits a removal.
     pub categories: CategoryBreakdown,
+    pub kinds: KindBreakdown,
     /// Whether the result is the provisional result of the first phase of
     /// a two-phase scan or the final result.
     pub phase: ScanPhase,
@@ -991,6 +1003,45 @@ impl CategoryBreakdown {
         match self {
             Self::Available { locations, .. } => locations,
             Self::Unavailable { .. } => &[],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KindTotal {
+    pub kind: PersonalKind,
+    pub logical_bytes: Bytes,
+    pub allocated_bytes: Bytes,
+    pub files: EntryCount,
+    pub largest: Vec<LargeFile>,
+    pub largest_omitted: EntryCount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KindUnavailable {
+    NotRequested,
+    Overflow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "availability", rename_all = "snake_case")]
+pub enum KindBreakdown {
+    Available { totals: Vec<KindTotal> },
+    Unavailable { cause: KindUnavailable },
+}
+
+impl KindBreakdown {
+    pub const fn not_requested() -> Self {
+        Self::Unavailable {
+            cause: KindUnavailable::NotRequested,
+        }
+    }
+
+    pub fn totals(&self) -> Option<&[KindTotal]> {
+        match self {
+            Self::Available { totals } => Some(totals),
+            Self::Unavailable { .. } => None,
         }
     }
 }

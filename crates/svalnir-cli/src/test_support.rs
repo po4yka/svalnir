@@ -19,9 +19,9 @@ use svalnir_agent::platform::process::{
 };
 use svalnir_agent::platform::volume::{FoundationCapacity, VolumeCapacity};
 use svalnir_agent::scan::{
-    CategoryBreakdown, CategoryTotal, LargeDirectory, LargeFile, RecognizedLocation, RegionCause,
-    SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanLimits, ScanRegion, ScanResult, ScanTimestamp,
-    ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
+    CategoryBreakdown, CategoryTotal, KindBreakdown, KindTotal, LargeDirectory, LargeFile,
+    RecognizedLocation, RegionCause, SCAN_RESULT_SCHEMA_VERSION, ScanCompletion, ScanLimits,
+    ScanRegion, ScanResult, ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
 };
 use svalnir_core::file::{DeviceNumber, FileObjectEvidence, InodeNumber, LosslessPath};
 use svalnir_core::id::{
@@ -38,7 +38,9 @@ use svalnir_core::process::{
 };
 use svalnir_core::quantity::{Bytes, CounterValue, EntryCount, Nanoseconds, PageCount};
 use svalnir_core::state::{CapabilityState, PressureState};
-use svalnir_core::storage::{CATEGORY_LIST_VERSION, Confidence, FileKind, StorageCategory};
+use svalnir_core::storage::{
+    CATEGORY_LIST_VERSION, Confidence, FileKind, PersonalKind, StorageCategory,
+};
 use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::{CapacityDomainMembership, VolumeIdentity};
 
@@ -570,6 +572,25 @@ fn categories_fixture() -> CategoryBreakdown {
     }
 }
 
+fn kinds_fixture() -> KindBreakdown {
+    KindBreakdown::Available {
+        totals: PersonalKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let video: bool = kind == PersonalKind::Video;
+                KindTotal {
+                    kind,
+                    logical_bytes: Bytes::new(if video { MIB } else { 0 }),
+                    allocated_bytes: Bytes::new(if video { MIB } else { 0 }),
+                    files: EntryCount::new(u64::from(video)),
+                    largest: Vec::new(),
+                    largest_omitted: EntryCount::new(u64::from(video)),
+                }
+            })
+            .collect(),
+    }
+}
+
 /// A scan of `/data/project`. With `partial`, one directory was not
 /// readable and one file name has a terminal escape sequence.
 pub(crate) fn scan_result(partial: bool) -> ScanResult {
@@ -668,6 +689,7 @@ pub(crate) fn scan_result(partial: bool) -> ScanResult {
         regions,
         regions_omitted: EntryCount::new(0),
         categories,
+        kinds: kinds_fixture(),
         phase: svalnir_agent::scan::ScanPhase::Final,
         directory_index: None,
         index: Vec::new(),

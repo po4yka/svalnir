@@ -792,6 +792,10 @@ fn a_relative_state_directory_override_is_rejected() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end case of scan and report"
+)]
 fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
     let (environment, directory) = environment();
     let root = directory.path().join("tree");
@@ -813,6 +817,12 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
         envelope["result"]["scan"]["totals"]["logical_bytes"],
         "100003"
     );
+    let kinds = &envelope["result"]["scan"]["kinds"];
+    assert_eq!(kinds["availability"], "available");
+    assert_eq!(kinds["totals"][5]["kind"], "document");
+    assert_eq!(kinds["totals"][5]["files"], "1");
+    assert_eq!(kinds["totals"][5]["logical_bytes"], "3");
+    assert_eq!(kinds["totals"][0]["files"], "0");
     assert_eq!(
         envelope["result"]["scan"]["root"]["value"],
         root.to_str().unwrap()
@@ -878,6 +888,11 @@ fn scan_and_report_work_end_to_end_on_a_temporary_directory() {
     assert!(text.stdout.contains("This is a saved record from "));
     assert!(
         text.stdout.contains("Storage categories (list version 1)"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("Personal files by kind"),
         "{}",
         text.stdout
     );

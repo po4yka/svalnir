@@ -65,6 +65,7 @@ pub fn measure_scope(
             // The agent measures with one worker.
             workers: 1,
             max_indexed_directories: 0,
+            kind_files: None,
         },
         volume: None,
         categories: None,

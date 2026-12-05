@@ -49,6 +49,19 @@ const VIRTUAL_MACHINE: &[&str] = &[
     "vmdk", "vdi", "qcow2", "vhd", "vhdx", "hdd", "img", "utm", "pvm", "vmwarevm",
 ];
 
+const INSTALLER_IMAGES: &[&str] = &["dmg", "pkg", "iso", "xip", "ipsw"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonalKind {
+    Video,
+    Image,
+    Audio,
+    Archive,
+    InstallerImage,
+    Document,
+}
+
 pub(super) fn extension(name: &[u8]) -> Option<&str> {
     let position: usize = name.iter().rposition(|byte| *byte == b'.')?;
     if position == 0 || position + 1 >= name.len() {
@@ -115,9 +128,91 @@ impl FileKind {
     }
 }
 
+impl PersonalKind {
+    pub const ALL: [Self; 6] = [
+        Self::Video,
+        Self::Image,
+        Self::Audio,
+        Self::Archive,
+        Self::InstallerImage,
+        Self::Document,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Archive => "archive",
+            Self::InstallerImage => "installer_image",
+            Self::Document => "document",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Image => "Images",
+            Self::Audio => "Audio",
+            Self::Archive => "Archives",
+            Self::InstallerImage => "Installer images",
+            Self::Document => "Documents",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
+
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        if extension(name).is_some_and(|found| {
+            INSTALLER_IMAGES
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(found))
+        }) {
+            return Some(Self::InstallerImage);
+        }
+        match FileKind::from_name(name) {
+            FileKind::Video => Some(Self::Video),
+            FileKind::Image => Some(Self::Image),
+            FileKind::Audio => Some(Self::Audio),
+            FileKind::Archive => Some(Self::Archive),
+            FileKind::Document | FileKind::Pdf => Some(Self::Document),
+            FileKind::Model | FileKind::VirtualMachine | FileKind::Other => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::FileKind;
+    use super::{FileKind, PersonalKind};
+
+    #[test]
+    fn each_personal_kind_has_an_example() {
+        let cases: [(&[u8], Option<PersonalKind>); 11] = [
+            (b"clip.MOV", Some(PersonalKind::Video)),
+            (b"photo.heic", Some(PersonalKind::Image)),
+            (b"song.mp3", Some(PersonalKind::Audio)),
+            (b"backup.ZIP", Some(PersonalKind::Archive)),
+            (b"Xcode.xip", Some(PersonalKind::InstallerImage)),
+            (b"tool.dmg", Some(PersonalKind::InstallerImage)),
+            (b"iPhone.ipsw", Some(PersonalKind::InstallerImage)),
+            (b"paper.pdf", Some(PersonalKind::Document)),
+            (b"notes.docx", Some(PersonalKind::Document)),
+            (b"llama.gguf", None),
+            (b"Makefile", None),
+        ];
+        for (name, kind) in cases {
+            assert_eq!(PersonalKind::from_name(name), kind, "{name:?}");
+        }
+        for kind in PersonalKind::ALL {
+            assert_eq!(
+                serde_json::to_string(&kind).unwrap(),
+                format!("\"{}\"", kind.id())
+            );
+            assert_eq!(PersonalKind::from_id(kind.id()), Some(kind));
+        }
+    }
 
     #[test]
     fn each_kind_has_an_example_and_the_case_is_ignored() {

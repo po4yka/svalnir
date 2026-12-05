@@ -370,6 +370,7 @@ mod tests {
             finished_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
             categories: CategoryState::Unavailable(String::new()),
             largest_files: Vec::new(),
+            kinds: None,
             largest_directories: Vec::new(),
             scan_id: None,
             save_problem: None,

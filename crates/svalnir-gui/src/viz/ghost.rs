@@ -204,6 +204,7 @@ mod tests {
             finished_at: SystemTime::UNIX_EPOCH,
             categories: crate::data::model::CategoryState::Unavailable("not requested".to_owned()),
             largest_files: Vec::new(),
+            kinds: None,
             largest_directories: Vec::new(),
             scan_id: None,
             save_problem: None,

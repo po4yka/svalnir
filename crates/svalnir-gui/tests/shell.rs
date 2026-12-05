@@ -159,12 +159,14 @@ fn the_wide_sidebar_has_screen_items_and_nested_items(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
-    // Seven screens, six nested items of Overview; the four of Storage and
+    // Seven screens, six nested items of Overview; the five of Storage and
     // the one of Applications are closed.
     assert_eq!(found.len(), 7 + 6, "{found:?}");
     assert_eq!(
         missing,
-        ["0-0-1-0", "0-0-1-1", "0-0-1-2", "0-0-1-3", "0-0-3-0"]
+        [
+            "0-0-1-0", "0-0-1-1", "0-0-1-2", "0-0-1-3", "0-0-1-4", "0-0-3-0"
+        ]
     );
 }
 

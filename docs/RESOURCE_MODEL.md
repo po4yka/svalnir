@@ -365,7 +365,7 @@ Each entry of the bounded list of the largest files of a scan has three readings
 
 A filter of the review selects entries of that bounded list: one or more kinds, a smallest allocated size, and an age of the modification time. A file with no modification time does not match an age filter. A large file that is not in the bounded list is not in a review; the list length is `limits.max_largest_files`. This build has the readings in the scanner and the filters in `svalnir scan` and `svalnir report --scan`. The section "Largest items" of the Storage screen shows the kind and the modification time of each listed file and has no filter yet.
 
-Each entry of the bounded list of the largest directories has the modification time `st_mtime` of the directory object: the last change of its list of names, not of the content below it, and not a policy input. The list length is `limits.max_largest_directories`. The result digest does not include this time, so the digests of two fixture directories of one seed stay equal. The saved-scan schema version is 10, with no migration: version 6 added this time (backlog task `STOR-05`), version 7 the longest duration of the bounds ("Scan bounds" above, backlog task `SCAN-05`), version 8 the worker count of the bounds ("Parallel measurement" above, backlog task `SCAN-04`), version 9 the directory index ("Directory index" above), and version 10 the label and the bundle rows of the large-file list ("Labels of special items" below, backlog task `STOR-07`).
+Each entry of the bounded list of the largest directories has the modification time `st_mtime` of the directory object: the last change of its list of names, not of the content below it, and not a policy input. The list length is `limits.max_largest_directories`. The result digest does not include this time, so the digests of two fixture directories of one seed stay equal. The saved-scan schema version is 11, with no migration: version 6 added this time (backlog task `STOR-05`), version 7 the longest duration of the bounds ("Scan bounds" above, backlog task `SCAN-05`), version 8 the worker count of the bounds ("Parallel measurement" above, backlog task `SCAN-04`), version 9 the directory index ("Directory index" above), version 10 the label and the bundle rows of the large-file list ("Labels of special items" below, backlog task `STOR-07`), and version 11 the totals of personal files by kind ("Totals of personal files by kind" below, backlog task `STOR-08`).
 
 #### Labels of special items
 
@@ -383,6 +383,26 @@ The extensions are compared with the case of ASCII letters ignored, as for the k
 A directory with a bundle label (`virtual_machine_bundle`, `unfinished_download`, or `macos_installer`) is one row of the large-file list: its logical bytes, its allocated bytes (with the directory object), and its counted names (`entries`) are the totals of its subtree, its modification time is `st_mtime` of the directory object, and it has no access time and a link count of 1. A row of a file has no `entries`. The files below a bundle directory are not rows of the list, and a directory below a bundle directory gets no bundle label. The bundle directory stays a row of the list of the largest directories too. A Trash plan of saved scan entries ([INTERFACES.md](INTERFACES.md) section 4, `clean plan --mode trash`) binds such a path one time, as a directory with its counted names. A directory that the scan did not open, and a directory above a deferred directory, is not a bundle row. A label is an attribution for a person: it is not a policy input, it is not a root or a unit of a cleanup rule, and it permits nothing.
 
 **Installer review.** A filter of the review (`--installers`) selects the entries of the bounded list that are installer images or device software updates: a file with the extension `dmg`, `pkg`, `iso`, `xip`, or `ipsw`, an entry with the label `macos_installer`, and an entry below a folder of device software updates of the home directory: `Library/iTunes/iPhone Software Updates`, `Library/iTunes/iPad Software Updates`, and `Library/iTunes/iPod Software Updates`. The filter reads the saved scan only, and it combines with the other filters.
+
+#### Totals of personal files by kind
+
+Backlog task `STOR-08` (in code, not validated on a host). A scan request can ask for the totals of personal files by kind with `limits.kind_files`: a number asks for them and is the length of the list of each kind (at most 10,000), and `null` (the default) asks for none. `svalnir scan` and the scan of the Storage screen ask for them with a length of 50. The six kinds are data of the code (`svalnir_core::storage::PersonalKind`). They come from the name extension only, with the rules of the kind of the large-file review ("Large-file review" above), and read no content:
+
+| Kind | Display name | Files |
+| --- | --- | --- |
+| `video` | Video | The kind `video` |
+| `image` | Images | The kind `image` |
+| `audio` | Audio | The kind `audio` |
+| `archive` | Archives | The kind `archive`, except an installer image |
+| `installer_image` | Installer images | The extension `dmg`, `pkg`, `iso`, `xip`, or `ipsw` |
+| `document` | Documents | The kind `document` or `pdf` |
+
+The scan adds each counted regular file whose name has the extension of a kind to that kind: its logical bytes and its allocated bytes, as two separate sums that are never added together, and one file. A hard-linked object counts one time, for its first name. A file below a directory with a bundle label ("Labels of special items" above) does not count. The result has `kinds`:
+
+- `availability` `available`, with `totals`: one row for each kind, in the order of the table, with `kind`, `logical_bytes`, `allocated_bytes`, `files`, `largest` (the largest files of the kind by allocated bytes, largest first, at most `limits.kind_files`, each with the readings of an entry of the large-file list), and `largest_omitted` (the files of the kind that are not in `largest`).
+- `availability` `unavailable`, with `cause` `not_requested` (the request did not ask) or `overflow` (a sum of a kind overflows, so no totals are reported).
+
+The totals are the totals of the measured part: with the coverage `partial`, a file of a region that is missing is not in them, and the provisional result of a two-phase scan has no file of a deferred directory. The kinds are not a partition of the scan total: a file of no kind is in no row. The result digest does not include the kinds. A kind is an attribution for a person: it is not a policy input, it is not a root or a unit of a cleanup rule, and it permits nothing.
 
 #### Device backups
 

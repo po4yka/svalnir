@@ -80,6 +80,8 @@ use std::{
 use svalnir_agent::client::storage::FolderChoice;
 use svalnir_core::config::{ExclusionScope, GuardedFolder};
 
+#[path = "storage_kinds.rs"]
+pub mod kinds;
 #[path = "storage_table.rs"]
 pub mod table;
 use table::TableState;
@@ -242,6 +244,7 @@ pub struct StorageScreen {
     other_open: bool,
     /// The folder table (`STOR-09`).
     table: TableState,
+    kinds: kinds::KindsState,
     /// The subscription of the filter field of the table.
     table_watch: Vec<gpui_kit::Subscription>,
 }
@@ -293,6 +296,7 @@ impl StorageScreen {
                 ..TableState::default()
             },
             table_watch: Vec::new(),
+            kinds: kinds::KindsState::default(),
         }
     }
 
@@ -2822,6 +2826,7 @@ impl Render for StorageScreen {
             self.selected = (summary.scan_id.clone(), BTreeSet::new());
         }
         let largest: AnyElement = self.largest_card(&scan, &mono, window, cx, tokens);
+        let by_kind: AnyElement = self.kinds_card(&scan, &mono, window, cx, tokens);
         let trash: Loadable<TrashSnapshot> = self.model.read(cx).trash.clone();
         let title: &'static str = "Storage";
         div()
@@ -2878,8 +2883,12 @@ impl Render for StorageScreen {
                 card_entry(largest, 2, self.activation, reduce),
             ))
             .child(self.anchored(
+                Section::FilesByKind,
+                card_entry(by_kind, 3, self.activation, reduce),
+            ))
+            .child(self.anchored(
                 Section::Cleanup,
-                card_entry(cleanup, 3, self.activation, reduce),
+                card_entry(cleanup, 4, self.activation, reduce),
             ))
     }
 }

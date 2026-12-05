@@ -18,10 +18,11 @@ use svalnir_agent::client::storage::{
 use svalnir_agent::platform::memory::CollectionContext;
 use svalnir_agent::platform::volume;
 use svalnir_agent::scan::{
-    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, LargeFile,
-    MAX_INDEXED_DIRECTORIES, NoObserver, PrivateAllocation, PrivateBytes,
-    SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion, ScanError, ScanLimits, ScanObservations,
-    ScanRequest, ScanResult, ScanTimestamp, WallScanClock, run_scan, user_scan_workers,
+    CancellationToken, CategoryBreakdown, CategoryUnavailable, ConsentGate, DEFAULT_KIND_FILES,
+    KindBreakdown, KindUnavailable, LargeFile, MAX_INDEXED_DIRECTORIES, NoObserver,
+    PrivateAllocation, PrivateBytes, SCAN_RESULT_SCHEMA_VERSION, ScanClock, ScanCompletion,
+    ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
+    run_scan, user_scan_workers,
 };
 use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
 use svalnir_core::file::LosslessPath;
@@ -631,6 +632,37 @@ fn render_breakdown(categories: &CategoryBreakdown, out: &mut String) {
     }
 }
 
+fn render_kinds(result: &ScanResult, out: &mut String) {
+    match &result.kinds {
+        KindBreakdown::Available { totals } => {
+            out.push_str("\nPersonal files by kind; an attribution, not a reclaim figure\n");
+            let rows: Vec<Vec<String>> = totals
+                .iter()
+                .map(|total| {
+                    vec![
+                        total.kind.display_name().to_owned(),
+                        total.files.to_string(),
+                        human_bytes(total.allocated_bytes.get()),
+                        human_bytes(total.logical_bytes.get()),
+                    ]
+                })
+                .collect();
+            out.push_str(&table(
+                &["KIND", "FILES", "ALLOCATED", "LOGICAL"],
+                &[false, true, true, true],
+                &rows,
+            ));
+            out.push_str("  The JSON form has the largest files of each kind.\n");
+        }
+        KindBreakdown::Unavailable {
+            cause: KindUnavailable::Overflow,
+        } => out.push_str("\nPersonal files by kind: unavailable, because a sum overflows.\n"),
+        KindBreakdown::Unavailable {
+            cause: KindUnavailable::NotRequested,
+        } => {}
+    }
+}
+
 /// The mount boundaries and the regions that the totals do not cover.
 fn render_gaps(result: &ScanResult, out: &mut String) {
     if !result.boundaries.is_empty() || result.boundaries_omitted != EntryCount::ZERO {
@@ -685,6 +717,7 @@ pub(crate) fn render_result(result: &ScanResult) -> String {
     render_summary(result, &mut out);
     render_largest(result, &mut out);
     render_categories(result, &mut out);
+    render_kinds(result, &mut out);
     render_gaps(result, &mut out);
     out
 }
@@ -1082,6 +1115,10 @@ pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
 /// Scans `root` and, with `save`, records the result. `max_duration` is the
 /// longest duration of the scan (`ScanLimits::max_duration`), and `workers`
 /// its worker count (`ScanLimits::workers`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scan with its request, save, and output"
+)]
 pub(crate) fn scan_root(
     root: &Path,
     save: bool,
@@ -1120,6 +1157,7 @@ pub(crate) fn scan_root(
             // A saved scan keeps the directory index for the Storage screen
             // (`docs/RESOURCE_MODEL.md` section 8, "Directory index").
             max_indexed_directories: if save { MAX_INDEXED_DIRECTORIES } else { 0 },
+            kind_files: Some(DEFAULT_KIND_FILES),
             ..ScanLimits::default()
         },
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
@@ -1422,6 +1460,11 @@ mod tests {
         );
         assert!(text.contains("Build output"), "{text}");
         assert!(!text.contains("Container storage"), "{text}");
+        assert!(
+            text.contains("Personal files by kind; an attribution, not a reclaim figure"),
+            "{text}"
+        );
+        assert!(text.contains("Installer images"), "{text}");
         assert!(
             text.contains("Recognized locations: 1 listed, 0 more not listed"),
             "{text}"

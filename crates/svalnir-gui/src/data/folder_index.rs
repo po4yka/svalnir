@@ -274,6 +274,7 @@ impl FolderIndex {
                 .filter(|item| below(&item.path))
                 .cloned()
                 .collect(),
+            kinds: None,
             largest_directories: base
                 .largest_directories
                 .iter()
@@ -380,6 +381,7 @@ mod tests {
             finished_at: SystemTime::UNIX_EPOCH,
             categories: CategoryState::Unavailable(String::new()),
             largest_files: Vec::new(),
+            kinds: None,
             largest_directories: Vec::new(),
             scan_id: Some("scan_x".to_owned()),
             save_problem: None,

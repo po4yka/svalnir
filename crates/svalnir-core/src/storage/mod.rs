@@ -9,7 +9,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 pub use classify::{Classification, Classifier, ClassifierContext, LeafKind, Placement, RuleId};
-pub use kinds::FileKind;
+pub use kinds::{FileKind, PersonalKind};
 pub use labels::{INSTALLER_BUNDLE_PREFIX, ItemLabel, SOFTWARE_UPDATE_FOLDERS, is_installer_item};
 pub use rules::{
     BUILTIN_RULE_COUNT, BUILTIN_RULES, DirectoryLayout, Marker, MarkerKind, MarkerProbe, MatchKind,

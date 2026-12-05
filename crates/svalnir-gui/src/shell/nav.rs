@@ -86,6 +86,7 @@ impl Screen {
                 Section::StorageStartupVolume,
                 Section::FolderSizes,
                 Section::LargestItems,
+                Section::FilesByKind,
                 Section::Cleanup,
             ],
             Self::Applications => &[Section::Sessions],
@@ -167,6 +168,7 @@ pub enum Section {
     FolderSizes,
     /// Storage: the largest files and folders of the scan.
     LargestItems,
+    FilesByKind,
     /// Storage: the cleanup rules and their manual plans.
     Cleanup,
     Sessions,
@@ -184,6 +186,7 @@ impl Section {
             Self::LatestIntervention => "Latest intervention",
             Self::FolderSizes => "Folder sizes",
             Self::LargestItems => "Largest items",
+            Self::FilesByKind => "By kind",
             Self::Cleanup => "Cleanup",
             Self::Sessions => "Coding-agent sessions",
         }
@@ -198,9 +201,11 @@ impl Section {
             | Self::Agent
             | Self::Policies
             | Self::LatestIntervention => Screen::Overview,
-            Self::StorageStartupVolume | Self::FolderSizes | Self::LargestItems | Self::Cleanup => {
-                Screen::Storage
-            }
+            Self::StorageStartupVolume
+            | Self::FolderSizes
+            | Self::LargestItems
+            | Self::FilesByKind
+            | Self::Cleanup => Screen::Storage,
             Self::Sessions => Screen::Applications,
         }
     }
@@ -219,6 +224,7 @@ impl Section {
             Self::StorageStartupVolume => "nav-storage-startup-volume",
             Self::FolderSizes => "nav-storage-folder-sizes",
             Self::LargestItems => "nav-storage-largest-items",
+            Self::FilesByKind => "nav-storage-by-kind",
             Self::Cleanup => "nav-storage-cleanup",
             Self::Sessions => "nav-applications-sessions",
         }
@@ -470,10 +476,10 @@ mod tests {
                 ids.push(section.id());
             }
         }
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 12);
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.len(), 12);
         let titles: Vec<&str> = Screen::Overview
             .sections()
             .iter()

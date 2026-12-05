@@ -38,7 +38,7 @@ fn open(source: FixtureSource, cx: &mut TestAppContext) -> (AnyWindowHandle, Ent
     cx.update(nav::bind_keys);
     let (handle, view) = cx.update(|cx| {
         open_main_window(
-            Bounds::new(Point::default(), size(px(1280.0), px(3200.0))),
+            Bounds::new(Point::default(), size(px(1280.0), px(3600.0))),
             Arc::new(source),
             None,
             cx,

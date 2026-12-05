@@ -795,6 +795,7 @@ pub(in crate::rules) fn measure_unit_observed(
             // The agent measures with one worker.
             workers: 1,
             max_indexed_directories: 0,
+            kind_files: None,
         },
         volume: None,
         categories: None,

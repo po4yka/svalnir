@@ -22,7 +22,8 @@ use svalnir_core::observation::Coverage;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::storage::{
-    Classification, Classifier, FileKind, ItemLabel, LeafKind, Placement, RuleId, StorageCategory,
+    Classification, Classifier, FileKind, ItemLabel, LeafKind, PersonalKind, Placement, RuleId,
+    StorageCategory,
 };
 use svalnir_core::time::WallTime;
 
@@ -31,9 +32,10 @@ use super::categories::{AboveRoot, Ancestry, AncestryProbe, CategoryTally};
 use super::consent::{ConsentGate, GuardedArea};
 use super::control::{CancellationToken, ScanClock, ScanObserver};
 use super::index::{IndexBuilder, IndexCandidate};
+use super::kinds::KindTally;
 use super::model::{
     CategoryBreakdown, DirectoryIndexSummary, DirectoryRecord, EntryKind, EntryRecord,
-    IndexedDirectory, LargeDirectory, LargeFile, MountBoundary, PrivateAllocation,
+    IndexedDirectory, KindBreakdown, LargeDirectory, LargeFile, MountBoundary, PrivateAllocation,
     PrivateSizeUnavailable, RecognizedLocation, RegionCause, SCAN_RESULT_SCHEMA_VERSION,
     ScanCompletion, ScanError, ScanLimits, ScanPhase, ScanRegion, ScanRequest, ScanResult,
     ScanTimestamp, ScanTotals, ScanVolumeEvidence, SharedStorageEvidence,
@@ -454,6 +456,7 @@ struct Walker<'a> {
     locations: TopList<RecognizedLocation>,
     /// The number of recognized locations.
     recognized: u64,
+    personal: Option<KindTally>,
     /// The directories above the root that a marker question opened.
     above_root: AboveRoot,
     /// The consent gate of the request.
@@ -1003,23 +1006,35 @@ impl Walker<'_> {
         if allocated < logical {
             bump(&mut self.shared.files_allocated_below_logical);
         }
-        if self.largest_files.admits((allocated, logical), &self.path)
-            && !self.in_bundle()
-            && let Ok(path) = LosslessPath::from_bytes(self.path.as_slice())
+        if self.in_bundle() {
+            return;
+        }
+        let name: &[u8] = self.name.strip_suffix(&[0]).unwrap_or(&self.name);
+        let file = || {
+            LosslessPath::from_bytes(self.path.as_slice())
+                .ok()
+                .map(|path| LargeFile {
+                    path,
+                    logical_bytes: logical,
+                    allocated_bytes: allocated,
+                    link_count: EntryCount::new(metadata.link_count),
+                    object,
+                    kind: FileKind::from_name(name),
+                    modified: wall_time_of(metadata.modified),
+                    accessed: wall_time_of(metadata.accessed),
+                    label: ItemLabel::of_file(name),
+                    entries: None,
+                })
+        };
+        if let Some(tally) = self.personal.as_mut()
+            && let Some(kind) = PersonalKind::from_name(name)
         {
-            let name: &[u8] = self.name.strip_suffix(&[0]).unwrap_or(&self.name);
-            self.largest_files.offer(LargeFile {
-                path,
-                logical_bytes: logical,
-                allocated_bytes: allocated,
-                link_count: EntryCount::new(metadata.link_count),
-                object,
-                kind: FileKind::from_name(name),
-                modified: wall_time_of(metadata.modified),
-                accessed: wall_time_of(metadata.accessed),
-                label: ItemLabel::of_file(name),
-                entries: None,
-            });
+            tally.add(kind, (allocated, logical), &self.path, file);
+        }
+        if self.largest_files.admits((allocated, logical), &self.path)
+            && let Some(file) = file()
+        {
+            self.largest_files.offer(file);
         }
     }
 
@@ -1816,6 +1831,10 @@ impl Walker<'_> {
             regions,
             regions_omitted,
             categories,
+            kinds: self
+                .personal
+                .clone()
+                .map_or_else(KindBreakdown::not_requested, KindTally::finish),
             phase: ScanPhase::Provisional,
             directory_index: None,
             index: Vec::new(),
@@ -2138,6 +2157,7 @@ pub(super) fn scan_listing_with(
         tally: CategoryTally::default(),
         locations: TopList::new(request.limits.max_recognized_locations),
         recognized: 0,
+        personal: request.limits.kind_files.map(KindTally::new),
         above_root: AboveRoot::default(),
         consent: request.consent.clone(),
         consent_root: request.consent.as_ref().and_then(|_| {
@@ -2235,6 +2255,9 @@ pub(super) fn scan_listing_with(
         regions: walker.regions,
         regions_omitted: walker.regions_omitted,
         categories,
+        kinds: walker
+            .personal
+            .map_or_else(KindBreakdown::not_requested, KindTally::finish),
         phase: ScanPhase::Final,
         directory_index,
         index,

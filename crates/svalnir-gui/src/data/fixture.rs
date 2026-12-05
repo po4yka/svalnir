@@ -5,7 +5,7 @@ use super::{
     DataSource,
     model::{
         AgentSnapshot, AgentState, CategoryOrigin, CategoryRow, CategoryState, CategoryView,
-        ChildSize, FolderIndex, GapRow, GuardRow, HostSnapshot, LargeItem, Measured,
+        ChildSize, FolderIndex, GapRow, GuardRow, HostSnapshot, KindRow, LargeItem, Measured,
         OperationPhase, OperationRow, PressureLevel, ProvisionalNote, ScanEnd, ScanProgress,
         ScanSummary, ServiceSnapshot,
     },
@@ -30,7 +30,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 use svalnir_agent::{client::storage::FolderChoice, scan::CancellationToken};
-use svalnir_core::{grant::GuardStanding, policy::PolicyId, storage::StorageCategory};
+use svalnir_core::{
+    grant::GuardStanding,
+    policy::PolicyId,
+    storage::{PersonalKind, StorageCategory},
+};
 
 const GB: u64 = 1_000_000_000;
 
@@ -109,6 +113,67 @@ fn fixture_large_files(root: &Path) -> Vec<LargeItem> {
                 label: svalnir_core::storage::ItemLabel::of_file(name.as_bytes())
                     .or_else(|| svalnir_core::storage::ItemLabel::of_directory(name.as_bytes()))
                     .map(svalnir_core::storage::ItemLabel::display_name),
+            }
+        })
+        .collect()
+}
+
+const KIND_FILES: [(&str, &str, u64, u64); 16] = [
+    ("talk-2026.mov", "Movies/Conference", 1870, 12),
+    ("trip-iceland.mp4", "Movies", 640, 400),
+    ("screen-recording.mov", "Desktop", 210, 2),
+    ("IMG_4810.heic", "Pictures/Photos", 9, 30),
+    ("panorama.tiff", "Pictures", 48, 700),
+    ("poster.psd", "Documents/Design", 132, 90),
+    ("album-master.flac", "Music/Masters", 112, 1_200),
+    ("interview.m4a", "Documents/Audio", 31, 45),
+    ("photos-2025.zip", "Pictures/Archive", 840, 200),
+    ("project-backup.tar", "Documents", 260, 520),
+    ("Xcode_17.xip", "Downloads", 1210, 60),
+    ("Docker.dmg", "Downloads", 61, 15),
+    ("ubuntu-26.04.iso", "Downloads", 590, 300),
+    ("thesis.pdf", "Documents/University", 22, 900),
+    ("budget-2026.xlsx", "Documents", 3, 4),
+    ("manual.pdf", "Downloads", 15, 120),
+];
+
+fn fixture_kinds(root: &Path) -> Vec<KindRow> {
+    PersonalKind::ALL
+        .iter()
+        .enumerate()
+        .map(|(position, kind)| {
+            let largest: Vec<LargeItem> = KIND_FILES
+                .iter()
+                .filter(|(name, ..)| PersonalKind::from_name(name.as_bytes()) == Some(*kind))
+                .map(|(name, parent, hundredth_gb, days)| {
+                    let parent: PathBuf = root.join(parent);
+                    LargeItem {
+                        path: parent.join(name),
+                        name: (*name).to_owned(),
+                        parent: parent.display().to_string(),
+                        logical: hundredth_gb * GB / 100,
+                        allocated: hundredth_gb * GB / 100 + GB / 1000,
+                        modified: SystemTime::now()
+                            .checked_sub(DAY * u32::try_from(*days).unwrap_or(0)),
+                        kind: Some(
+                            svalnir_core::storage::FileKind::from_name(name.as_bytes()).id(),
+                        ),
+                        label: svalnir_core::storage::ItemLabel::of_file(name.as_bytes())
+                            .map(svalnir_core::storage::ItemLabel::display_name),
+                    }
+                })
+                .collect();
+            let omitted: u64 = [412, 2_840, 96, 7, 3, 1_310][position];
+            let rest: u64 = omitted * GB / 400;
+            KindRow {
+                kind: *kind,
+                logical: largest.iter().map(|item| item.logical).sum::<u64>() + rest,
+                allocated: largest.iter().map(|item| item.allocated).sum::<u64>()
+                    + rest
+                    + rest / 20,
+                files: largest.len() as u64 + omitted,
+                largest,
+                omitted,
             }
         })
         .collect()
@@ -891,6 +956,7 @@ impl DataSource for FixtureSource {
             )),
             largest_files: fixture_large_files(root),
             largest_directories: fixture_large_directories(root),
+            kinds: Some(fixture_kinds(root)),
             scan_id: Some(format!(
                 "scan_fixture_{}",
                 self.scans.load(Ordering::Relaxed)
@@ -964,6 +1030,7 @@ impl DataSource for FixtureSource {
             )),
             largest_files: fixture_large_files(root),
             largest_directories: fixture_large_directories(root),
+            kinds: Some(fixture_kinds(root)),
             scan_id: Some("scan_fixture_saved".to_owned()),
             save_problem: None,
             saved: true,

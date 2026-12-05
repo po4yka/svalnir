@@ -72,6 +72,8 @@ mod deferred;
 mod digest;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod index;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod kinds;
 mod model;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native;
@@ -105,8 +107,9 @@ pub use control::{CancellationToken, NoObserver, ScanClock, ScanObserver, WallSc
 pub use deferred::default_deferred_folders;
 pub use digest::{SCAN_DIGEST_VERSION, result_digest};
 pub use model::{
-    CategoryBreakdown, CategoryTotal, CategoryUnavailable, DirectoryIndexSummary, DirectoryRecord,
-    EntryKind, EntryRecord, IndexedDirectory, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT,
+    CategoryBreakdown, CategoryTotal, CategoryUnavailable, DEFAULT_KIND_FILES,
+    DirectoryIndexSummary, DirectoryRecord, EntryKind, EntryRecord, IndexedDirectory,
+    KindBreakdown, KindTotal, KindUnavailable, LargeDirectory, LargeFile, MAX_DEPTH_LIMIT,
     MAX_HARD_LINK_OBJECTS_LIMIT, MAX_INDEXED_DIRECTORIES, MAX_LARGEST_ITEMS_LIMIT,
     MAX_RECORDED_REGIONS_LIMIT, MAX_SCAN_WORKERS, METRIC_SCAN_ALLOCATED_BYTES, METRIC_SCAN_ENTRIES,
     METRIC_SCAN_EXCLUSIVE_BYTES, METRIC_SCAN_LOGICAL_BYTES, MountBoundary, PrivateAllocation,

@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
-use svalnir_core::storage::StorageCategory;
+use svalnir_core::storage::{PersonalKind, StorageCategory};
 
 pub use super::folder_index::FolderIndex;
 
@@ -565,6 +565,7 @@ pub struct ScanSummary {
     /// The largest directories below the root, largest by allocated size
     /// first, as the scan bounded them.
     pub largest_directories: Vec<LargeItem>,
+    pub kinds: Option<Vec<KindRow>>,
     /// The identity of the scan record in the catalog store, when the
     /// window saved the scan. A Trash plan names it.
     pub scan_id: Option<String>,
@@ -630,6 +631,16 @@ impl LargeItem {
             SizeMetric::Logical => self.logical,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindRow {
+    pub kind: PersonalKind,
+    pub logical: u64,
+    pub allocated: u64,
+    pub files: u64,
+    pub largest: Vec<LargeItem>,
+    pub omitted: u64,
 }
 
 /// The totals of one storage category of a scan

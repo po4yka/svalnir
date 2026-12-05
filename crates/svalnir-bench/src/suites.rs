@@ -960,6 +960,7 @@ mod tests {
                         (Bound::Maximum, "bytes") => 1 << 40,
                         (Bound::Maximum, _) => 3_600_000_000_000,
                     },
+                    regression_percent: None,
                     note: String::new(),
                 })
                 .collect(),

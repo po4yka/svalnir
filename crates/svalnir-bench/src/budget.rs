@@ -60,6 +60,8 @@ pub struct Budget {
     pub bound: Bound,
     /// The limit. The check compares the worst value of the runs with it.
     pub limit: u64,
+    #[serde(default)]
+    pub regression_percent: Option<u32>,
     /// The workload and the reason of the limit, for a person.
     pub note: String,
 }

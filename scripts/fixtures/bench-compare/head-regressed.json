@@ -1,0 +1,4 @@
+{"results":[
+{"measure":"render.history_at_bound","unit":"nanoseconds","bound":"maximum","value":14000000},
+{"measure":"scan.throughput","unit":"entries_per_second","bound":"minimum","value":98000}
+]}

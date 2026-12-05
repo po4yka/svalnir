@@ -160,7 +160,7 @@ The license allow list in `deny.toml` contains only licenses that are compatible
 
 ### CI and releases
 
-`.github/workflows/ci.yml` runs on each push to `main`, on each pull request, and on demand. The release workflow also calls it. It runs `scripts/check.sh` in three jobs: the Rust steps and the `promotion` self-test on macOS, the dependency policy on Linux, and the text, link, workflow, shell, design-token, pin, and evidence lint on Linux. A fourth job, `artifacts`, runs `scripts/package.sh` on the macOS 27 image `xcode-27`, because the deployment target of the artifacts is macOS 27.0. The release workflow turns that job off with the input `package: false`, because its own build job runs the same script. The artifact check is not a step of `scripts/check.sh`, because it builds and writes `dist/`.
+`.github/workflows/ci.yml` runs on each push to `main`, on each pull request, and on demand. The release workflow also calls it. It runs `scripts/check.sh` in three jobs: the Rust steps and the `promotion` self-test on macOS, the dependency policy on Linux, and the text, link, workflow, shell, design-token, pin, and evidence lint on Linux. A fourth job, `artifacts`, runs `scripts/package.sh` on the macOS 27 image `xcode-27`, because the deployment target of the artifacts is macOS 27.0. The release workflow turns that job off with the input `package: false`, because its own build job runs the same script. The artifact check is not a step of `scripts/check.sh`, because it builds and writes `dist/`. On pull requests only, a fifth job, `bench-compare`, compares the benchmarks of the base and the head ([Render benchmarks and the comparison of two revisions](#render-benchmarks-and-the-comparison-of-two-revisions)).
 
 `.github/workflows/nightly.yml` runs each night at 02:17 UTC and on demand. It has no pull request trigger. It runs two jobs:
 
@@ -192,6 +192,36 @@ brew install jq  # macOS 15 and later include jq
 ```
 
 The artifacts are not signed with a Developer ID and are not notarized. The app bundle has an ad-hoc signature only, so Gatekeeper blocks it after a download. Developer ID signing, notarization, and the release gates in [VALIDATION.md](docs/VALIDATION.md) remain open for a supported release. No Developer ID is available yet (owner decision of 2026-11-19). `scripts/package.sh` has steps for a Developer ID signature (`SVALNIR_SIGNING=developer-id` with `SVALNIR_SIGN_IDENTITY`) and for notarization (`SVALNIR_NOTARIZE=1` with `SVALNIR_NOTARY_PROFILE`). They are off by default and were not run, so they are not verified. The job `sign` of the release workflow runs them when the environment `developer-id` has the certificate; until then, it ends with a notice. The artifact check is not evidence for VAL-16 or G-09.
+
+### Render benchmarks and the comparison of two revisions
+
+`crates/svalnir-gui/benches/render.rs` has the render benchmarks of the client (`DEV-03`). The pinned GPUI snapshot has a bench harness (`gpui::bench`, behind the feature `bench` of `gpui`), but `gpui-kit` does not forward that feature, and the GUI must not depend on `gpui` directly. The benchmarks therefore use Criterion (a dev-dependency) with `gpui_kit::TestAppContext`, the same headless context as the window tests, and a fixture model. Run them with:
+
+```sh
+cargo bench --locked -p svalnir-gui --bench render
+```
+
+Each benchmark renders frames in the headless context, so it measures the layout and paint work of the views and not the GPU or the display. The benchmarks are:
+
+- `overview_first_render`: a new application context, the main window with the `Healthy` fixture, and the first frame of Overview.
+- `switch_storage`, `switch_memory`, `switch_applications`, `switch_automation`, `switch_history`, and `switch_diagnostics`: a switch from Overview to the screen with its keyboard shortcut, a frame, and a switch back to Overview with a frame.
+- `storage_1000_children`: a frame of the Storage screen with a scan result of 1,000 direct children. The bench source wraps the `Healthy` fixture and replaces the children of its scan.
+- `history_at_bound`: a frame of the History screen with `HISTORY_ROWS_MAX` (50) operations. The bench source wraps the `Healthy` fixture and repeats its first operation under new identities.
+
+The fixture data is built in the bench file. The production code has no new fixture. The benchmarks touch no file, journal, or process of the user.
+
+`crates/svalnir-gui/benches/budgets.toml` has the budgets of the render benchmarks, in the format of `crates/svalnir-bench/budgets.toml`, with the measure names `render.NAME`. The values characterize one development host. They are not an approved limit of a release gate and not a recorded measurement ([VALIDATION.md](docs/VALIDATION.md) section 10). A budget can also have `regression_percent`, the worsening that a comparison of two revisions allows for the measure; the default is 25.
+
+`scripts/bench-compare.sh BASE_REV HEAD_REV [--out DIRECTORY]` makes a temporary Git worktree for each revision, builds `svalnir-bench` in release mode, runs `svalnir-bench suites --suite scan --runs 3` and the render benchmarks, and writes one result file for each revision (`base-results.json` and `head-results.json`, in `target/bench-compare/TIMESTAMP/` by default) with the logs and the report. A revision with no render benchmark gives no render result. The comparison is `svalnir-bench compare` of the head revision, which prints one line for each measure:
+
+- `REGRESSION NAME`: the head is worse than the base by more than the allowance of the budget.
+- `OVER_BUDGET NAME`: the head is outside the limit of its budget, whatever the base has.
+- `MISSING NAME`: the base has the measure and the head has not. A removed benchmark hides a regression, so it fails.
+- `new NAME` and `ok NAME`: no failure.
+
+The exit status is 0 when no line fails, 1 when one does, and 2 for a usage error. `scripts/bench-compare.sh --compare BASE.json HEAD.json` compares two result files that a run wrote. `scripts/bench-compare.sh --self-test` compares the fixture pairs in `scripts/fixtures/bench-compare/`: a head within the budgets must pass, and a head with an injected regression of `render.history_at_bound` must exit with 1 and print a `REGRESSION render.history_at_bound` line. The unit tests of `crates/svalnir-bench/src/compare.rs` cover the same rules. `scripts/check.sh` does not run the benchmarks, because their time depends on the host.
+
+The job `bench-compare` of `.github/workflows/ci.yml` runs on pull requests only, on the macOS runner. It checks out the full history, runs `scripts/bench-compare.sh --self-test`, then runs `scripts/bench-compare.sh BASE_SHA HEAD_SHA` with the base and the head commit of the pull request and uploads the output directory. A hosted runner is a shared virtual machine with noisy timing, so a failure of this job is a signal to repeat the run on a quiet host, not a gate; the job is not a required check and is not evidence for a validation family.
 
 ## Make a focused change
 

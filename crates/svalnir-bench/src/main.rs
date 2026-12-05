@@ -40,11 +40,12 @@ use std::time::Duration;
 
 use serde::Serialize;
 use svalnir_bench::budget::{Budgets, DEFAULT_BUDGETS};
+use svalnir_bench::compare::{Finding, Results, compare};
 use svalnir_bench::fixture::{Fixture, FixtureSpec, FixtureSummary};
 use svalnir_bench::measure::{Measurement, Parity, ScanMethod, measure, parity};
 use svalnir_bench::suites::{MEASURES, SlowPath, Suite, SuiteConfig, SuiteReport, run_suites};
 
-const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites|sample [--pid PID] [--interval SECONDS] [--samples N] [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
+const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites|sample|compare [--base FILE] [--head FILE] [--pid PID] [--interval SECONDS] [--samples N] [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
 
 /// The largest number of entries of the tree of the removal suite.
 const MAX_REMOVAL_ENTRIES: u32 = 1_000_000;
@@ -69,6 +70,11 @@ enum Command {
         second: ScanMethod,
     },
     Methods,
+    Compare {
+        base: PathBuf,
+        head: PathBuf,
+        budgets: Vec<PathBuf>,
+    },
     Sample {
         pid: i32,
         interval: Duration,
@@ -151,6 +157,12 @@ fn sample_command(
     })
 }
 
+fn path_argument(flag: &str, value: Option<String>) -> Result<PathBuf, String> {
+    value
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("`{flag}` needs a path"))
+}
+
 fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let verb: String = words.next().ok_or("a command is necessary")?;
     let mut spec = FixtureSpec::default();
@@ -160,6 +172,9 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut runs: Option<u32> = None;
     let mut suites: Vec<Suite> = Vec::new();
     let mut budgets: Option<PathBuf> = None;
+    let mut budget_files: Vec<PathBuf> = Vec::new();
+    let mut base: Option<PathBuf> = None;
+    let mut head: Option<PathBuf> = None;
     let mut removal_entries: Option<u32> = None;
     let mut slow: Option<SlowPath> = None;
     let mut first = ScanMethod::Fstatat;
@@ -178,20 +193,8 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--clones" => spec.clones = number(&word, words.next().as_deref())?,
             "--max-file-bytes" => spec.max_file_bytes = number(&word, words.next().as_deref())?,
             "--no-unreadable" => spec.unreadable_folder = false,
-            "--root" => {
-                root = Some(
-                    words
-                        .next()
-                        .map(PathBuf::from)
-                        .ok_or("`--root` needs a path")?,
-                );
-            }
-            "--parent" => {
-                parent = words
-                    .next()
-                    .map(PathBuf::from)
-                    .ok_or("`--parent` needs a path")?;
-            }
+            "--root" => root = Some(path_argument(&word, words.next())?),
+            "--parent" => parent = path_argument(&word, words.next())?,
             "--method" => scan_method = method(&word, words.next())?,
             "--runs" => runs = Some(number(&word, words.next().as_deref())?),
             "--suite" => {
@@ -199,13 +202,12 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
                 suites.push(Suite::parse(&name).ok_or_else(|| format!("`{name}` is not a suite"))?);
             }
             "--budgets" => {
-                budgets = Some(
-                    words
-                        .next()
-                        .map(PathBuf::from)
-                        .ok_or("`--budgets` needs a path")?,
-                );
+                let path: PathBuf = path_argument(&word, words.next())?;
+                budget_files.push(path.clone());
+                budgets = Some(path);
             }
+            "--base" => base = Some(path_argument(&word, words.next())?),
+            "--head" => head = Some(path_argument(&word, words.next())?),
             "--removal-entries" => {
                 removal_entries = Some(number(&word, words.next().as_deref())?);
             }
@@ -239,6 +241,11 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
         },
         "parity" => Command::Parity { first, second },
         "methods" => Command::Methods,
+        "compare" => Command::Compare {
+            base: base.ok_or("`compare` needs `--base FILE`")?,
+            head: head.ok_or("`compare` needs `--head FILE`")?,
+            budgets: budget_files,
+        },
         "sample" => sample_command(pid, interval_seconds, samples)?,
         other => return Err(format!("`{other}` is not a command")),
     };
@@ -284,6 +291,14 @@ fn print<T: Serialize>(value: &T) -> Result<(), ExitCode> {
 fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
     if matches!(arguments.command, Command::Suites { .. }) {
         return run_suite_command(arguments);
+    }
+    if let Command::Compare {
+        base,
+        head,
+        budgets,
+    } = &arguments.command
+    {
+        return run_compare(base, head, budgets);
     }
     if let Command::Sample {
         pid,
@@ -359,8 +374,53 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
             })
         }
         // Each of the three commands returned above.
-        Command::Methods | Command::Sample { .. } | Command::Suites { .. } => Ok(ExitCode::SUCCESS),
+        Command::Methods
+        | Command::Sample { .. }
+        | Command::Suites { .. }
+        | Command::Compare { .. } => Ok(ExitCode::SUCCESS),
     }
+}
+
+fn read_text(path: &std::path::Path) -> Result<String, ExitCode> {
+    std::fs::read_to_string(path).map_err(|error| {
+        eprintln!(
+            "svalnir-bench: `{}` cannot be read: {error}",
+            path.display()
+        );
+        ExitCode::from(2)
+    })
+}
+
+fn run_compare(
+    base: &std::path::Path,
+    head: &std::path::Path,
+    budget_files: &[PathBuf],
+) -> Result<ExitCode, ExitCode> {
+    let usage = |message: String| {
+        eprintln!("svalnir-bench: {message}");
+        ExitCode::from(2)
+    };
+    let base: Results = Results::parse(&read_text(base)?).map_err(usage)?;
+    let head: Results = Results::parse(&read_text(head)?).map_err(usage)?;
+    let mut budgets: Budgets =
+        Budgets::parse(DEFAULT_BUDGETS).map_err(|error| usage(error.to_string()))?;
+    if !budget_files.is_empty() {
+        budgets.budget.clear();
+        for file in budget_files {
+            let more: Budgets =
+                Budgets::parse(&read_text(file)?).map_err(|error| usage(error.to_string()))?;
+            budgets.budget.extend(more.budget);
+        }
+    }
+    let findings: Vec<Finding> = compare(&base, &head, &budgets);
+    for finding in &findings {
+        println!("{finding}");
+    }
+    Ok(if findings.iter().any(Finding::is_failure) {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// Runs the suites and prints the report.

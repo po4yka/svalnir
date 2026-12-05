@@ -1751,6 +1751,7 @@ P3 · M · M4 · merges 1
 - **Changes**: `svalnir-gui` (benches), `scripts/`, `.github/workflows/`. Check the bench API of the pinned `gpui-kit` first.
 - **Accept**: The comparison reports an injected regression.
 - **Depends**: `SCAN-01`, `SCAN-02`.
+- **State**: In code on 2026-12-05, not validated in CI. `crates/svalnir-gui/benches/render.rs` has Criterion benchmarks with a fixture model: the first render of Overview, a switch to each screen, a Storage chart with 1,000 children, and History at its bound; `crates/svalnir-gui/benches/budgets.toml` has development budgets of about 4 times the means of one local run. `scripts/bench-compare.sh BASE HEAD` runs the scan suite and the render benchmarks at two revisions in temporary worktrees and compares them with `svalnir-bench compare` against the budgets; `--self-test` compares a fixture pair with an injected regression and needs the report `REGRESSION render.history_at_bound`. The job `bench-compare` of `.github/workflows/ci.yml` runs the self-test and the comparison on a pull request. The job has not run on GitHub.
 
 ### DEV-04 — `SECURITY.md`
 

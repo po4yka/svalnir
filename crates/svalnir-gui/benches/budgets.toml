@@ -1,0 +1,77 @@
+# Development budgets of the render benchmarks of `crates/svalnir-gui/benches/render.rs`.
+#
+# Characterization of one development host (about 4 times a local mean), not an approved limit of a release gate and not a recorded measurement. `regression_percent` is the worsening that `scripts/bench-compare.sh` allows between two revisions.
+
+schema_version = 1
+
+[[budget]]
+measure = "render.overview_first_render"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 100000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `overview_first_render` in the headless test context."
+
+[[budget]]
+measure = "render.switch_storage"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 300000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `switch_storage` in the headless test context."
+
+[[budget]]
+measure = "render.switch_memory"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 150000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `switch_memory` in the headless test context."
+
+[[budget]]
+measure = "render.switch_applications"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 150000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `switch_applications` in the headless test context."
+
+[[budget]]
+measure = "render.switch_automation"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 100000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `switch_automation` in the headless test context."
+
+[[budget]]
+measure = "render.switch_history"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 300000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `switch_history` in the headless test context."
+
+[[budget]]
+measure = "render.switch_diagnostics"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 100000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `switch_diagnostics` in the headless test context."
+
+[[budget]]
+measure = "render.storage_1000_children"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 800000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `storage_1000_children` in the headless test context."
+
+[[budget]]
+measure = "render.history_at_bound"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 100000000
+regression_percent = 50
+note = "Mean time of one run of the benchmark `history_at_bound` in the headless test context."

@@ -20,6 +20,7 @@
 //! limit of a release gate.
 
 pub mod budget;
+pub mod compare;
 pub mod fixture;
 pub mod measure;
 mod rng;

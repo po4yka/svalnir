@@ -72,6 +72,38 @@ jobs:
       # It signs ad hoc: this job has no signing identity and no secret.
       - run: scripts/package.sh
 
+  bench-compare:
+    name: Benchmarks, base against head (macOS)
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Install the Metal toolchain for GPUI shaders
+        run: xcrun -sdk macosx metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bench-compare
+      - run: scripts/bench-compare.sh --self-test
+      - name: Compare the base and the head of the pull request
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/bench-compare.sh "$BASE_SHA" "$HEAD_SHA" --out "$RUNNER_TEMP/bench-compare"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-compare
+          path: ${{ runner.temp }}/bench-compare
+          retention-days: 14
+
   dependencies:
     name: Dependency policy
     runs-on: ubuntu-latest

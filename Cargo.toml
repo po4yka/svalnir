@@ -76,6 +76,8 @@ libc = "0.2.191"
 
 # Tests only: disposable directories for the journal and the executors.
 tempfile = "3.27.0"
+# The render benchmarks of `svalnir-gui` (development only). Version of the lockfile entry that the GPUI snapshot already pins.
+criterion = "0.8.2"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }

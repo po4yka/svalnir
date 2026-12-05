@@ -1,0 +1,16 @@
+schema_version = 1
+
+[[budget]]
+measure = "render.history_at_bound"
+unit = "nanoseconds"
+bound = "maximum"
+limit = 50000000
+regression_percent = 20
+note = "Fixture budget of the self-test."
+
+[[budget]]
+measure = "scan.throughput"
+unit = "entries_per_second"
+bound = "minimum"
+limit = 20000
+note = "Fixture budget of the self-test."

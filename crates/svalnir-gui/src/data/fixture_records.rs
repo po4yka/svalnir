@@ -748,6 +748,27 @@ fn operations(now: SystemTime, scenario: FixtureScenario) -> Vec<OperationDetail
             step_details: Vec::new(),
             targets: Vec::new(),
         },
+        OperationDetail {
+            operation_id: "op_fixture_00ww".to_owned(),
+            phase: OperationPhase::Partial,
+            state_text: "Partial".to_owned(),
+            admitted_at: back(now, 260_000),
+            trigger: "manual".to_owned(),
+            automatic: false,
+            origin: "cli".to_owned(),
+            client_name: None,
+            action_classes: names(&["RequestApplicationExit"]),
+            steps: names(&["Completed", "Completed", "Completed", "NoAction"]),
+            effects: vec![("ExitVerified".to_owned(), 3), ("Skipped".to_owned(), 1)],
+            resources: vec![EffectRow::FootprintBefore {
+                planned: 4,
+                measured: 3,
+                bytes: 1_400 * MB,
+            }],
+            plan_id: String::new(),
+            step_details: Vec::new(),
+            targets: Vec::new(),
+        },
     ];
     if scenario == FixtureScenario::Pressure {
         list.insert(

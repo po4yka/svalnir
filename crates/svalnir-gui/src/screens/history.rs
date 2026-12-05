@@ -2027,7 +2027,7 @@ mod tests {
                 .iter()
                 .all(|row| row.trigger == "manual")
         );
-        assert_eq!(manual.visible(&operations).len(), 2);
+        assert_eq!(manual.visible(&operations).len(), 3);
         let trash = HistoryView {
             class: Some("MoveToTrash".to_owned()),
             ..HistoryView::default()

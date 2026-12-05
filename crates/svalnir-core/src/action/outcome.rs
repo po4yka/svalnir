@@ -367,8 +367,42 @@ pub enum ResourceEffect {
         after: Observation<PressureState>,
     },
     ScopeAllocation(ScopeAllocationEffect),
+    FootprintBeforeStop {
+        planned: u64,
+        processes: Vec<Observation<Bytes>>,
+    },
     #[serde(other)]
     Unrecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FootprintBefore {
+    pub planned: u64,
+    pub measured: u64,
+    pub total: Bytes,
+}
+
+impl FootprintBefore {
+    pub fn of(planned: u64, processes: &[Observation<Bytes>]) -> Self {
+        let values: Vec<Bytes> = processes
+            .iter()
+            .filter_map(Observation::value)
+            .copied()
+            .collect();
+        Self {
+            planned,
+            measured: u64::try_from(values.len()).unwrap_or(u64::MAX),
+            total: Bytes::new(
+                values
+                    .iter()
+                    .fold(0_u64, |sum, bytes| sum.saturating_add(bytes.get())),
+            ),
+        }
+    }
+
+    pub const fn complete(&self) -> bool {
+        self.measured == self.planned
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

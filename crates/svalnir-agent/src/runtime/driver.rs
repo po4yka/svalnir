@@ -879,7 +879,9 @@ impl Driver {
                         ResourceEffect::MemoryPressure { after, .. } => {
                             pressure_after = after.value().cloned();
                         }
-                        ResourceEffect::ScopeAllocation(_) | ResourceEffect::Unrecognized => {}
+                        ResourceEffect::ScopeAllocation(_)
+                        | ResourceEffect::FootprintBeforeStop { .. }
+                        | ResourceEffect::Unrecognized => {}
                     }
                 }
                 OperationResult {

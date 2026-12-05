@@ -15,8 +15,8 @@ use svalnir_agent::coordinator::{OperationView, Phase, WorkTotals};
 use svalnir_agent::journal::{OperationJournal, OperationOrigin};
 use svalnir_core::action::{
     AfterSample, AfterSampleState, CapacityEffect, CapacityShortfall, ClientName, ClientRole,
-    DispatchState, Durability, Operation, OperationState, ResourceEffect, ShortfallCause,
-    SnapshotEvidence, TargetEffect, TargetResult, TriggerClass, capacity_shortfall,
+    DispatchState, Durability, FootprintBefore, Operation, OperationState, ResourceEffect,
+    ShortfallCause, SnapshotEvidence, TargetEffect, TargetResult, TriggerClass, capacity_shortfall,
     counted_results,
 };
 use svalnir_core::file::LosslessPath;
@@ -40,6 +40,60 @@ pub(crate) const CAPACITY_NOTE: &str = "The observed capacity change is the avai
 const NO_MEASUREMENT_NOTE: &str = "This view has no resource observation for the operation: the journal has no record of one, or the record could not be read. A value that is not in the view is not a measurement of no change.";
 
 /// The statement about a record that the durable journal does not have.
+pub(crate) const FOOTPRINT_NOTE: &str = "The footprint before the stop is the physical footprint of the stopped processes before the first signal. It is not the memory that the stop returned: the system reuses the pages of an exited process at its own time, and other processes change the free memory in the same interval.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct SessionStopView {
+    pub(crate) verified_exits: u64,
+    pub(crate) skipped: u64,
+    pub(crate) unknown_outcomes: u64,
+    pub(crate) planned_processes: u64,
+    pub(crate) measured_processes: u64,
+    pub(crate) footprint_before_stop_bytes: Bytes,
+}
+
+impl SessionStopView {
+    pub(crate) fn of(counts: &EffectCounts, effects: &[ResourceEffect]) -> Option<Self> {
+        let footprint: FootprintBefore = effects.iter().find_map(|effect| match effect {
+            ResourceEffect::FootprintBeforeStop { planned, processes } => {
+                Some(FootprintBefore::of(*planned, processes))
+            }
+            _ => None,
+        })?;
+        Some(Self {
+            verified_exits: counts.exit_verified,
+            skipped: counts.skipped.saturating_add(counts.refused),
+            unknown_outcomes: counts.unknown_outcome,
+            planned_processes: footprint.planned,
+            measured_processes: footprint.measured,
+            footprint_before_stop_bytes: footprint.total,
+        })
+    }
+
+    pub(crate) fn render(&self, out: &mut String) {
+        put_line!(
+            out,
+            "  Session stop: {} verified exits, {} skipped, {} unknown outcomes",
+            self.verified_exits,
+            self.skipped,
+            self.unknown_outcomes
+        );
+        let measured: String = if self.measured_processes == self.planned_processes {
+            String::new()
+        } else {
+            format!(
+                " ({} of {} processes measured)",
+                self.measured_processes, self.planned_processes
+            )
+        };
+        put_line!(
+            out,
+            "  Footprint before the stop: {}{measured} (not reclaimed memory)",
+            human_bytes(self.footprint_before_stop_bytes.get())
+        );
+    }
+}
+
 const DEGRADED_NOTE: &str = "A record of this operation is not in the durable journal. The state is that of the executing process; a restart reconciles the operation from fresh evidence.";
 
 /// The number of targets, and of members of an application target, with
@@ -263,6 +317,8 @@ pub(crate) struct OperationReport {
     /// shortfall hint"). A hint, not a result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) capacity_hint: Option<CapacityShortfall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) session_stop: Option<SessionStopView>,
     pub(crate) notes: Vec<&'static str>,
 }
 
@@ -326,6 +382,7 @@ impl OperationReport {
             acknowledged_at: None,
             origin: None,
             capacity_hint: None,
+            session_stop: None,
             notes: Vec::new(),
         }
         .with_notes()
@@ -437,6 +494,14 @@ impl OperationReport {
         if self.degraded_recording == Some(true) {
             notes.push(DEGRADED_NOTE);
         }
+        self.session_stop = self
+            .resource_effects
+            .as_deref()
+            .filter(|_| self.settled)
+            .and_then(|effects| SessionStopView::of(&self.effects, effects));
+        if self.session_stop.is_some() {
+            notes.push(FOOTPRINT_NOTE);
+        }
         self.notes = notes;
         self
     }
@@ -450,6 +515,28 @@ impl OperationReport {
             OperationState::Partial | OperationState::Incomplete => ExitStatus::Partial,
             OperationState::Failed => ExitStatus::Failure,
             _ => ExitStatus::Conflict,
+        }
+    }
+
+    fn render_work(&self, out: &mut String) {
+        if let Some(work) = &self.work {
+            if work.removed_entries.get() > 0 {
+                put_line!(
+                    out,
+                    "  Permanently removed: {}{} entries, {} logical, {} allocated (an estimate: the sizes that the executor measured before each call)",
+                    if work.exact { "" } else { "at least " },
+                    work.removed_entries.get(),
+                    human_bytes(work.removed_logical_bytes.get()),
+                    human_bytes(work.removed_allocated_bytes.get()),
+                );
+            }
+            if work.trashed_entries.get() > 0 {
+                put_line!(
+                    out,
+                    "  Moved to Trash: {} entries (not reclaimed capacity)",
+                    work.trashed_entries.get()
+                );
+            }
         }
     }
 
@@ -494,25 +581,10 @@ impl OperationReport {
             );
         }
         put_line!(out, "  Results: {}", self.effects.summary());
-        if let Some(work) = &self.work {
-            if work.removed_entries.get() > 0 {
-                put_line!(
-                    out,
-                    "  Permanently removed: {}{} entries, {} logical, {} allocated (an estimate: the sizes that the executor measured before each call)",
-                    if work.exact { "" } else { "at least " },
-                    work.removed_entries.get(),
-                    human_bytes(work.removed_logical_bytes.get()),
-                    human_bytes(work.removed_allocated_bytes.get()),
-                );
-            }
-            if work.trashed_entries.get() > 0 {
-                put_line!(
-                    out,
-                    "  Moved to Trash: {} entries (not reclaimed capacity)",
-                    work.trashed_entries.get()
-                );
-            }
+        if let Some(session_stop) = &self.session_stop {
+            session_stop.render(out);
         }
+        self.render_work(out);
         match &self.resource_effects {
             None => out.push_str("  Resource observation: not recorded for this view\n"),
             Some(effects) => {
@@ -671,6 +743,7 @@ fn render_effect(effect: &ResourceEffect, out: &mut String) {
                 );
             }
         }
+        ResourceEffect::FootprintBeforeStop { .. } => {}
         ResourceEffect::Unrecognized => {
             out.push_str("  A resource observation of a kind that this build does not recognize\n");
         }
@@ -849,8 +922,68 @@ mod tests {
             acknowledged_at: None,
             origin: None,
             capacity_hint: None,
+            session_stop: None,
             notes: Vec::new(),
         }
+    }
+
+    fn session_stop(settled: bool) -> super::OperationReport {
+        let mut report = removal(10_000, 0);
+        report.work = None;
+        report.settled = settled;
+        report.effects = EffectCounts {
+            exit_verified: 2,
+            skipped: 1,
+            refused: 1,
+            unknown_outcome: 1,
+            already_exited: 1,
+            ..EffectCounts::default()
+        };
+        report.resource_effects = Some(vec![ResourceEffect::FootprintBeforeStop {
+            planned: 3,
+            processes: vec![
+                observed(2 * 1024 * 1024 * 1024),
+                observed(512 * 1024 * 1024),
+            ],
+        }]);
+        report.with_notes()
+    }
+
+    #[test]
+    fn a_settled_session_stop_has_the_counts_and_the_footprint_before_the_stop() {
+        let report = session_stop(true);
+        let mut text = String::new();
+        report.render(&mut text);
+        assert!(
+            text.contains("  Session stop: 2 verified exits, 2 skipped, 1 unknown outcomes\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  Footprint before the stop: 2.5 GiB (2 of 3 processes measured) (not reclaimed memory)\n"),
+            "{text}"
+        );
+        assert!(report.notes.contains(&super::FOOTPRINT_NOTE));
+        assert!(!text.to_lowercase().contains("reclaimed memory:"));
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["session_stop"]["verified_exits"], 2);
+        assert_eq!(json["session_stop"]["skipped"], 2);
+        assert_eq!(json["session_stop"]["unknown_outcomes"], 1);
+        assert_eq!(json["session_stop"]["measured_processes"], 2);
+        assert_eq!(json["session_stop"]["planned_processes"], 3);
+        assert_eq!(
+            json["session_stop"]["footprint_before_stop_bytes"],
+            (2_u64 * 1024 * 1024 * 1024 + 512 * 1024 * 1024).to_string()
+        );
+    }
+
+    #[test]
+    fn an_operation_that_is_not_settled_or_has_no_footprint_has_no_session_line() {
+        let mut text = String::new();
+        session_stop(false).render(&mut text);
+        assert!(!text.contains("Session stop:"), "{text}");
+        let mut text = String::new();
+        removal(10_000, 1).with_notes().render(&mut text);
+        assert!(!text.contains("Session stop:"), "{text}");
     }
 
     #[test]

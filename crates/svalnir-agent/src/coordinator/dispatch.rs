@@ -2174,6 +2174,24 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if has_application {
             active.baseline.pressure = Some(self.measurements.memory_pressure());
         }
+        let session_processes: Vec<ProcessIdentity> = active
+            .plan
+            .targets
+            .iter()
+            .filter_map(|target| match &target.binding {
+                TargetBinding::Process(binding) if binding.session.is_some() => {
+                    Some(binding.process.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if !session_processes.is_empty() {
+            let planned: u64 = u64::try_from(session_processes.len()).unwrap_or(u64::MAX);
+            active.baseline.footprint = Some((
+                planned,
+                self.measurements.process_footprints(&session_processes),
+            ));
+        }
     }
 
     /// Takes the measurements after a batch and replaces the resource
@@ -2196,6 +2214,12 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             effects.push(ResourceEffect::MemoryPressure {
                 before: before.clone(),
                 after: self.measurements.memory_pressure(),
+            });
+        }
+        if let Some((planned, processes)) = &active.baseline.footprint {
+            effects.push(ResourceEffect::FootprintBeforeStop {
+                planned: *planned,
+                processes: processes.clone(),
             });
         }
         // The measurements of a scope belong to their step and stay.
@@ -2228,7 +2252,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                     _ => false,
                 }
             }
-            ResourceEffect::ScopeAllocation(_) | ResourceEffect::Unrecognized => false,
+            ResourceEffect::ScopeAllocation(_)
+            | ResourceEffect::FootprintBeforeStop { .. }
+            | ResourceEffect::Unrecognized => false,
         });
         if improved {
             Benefit::Observed

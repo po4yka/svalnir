@@ -1603,6 +1603,7 @@ P3 · S · M4 · merges 1
 - **Safety**: The footprint before the stop is not reported as reclaimed memory.
 - **Accept**: Fixture operations give the counts and the label.
 - **Depends**: `SES-06`.
+- **State**: In code on 2026-12-05, not validated on a host. Before a stop with a process target that has session facts, the coordinator records the effect `footprint_before_stop` in the journal: the count of planned processes and the footprint of each measured process (`docs/ACTION_CONTRACTS.md` section 9). After the operation settles, `processes stop` and `operations show` print "Session stop: N verified exits, N skipped, N unknown outcomes" and "Footprint before the stop: SIZE" with "(M of N processes measured)" when a process was not measured, and "(not reclaimed memory)"; the JSON output has `session_stop`. The History detail shows the same line, and the effect row says "not reclaimed memory". An application stop records no such effect. Tests: fixture operations in the coordinator, the CLI operation view, and the History screen. No screenshot of the History detail was taken.
 
 ### SES-11 — Leftover count in the menu of the status item
 

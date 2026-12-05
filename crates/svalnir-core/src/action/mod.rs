@@ -42,8 +42,9 @@ pub use journal::{
 pub use operation::{Operation, OperationError, Step};
 pub use outcome::{
     AfterSample, AfterSampleState, Attribution, CapacityEffect, CapacityEffectError,
-    EffectEvidence, NativeResult, OutcomeError, ResourceEffect, StopReason, TargetEffect,
-    TargetResult, TargetResultRecord, aggregate, aggregate_step, counted_results, final_results,
+    EffectEvidence, FootprintBefore, NativeResult, OutcomeError, ResourceEffect, StopReason,
+    TargetEffect, TargetResult, TargetResultRecord, aggregate, aggregate_step, counted_results,
+    final_results,
 };
 pub use owner::{
     DENIED_ENVIRONMENT_NAMES, DENIED_ENVIRONMENT_PREFIXES, EnvironmentEntry, ExecutableBinding,

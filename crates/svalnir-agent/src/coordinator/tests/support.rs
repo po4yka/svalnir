@@ -654,6 +654,7 @@ pub(super) struct MeasurementState {
     pub(super) last_pressure: Option<&'static str>,
     pub(super) capacity_calls: u32,
     pub(super) pressure_calls: u32,
+    pub(super) footprints: Vec<u64>,
 }
 
 /// Synthetic measurements.
@@ -691,6 +692,23 @@ impl Measurements for TestMeasurements {
             "state",
             value.as_ref(),
         )
+    }
+
+    fn process_footprints(&mut self, processes: &[ProcessIdentity]) -> Vec<Observation<Bytes>> {
+        let state = self.0.lock().unwrap();
+        processes
+            .iter()
+            .zip(&state.footprints)
+            .map(|(process, bytes)| {
+                observation(
+                    "process.footprint_bytes",
+                    &json!({ "kind": "process", "identity_id": process.generation_id.as_str() }),
+                    "byte",
+                    "gauge",
+                    Some(&json!(bytes.to_string())),
+                )
+            })
+            .collect()
     }
 }
 
@@ -736,6 +754,7 @@ pub(super) struct World {
     /// The processes that exit at a `SIGTERM`.
     pub(super) exits_on_term: BTreeSet<i32>,
     pub(super) calls: Vec<NativeCall>,
+    pub(super) markers: Option<BTreeMap<i32, Vec<&'static str>>>,
 }
 
 /// One shared state behind a process source, the native calls, and the
@@ -895,6 +914,32 @@ impl ProcessSource for Host {
 
     fn wall_now(&self) -> Result<WallTime, QueryFailure> {
         Ok(wall(self.clock.now()))
+    }
+
+    fn environment_names(
+        &self,
+        process: Pid,
+        names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        let world = self.world();
+        let markers = world.markers.as_ref().ok_or(QueryFailure::Unsupported)?;
+        let present: &[&'static str] = markers.get(&process.get()).map_or(&[], Vec::as_slice);
+        Ok(names
+            .iter()
+            .copied()
+            .filter(|name| present.contains(name))
+            .collect())
+    }
+
+    fn launchd_environment_names(
+        &self,
+        _names: &[&'static str],
+    ) -> Result<Vec<&'static str>, QueryFailure> {
+        self.world()
+            .markers
+            .as_ref()
+            .map(|_| Vec::new())
+            .ok_or(QueryFailure::Unsupported)
     }
 }
 

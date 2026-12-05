@@ -11,7 +11,8 @@ use svalnir_core::time::MonotonicNanos;
 
 use super::super::{Phase, StopAcknowledgement, WaitOutcome};
 use super::support::{
-    Bench, GRACE, NativeCall, SECOND, START, admitted, run, stop_plan, stored_request,
+    Bench, GRACE, NativeCall, SECOND, START, admitted, process_stop_content, run, stop_plan,
+    stored_request,
 };
 use crate::executor::process::{GracefulSignal, ProcessSignal};
 
@@ -61,6 +62,65 @@ fn a_graceful_request_completes_only_after_the_exit_is_observed() {
         panic!("the operation has no pressure effect");
     };
     assert_ne!(before.value(), after.value());
+}
+
+#[test]
+fn a_stop_of_a_session_process_records_the_footprint_before_the_stop() {
+    let mut bench = Bench::new();
+    let member = bench.host.spawn(4242);
+    bench.host.world().markers = Some([(4242, vec!["GEMINI_CLI"])].into());
+    bench.measurements.0.lock().unwrap().footprints = vec![3 * 1024 * 1024];
+    let mut content = process_stop_content("plan_1", member, Escalation::None, bench.clock.now());
+    if let svalnir_core::action::TargetBinding::Process(binding) = &mut content.targets[0].binding {
+        binding.session = Some(svalnir_core::session::SessionFacts {
+            markers: svalnir_core::session::SessionMarkers::from_names(["GEMINI_CLI"]),
+            attribution: svalnir_core::session::SessionAttribution::Detached,
+            leftover: true,
+        });
+    }
+    let plan = svalnir_core::action::Plan::seal(content).unwrap();
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let operation_id = admitted(&mut coordinator, stored_request(&plan));
+    coordinator.step();
+    bench.clock.advance(2 * SECOND);
+    bench.host.world().processes.remove(&4242);
+    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    let footprint = view
+        .resource_effects
+        .iter()
+        .find_map(|effect| match effect {
+            ResourceEffect::FootprintBeforeStop { planned, processes } => {
+                Some((*planned, processes))
+            }
+            _ => None,
+        });
+    let (planned, processes) = footprint.expect("the operation has no footprint effect");
+    assert_eq!(planned, 1);
+    let total = svalnir_core::action::FootprintBefore::of(planned, processes);
+    assert!(total.complete());
+    assert_eq!(total.total.get(), 3 * 1024 * 1024);
+}
+
+#[test]
+fn an_application_stop_records_no_footprint_before_the_stop() {
+    let mut bench = Bench::new();
+    let member = bench.host.spawn(4242);
+    bench.measurements.0.lock().unwrap().footprints = vec![3 * 1024 * 1024];
+    let plan = stop_plan("plan_1", vec![member], Escalation::None, bench.clock.now());
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let operation_id = admitted(&mut coordinator, stored_request(&plan));
+    coordinator.step();
+    bench.clock.advance(2 * SECOND);
+    bench.host.world().processes.remove(&4242);
+    let view = run(&mut coordinator, &bench.clock, &operation_id);
+    assert!(
+        !view
+            .resource_effects
+            .iter()
+            .any(|effect| matches!(effect, ResourceEffect::FootprintBeforeStop { .. }))
+    );
 }
 
 #[test]

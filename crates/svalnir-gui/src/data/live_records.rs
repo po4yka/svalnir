@@ -882,6 +882,14 @@ fn effect_row(effect: &ResourceEffect) -> EffectRow {
             before: pressure_text(before),
             after: pressure_text(after),
         },
+        ResourceEffect::FootprintBeforeStop { planned, processes } => {
+            let footprint = svalnir_core::action::FootprintBefore::of(*planned, processes);
+            EffectRow::FootprintBefore {
+                planned: footprint.planned,
+                measured: footprint.measured,
+                bytes: footprint.total.get(),
+            }
+        }
         // The window has no view of the scope measurement of an owner
         // operation yet; no command of this build makes such an operation.
         ResourceEffect::ScopeAllocation(_) | ResourceEffect::Unrecognized => {

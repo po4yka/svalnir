@@ -256,6 +256,7 @@ pub(super) struct Baseline {
     pub(super) taken: bool,
     pub(super) capacity: Vec<(VolumeId, Observation<Bytes>)>,
     pub(super) pressure: Option<Observation<PressureState>>,
+    pub(super) footprint: Option<(u64, Vec<Observation<Bytes>>)>,
 }
 
 /// One admitted operation of this executor lifetime.

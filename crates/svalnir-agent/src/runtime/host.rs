@@ -24,7 +24,7 @@ use svalnir_core::policy::{
     ContinuityGeneration, CorroboratingEvidence, EvaluationClock, InventoryEvidence,
     MemorySnapshot, ProtectionContext, VolumeEvidence,
 };
-use svalnir_core::process::{Pid, Uid};
+use svalnir_core::process::{Pid, ProcessIdentity, Uid};
 use svalnir_core::quantity::{Bytes, Nanoseconds};
 use svalnir_core::session::attribute_sessions;
 use svalnir_core::state::PressureState;
@@ -344,6 +344,32 @@ impl Measurements for SystemMeasurements {
         })
     }
 
+    fn process_footprints(&mut self, processes: &[ProcessIdentity]) -> Vec<Observation<Bytes>> {
+        let identity = self.context.identity();
+        let Some(snapshot) = ProcessCollector::new(
+            DarwinProcessSource::new(),
+            ProcessContext {
+                worker_id: identity.worker_id.clone(),
+                boot_id: identity.boot_id.clone(),
+                collector_epoch: identity.collector_epoch.clone(),
+            },
+        )
+        .ok()
+        .and_then(|collector| collector.collect().ok()) else {
+            return Vec::new();
+        };
+        processes
+            .iter()
+            .filter_map(|process| {
+                snapshot
+                    .records
+                    .iter()
+                    .find(|record| record.identity.generation_id == process.generation_id)
+                    .map(|record| record.metrics.footprint.clone())
+            })
+            .collect()
+    }
+
     fn memory_pressure(&mut self) -> Observation<PressureState> {
         collect_pressure(&self.context).unwrap_or_else(|_| {
             unavailable(
@@ -363,6 +389,7 @@ impl Measurements for SystemMeasurements {
 pub struct SystemCollector {
     context: Arc<CollectionContext>,
     principal: Uid,
+    home_directory: LosslessPath,
     selector: Option<VolumeSelector>,
     volumes: KnownVolumes,
     sleep: SleepContinuity,
@@ -389,7 +416,6 @@ fn startup_data_volume() -> Option<MountedVolume> {
     }
 }
 
-    home_directory: LosslessPath,
 /// The evidence that the process inventory is complete. A denied identity
 /// query is a process of a different user, which is out of the scope of
 /// the inventory. A query that failed for a different cause can be a
@@ -485,6 +511,24 @@ impl SystemCollector {
                         control_plane: control_plane.as_deref(),
                     },
                 );
+                if memory
+                    .pressure
+                    .as_ref()
+                    .and_then(|pressure| pressure.value())
+                    .is_some_and(|state| *state != PressureState::Normal)
+                {
+                    let report = attribute_sessions(&session_snapshot(&DarwinProcessSource::new()));
+                    let home: std::path::PathBuf = self.home_directory.to_path_buf();
+                    memory.session_processes = idle_session_candidates(
+                        &processes,
+                        &report,
+                        &session_records(&report, Some(&home)),
+                        &ProtectionContext {
+                            principal: self.principal,
+                            control_plane: control_plane.as_deref(),
+                        },
+                    );
+                }
                 memory.inventory = inventory_evidence(&processes, &identity.collector_epoch);
                 memory.application_list_may_be_stale = processes.application_list_may_be_stale;
                 // An instance with no candidate is not absent.
@@ -511,24 +555,6 @@ impl Collector for SystemCollector {
         let sleep: Reading<Nanoseconds> = observed.as_ref().map_or(
             Reading::Unavailable(UnavailableReason::NotCollected),
             |observation| observation.reading.clone(),
-                if memory
-                    .pressure
-                    .as_ref()
-                    .and_then(|pressure| pressure.value())
-                    .is_some_and(|state| *state != PressureState::Normal)
-                {
-                    let report = attribute_sessions(&session_snapshot(&DarwinProcessSource::new()));
-                    let home: std::path::PathBuf = self.home_directory.to_path_buf();
-                    memory.session_processes = idle_session_candidates(
-                        &processes,
-                        &report,
-                        &session_records(&report, Some(&home)),
-                        &ProtectionContext {
-                            principal: self.principal,
-                            control_plane: control_plane.as_deref(),
-                        },
-                    );
-                }
         );
         sample.sleep_time = observed;
         if !sleep.is_available() {
@@ -654,6 +680,7 @@ pub fn system_parts(
     let collector: SystemCollector = SystemCollector {
         context: Arc::clone(&context),
         principal,
+        home_directory: home_directory.clone(),
         selector: VolumeSelector::new(STARTUP_DATA_SELECTOR),
         volumes: Arc::clone(&volumes),
         sleep: SleepContinuity::starting_at(&context.sleep_time()),
@@ -680,7 +707,6 @@ pub fn system_parts(
         )),
         footprint: Box::new(ProcessFootprint),
         store,
-        home_directory: home_directory.clone(),
         capabilities: Some(capability_summary(state_directory)),
     };
     Ok(SystemParts {

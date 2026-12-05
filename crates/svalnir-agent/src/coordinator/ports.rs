@@ -279,6 +279,10 @@ pub trait Measurements: Debug {
 
     /// The memory pressure of the host.
     fn memory_pressure(&mut self) -> Observation<PressureState>;
+
+    fn process_footprints(&mut self, _processes: &[ProcessIdentity]) -> Vec<Observation<Bytes>> {
+        Vec::new()
+    }
 }
 
 /// The identities that the coordinator makes.

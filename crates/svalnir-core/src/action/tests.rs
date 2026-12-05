@@ -2888,4 +2888,26 @@ fn a_capacity_effect_records_whether_its_after_sample_settled() {
     assert!(serde_json::from_value::<ResourceEffect>(earlier).is_err());
 }
 
+#[test]
+fn the_footprint_before_a_stop_sums_the_measured_processes_and_reads_back() {
+    let available = capacity_observation("volume_1", &json!("1000"));
+    let unavailable = capacity_observation("volume_1", &Value::Null);
+    let effect = ResourceEffect::FootprintBeforeStop {
+        planned: 3,
+        processes: vec![available.clone(), available, unavailable],
+    };
+    let value = serde_json::to_value(&effect).unwrap();
+    assert_eq!(value["resource"], "footprint_before_stop");
+    assert_eq!(value["planned"], 3);
+    let read: ResourceEffect = serde_json::from_value(value).unwrap();
+    assert_eq!(read, effect);
+    let ResourceEffect::FootprintBeforeStop { planned, processes } = &read else {
+        panic!("not a footprint effect");
+    };
+    let total = super::FootprintBefore::of(*planned, processes);
+    assert_eq!(total.total.get(), 2000);
+    assert_eq!(total.measured, 2);
+    assert!(!total.complete());
+}
+
 mod review;

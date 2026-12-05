@@ -1147,6 +1147,22 @@ fn the_newest_saved_scan_is_the_result_until_a_new_scan(cx: &mut TestAppContext)
     };
     assert!(summary.saved);
     assert_eq!(summary.scan_id.as_deref(), Some("scan_fixture_saved"));
+    assert_eq!(summary.index_position, Some(0));
+    let names: Vec<&str> = summary
+        .children
+        .iter()
+        .map(|child| child.name.as_str())
+        .collect();
+    assert!(names.contains(&"Library"), "{names:?}");
+    assert!(names.contains(&"Files in this folder (3)"), "{names:?}");
+    assert_eq!(
+        summary
+            .children
+            .iter()
+            .map(|child| child.allocated)
+            .sum::<u64>(),
+        summary.total_allocated
+    );
 
     let (handle, _view) = cx.update(|cx| {
         open_main_window(
@@ -1180,7 +1196,8 @@ fn the_newest_saved_scan_is_the_result_until_a_new_scan(cx: &mut TestAppContext)
         text.starts_with("Saved scan scan_fixture_saved, 2 d ago."),
         "{text}"
     );
-    assert!(text.contains("in no named item"), "{text}");
+    assert!(text.contains("from the index of the saved scan"), "{text}");
+    assert!(!text.contains("in no named item"), "{text}");
     // "Rescan" measures the folder again; the result is then a scan of
     // this window, with no caption of a saved scan.
     cx.update_window(handle, |_, window, cx| {

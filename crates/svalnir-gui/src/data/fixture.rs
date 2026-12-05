@@ -908,11 +908,7 @@ impl DataSource for FixtureSource {
         let Some(age) = self.saved_scan_age else {
             return Ok(None);
         };
-        // The folders that the lists of the largest items name directly
-        // below the root: the top-level folders of the fixture scan, which
-        // are larger than each folder below them. The rest of the total is
-        // in no named item.
-        let children: Vec<ChildSize> = FOLDERS
+        let mut children: Vec<ChildSize> = FOLDERS
             .iter()
             .map(|(name, tenth_gb, percent)| {
                 let allocated: u64 = tenth_gb * GB / 10 + GB / 100;
@@ -929,11 +925,23 @@ impl DataSource for FixtureSource {
                 }
             })
             .collect();
-        let named_logical: u64 = children.iter().map(|child| child.logical).sum();
-        let named_allocated: u64 = children.iter().map(|child| child.allocated).sum();
-        let total_logical: u64 = named_logical + 6 * GB;
-        let total_allocated: u64 = named_allocated + 7 * GB;
-        Ok(Some(ScanSummary {
+        for (rank, name) in ["notes.txt", "backup.zip", "disk.img"].iter().enumerate() {
+            let tenths: u64 = u64::try_from(rank).unwrap_or(0) + 1;
+            children.push(ChildSize {
+                name: (*name).to_owned(),
+                path: root.join(name),
+                is_directory: false,
+                logical: tenths * GB,
+                allocated: tenths * GB + GB / 6,
+                entries: None,
+                modified: None,
+                category: None,
+                group: None,
+            });
+        }
+        let total_logical: u64 = children.iter().map(|child| child.logical).sum();
+        let total_allocated: u64 = children.iter().map(|child| child.allocated).sum();
+        let mut summary = ScanSummary {
             root: root.to_path_buf(),
             children,
             total_logical,
@@ -959,7 +967,12 @@ impl DataSource for FixtureSource {
             index_position: None,
             stale: std::collections::BTreeSet::new(),
             remeasured: std::collections::BTreeSet::new(),
-        }))
+        };
+        let index: Arc<FolderIndex> = fixture_index(root, &summary);
+        summary.children = index.children_of(0);
+        summary.index = Some(index);
+        summary.index_position = Some(0);
+        Ok(Some(summary))
     }
 
     fn newest_saved_categories(&self, root: &Path) -> Result<Option<CategoryView>, String> {

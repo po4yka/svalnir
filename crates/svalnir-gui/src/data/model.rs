@@ -571,10 +571,10 @@ pub struct ScanSummary {
     /// Why the window did not save the scan, when it did not.
     pub save_problem: Option<String>,
     /// `true` for the newest saved scan of the root that the window read
-    /// from the catalog store at its start, not a scan of this window. The
-    /// saved record has no list of the direct children of the root, so
-    /// `children` are only the directories and files that its lists of the
-    /// largest items name directly below the root.
+    /// from the catalog store at its start, not a scan of this window.
+    /// `children` come from the directory index of the record; with no index
+    /// rows, from the items that its lists of the largest items name directly
+    /// below the root.
     pub saved: bool,
     /// The directory index of the scan, when it kept one
     /// (`docs/RESOURCE_MODEL.md` section 8, "Directory index").

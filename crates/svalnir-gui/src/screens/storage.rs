@@ -1012,22 +1012,27 @@ fn size_value(bytes: u64, id: &'static str, roll: &Entity<RollingNumber>) -> Dis
 }
 
 /// The caption of the newest saved scan as the result of the folder chart
-/// (`SCAN-09`): its identity and age, the limit of its folder list, and the
-/// bytes of the total in no item that the list names.
+/// (`SCAN-09`): its identity, its age, and the source of the segments, with
+/// the bytes in no named item for a scan with no index.
 fn saved_scan_text(summary: &ScanSummary, metric: SizeMetric, now: SystemTime) -> String {
     let age: String = crate::viz::categories::age_text(
         now.duration_since(summary.finished_at).unwrap_or_default(),
     );
+    let id: String = summary
+        .scan_id
+        .as_deref()
+        .map_or_else(String::new, |id| format!(" {id}"));
+    if summary.index.is_some() {
+        return format!(
+            "Saved scan{id}, {age}. The files can be different now. The chart shows the folders and the direct files of this folder from the index of the saved scan. Rescan measures the folder again."
+        );
+    }
     let named: u64 = summary
         .children
         .iter()
         .map(|child| child.size(metric))
         .fold(0_u64, u64::saturating_add);
     let (other, unit) = format_bytes(summary.total(metric).saturating_sub(named));
-    let id: String = summary
-        .scan_id
-        .as_deref()
-        .map_or_else(String::new, |id| format!(" {id}"));
     format!(
         "Saved scan{id}, {age}. The files can be different now. The chart shows the folders and files that the lists of the largest items of the saved scan name directly below this folder; {other} {unit} of the total is in no named item. Rescan measures the folder again."
     )

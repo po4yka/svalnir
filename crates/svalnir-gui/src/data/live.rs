@@ -982,9 +982,9 @@ const fn cause_text(cause: RegionCause) -> &'static str {
 }
 
 /// The summary of the saved scan `saved` of `root` as the result of the
-/// folder chart. The saved record has no list of the direct children of the
-/// root: the children are the directories and the files of its lists of the
-/// largest items whose parent is the root.
+/// folder chart, for a record with no index rows: the children are the
+/// directories and the files of its lists of the largest items whose parent
+/// is the root.
 fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
     let child_of_root = |path: &LosslessPath| -> Option<PathBuf> {
         let path: PathBuf = path.to_path_buf();
@@ -1295,10 +1295,17 @@ mod saved_scan_tests {
     use svalnir_core::id::ScanId;
 
     fn save(state: &Path, root: &Path, id: &str, finished: i64, version: u32) {
+        save_scan(state, root, id, finished, version, false);
+    }
+
+    fn save_scan(state: &Path, root: &Path, id: &str, finished: i64, version: u32, index: bool) {
         let request = ScanRequest {
             scan_id: ScanId::new(id).unwrap(),
             root: LosslessPath::from_path(root).unwrap(),
-            limits: ScanLimits::default(),
+            limits: ScanLimits {
+                max_indexed_directories: if index { MAX_INDEXED_DIRECTORIES } else { 0 },
+                ..ScanLimits::default()
+            },
             volume: None,
             categories: None,
             consent: None,
@@ -1319,12 +1326,19 @@ mod saved_scan_tests {
         record.finished_at = finished_at;
         let mut store: Store =
             Store::open(&state.join(CATALOG_FILE), &StoreOptions::default()).unwrap();
-        store.insert_scan(&record).unwrap();
+        if index {
+            svalnir_agent::client::storage::insert_with_index(
+                &mut store,
+                &record,
+                &svalnir_agent::client::storage::index_rows(&result),
+            )
+            .unwrap();
+        } else {
+            store.insert_scan(&record).unwrap();
+        }
     }
 
-    #[test]
-    fn the_newest_saved_scan_of_the_root_gives_its_named_children() {
-        let state = tempfile::tempdir().unwrap();
+    fn tree() -> (tempfile::TempDir, PathBuf) {
         let tree = tempfile::tempdir().unwrap();
         let root: PathBuf = std::fs::canonicalize(tree.path()).unwrap();
         std::fs::create_dir_all(root.join("big/inner")).unwrap();
@@ -1332,6 +1346,75 @@ mod saved_scan_tests {
         std::fs::create_dir(root.join("small")).unwrap();
         std::fs::write(root.join("small/note.txt"), b"note").unwrap();
         std::fs::write(root.join("file.bin"), vec![2_u8; 200_000]).unwrap();
+        std::fs::write(root.join("tiny.txt"), b"tiny").unwrap();
+        (tree, root)
+    }
+
+    #[test]
+    fn the_newest_saved_scan_with_an_index_gives_each_direct_child_of_the_root() {
+        let state = tempfile::tempdir().unwrap();
+        let (_tree, root) = tree();
+        save_scan(
+            state.path(),
+            &root,
+            "scan_indexed",
+            1_800_000_000,
+            SCAN_RESULT_SCHEMA_VERSION,
+            true,
+        );
+        let source = LiveSource::new(Some(state.path().to_path_buf()));
+        let summary: ScanSummary = source.newest_saved_scan(&root).unwrap().unwrap();
+        assert!(summary.saved);
+        assert_eq!(summary.index_position, Some(0));
+        assert!(summary.index.is_some());
+        let mut names: Vec<(&str, bool)> = summary
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child.is_directory))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec![
+                ("Files in this folder (2)", false),
+                ("big", true),
+                ("small", true)
+            ]
+        );
+        let files = summary
+            .children
+            .iter()
+            .find(|child| child.group.is_some())
+            .unwrap();
+        assert_eq!(files.logical, 200_004);
+        let small = summary
+            .children
+            .iter()
+            .find(|child| child.name == "small")
+            .unwrap();
+        assert_eq!(small.logical, 4);
+        assert_eq!(small.entries, Some(1));
+    }
+
+    #[test]
+    fn a_cancelled_scan_of_the_window_saves_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        let (_tree, root) = tree();
+        let source = LiveSource::new(Some(state.path().to_path_buf()));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let summary: ScanSummary = source.scan(&root, &cancel, &|_| {}).unwrap();
+        assert_eq!(summary.ended, ScanEnd::Cancelled);
+        assert_eq!(summary.scan_id, None);
+        assert_eq!(summary.save_problem, None);
+        assert!(!state.path().join(CATALOG_FILE).exists());
+        assert_eq!(source.newest_saved_scan(&root).unwrap(), None);
+    }
+
+    #[test]
+    fn the_newest_saved_scan_with_no_index_gives_its_named_children() {
+        let state = tempfile::tempdir().unwrap();
+        let (_tree, root) = tree();
         let source = LiveSource::new(Some(state.path().to_path_buf()));
 
         // No store: no saved scan, and the source makes no store.
@@ -1369,7 +1452,12 @@ mod saved_scan_tests {
         // `big/inner` is not a direct child, so it is not a segment.
         assert_eq!(
             names,
-            vec![("big", true), ("file.bin", false), ("small", true)]
+            vec![
+                ("big", true),
+                ("file.bin", false),
+                ("small", true),
+                ("tiny.txt", false)
+            ]
         );
         let big = summary
             .children

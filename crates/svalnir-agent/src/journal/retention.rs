@@ -158,6 +158,7 @@ fn prune_in(
         limit,
     )?;
     for plan_id in &settled {
+        super::totals::fold_operation(transaction, plan_id)?;
         // The steps go with their operation (`ON DELETE CASCADE`).
         transaction
             .prepare_cached("DELETE FROM operation WHERE plan_id = ?1")?

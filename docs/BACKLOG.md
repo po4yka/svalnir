@@ -1011,6 +1011,7 @@ P3 · M · M4 · merges 2
 - **Changes**: `svalnir-agent` (`journal`), `svalnir-cli`, `svalnir-gui`. Specification first: `docs/ACTION_CONTRACTS.md`.
 - **Safety**: C-ACCT: the four byte figures are never added together.
 - **Accept**: Fixture operations of each class give the counters; a prune keeps them.
+- **State**: In code on 2026-12-05, not validated on a host. Journal version 9 has the table `operation_totals` (action class, year); a prune folds each deleted operation into it (`journal::totals`), and `OperationJournal::operation_totals` adds the live operations. The byte figures come from the work charge of the sealed plan for each verified `Removed` or `Trashed` result; a result with no readable charge counts in `unmeasured_results`. `history --totals` shows the rows.
 - **Depends**: `HIST-01`.
 
 ## EXE: Executor and admission contracts

@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use svalnir_agent::client::history::{self as history_prune, HistoryPrune, HistoryPruneError};
-use svalnir_agent::journal::OperationJournal;
+use svalnir_agent::journal::{OperationJournal, OperationTotals};
 use svalnir_core::action::{ClientRole, Operation, OperationState, ResourceEffect, TriggerClass};
 use svalnir_core::duration::parse_duration;
 use svalnir_core::id::{OperationId, PlanId};
@@ -311,8 +311,90 @@ pub(crate) fn run(
 ) -> Result<ExitStatus, CommandFailure> {
     match &arguments.command {
         Some(HistoryCommand::Prune(prune_arguments)) => prune(prune_arguments, invocation),
+        None if arguments.totals => totals(invocation),
         None => history(arguments, invocation),
     }
+}
+
+const TOTALS_NOTE: &str = "The counters stay when `history prune` deletes records. Removed and moved to Trash are the sizes that the plan bound for the targets with a verified result; a move to Trash is not reclaimed capacity. The observed capacity change includes other activity on the volume. The figures are separate and are not added together.";
+
+#[derive(Debug, Serialize)]
+struct TotalsView {
+    journal: &'static str,
+    totals: Vec<OperationTotals>,
+    note: &'static str,
+}
+
+impl TotalsView {
+    fn render(&self) -> String {
+        let mut out: String = String::new();
+        if self.totals.is_empty() {
+            out.push_str("No operation is recorded.\n");
+        }
+        for row in &self.totals {
+            let totals = &row.totals;
+            put_line!(
+                out,
+                "{}  {}  {} operations",
+                row.year,
+                row.action_class,
+                totals.operations
+            );
+            put_line!(
+                out,
+                "    Removed (verified): {}",
+                human_bytes(totals.removed_bytes)
+            );
+            put_line!(
+                out,
+                "    Moved to Trash: {}",
+                human_bytes(totals.trashed_bytes)
+            );
+            if totals.unmeasured_results > 0 {
+                put_line!(
+                    out,
+                    "    Results with no size in the journal: {}",
+                    totals.unmeasured_results
+                );
+            }
+            if totals.capacity_observations == 0 {
+                put_line!(out, "    Observed capacity change: no observation");
+            } else {
+                put_line!(
+                    out,
+                    "    Observed capacity change: {} ({} observations)",
+                    human_byte_delta(i128::from(totals.capacity_change_bytes)),
+                    totals.capacity_observations
+                );
+            }
+            put_line!(
+                out,
+                "    Results not established: {}",
+                totals.not_established
+            );
+        }
+        put_line!(out, "{TOTALS_NOTE}");
+        out
+    }
+}
+
+fn totals(invocation: &mut Invocation<'_>) -> Result<ExitStatus, CommandFailure> {
+    let view: TotalsView = match session::open_existing_journal(invocation.environment)? {
+        None => TotalsView {
+            journal: "absent",
+            totals: Vec::new(),
+            note: TOTALS_NOTE,
+        },
+        Some(journal) => TotalsView {
+            journal: "present",
+            totals: journal
+                .operation_totals()
+                .map_err(|error| journal_error(&error))?,
+            note: TOTALS_NOTE,
+        },
+    };
+    invocation.emit(Kind::Report, &view, TotalsView::render)?;
+    Ok(ExitStatus::Success)
 }
 
 pub(crate) fn history(

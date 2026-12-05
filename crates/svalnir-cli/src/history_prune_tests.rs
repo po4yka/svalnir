@@ -146,3 +146,40 @@ fn the_flag_approves_and_a_later_time_or_a_bad_value_is_refused() {
     assert_eq!(flagged.result()["approval"], "flag");
     assert_eq!(history_count(&world), 0);
 }
+
+#[test]
+fn the_totals_keep_the_removal_after_a_deletion_of_the_history() {
+    let (world, _operation) = world_with_one_operation();
+    let read = |world: &World| {
+        let outcome = json(&world.environment, &["history", "--totals"]);
+        assert_eq!(outcome.status, ExitStatus::Success, "{}", outcome.stdout);
+        assert_eq!(outcome.result()["journal"], "present");
+        outcome.result()["totals"].clone()
+    };
+    let before: Value = read(&world);
+    let rows = before.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{before}");
+    let row = &rows[0];
+    assert_eq!(row["action_class"], "DeleteSelectedFiles", "{row}");
+    assert_eq!(row["operations"], 1);
+    assert!(row["removed_bytes"].as_u64().unwrap() > 0, "{row}");
+    assert_eq!(row["trashed_bytes"], 0);
+    for key in [
+        "unmeasured_results",
+        "capacity_change_bytes",
+        "capacity_observations",
+        "not_established",
+        "year",
+    ] {
+        assert!(row.get(key).is_some(), "{key}: {row}");
+    }
+    let pruned = json(
+        &world.environment,
+        &["history", "prune", "--before", "1d", "--yes"],
+    );
+    assert_eq!(pruned.status, ExitStatus::Success, "{}", pruned.stdout);
+    assert_eq!(history_count(&world), 0);
+    assert_eq!(read(&world), before);
+    let refused = json(&world.environment, &["history", "--totals", "--limit", "3"]);
+    assert_ne!(refused.status, ExitStatus::Success);
+}

@@ -239,3 +239,82 @@ fn with_no_controller_record_the_closed_incident_and_the_samples_go() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_totals_count_each_class_and_year_and_a_prune_keeps_them() {
+    use svalnir_core::action::{ActionClass, Durability, Plan, PlanContent, TargetEffect};
+
+    let fixture = Fixture::new();
+    let mut journal = journal_with_history(&fixture);
+    let base: PlanContent = super::file_content("plan_4", 1);
+    let trash: Plan = Plan::seal(PlanContent {
+        steps: base
+            .steps
+            .iter()
+            .map(|step| svalnir_core::action::PlannedStep {
+                action_class: ActionClass::MoveToTrash,
+                ..step.clone()
+            })
+            .collect(),
+        ..base
+    })
+    .unwrap();
+    let mut moved = admit(&mut journal, &trash, "operation_4", "epoch_1");
+    super::dispatch(&mut journal, &trash, &mut moved, "s0");
+    let step = super::step_id("s0");
+    moved
+        .advance_step(
+            &step,
+            svalnir_core::action::StepState::Verifying,
+            svalnir_core::action::DispatchState::Submitted,
+            Durability::Durable,
+        )
+        .unwrap();
+    moved
+        .settle_step(
+            &step,
+            vec![super::result(
+                "t0",
+                TargetEffect::Trashed,
+                Durability::Durable,
+            )],
+            Durability::Durable,
+        )
+        .unwrap();
+    moved.settle().unwrap();
+    journal.record_operation(&moved).unwrap();
+
+    let before = journal.operation_totals().unwrap();
+    let classes: Vec<(&str, i64)> = before
+        .iter()
+        .map(|row| (row.action_class.as_str(), row.year))
+        .collect();
+    let year: i64 = before[0].year;
+    assert_eq!(
+        classes,
+        [("EvictRegenerableData", year), ("MoveToTrash", year)]
+    );
+    let evict = &before[0].totals;
+    assert_eq!(evict.operations, 3);
+    assert_eq!(evict.removed_bytes, 10);
+    assert_eq!(evict.trashed_bytes, 0);
+    assert_eq!(evict.not_established, 1);
+    let moved_totals = &before[1].totals;
+    assert_eq!(moved_totals.operations, 1);
+    assert_eq!(moved_totals.trashed_bytes, 10);
+    assert_eq!(moved_totals.removed_bytes, 0);
+
+    assert_eq!(
+        journal
+            .prune_preview(wall(100), 16, &[])
+            .unwrap()
+            .operations,
+        2
+    );
+    assert_eq!(journal.operation_totals().unwrap(), before);
+    assert_eq!(journal.prune(wall(100), 16, &[]).unwrap().operations, 2);
+    assert!(!present(&journal, "operation_1"));
+    assert_eq!(journal.operation_totals().unwrap(), before);
+    assert_eq!(journal.prune(wall(100), 16, &[]).unwrap().operations, 0);
+    assert_eq!(fixture.open().operation_totals().unwrap(), before);
+}

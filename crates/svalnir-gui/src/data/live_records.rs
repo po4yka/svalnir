@@ -1002,6 +1002,7 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
         captured_at: SystemTime::now(),
         journal_present: false,
         operations: Vec::new(),
+        totals: Vec::new(),
         problems: Vec::new(),
     };
     let journal = match open_journal(state_directory) {
@@ -1014,6 +1015,12 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
         }
     };
     snapshot.journal_present = true;
+    match journal.operation_totals() {
+        Ok(totals) => snapshot.totals = totals,
+        Err(error) => snapshot.problems.push(format!(
+            "The totals of the operations cannot be read: {error}."
+        )),
+    }
     let operations: Vec<(Operation, OperationOrigin)> =
         match journal.recent_operations_with_origin(HISTORY_ROWS_MAX, None) {
             Ok(operations) => operations,

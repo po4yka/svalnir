@@ -1100,6 +1100,8 @@ pub struct HistoryArgs {
     /// role. The filter applies before the limit.
     #[arg(long, value_enum, value_name = "ROLE")]
     pub origin: Option<OriginArg>,
+    #[arg(long, conflicts_with_all = ["limit", "origin"])]
+    pub totals: bool,
 }
 
 /// A subcommand of `history`.

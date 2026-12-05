@@ -27,6 +27,7 @@ use crate::{
         data_state::format_bytes,
         pill::{StatusPill, Tone},
         segmented::SegmentedControl,
+        stat_row::{StatItem, StatRow},
         surface::ShellHeader,
     },
 };
@@ -45,6 +46,7 @@ use gpui_kit::{
     px,
 };
 use std::time::SystemTime;
+use svalnir_agent::journal::{EffectTotals, OperationTotals};
 
 /// The tone of one step of an operation, by the table "Operation states" of
 /// `DESIGN.md`.
@@ -133,10 +135,64 @@ pub fn resource_text(effect: &EffectRow) -> String {
                 text(after)
             )
         }
+        EffectRow::FootprintBefore {
+            planned,
+            measured,
+            bytes,
+        } => {
+            let (value, unit) = format_bytes(*bytes);
+            let count: String = if measured == planned {
+                String::new()
+            } else {
+                format!(" ({measured} of {planned} processes measured)")
+            };
+            format!("Footprint before the stop {value} {unit}{count}, not reclaimed memory")
+        }
         EffectRow::Unrecognized => {
             "An observation of a kind that this build does not know".to_owned()
         }
     }
+}
+
+#[must_use]
+pub fn session_stop_line(operation: &OperationDetail) -> Option<String> {
+    if !operation
+        .resources
+        .iter()
+        .any(|effect| matches!(effect, EffectRow::FootprintBefore { .. }))
+    {
+        return None;
+    }
+    let count = |names: &[&str]| -> usize {
+        operation
+            .effects
+            .iter()
+            .filter(|(name, _)| names.contains(&name.as_str()))
+            .map(|(_, count)| count)
+            .sum()
+    };
+    let known: [&str; 9] = [
+        "Trashed",
+        "Removed",
+        "ExitVerified",
+        "OperationCompleted",
+        "AlreadyAbsent",
+        "AlreadyExited",
+        "Skipped",
+        "Refused",
+        "StillRunning",
+    ];
+    let unknown: usize = operation
+        .effects
+        .iter()
+        .filter(|(name, _)| !known.contains(&name.as_str()))
+        .map(|(_, count)| count)
+        .sum();
+    Some(format!(
+        "Session stop: {} verified exits, {} skipped, {unknown} unknown outcomes",
+        count(&["ExitVerified"]),
+        count(&["Skipped", "Refused"]),
+    ))
 }
 
 /// The lines of the observed change of an operation. With no observation
@@ -147,7 +203,10 @@ pub fn observed_lines(operation: &OperationDetail) -> Vec<String> {
     if operation.resources.is_empty() {
         return vec!["No measurement in the journal".to_owned()];
     }
-    operation.resources.iter().map(resource_text).collect()
+    session_stop_line(operation)
+        .into_iter()
+        .chain(operation.resources.iter().map(resource_text))
+        .collect()
 }
 
 /// The icon of a phase, from the icons that the bundle has.
@@ -1470,11 +1529,91 @@ pub fn prune_before(now: SystemTime, days: u64) -> Option<svalnir_core::time::Wa
 /// The card of the deletion of the local history (`HIST-01`): the age, the
 /// button that opens the confirmation with the count, and the state line
 /// of the last deletion.
+fn sum_totals(totals: &[OperationTotals]) -> EffectTotals {
+    let mut sum: EffectTotals = EffectTotals::default();
+    for row in totals {
+        sum.add(&row.totals);
+    }
+    sum
+}
+
+fn signed_bytes(bytes: i64) -> (String, &'static str) {
+    let (text, unit) = format_bytes(bytes.unsigned_abs());
+    match bytes.signum() {
+        1 => (format!("+{text}"), unit),
+        -1 => (format!("\u{2212}{text}"), unit),
+        _ => (text, unit),
+    }
+}
+
+const TOTALS_TEXT: &str = "Totals of all operations, also of the records that a deletion removed. Each figure is a separate measure, and the figures are not added together.";
+
+fn totals_block(totals: &[OperationTotals], tokens: &Tokens) -> AnyElement {
+    let sum: EffectTotals = sum_totals(totals);
+    let bytes_item = |key: &'static str, label: &'static str, bytes: u64, color| {
+        let (text, unit) = format_bytes(bytes);
+        StatItem::new(key, label, Some(text), color).suffix(unit)
+    };
+    let change: StatItem = if sum.capacity_observations == 0 {
+        StatItem::new(
+            "change",
+            "Observed change",
+            None::<String>,
+            to_hsla(tokens.muted_foreground),
+        )
+    } else {
+        let (text, unit) = signed_bytes(sum.capacity_change_bytes);
+        StatItem::new(
+            "change",
+            "Observed change",
+            Some(text),
+            to_hsla(tokens.positive),
+        )
+        .suffix(unit)
+    };
+    let not_established: String = sum.not_established.to_string();
+    v_flex()
+        .gap(tokens::SPACE_2)
+        .child(body_line(
+            "totals-text",
+            format!("{TOTALS_TEXT} Operations: {}.", sum.operations),
+            true,
+            tokens,
+        ))
+        .child(
+            StatRow::new("history-total-")
+                .item(bytes_item(
+                    "removed",
+                    "Removed",
+                    sum.removed_bytes,
+                    to_hsla(tokens.brand),
+                ))
+                .item(bytes_item(
+                    "trashed",
+                    "Moved to Trash",
+                    sum.trashed_bytes,
+                    to_hsla(tokens.muted_foreground),
+                ))
+                .item(change)
+                .item(
+                    StatItem::new(
+                        "unknown",
+                        "Not established",
+                        Some(not_established),
+                        to_hsla(tokens.warning),
+                    )
+                    .suffix("results"),
+                ),
+        )
+        .into_any_element()
+}
+
 fn prune_card(
     model: &AppModel,
     entity: &Entity<AppModel>,
     screen: &Entity<HistoryScreen>,
     age: usize,
+    totals: Option<&[OperationTotals]>,
     tokens: &Tokens,
 ) -> AnyElement {
     let header: ShellHeader = ShellHeader::new(IconName::Delete, "Local history")
@@ -1495,6 +1634,7 @@ fn prune_card(
             true,
             tokens,
         ))
+        .children(totals.map(|totals| totals_block(totals, tokens)))
         .child(
             h_flex()
                 .flex_wrap()
@@ -1541,6 +1681,10 @@ impl Render for HistoryScreen {
             self.view.keep_values_of(&filter_values(&value.operations));
         }
         let screen_entity: Entity<HistoryScreen> = cx.entity();
+        let totals: Option<Vec<OperationTotals>> = match &history {
+            Shown::Data { value, .. } if value.journal_present => Some(value.totals.clone()),
+            _ => None,
+        };
         let cards: Vec<(CardWidth, AnyElement)> = vec![
             (
                 CardWidth::Full,
@@ -1558,7 +1702,14 @@ impl Render for HistoryScreen {
             ),
             (
                 CardWidth::Full,
-                prune_card(model, &entity, &screen_entity, self.prune_age, tokens),
+                prune_card(
+                    model,
+                    &entity,
+                    &screen_entity,
+                    self.prune_age,
+                    totals.as_deref(),
+                    tokens,
+                ),
             ),
         ];
 
@@ -1572,6 +1723,33 @@ mod tests {
 
     fn steps(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_totals_add_each_figure_apart_and_the_change_has_a_sign() {
+        let row = |class: &str, removed: u64, change: i64| OperationTotals {
+            action_class: class.to_owned(),
+            year: 2026,
+            totals: EffectTotals {
+                operations: 1,
+                removed_bytes: removed,
+                trashed_bytes: 5,
+                capacity_change_bytes: change,
+                capacity_observations: 1,
+                ..EffectTotals::default()
+            },
+        };
+        let sum = sum_totals(&[
+            row("EvictRegenerableData", 10, 7),
+            row("MoveToTrash", 0, -9),
+        ]);
+        assert_eq!(sum.operations, 2);
+        assert_eq!(sum.removed_bytes, 10);
+        assert_eq!(sum.trashed_bytes, 10);
+        assert_eq!(sum.capacity_change_bytes, -2);
+        assert_eq!(signed_bytes(-2).0, "\u{2212}2");
+        assert_eq!(signed_bytes(2).0, "+2");
+        assert_eq!(signed_bytes(0).0, "0");
     }
 
     #[test]
@@ -1746,6 +1924,55 @@ mod tests {
             ["No measurement in the journal"]
         );
         assert_eq!(effects_text(&operation.effects), "No target result");
+    }
+
+    #[test]
+    fn a_session_stop_has_the_counts_and_the_footprint_before_the_stop() {
+        let operation = OperationDetail {
+            operation_id: "op".to_owned(),
+            phase: OperationPhase::Partial,
+            state_text: "Partial".to_owned(),
+            admitted_at: SystemTime::UNIX_EPOCH,
+            trigger: "manual".to_owned(),
+            automatic: false,
+            origin: "cli".to_owned(),
+            client_name: None,
+            action_classes: Vec::new(),
+            steps: Vec::new(),
+            effects: vec![
+                ("ExitVerified".to_owned(), 3),
+                ("Skipped".to_owned(), 1),
+                ("Refused".to_owned(), 1),
+                ("AlreadyExited".to_owned(), 1),
+                ("UnknownOutcome".to_owned(), 2),
+            ],
+            resources: vec![EffectRow::FootprintBefore {
+                planned: 8,
+                measured: 7,
+                bytes: 3 * 1024 * 1024 * 1024,
+            }],
+            plan_id: String::new(),
+            step_details: Vec::new(),
+            targets: Vec::new(),
+        };
+        let lines: Vec<String> = observed_lines(&operation);
+        assert_eq!(
+            lines[0],
+            "Session stop: 3 verified exits, 2 skipped, 2 unknown outcomes"
+        );
+        assert!(
+            lines[1].starts_with("Footprint before the stop 3"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[1].ends_with("(7 of 8 processes measured), not reclaimed memory"),
+            "{}",
+            lines[1]
+        );
+        let mut application = operation.clone();
+        application.resources = Vec::new();
+        assert_eq!(session_stop_line(&application), None);
     }
 
     #[test]

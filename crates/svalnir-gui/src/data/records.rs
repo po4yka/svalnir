@@ -767,6 +767,11 @@ pub enum EffectRow {
         /// The state after the operation.
         after: Measured<String>,
     },
+    FootprintBefore {
+        planned: u64,
+        measured: u64,
+        bytes: u64,
+    },
     /// An observation of a kind that this build does not know.
     Unrecognized,
 }
@@ -878,6 +883,7 @@ pub struct HistorySnapshot {
     pub journal_present: bool,
     /// The operations, newest first, at most [`HISTORY_ROWS_MAX`].
     pub operations: Vec<OperationDetail>,
+    pub totals: Vec<svalnir_agent::journal::OperationTotals>,
     /// A sentence for each read that failed.
     pub problems: Vec<String>,
 }

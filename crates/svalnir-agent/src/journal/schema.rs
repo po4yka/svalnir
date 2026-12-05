@@ -17,7 +17,7 @@ use super::error::OperationJournalError;
 ///
 /// It is independent of the configuration, CLI, IPC, and state-store
 /// versions.
-pub const JOURNAL_VERSION: u32 = 8;
+pub const JOURNAL_VERSION: u32 = 9;
 
 /// The `application_id` of a Svalnir operation journal: the ASCII text
 /// `SVLJ`. The catalog store has a different value, so that one file is
@@ -209,6 +209,18 @@ CREATE TABLE owner_descendant (
     pid INTEGER NOT NULL CHECK (pid > 0),
     started_us INTEGER NOT NULL CHECK (started_us >= 0),
     PRIMARY KEY (operation_seq, step_id, pid, started_us)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE operation_totals (
+    action_class TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    operations INTEGER NOT NULL CHECK (operations >= 0),
+    removed_bytes INTEGER NOT NULL CHECK (removed_bytes >= 0),
+    trashed_bytes INTEGER NOT NULL CHECK (trashed_bytes >= 0),
+    unmeasured_results INTEGER NOT NULL CHECK (unmeasured_results >= 0),
+    capacity_change_bytes INTEGER NOT NULL,
+    capacity_observations INTEGER NOT NULL CHECK (capacity_observations >= 0),
+    not_established INTEGER NOT NULL CHECK (not_established >= 0),
+    PRIMARY KEY (action_class, year)
 ) STRICT, WITHOUT ROWID;
 ";
 

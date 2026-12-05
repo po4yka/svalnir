@@ -888,6 +888,7 @@ pub(super) fn history(scenario: FixtureScenario) -> HistorySnapshot {
         captured_at,
         journal_present: scenario != FixtureScenario::AgentAbsent,
         operations: Vec::new(),
+        totals: Vec::new(),
         problems: Vec::new(),
     };
     match scenario {
@@ -895,9 +896,39 @@ pub(super) fn history(scenario: FixtureScenario) -> HistorySnapshot {
         FixtureScenario::Unavailable => snapshot
             .problems
             .push("The operations cannot be read in this fixture.".to_owned()),
-        _ => snapshot.operations = operations(captured_at, scenario),
+        _ => {
+            snapshot.operations = operations(captured_at, scenario);
+            snapshot.totals = fixture_totals();
+        }
     }
     snapshot
+}
+
+fn fixture_totals() -> Vec<svalnir_agent::journal::OperationTotals> {
+    use svalnir_agent::journal::{EffectTotals, OperationTotals};
+    vec![
+        OperationTotals {
+            action_class: "EvictRegenerableData".to_owned(),
+            year: 2026,
+            totals: EffectTotals {
+                operations: 14,
+                removed_bytes: 18_400_000_000,
+                capacity_change_bytes: 17_900_000_000,
+                capacity_observations: 12,
+                not_established: 1,
+                ..EffectTotals::default()
+            },
+        },
+        OperationTotals {
+            action_class: "MoveToTrash".to_owned(),
+            year: 2026,
+            totals: EffectTotals {
+                operations: 3,
+                trashed_bytes: 2_300_000_000,
+                ..EffectTotals::default()
+            },
+        },
+    ]
 }
 
 fn capability(

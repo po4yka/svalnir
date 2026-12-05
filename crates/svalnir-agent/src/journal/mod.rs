@@ -154,6 +154,7 @@ mod row;
 mod schema;
 #[cfg(test)]
 pub(crate) mod tests;
+mod totals;
 mod transition;
 mod volatile;
 
@@ -190,6 +191,7 @@ pub use self::request::{
 pub use self::retention::PruneReport;
 pub use self::revision::MAX_REVISION_SOURCE_BYTES;
 pub use self::schema::JOURNAL_VERSION;
+pub use self::totals::{EffectTotals, OperationTotals, civil_year};
 pub use self::volatile::{VolatileOperationRecord, VolatilePersistReport, VolatileRecord};
 
 /// The size to which the write-ahead log file is cut after a checkpoint.

@@ -66,7 +66,7 @@ struct PlanVersionContent {
 /// Decodes a stored plan. A plan of a different schema version is
 /// [`OperationJournalError::PlanVersion`]: this build has no migration and
 /// reads no field of it.
-fn decode_plan(content: &str) -> Result<Plan, OperationJournalError> {
+pub(super) fn decode_plan(content: &str) -> Result<Plan, OperationJournalError> {
     if let Ok(probe) = serde_json::from_str::<PlanVersionProbe>(content)
         && probe.content.schema_version != PLAN_SCHEMA_VERSION
     {

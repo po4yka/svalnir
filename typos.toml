@@ -7,3 +7,5 @@ extend-exclude = ["Cargo.lock", ".claude/skills/"]
 udid = "udid"
 # The prefix of the editor of Unreal Engine 4 (`UE4Editor`).
 UE = "UE"
+# The Clojure configuration format used in deps.edn and shadow-cljs.edn.
+edn = "edn"

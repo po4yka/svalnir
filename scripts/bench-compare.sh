@@ -91,12 +91,16 @@ measure_revision() {
     } | jq -s '{results: .}' >"$out/$label-results.json"
 }
 
-run_revisions() {
+run_revisions() (
     local base_rev=$1 head_rev=$2 out=$3
-    local work status
+    local status
     work=$(mktemp -d)
+    trap '
+        git worktree remove --force "$work/head" 2>/dev/null || true
+        git worktree remove --force "$work/base" 2>/dev/null || true
+        rm -rf -- "$work"
+    ' EXIT
     mkdir -p "$out"
-    trap 'git worktree prune; rm -rf "$work"' EXIT
     measure_revision "$head_rev" head "$out" "$work"
     local budgets=()
     local file
@@ -106,9 +110,8 @@ run_revisions() {
     measure_revision "$base_rev" base "$out" "$work"
     status=0
     SVALNIR_BENCH="$out/svalnir-bench-head" compare_files "$out/base-results.json" "$out/head-results.json" "${budgets[@]}" | tee "$out/report.txt" || status=$?
-    git worktree remove --force "$work/head" "$work/base" 2>/dev/null || true
     return "$status"
-}
+)
 
 case "${1:-}" in
 --self-test)

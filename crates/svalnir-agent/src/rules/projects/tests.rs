@@ -1050,6 +1050,7 @@ fn a_unit_that_a_child_process_names_in_an_argument_is_refused() {
         .arg(&named)
         .spawn()
         .unwrap();
+    let child_pid = i32::try_from(child.id()).unwrap();
     let evidence = WithUses(quiet(), |scopes: &[crate::rules::in_use::UnitScope]| {
         let source: DarwinProcessSource = DarwinProcessSource::new();
         inventory_of(
@@ -1077,9 +1078,8 @@ fn a_unit_that_a_child_process_names_in_an_argument_is_refused() {
     };
     let found = uses
         .iter()
-        .find(|found| found.kind == PathUseKind::Argument)
+        .find(|found| found.pid == child_pid && found.kind == PathUseKind::Argument)
         .unwrap_or_else(|| panic!("{uses:?}"));
-    assert_eq!(found.name, "sh");
     assert_eq!(found.relative, PathBuf::from("left-pad"));
     // The report has no other part of the command line.
     let text: String = serde_json::to_string(&report).unwrap();

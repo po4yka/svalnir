@@ -41,7 +41,7 @@ gpui-kit = "=0.10.0"
 
 # Serialization and configuration
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 toml = "1.2.1"
 # The configuration edit of the exclusion editor keeps the comments and the
 # format of the document. The same version is in the GUI graph.

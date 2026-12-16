@@ -52,7 +52,7 @@ fn compare(
     sealed: &DuplicateTarget,
     one_link: bool,
     stop: &dyn Fn() -> bool,
-) -> Result<(), Difference> {
+) -> Result<OpenFile, Difference> {
     let _no_materialization = read::materialization_off();
     let file: OpenFile = match read::open(path) {
         Ok(file) => file,
@@ -80,7 +80,7 @@ fn compare(
         Err(_) => return Err(Difference::Failed),
     }
     if digest == sealed.content {
-        Ok(())
+        Ok(file)
     } else {
         Err(Difference::Changed)
     }
@@ -104,26 +104,86 @@ pub fn recheck(
     if &sealed.kept.object == target_object {
         return UnitRecheck::Refused(KEPT_COPY_REPLACED);
     }
-    match compare(
+    let kept = match compare(
         &sealed.kept.path.to_path_buf(),
         &sealed.kept.object,
         sealed,
         false,
         stop,
     ) {
-        Ok(()) => {}
+        Ok(file) => file,
         Err(Difference::Absent) => return UnitRecheck::Refused(KEPT_COPY_ABSENT),
         Err(Difference::Replaced) => return UnitRecheck::Refused(KEPT_COPY_REPLACED),
         Err(Difference::Changed | Difference::Linked) => {
             return UnitRecheck::Refused(KEPT_COPY_CHANGED);
         }
         Err(Difference::Failed) => return UnitRecheck::Unknown(CHECK_FAILED),
-    }
+    };
     match compare(target, target_object, sealed, true, stop) {
-        Ok(()) => UnitRecheck::Passed,
+        Ok(current) => {
+            let kept_path = sealed.kept.path.to_path_buf();
+            match read::stamp_at(&kept_path) {
+                Err(ReadProblem::Absent) => return UnitRecheck::Refused(KEPT_COPY_ABSENT),
+                Err(ReadProblem::NotRegular) => return UnitRecheck::Refused(KEPT_COPY_REPLACED),
+                Err(_) => return UnitRecheck::Unknown(CHECK_FAILED),
+                Ok(stamp) if stamp.object != kept.stamp.object => {
+                    return UnitRecheck::Refused(KEPT_COPY_REPLACED);
+                }
+                Ok(stamp) if stamp != kept.stamp => return UnitRecheck::Refused(KEPT_COPY_CHANGED),
+                Ok(_) => {}
+            }
+            if !matches!(read::stamp_at(target),Ok(stamp) if stamp == current.stamp) {
+                return UnitRecheck::Refused(TARGET_CHANGED);
+            }
+            UnitRecheck::Passed
+        }
         Err(Difference::Absent) => UnitRecheck::Absent,
         Err(Difference::Replaced | Difference::Changed) => UnitRecheck::Refused(TARGET_CHANGED),
         Err(Difference::Linked) => UnitRecheck::Refused(TARGET_LINKED),
         Err(Difference::Failed) => UnitRecheck::Unknown(CHECK_FAILED),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use svalnir_core::{action::KeptCopy, file::LosslessPath, id::TargetId, quantity::Bytes};
+
+    #[test]
+    fn a_kept_copy_replaced_during_the_target_read_refuses_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept");
+        let target = dir.path().join("target");
+        for path in [&kept, &target] {
+            std::fs::write(path, b"copy").unwrap();
+        }
+        let sealed = DuplicateTarget {
+            target_id: TargetId::new("copy").unwrap(),
+            content: ContentDigest::of_bytes(b"copy"),
+            logical_bytes: Bytes::new(4),
+            kept: KeptCopy {
+                path: LosslessPath::from_path(&kept).unwrap(),
+                object: read::stamp_at(&kept).unwrap().object,
+            },
+        };
+        let object = read::stamp_at(&target).unwrap().object;
+        assert_eq!(
+            recheck(&target, Some(&object), &sealed, &|| false),
+            UnitRecheck::Passed
+        );
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                std::fs::rename(&kept, dir.path().join("other")).unwrap();
+                std::fs::write(&kept, b"edit").unwrap();
+            }
+            false
+        };
+        assert_eq!(
+            recheck(&target, Some(&object), &sealed, &stop),
+            UnitRecheck::Refused(KEPT_COPY_REPLACED)
+        );
     }
 }

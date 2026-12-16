@@ -689,7 +689,7 @@ The procedure runs no automatic operation: no grant of `RunOwnerOperation` exist
 
 This section has the case records of five runs on one host of the project owner. Runs 1 to 3 were made under the owner authorization of 2026-11-19: fixtures only, the `LaunchAgent` of the build installed and removed, and only files that the run made moved to the Trash. That authorization excluded each grant, each enabled guard, and each other application. Run 4 was made under the owner decisions 21 to 24 of 2026-11-20: fixtures only, no service loaded, no host setting changed, and a guard enabled only on a fixture state directory where no agent ran. In runs 1 to 4, no automatic action was possible. Run 5 was made under the owner decisions of 2026-12-01: fixtures in temporary directories and disposable test processes only, the `LaunchAgent` installed and removed, screenshots, and no system setting; its one automatic action stopped its own fixture application. The records follow section 12. The fields that each record of a run has are in the block of that run; a record of the table gives the fields that differ. A table also records each case of the run that did not run.
 
-The evidence files are command records: the command, the UTC time, the standard output, the exit status, and the standard error, and the screenshots of the run. They are on the host of the owner, in the directory `.omc/handoffs/` of the main checkout, which Git ignores. The repository does not keep them, so a contributor cannot read them; each record names this limit. No record has a reviewer. The evidence files of each later run are tracked in `docs/evidence/RUN/` (section 12, "Tracked evidence files"), and its records name them there.
+The evidence files are command records: the command, the UTC time, the standard output, the exit status, and the standard error, and the screenshots of the run. They are on the host of the owner, in the directory `.validation-evidence/` of the main checkout, which Git ignores. The repository does not keep them, so a contributor cannot read them; each record names this limit. No record has a reviewer. The evidence files of each later run are tracked in `docs/evidence/RUN/` (section 12, "Tracked evidence files"), and its records name them there.
 
 ### Host run 1: build of `3d8d3bb`
 
@@ -704,7 +704,7 @@ effective_policy_and_grants: built-in template (schema_version 1), activated onl
 seed_or_trace: null
 reviewer: null
 run_started_at: 2026-11-19T04:32:11Z
-evidence_paths: [.omc/handoffs/m3-host-validation-done.md, .omc/handoffs/m3-host-validation-evidence/]
+evidence_paths: [.validation-evidence/m3-host-validation-done.md, .validation-evidence/m3-host-validation-evidence/]
 limitations: [one host, one run, debug build, not signed, label dev.svalnir.agent of the build before the identifier decision, evidence not tracked]
 ```
 
@@ -740,7 +740,7 @@ effective_policy_and_grants: built-in template (schema_version 1), activated onl
 seed_or_trace: null
 reviewer: null
 run_started_at: 2026-11-19T09:52:09Z
-evidence_paths: [.omc/handoffs/m3-host-validation-2-done.md, .omc/handoffs/m3-host-validation-2-evidence/]
+evidence_paths: [.validation-evidence/m3-host-validation-2-done.md, .validation-evidence/m3-host-validation-2-evidence/]
 limitations: [one host, one run, ad-hoc signature, not installed through an installer, Svalnir.app not used, evidence not tracked]
 ```
 
@@ -785,7 +785,7 @@ effective_policy_and_grants: built-in template (schema_version 1) applied to the
 seed_or_trace: null
 reviewer: null
 run_started_at: 2026-11-19T12:35:18Z
-evidence_paths: [.omc/handoffs/m3-host-gui-done.md, .omc/handoffs/m3-host-gui-evidence/]
+evidence_paths: [.validation-evidence/m3-host-gui-done.md, .validation-evidence/m3-host-gui-evidence/]
 limitations: [one host, one run, ad-hoc signature, not installed through an installer, input through a computer-use tool, keyboard operation and accessible labels not examined, evidence not tracked]
 ```
 
@@ -835,7 +835,7 @@ effective_policy_and_grants: a revision that requests the disk guard, enabled an
 seed_or_trace: SVALNIR_TEST_DIALOG_KIND, one urgent kind for each dialog agent
 reviewer: null
 run_started_at: 2026-11-20T05:20:05Z
-evidence_paths: [.omc/handoffs/m3-host-run-4-done.md, .omc/handoffs/m3-host-run-4-evidence/]
+evidence_paths: [.validation-evidence/m3-host-run-4-done.md, .validation-evidence/m3-host-run-4-evidence/]
 limitations: [one host, one run in two passes, debug build, ad-hoc signature, input through a computer-use tool, fixture data for three rows, keyboard operation and accessible labels not examined, evidence not tracked]
 ```
 
@@ -917,7 +917,7 @@ effective_policy_and_grants: R5-2 to R5-4 no revision and no guard; R5-5 one rev
 seed_or_trace: SVALNIR_TEST_DIALOG_KIND in the EnvironmentVariables of the installed definition, one urgent kind for each load
 reviewer: null
 run_started_at: 2026-12-01T07:07:48Z
-evidence_paths: [.omc/handoffs/m3-host-run-5-evidence/]
+evidence_paths: [.validation-evidence/m3-host-run-5-evidence/]
 limitations: [one host, one run, ad-hoc signature, not installed through an installer, input through a computer-use tool, the definition of R5-3 changed by the run after agent install, the fixture build of R5-6, global pressure warning and not normal in R5-5, evidence not tracked]
 ```
 

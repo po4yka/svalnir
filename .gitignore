@@ -90,9 +90,8 @@ AGENTS.override.md
 .opencode/package-lock.json
 .opencode/bun.lock
 
-# Orchestration plugin state (oh-my-claudecode, oh-my-opencode)
-.omc/
-.omo/
+# Local host-validation evidence (see docs/VALIDATION.md)
+.validation-evidence/
 
 # Local reference notes (not part of the repository)
 /PROJECT_REFERENCES.md

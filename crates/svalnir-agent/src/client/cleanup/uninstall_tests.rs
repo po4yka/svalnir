@@ -383,3 +383,18 @@ fn an_unreadable_signature_makes_the_groups_unknown() {
         .unwrap();
     assert_eq!(entry.refusal, Some("group_container_unknown"));
 }
+
+#[test]
+fn unknown_bundle_identity_keeps_data_in_place() {
+    let world = World::new();
+    make_bundle(&world.fixture.applications.join("Other.app"), None, "Other");
+    let plan = world
+        .plan("com.example.App", &UninstallSelection::default())
+        .unwrap();
+    assert_eq!(target_paths(&plan), [world.bundle]);
+    assert!(
+        plan.entries
+            .iter()
+            .any(|entry| entry.refusal == Some("inventory_incomplete"))
+    );
+}

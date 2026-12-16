@@ -1,6 +1,6 @@
 40 crates/svalnir-agent/src/apps/bundle.rs
 40 crates/svalnir-agent/src/apps/measure.rs
-90 crates/svalnir-agent/src/apps/mod.rs
+89 crates/svalnir-agent/src/apps/mod.rs
 39 crates/svalnir-agent/src/apps/native.rs
 13 crates/svalnir-agent/src/apps/tests.rs
 86 crates/svalnir-agent/src/capability/host.rs

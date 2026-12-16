@@ -242,7 +242,7 @@ fn bundles_of(
     folder: &Path,
     limit: usize,
     truncated: &mut bool,
-) -> Result<Vec<PathBuf>, FolderOutcome> {
+) -> Result<(Vec<PathBuf>, FolderOutcome), FolderOutcome> {
     let entries = std::fs::read_dir(folder).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             FolderOutcome::Absent
@@ -252,36 +252,44 @@ fn bundles_of(
     })?;
     let mut bundles: Vec<PathBuf> = Vec::new();
     let mut subfolders: Vec<PathBuf> = Vec::new();
-    for entry in entries.flatten() {
-        // `file_type` does not follow a symbolic link.
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        if is_bundle_name(&entry.file_name()) {
-            bundles.push(entry.path());
-        } else {
-            subfolders.push(entry.path());
-        }
-    }
-    subfolders.sort();
-    for subfolder in subfolders {
-        let Ok(entries) = std::fs::read_dir(&subfolder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && is_bundle_name(&entry.file_name())
-            {
-                bundles.push(entry.path());
+    let mut outcome = FolderOutcome::Examined;
+    let mut collect = |entries: std::fs::ReadDir, mut children: Option<&mut Vec<PathBuf>>| {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                outcome = FolderOutcome::NotReadable;
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                outcome = FolderOutcome::NotReadable;
+                continue;
+            };
+            if kind.is_dir() {
+                if is_bundle_name(&entry.file_name()) {
+                    bundles.push(entry.path());
+                } else if let Some(folders) = children.as_mut() {
+                    folders.push(entry.path());
+                }
             }
         }
+    };
+    collect(entries, Some(&mut subfolders));
+    subfolders.sort();
+    let mut unreadable = false;
+    for subfolder in subfolders {
+        match std::fs::read_dir(subfolder) {
+            Ok(entries) => collect(entries, None),
+            Err(_) => unreadable = true,
+        }
+    }
+    if unreadable {
+        outcome = FolderOutcome::NotReadable;
     }
     bundles.sort();
     if bundles.len() > limit {
         *truncated = true;
         bundles.truncate(limit);
     }
-    Ok(bundles)
+    Ok((bundles, outcome))
 }
 
 /// The context of the reading of one bundle.
@@ -444,13 +452,18 @@ pub fn read_inventory(
     for root in &request.folders {
         let left: usize = request.max_bundles.saturating_sub(applications.len());
         let outcome: FolderOutcome = match bundles_of(&root.path, left, &mut truncated) {
-            Ok(bundles) => {
-                applications.extend(
-                    bundles
-                        .iter()
-                        .filter_map(|path| read_bundle(&context, root.folder, path)),
-                );
-                FolderOutcome::Examined
+            Ok((bundles, mut outcome)) => {
+                for path in bundles {
+                    let Some(application) = read_bundle(&context, root.folder, &path) else {
+                        outcome = FolderOutcome::NotReadable;
+                        continue;
+                    };
+                    if application.identifier().is_none() {
+                        outcome = FolderOutcome::NotReadable;
+                    }
+                    applications.push(application);
+                }
+                outcome
             }
             Err(outcome) => outcome,
         };

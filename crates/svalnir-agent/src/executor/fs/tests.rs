@@ -238,12 +238,19 @@ fn binding_with(
         // A charge larger than each fixture tree: a test of the growth
         // check sets a smaller one.
         charge: WorkCharge::new(Bytes::new(1 << 30), EntryCount::new(100_000)),
+        tree_digest: None,
         repositories: Vec::new(),
         hard_links: HardLinkPolicy::Refuse,
     }
 }
 
-fn envelope_content(class: ActionClass, target: &str, file: FileBinding) -> EnvelopeContent {
+fn envelope_content(class: ActionClass, target: &str, mut file: FileBinding) -> EnvelopeContent {
+    if class == ActionClass::DeleteSelectedFiles && file.object_type == FileObjectType::Directory {
+        file.tree_digest = Some(
+            super::tree_digest(&file, Some(&file.root_path))
+                .unwrap_or_else(|| ContentDigest::of_bytes(b"unavailable")),
+        );
+    }
     let operation_id = OperationId::new("operation_1").unwrap();
     let executor_epoch = ExecutorEpochId::new("epoch_1").unwrap();
     let charge: WorkCharge = file.charge;
@@ -4170,4 +4177,23 @@ fn cancellation_after_enumeration_keeps_every_file_of_a_flat_directory() {
     assert_eq!(outcome.result.dispatch, DispatchState::NotSubmitted);
     assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
     assert_eq!(listing(&tree), before);
+}
+
+#[test]
+fn a_permanent_plan_refuses_a_replacement_even_with_the_same_name_and_size() {
+    let fixture = Fixture::new();
+    let tree = fixture.root.join("tree");
+    fs::create_dir_all(tree.join("nested")).unwrap();
+    let child = tree.join("nested/a");
+    fs::write(&child, b"old").unwrap();
+    fs::write(tree.join("keep"), b"unrelated").unwrap();
+    let envelope = fixture.envelope(ActionClass::DeleteSelectedFiles, "tree");
+    fs::rename(&child, fixture.root.join("old")).unwrap();
+    fs::write(&child, b"new").unwrap();
+    let before = listing(&tree);
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+    assert_skipped(&outcome, &ErrorFamily::Evidence, code::TREE_CHANGED);
+    assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
+    assert_eq!(listing(&tree), before);
+    assert_eq!(fs::read(child).unwrap(), b"new");
 }

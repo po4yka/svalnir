@@ -1239,6 +1239,7 @@ impl Tree {
             rule: None,
             layout: None,
             charge: measured_charge(&path),
+            tree_digest: None,
             repositories: Vec::new(),
             hard_links: HardLinkPolicy::Refuse,
         }
@@ -1334,7 +1335,14 @@ pub(super) fn cleanup_content(
     let mut content: PlanContent = base_content(plan, now);
     let mut total = WorkCharge::ZERO;
     for name in names {
-        let binding: FileBinding = tree.binding(name);
+        let mut binding: FileBinding = tree.binding(name);
+        if *class == ActionClass::DeleteSelectedFiles
+            && binding.object_type == FileObjectType::Directory
+        {
+            let home = LosslessPath::from_path(tree.home()).unwrap();
+            binding.tree_digest =
+                Some(crate::executor::fs::tree_digest(&binding, Some(&home)).unwrap());
+        }
         total = total.checked_add(binding.charge).unwrap();
         let key: String = name.replace('/', "_");
         let target_id = TargetId::new(format!("{plan}_target_{key}")).unwrap();

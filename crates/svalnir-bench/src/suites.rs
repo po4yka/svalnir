@@ -782,6 +782,7 @@ fn object_of(path: &Path) -> io::Result<FileObjectEvidence> {
 /// The sealed request of the step that removes `tree`, below the approved
 /// root `root`, with the class `DeleteSelectedFiles`.
 fn removal_envelope(
+    home: &LosslessPath,
     root: &ApprovedRoot,
     tree: &Path,
     entries: u32,
@@ -791,7 +792,7 @@ fn removal_envelope(
     let charge = WorkCharge::new(Bytes::new(1 << 40), EntryCount::new(u64::from(entries) + 1));
     let operation_id: OperationId = identifier(|| OperationId::new("operation_removal"))?;
     let executor_epoch: ExecutorEpochId = identifier(|| ExecutorEpochId::new("epoch_bench"))?;
-    let file = FileBinding {
+    let mut file = FileBinding {
         root_id: root.root_id.clone(),
         root_path: root.path.clone(),
         root_object: root.object,
@@ -804,9 +805,14 @@ fn removal_envelope(
         rule: None,
         layout: None,
         charge,
+        tree_digest: None,
         repositories: Vec::new(),
         hard_links: svalnir_core::rule::HardLinkPolicy::Refuse,
     };
+    file.tree_digest = Some(
+        svalnir_agent::executor::fs::tree_digest(&file, Some(home))
+            .ok_or_else(|| workload("cannot measure the removal tree"))?,
+    );
     let content = EnvelopeContent {
         schema_version: PLAN_SCHEMA_VERSION,
         action_class: ActionClass::DeleteSelectedFiles,
@@ -892,7 +898,12 @@ fn executor_removal(config: &SuiteConfig) -> Result<u64, SuiteError> {
         Box::new(NoTrash),
     )
     .map_err(|error| workload(format!("the executor did not start: {error}")))?;
-    let envelope: RequestEnvelope = removal_envelope(&root, &tree, entries)?;
+    let envelope: RequestEnvelope = removal_envelope(
+        &identifier(|| LosslessPath::from_path(&home))?,
+        &root,
+        &tree,
+        entries,
+    )?;
     let receipt = DispatchReceipt {
         consumption: DispatchConsumption::Consumed,
         durability: Durability::Durable,

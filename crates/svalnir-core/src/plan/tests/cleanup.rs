@@ -710,7 +710,7 @@ fn a_parent_and_its_descendant_are_not_two_removals() {
     let entries: [CleanupEntry; 3] = [projects, build, keep];
     let outcome: PlanOutcome = build_cleanup_plan(
         &fixture.context(),
-        &request(ModeSelection::Permanent, &entries),
+        &request(ModeSelection::Permanent(super::tree_digest), &entries),
     )
     .unwrap();
     assert_eq!(planned(&outcome), ["target_build"]);
@@ -973,11 +973,18 @@ fn equal_inputs_in_any_sequence_give_the_same_plan_and_digest() {
         assert_eq!(first.preview.batches.len(), 2);
     }
     entries.rotate_left(2);
-    let rotated: PlanOutcome =
-        build_cleanup_plan(&context, &request(ModeSelection::Permanent, &entries)).unwrap();
+    let rotated: PlanOutcome = build_cleanup_plan(
+        &context,
+        &request(ModeSelection::Permanent(super::tree_digest), &entries),
+    )
+    .unwrap();
     entries.rotate_right(1);
     assert_eq!(
-        build_cleanup_plan(&context, &request(ModeSelection::Permanent, &entries)).unwrap(),
+        build_cleanup_plan(
+            &context,
+            &request(ModeSelection::Permanent(super::tree_digest), &entries)
+        )
+        .unwrap(),
         rotated
     );
 }
@@ -1140,7 +1147,10 @@ fn mode_and_clock_digests() -> Vec<(&'static str, ContentDigest)> {
     }
     for (name, selection) in [
         ("trash mode", ModeSelection::Trash),
-        ("permanent mode", ModeSelection::Permanent),
+        (
+            "permanent mode",
+            ModeSelection::Permanent(super::tree_digest),
+        ),
     ] {
         digests.push((
             name,

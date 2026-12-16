@@ -608,6 +608,7 @@ impl DiscoveredCandidate {
             rule: Some(self.candidate.rule.clone()),
             layout: Some(self.candidate.layout.clone()),
             charge: self.measurement.charge,
+            tree_digest: None,
             repositories: self.repositories.clone(),
             hard_links: self.hard_links.clone(),
         }

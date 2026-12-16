@@ -474,6 +474,7 @@ fn target(
         // A move to the Trash walks no tree, so the charge is one item
         // and no bytes; the plan has no reclaim estimate.
         charge: WorkCharge::new(Bytes::ZERO, EntryCount::new(1)),
+        tree_digest: None,
         repositories: Vec::new(),
         // A move to the Trash removes no name: the policy of a removal
         // does not apply.

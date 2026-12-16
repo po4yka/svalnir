@@ -209,6 +209,14 @@ fn inode_of(name: &str) -> u64 {
         })
 }
 
+fn tree_digest(
+    file: &crate::action::FileBinding,
+    _: Option<&LosslessPath>,
+) -> Option<crate::digest::ContentDigest> {
+    (file.object_type == FileObjectType::Directory)
+        .then(|| crate::digest::ContentDigest::of_bytes(file.relative_entry.as_bytes()))
+}
+
 fn entry(name: &str, bytes: u64) -> CleanupEntry {
     CleanupEntry {
         target_id: TargetId::new(format!("target_{name}")).unwrap(),
@@ -268,7 +276,7 @@ fn request<'a>(mode: ModeSelection<'a>, entries: &'a [CleanupEntry]) -> CleanupR
 fn modes(rule: &Rule) -> [ModeSelection<'_>; 3] {
     [
         ModeSelection::Trash,
-        ModeSelection::Permanent,
+        ModeSelection::Permanent(tree_digest),
         ModeSelection::Evict { rule: Ok(rule) },
     ]
 }

@@ -515,6 +515,7 @@ impl FsExecutor {
             Kind::Directory => {
                 let tree = TreeBounds {
                     charge: step.file().charge,
+                    tree_digest: step.file().tree_digest.as_ref(),
                     hard_links: tree_hard_links(class, &step.file().hard_links),
                     refuse_repositories: *class == ActionClass::EvictRegenerableData,
                     admitted: &step.file().repositories,

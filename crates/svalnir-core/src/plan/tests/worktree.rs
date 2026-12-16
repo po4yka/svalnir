@@ -83,6 +83,7 @@ fn file(root: &str, root_inode: u64, entry: &str, inode: u64) -> FileBinding {
         rule: Some(rule()),
         layout: Some("git-linked-worktree".to_owned()),
         charge: charge(0, 1),
+        tree_digest: None,
         repositories: Vec::new(),
         hard_links: crate::rule::HardLinkPolicy::Refuse,
     }

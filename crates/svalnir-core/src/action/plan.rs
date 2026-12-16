@@ -31,7 +31,7 @@ use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
-pub const PLAN_SCHEMA_VERSION: u32 = 14;
+pub const PLAN_SCHEMA_VERSION: u32 = 15;
 
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 
@@ -192,6 +192,8 @@ pub struct FileBinding {
     #[serde(deserialize_with = "required_option::deserialize")]
     pub layout: Option<String>,
     pub charge: WorkCharge,
+    #[serde(deserialize_with = "required_option::deserialize")]
+    pub tree_digest: Option<ContentDigest>,
     pub repositories: Vec<AdmittedRepository>,
     pub hard_links: HardLinkPolicy,
 }
@@ -527,7 +529,9 @@ pub(super) fn check_file_binding(
         }
         HardLinkPolicy::Unrecognized(_) => return Err(PlanError::Unrecognized),
     };
-    let class_agrees: bool = class.takes_file_target();
+    let needs_tree = matches!(class, ActionClass::DeleteSelectedFiles)
+        && matches!(file.object_type, FileObjectType::Directory);
+    let class_agrees: bool = class.takes_file_target() && file.tree_digest.is_some() == needs_tree;
     if class_agrees
         && rule_agrees
         && layout_agrees

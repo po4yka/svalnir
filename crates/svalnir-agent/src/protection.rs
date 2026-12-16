@@ -293,6 +293,7 @@ mod tests {
             rule: None,
             layout: None,
             charge: WorkCharge::ZERO,
+            tree_digest: None,
             repositories: Vec::new(),
             hard_links: svalnir_core::rule::HardLinkPolicy::Refuse,
         }

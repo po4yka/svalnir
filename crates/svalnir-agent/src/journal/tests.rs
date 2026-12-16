@@ -148,6 +148,7 @@ fn file_target(id: &str) -> PlanTarget {
             }),
             layout: Some("layout-v1".to_owned()),
             charge: charge(10, 1),
+            tree_digest: None,
             repositories: Vec::new(),
             hard_links: HardLinkPolicy::Refuse,
         }),

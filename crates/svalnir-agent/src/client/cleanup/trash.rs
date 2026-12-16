@@ -407,7 +407,7 @@ fn build(
     };
     let request = CleanupRequest {
         mode: if inputs.permanent {
-            ModeSelection::Permanent
+            ModeSelection::Permanent(crate::executor::fs::tree_digest)
         } else {
             ModeSelection::Trash
         },

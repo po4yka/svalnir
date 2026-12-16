@@ -39,6 +39,7 @@ pub(crate) struct Metadata {
     pub(crate) kind: Kind,
     /// `st_size`. The value can be negative; the caller validates it.
     pub(crate) size: i64,
+    pub(crate) changed: (i64, i64),
     /// `st_blocks`, in units of 512 bytes. The value can be negative; the
     /// caller validates it.
     pub(crate) blocks: i64,
@@ -121,6 +122,7 @@ fn metadata_from(stat: &libc::stat) -> Metadata {
     Metadata {
         kind,
         size: stat.st_size,
+        changed: (stat.st_ctime, stat.st_ctime_nsec),
         blocks: stat.st_blocks,
         link_count: link_count(stat),
         device,

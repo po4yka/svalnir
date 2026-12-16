@@ -162,7 +162,10 @@ fn a_target_of_a_trash_plan_has_no_estimate_of_reclaimable_bytes() {
         estimate.estimated_reclaimable_bytes
     };
     assert_eq!(reclaimable(ModeSelection::Trash), None);
-    assert_eq!(reclaimable(ModeSelection::Permanent), Some(Bytes::new(50)));
+    assert_eq!(
+        reclaimable(ModeSelection::Permanent(super::tree_digest)),
+        Some(Bytes::new(50))
+    );
     assert_eq!(
         reclaimable(ModeSelection::Evict { rule: Ok(&rule) }),
         Some(Bytes::new(50))

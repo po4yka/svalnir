@@ -78,6 +78,7 @@ fn file_binding(entry: &str, bytes: u64) -> FileBinding {
         rule: Some(rule()),
         layout: Some("layout-v1".to_owned()),
         charge: charge(bytes, 1),
+        tree_digest: None,
         repositories: Vec::new(),
         hard_links: HardLinkPolicy::Refuse,
     }
@@ -502,7 +503,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(14));
+        assert_eq!(value["content"]["schema_version"], json!(15));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -2908,6 +2909,34 @@ fn the_footprint_before_a_stop_sums_the_measured_processes_and_reads_back() {
     assert_eq!(total.total.get(), 2000);
     assert_eq!(total.measured, 2);
     assert!(!total.complete());
+}
+
+#[test]
+fn only_a_permanent_directory_requires_the_digest_of_its_tree() {
+    let with_digest = |class: &ActionClass, digest: Option<ContentDigest>| {
+        let mut content = file_content(class);
+        let TargetBinding::File(file) = &mut content.targets[0].binding else {
+            panic!("file target")
+        };
+        file.object_type = FileObjectType::Directory;
+        file.tree_digest = digest;
+        Plan::seal(content)
+    };
+    let permanent = ActionClass::DeleteSelectedFiles;
+    let first = Some(ContentDigest::of_bytes(b"first"));
+    let second = Some(ContentDigest::of_bytes(b"second"));
+    assert_eq!(
+        with_digest(&permanent, None).unwrap_err(),
+        PlanError::Binding
+    );
+    assert_eq!(
+        with_digest(&ActionClass::MoveToTrash, first.clone()).unwrap_err(),
+        PlanError::Binding
+    );
+    assert_ne!(
+        with_digest(&permanent, first).unwrap().digest(),
+        with_digest(&permanent, second).unwrap().digest()
+    );
 }
 
 mod review;

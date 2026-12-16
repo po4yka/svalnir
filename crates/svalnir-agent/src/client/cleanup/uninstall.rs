@@ -288,6 +288,7 @@ fn file_target(
         // A move to the Trash walks no tree, so the charge is one item and
         // no bytes.
         charge: WorkCharge::new(Bytes::ZERO, EntryCount::new(1)),
+        tree_digest: None,
         repositories: Vec::new(),
         hard_links: svalnir_core::rule::HardLinkPolicy::Refuse,
     };

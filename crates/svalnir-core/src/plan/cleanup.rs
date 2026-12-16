@@ -16,6 +16,7 @@ use crate::action::{
     FileBinding, FileObjectType, MAX_PLAN_TARGETS, Plan, PlanContent, PlanError, PlanLimits,
     PlanTarget, PlannedStep, TargetBinding, WorkCharge,
 };
+use crate::digest::ContentDigest;
 use crate::file::{FileObjectEvidence, LosslessPath};
 use crate::id::{DuplicateResultId, MountId, RootId, RuleId, StepId, TargetId, VolumeId};
 use crate::policy::ProtectionFact;
@@ -30,7 +31,7 @@ pub const MAX_SELECTED_ENTRIES: usize = MAX_PLAN_TARGETS;
 #[derive(Debug, Clone, Copy)]
 pub enum ModeSelection<'a> {
     Trash,
-    Permanent,
+    Permanent(fn(&FileBinding, Option<&LosslessPath>) -> Option<ContentDigest>),
     Evict {
         rule: Result<&'a Rule, RuleRefusal>,
     },
@@ -43,7 +44,7 @@ impl ModeSelection<'_> {
     pub const fn mode(&self) -> CleanupMode {
         match self {
             Self::Trash => CleanupMode::Trash,
-            Self::Permanent => CleanupMode::Permanent,
+            Self::Permanent(_) => CleanupMode::Permanent,
             Self::Evict { .. } | Self::EvictRules { .. } => CleanupMode::Evict,
         }
     }
@@ -350,7 +351,7 @@ fn check_request(request: &CleanupRequest<'_>) -> Result<(), PlanBuildError> {
 
 fn rule_checks<'a>(mode: &ModeSelection<'a>) -> Result<Option<RuleSet<'a>>, PlanBuildError> {
     let lookups: &[Result<&'a Rule, RuleRefusal>] = match mode {
-        ModeSelection::Trash | ModeSelection::Permanent => return Ok(None),
+        ModeSelection::Trash | ModeSelection::Permanent(_) => return Ok(None),
         ModeSelection::Evict { rule } => std::slice::from_ref(rule),
         ModeSelection::EvictRules { rules } => rules,
     };
@@ -449,7 +450,20 @@ fn build(
     let plan: Option<Plan> = if included.is_empty() {
         None
     } else {
-        let parts: PlanParts = plan_parts(&included, mode, checks.rule.as_ref(), &request.limits)?;
+        let mut parts: PlanParts =
+            plan_parts(&included, mode, checks.rule.as_ref(), &request.limits)?;
+        if let ModeSelection::Permanent(measure) = request.mode {
+            for target in &mut parts.targets {
+                if let TargetBinding::File(file) = &mut target.binding
+                    && file.object_type == FileObjectType::Directory
+                {
+                    file.tree_digest = Some(
+                        measure(file, context.home_directory)
+                            .ok_or(PlanBuildError::Plan(PlanError::Binding))?,
+                    );
+                }
+            }
+        }
         let plan: Plan = match duplicates {
             None => context.seal(parts)?,
             Some(selection) => {
@@ -555,6 +569,7 @@ fn plan_parts(
                 } else {
                     Vec::new()
                 },
+                tree_digest: None,
                 hard_links: rule
                     .zip(layout)
                     .map_or(HardLinkPolicy::Refuse, |(rule, layout)| {

@@ -51,7 +51,8 @@ use std::io;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 
 use svalnir_core::action::{AdmittedRepository, RepositoryKind, WorkCharge};
-use svalnir_core::file::{DeviceNumber, FileObjectEvidence};
+use svalnir_core::digest::{ContentDigest, ContentHasher};
+use svalnir_core::file::{DeviceNumber, FileObjectEvidence, LosslessPath};
 use svalnir_core::quantity::{Bytes, EntryCount};
 
 use super::errors::{CallVerdict, Cause, code, mutation_verdict, read_cause};
@@ -266,6 +267,32 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn digest(&self) -> ContentDigest {
+        let mut hasher = ContentHasher::new();
+        self.hash_into(&mut hasher);
+        hasher.finish()
+    }
+
+    fn hash_into(&self, hasher: &mut ContentHasher) {
+        hasher.update(self.name.as_bytes_with_nul());
+        hasher.update(&[match self.metadata.kind {
+            Kind::File => 1,
+            Kind::Directory => 2,
+            Kind::Symlink => 3,
+            Kind::Other => 4,
+        }]);
+        hasher.update(&self.metadata.inode.to_le_bytes());
+        hasher.update(&self.metadata.changed.0.to_le_bytes());
+        hasher.update(&self.metadata.changed.1.to_le_bytes());
+        hasher.update(&self.metadata.size.to_le_bytes());
+        hasher.update(&self.children.len().to_le_bytes());
+        let mut sorted: Vec<&Self> = self.children.iter().collect();
+        sorted.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        for child in sorted {
+            child.hash_into(hasher);
+        }
+    }
+
     /// The number of entries of the subtree, this entry included.
     fn entries(&self) -> u64 {
         self.children
@@ -348,6 +375,7 @@ impl LinkNames {
 /// The bounds of a directory target that the binding of the plan gives.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TreeBounds<'a> {
+    pub(super) tree_digest: Option<&'a ContentDigest>,
     /// The work charge of the binding.
     pub(super) charge: WorkCharge,
     /// How a regular file with more than one name is treated.
@@ -1101,22 +1129,51 @@ impl Removal<'_> {
     }
 }
 
-/// Removes a revalidated directory target.
-///
-/// # Errors
-///
-/// Returns the [`Refusal`] of the measurement when the tree is not
-/// permitted, or when it is larger than `charge`, the work charge of the
-/// binding: more entries, the target included, or more allocated bytes
-/// below the target. No mutation call was issued then.
-pub(super) fn remove_tree(
+#[must_use]
+pub fn tree_digest(
+    file: &svalnir_core::action::FileBinding,
+    home: Option<&LosslessPath>,
+) -> Option<ContentDigest> {
+    use super::model::{ApprovedRoot, ApprovedRoots, path_components};
+    use super::resolve::{Resolution, locate};
+    let home = HomeGuard::anchor(path_components(home?.as_bytes(), true)?).ok()?;
+    let roots = ApprovedRoots::new(vec![ApprovedRoot {
+        root_id: file.root_id.clone(),
+        path: file.root_path.clone(),
+        object: file.root_object,
+        volume_id: file.volume_id.clone(),
+        mount_id: file.mount_id.clone(),
+    }])
+    .ok()?;
+    let injection = Injection::default();
+    let Resolution::Located(located) = locate(file, &roots, &home, &injection) else {
+        return None;
+    };
+    let tree = TreeBounds {
+        charge: file.charge,
+        tree_digest: None,
+        hard_links: TreeHardLinks::Permit,
+        refuse_repositories: false,
+        admitted: &[],
+    };
+    let (snapshot, _) = measure_tree(
+        &located,
+        tree,
+        &home,
+        &ExecutorLimits::default(),
+        &injection,
+    )
+    .ok()?;
+    Some(snapshot.digest())
+}
+
+fn measure_tree(
     located: &Located,
     tree: TreeBounds<'_>,
     home: &HomeGuard,
     limits: &ExecutorLimits,
     injection: &Injection,
-    stop: &dyn StopSignal,
-) -> Result<TreeRemoval, Refusal> {
+) -> Result<(Snapshot, LinkNames), Refusal> {
     let mut path: Vec<u8> = located.path.clone();
     let mut measure = Measure {
         target_len: located.path.len(),
@@ -1164,6 +1221,32 @@ pub(super) fn remove_tree(
         metadata: located.metadata,
         children,
     };
+    Ok((root, measure.link_names))
+}
+
+/// Removes a revalidated directory target.
+///
+/// # Errors
+///
+/// Returns the [`Refusal`] of the measurement when the tree is not
+/// permitted, or when it is larger than `charge`, the work charge of the
+/// binding: more entries, the target included, or more allocated bytes
+/// below the target. No mutation call was issued then.
+pub(super) fn remove_tree(
+    located: &Located,
+    tree: TreeBounds<'_>,
+    home: &HomeGuard,
+    limits: &ExecutorLimits,
+    injection: &Injection,
+    stop: &dyn StopSignal,
+) -> Result<TreeRemoval, Refusal> {
+    let (root, link_names) = measure_tree(located, tree, home, limits, injection)?;
+    if tree
+        .tree_digest
+        .is_some_and(|sealed| *sealed != root.digest())
+    {
+        return Err(Refusal::skipped(Cause::evidence(code::TREE_CHANGED)));
+    }
     injection.reach(Checkpoint::TreeEnumerated, &located.path);
     let mut removal = Removal {
         injection,
@@ -1179,8 +1262,7 @@ pub(super) fn remove_tree(
         admitted: tree.admitted,
         halted: None,
         hard_links: tree.hard_links,
-        remaining_names: measure
-            .link_names
+        remaining_names: link_names
             .objects
             .iter()
             .map(|(inode, (links, _))| (*inode, *links))

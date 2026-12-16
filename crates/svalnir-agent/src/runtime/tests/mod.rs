@@ -1597,6 +1597,7 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
                 rule: None,
                 layout: None,
                 charge: WorkCharge::new(Bytes::new(10), EntryCount::new(1)),
+                tree_digest: None,
                 repositories: Vec::new(),
                 hard_links: HardLinkPolicy::Refuse,
             }),

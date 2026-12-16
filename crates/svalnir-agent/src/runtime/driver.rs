@@ -1307,6 +1307,12 @@ impl Driver {
             };
             time = after;
         }
+        if self.state.outstanding.is_some()
+            && (has_new_sample || discontinuity || authority_changed)
+        {
+            let updated = self.evaluate_snapshot(&time, &self.reports);
+            self.authority.records().triggers = updated.triggers;
+        }
         let (mut worked, mut wake_at) = self.run_coordinator();
         self.notify_settled(&time);
         let acknowledged: bool = self.record_acknowledgments(&time);
@@ -1382,13 +1388,38 @@ impl Driver {
         }
     }
 
-    /// Does one controller step and carries out its intents. Returns
-    /// whether an intent made work for the coordinator, and the status.
-    fn evaluate(&mut self, time: &TimeReading) -> (bool, ControllerStatus) {
+    fn evaluate_snapshot(&self, time: &TimeReading, reports: &[ApplyReport]) -> StepOutput {
         let restart_backoff: bool = self
             .automation_not_before
             .is_some_and(|not_before| time.clock.now < not_before);
         let inhibition: InstanceInhibition = self.inhibition();
+
+        let records = self.authority.records();
+        let input: StepInput<'_> = StepInput {
+            time,
+            epoch: &self.epoch,
+            principal: self.settings.principal,
+            home_directory: self.settings.home_directory.as_ref(),
+            config: self.effective.as_ref().unwrap_or(&self.settings.proposal),
+            authority: records.state.as_ref(),
+            inhibition: &inhibition,
+            registry: records.registry.as_ref(),
+            observations: &self.observations,
+            reports,
+            health: Health {
+                journal_unavailable: self.record_health.unavailable(),
+                self_over_budget: self.over_budget,
+                stopping: self.stopping,
+                restart_backoff,
+            },
+            control_plane: records.control_plane.as_deref(),
+        };
+        step(&self.state, &input)
+    }
+
+    /// Does one controller step and carries out its intents. Returns
+    /// whether an intent made work for the coordinator, and the status.
+    fn evaluate(&mut self, time: &TimeReading) -> (bool, ControllerStatus) {
         let reports: Vec<ApplyReport> = std::mem::take(&mut self.reports);
         // The incidents whose discovery was requested before this step: a
         // request of this step that the driver does not carry out is
@@ -1400,29 +1431,7 @@ impl Driver {
             .filter(|record| record.discovery_requested)
             .map(|record| record.incident_id.clone())
             .collect();
-        let output: StepOutput = {
-            let records = self.authority.records();
-            let input: StepInput<'_> = StepInput {
-                time,
-                epoch: &self.epoch,
-                principal: self.settings.principal,
-                home_directory: self.settings.home_directory.as_ref(),
-                config: self.effective.as_ref().unwrap_or(&self.settings.proposal),
-                authority: records.state.as_ref(),
-                inhibition: &inhibition,
-                registry: records.registry.as_ref(),
-                observations: &self.observations,
-                reports: &reports,
-                health: Health {
-                    journal_unavailable: self.record_health.unavailable(),
-                    self_over_budget: self.over_budget,
-                    stopping: self.stopping,
-                    restart_backoff,
-                },
-                control_plane: records.control_plane.as_deref(),
-            };
-            step(&self.state, &input)
-        };
+        let output = self.evaluate_snapshot(time, &reports);
         self.state = output.state;
         {
             let mut records = self.authority.records();

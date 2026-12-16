@@ -2189,3 +2189,42 @@ fn a_queued_request_at_a_restart_is_served_only_after_the_reconciliation() {
     assert_eq!(operation.state(), &OperationState::Failed);
     assert!(child.is_running());
 }
+
+fn check_force_at_grace_end(
+    update: impl FnOnce(&Bench, AuthorityState, &ProcessIdentity) -> Sample,
+) {
+    let mut bench = Bench::new(TestClock::host(), validated_registry());
+    let active = bench.seed_authority();
+    let mut child = spawn_child(true);
+    let member = child_identity(child.pid());
+    let mut driver = bench.start();
+    let id = run_to_operation(&bench, &mut driver, &member);
+    bench.clock.advance(SAMPLE);
+    driver.tick(Some(child_sample(&bench, &member)));
+    assert!(child.is_running());
+    bench.clock.advance(SAMPLE + SECOND);
+    driver.tick(Some(update(&bench, active, &member)));
+    for _ in 0..3 {
+        bench.clock.advance(SECOND);
+        driver.tick(None);
+    }
+    let operation = bench.journal().operation(&id).unwrap().unwrap();
+    assert!(operation.steps().iter().any(|step| step.action_class()
+        == &ActionClass::RequestApplicationExit
+        && step.progress().dispatch().is_possibly_submitted()));
+    let force = operation
+        .steps()
+        .iter()
+        .find(|step| step.action_class() == &ActionClass::ForceApplicationExit)
+        .unwrap();
+    assert!(!force.progress().dispatch().is_possibly_submitted());
+    assert!(child.is_running());
+    let _report = driver.shutdown(&mut TestIdle(bench.clock.clone()));
+}
+
+#[test]
+fn a_recovery_sample_at_grace_end_stops_force() {
+    check_force_at_grace_end(|bench, _, _| {
+        bench.sample(100 * GIBIBYTE, PressureState::Normal, Vec::new())
+    });
+}

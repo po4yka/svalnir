@@ -79,7 +79,7 @@
 46 crates/svalnir-agent/src/coordinator/tests/recording.rs
 27 crates/svalnir-agent/src/coordinator/tests/review.rs
 27 crates/svalnir-agent/src/coordinator/tests/settle.rs
-65 crates/svalnir-agent/src/coordinator/tests/stop.rs
+63 crates/svalnir-agent/src/coordinator/tests/stop.rs
 158 crates/svalnir-agent/src/coordinator/tests/support.rs
 8 crates/svalnir-agent/src/coordinator/tests/user_protections.rs
 13 crates/svalnir-agent/src/coordinator/tests/volatile.rs
@@ -95,7 +95,7 @@
 84 crates/svalnir-agent/src/executor/fs/mod.rs
 209 crates/svalnir-agent/src/executor/fs/model.rs
 92 crates/svalnir-agent/src/executor/fs/native.rs
-300 crates/svalnir-agent/src/executor/fs/remove.rs
+297 crates/svalnir-agent/src/executor/fs/remove.rs
 102 crates/svalnir-agent/src/executor/fs/resolve.rs
 283 crates/svalnir-agent/src/executor/fs/tests.rs
 29 crates/svalnir-agent/src/executor/fs/tests/hard_links.rs

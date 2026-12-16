@@ -1764,9 +1764,9 @@ fn a_batch_does_each_step_in_its_sequence() {
 #[test]
 fn a_stop_between_targets_leaves_the_later_targets_not_started() {
     let fixture = Fixture::new();
-    // The first check permits the first target. The second check stops.
+    // Two checks permit the first target. The third check stops.
     let checks = AtomicU32::new(0);
-    let stop = move || (checks.fetch_add(1, Ordering::SeqCst) >= 1).then_some(Stop::Canceled);
+    let stop = move || (checks.fetch_add(1, Ordering::SeqCst) >= 2).then_some(Stop::Canceled);
 
     let (outcome, files) = batch(&fixture, &["a.bin", "b.bin", "c.bin"], &stop);
 
@@ -3311,8 +3311,8 @@ fn a_stop_inside_a_directory_target_issues_no_later_call_and_reports_the_part_th
     let receipt: DispatchReceipt = receipt();
     let step = AdmittedStep::new(&envelope, &receipt).unwrap();
     // The executor reads the signal before each directory below the
-    // target. The second reading stops.
-    let signal = stop_from(2);
+    // target and before the target itself. The third reading stops.
+    let signal = stop_from(3);
 
     let outcome = fixture
         .executor()
@@ -3381,9 +3381,9 @@ fn a_stop_inside_a_directory_target_stops_the_batch() {
         .iter()
         .map(|envelope| AdmittedStep::new(envelope, &receipt).unwrap())
         .collect();
-    // The first reading is that of the batch before the tree. The third
+    // The batch and the target have one reading each. The fourth
     // reading is before the second directory of the tree.
-    let stop = stop_from(3);
+    let stop = stop_from(4);
 
     let outcome: BatchOutcome = fixture
         .executor()
@@ -4149,4 +4149,25 @@ fn a_marker_that_appears_after_the_measurement_stops_the_removal_with_an_admitte
 
     assert_eq!(failure_code(&outcome.result), code::NESTED_REPOSITORY);
     assert!(tree.join("a").join(".git").exists());
+}
+
+#[test]
+fn cancellation_after_enumeration_keeps_every_file_of_a_flat_directory() {
+    let fixture = Fixture::new();
+    let tree = fixture.root.join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("one"), b"one").unwrap();
+    let before = listing(&tree);
+    let envelope = fixture.envelope(ActionClass::DeleteSelectedFiles, "tree");
+    let receipt = receipt();
+    let step = AdmittedStep::new(&envelope, &receipt).unwrap();
+    let outcome = fixture
+        .executor()
+        .execute_step_until(&fixture.roots(), step, &stop_from(1))
+        .unwrap();
+    assert_eq!(outcome.result.effect, TargetEffect::Skipped);
+    assert_eq!(outcome.result.stop_reason, StopReason::Canceled);
+    assert_eq!(outcome.result.dispatch, DispatchState::NotSubmitted);
+    assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
+    assert_eq!(listing(&tree), before);
 }

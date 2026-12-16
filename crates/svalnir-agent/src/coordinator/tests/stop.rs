@@ -400,11 +400,13 @@ fn a_query_and_a_cancel_are_answered_while_an_executor_call_runs() {
     // cancel that the driver ignored fails the test and does not hang it.
     drop(release);
     let view = driver.join().unwrap();
-    // The call that was issued ended with its real result, and the next
-    // target was not dispatched.
-    assert!(!first.exists());
+    assert!(first.exists());
     assert!(second.exists());
-    assert_eq!(view.operation.state(), &OperationState::Partial);
+    assert_eq!(
+        view.operation.steps()[0].results()[0].dispatch,
+        DispatchState::NotSubmitted
+    );
+    assert_eq!(view.operation.state(), &OperationState::NoAction);
     assert_eq!(
         view.operation.steps()[1].results()[0].stop_reason,
         StopReason::Canceled
@@ -485,7 +487,7 @@ fn a_cancel_during_the_call_of_a_directory_target_stops_before_its_first_entry()
 }
 
 /// A filesystem executor whose stop signal gets a cancel of the operation
-/// immediately before its second reading.
+/// immediately before its third reading.
 #[derive(Debug)]
 struct CancelInside {
     inner: crate::executor::fs::FsExecutor,
@@ -511,7 +513,7 @@ impl super::super::FilesystemExecutor for CancelInside {
             let reading = self
                 .readings
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if reading == 1
+            if reading == 2
                 && let Some((handle, operation_id)) = self.cancel.lock().unwrap().as_ref()
             {
                 handle.cancel(operation_id);

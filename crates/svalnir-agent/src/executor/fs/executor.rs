@@ -485,6 +485,9 @@ impl FsExecutor {
             return Draft::refused(Refusal::skipped(Cause::eligibility(code::LOCKED_OBJECT)));
         }
         if is_trash {
+            if let Some(stop) = signal.check() {
+                return Draft::stopped(stop);
+            }
             return self.move_to_trash(&located);
         }
         if let Err(refusal) = check_removal(&located, step.file().charge, class) {
@@ -492,6 +495,9 @@ impl FsExecutor {
         }
         match located.metadata.kind {
             Kind::File | Kind::Symlink => {
+                if let Some(stop) = signal.check() {
+                    return Draft::stopped(stop);
+                }
                 let outcome: EntryOutcome = remove_file(&located, &self.injection);
                 let mut work = ProcessedWork::none();
                 if matches!(outcome, EntryOutcome::Removed { .. }) {

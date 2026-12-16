@@ -764,8 +764,6 @@ struct Removal<'a> {
     stop: &'a dyn StopSignal,
     /// The stop that the signal gave. It stays for each later entry.
     stopped: Option<Stop>,
-    /// Whether the removal started the target directory.
-    started: bool,
     /// The entries that were started after the last reading of the signal.
     since_check: u32,
     called: bool,
@@ -880,13 +878,9 @@ impl Removal<'_> {
         attempt
     }
 
-    /// Reads the stop signal when a reading is due. The caller of the
-    /// executor read the signal immediately before the target, so the
-    /// target directory itself has no reading.
+    /// Read the stop signal after enumeration and at each directory.
     fn stop_before(&mut self, snapshot: &Snapshot) -> Option<Stop> {
-        let is_target: bool = !self.started;
-        self.started = true;
-        if self.stopped.is_some() || is_target {
+        if self.stopped.is_some() {
             return self.stopped;
         }
         self.since_check = self.since_check.saturating_add(1);
@@ -1175,7 +1169,6 @@ pub(super) fn remove_tree(
         injection,
         stop,
         stopped: None,
-        started: false,
         since_check: 0,
         called: false,
         work: ProcessedWork::none(),

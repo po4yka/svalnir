@@ -1544,7 +1544,11 @@ fn stop_batches(
     let mut lock: Option<plan_store::StopLock> = Some(lock);
     let mut entries: Vec<BatchEntry> = Vec::new();
     let mut statuses: Vec<ExitStatus> = Vec::new();
+    let interrupt = &invocation.environment.interrupt;
     for (index, batch_keys) in keys.iter().enumerate() {
+        if interrupt.is_requested() || interrupt.stop_signal().is_some() {
+            break;
+        }
         let step: Result<Option<(BatchEntry, ExitStatus)>, CommandFailure> = batch_step(
             arguments,
             invocation,
@@ -1579,7 +1583,11 @@ fn stop_batches(
         }
     }
     // No batch gave a plan, as for a single plan with no permitted target.
-    if entries.is_empty() {
+    let stopped = interrupt
+        .stop_signal()
+        .map(crate::interrupt::StopSignal::exit_status)
+        .or_else(|| interrupt.is_requested().then_some(ExitStatus::Interrupted));
+    if entries.is_empty() && stopped.is_none() {
         return Err(stop_error(
             batches.key,
             "target_not_eligible",
@@ -1588,7 +1596,7 @@ fn stop_batches(
         )
         .into());
     }
-    let status: ExitStatus = batch_status(&statuses);
+    let status = stopped.unwrap_or_else(|| batch_status(&statuses));
     let view = BatchView {
         batches: count,
         plans: entries,

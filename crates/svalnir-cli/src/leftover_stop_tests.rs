@@ -520,3 +520,26 @@ fn a_batch_with_only_protected_leftovers_is_skipped_and_the_next_one_planned() {
     drop(lock);
     assert!(!child.has_exited(), "the command signaled the child");
 }
+
+#[test]
+fn an_interrupted_no_wait_batch_does_not_submit_another_plan() {
+    let world = world_with_long_plans();
+    let child = spawn_child(false);
+    let mut environment = world.environment.clone();
+    many_leftovers(&mut environment, &child, 130);
+    let (interrupt, flag) = crate::interrupt::Interrupt::manual();
+    environment.interrupt = interrupt;
+    let _lock = silent_agent(&world);
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    let result = json(&environment, &BATCH_STOP);
+    assert_eq!(result.status, ExitStatus::Interrupted, "{}", result.stdout);
+    assert_eq!(result.result()["plans"], serde_json::json!([]));
+    assert!(
+        crate::commands::plan_store::load_stop(
+            &environment,
+            &crate::commands::plan_store::StopKey::Sessions("closed".to_owned()),
+        )
+        .unwrap()
+        .is_none()
+    );
+}

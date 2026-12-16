@@ -636,6 +636,9 @@ pub(crate) fn run_to(
     // From the admission on, Ctrl+C does not end this process: it can be
     // the executor of the operation.
     invocation.environment.interrupt.arm();
+    if matches!(delivery, Delivery::Collect(_)) && invocation.environment.interrupt.is_requested() {
+        return Ok(ExitStatus::Interrupted);
+    }
     let applied: Applied = execution::apply(&ExecutionInput {
         environment: invocation.environment,
         plan: flow.plan,

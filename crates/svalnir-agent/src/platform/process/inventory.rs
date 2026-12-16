@@ -737,6 +737,18 @@ pub fn generation_id(
     ProcessGenerationId::new(format!("pg-{}-{}", pid.get(), start_time.get()))
 }
 
+pub fn individual_membership(
+    generation: &ProcessGenerationId,
+) -> Result<svalnir_core::id::MembershipSnapshotId, IdError> {
+    svalnir_core::id::MembershipSnapshotId::new(format!("ms-{generation}-1"))
+}
+
+pub(crate) fn application_instance(
+    info: &RawProcessInfo,
+) -> Result<ApplicationInstanceId, IdError> {
+    ApplicationInstanceId::new(format!("app-{}-{}", info.pid.get(), info.start_time.get()))
+}
+
 /// The running applications whose registered process is a recorded process
 /// generation with the same executable path.
 fn registered_applications(
@@ -771,11 +783,7 @@ fn registered_applications(
         registered.insert(
             application.pid,
             RegisteredApplication {
-                instance_id: ApplicationInstanceId::new(format!(
-                    "app-{}-{}",
-                    entry.info.pid.get(),
-                    entry.info.start_time.get()
-                ))?,
+                instance_id: application_instance(&entry.info)?,
                 bundle_identifier: bundle_identifier.clone(),
                 start_time: entry.info.start_time,
                 active: application.active,

@@ -52,7 +52,7 @@ use svalnir_agent::platform::process::{
     ForegroundState, ProcessRecord, ProcessSnapshot, control_plane_of_this_process,
 };
 use svalnir_core::action::{Plan, TargetBinding};
-use svalnir_core::id::{ApplicationInstanceId, MembershipSnapshotId, PlanId, RequestId};
+use svalnir_core::id::{ApplicationInstanceId, PlanId, RequestId};
 use svalnir_core::plan::{
     MAX_LEFTOVER_TARGETS, PlanBuildError, PlanOutcome, StopKind, StopLimits, StopStrategy,
     check_expiry, explain, manual_plan_lifetime,
@@ -329,10 +329,9 @@ fn process_candidate(
     let processes: Vec<ProcessIdentity> = vec![identity];
     Ok(ApplicationCandidate {
         hard_protection: hard_protection(&processes, &protection),
-        membership_snapshot: MembershipSnapshotId::new(format!(
-            "ms-{}-1",
-            record.identity.generation_id
-        ))
+        membership_snapshot: svalnir_agent::platform::process::individual_membership(
+            &record.identity.generation_id,
+        )
         .map_err(|_| session::identity_error())?,
         foreground: match record.foreground {
             ForegroundState::Foreground => ForegroundStatus::Foreground,

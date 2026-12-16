@@ -391,7 +391,7 @@
 11 crates/svalnir-cli/src/history_prune_tests.rs
 33 crates/svalnir-cli/src/host.rs
 72 crates/svalnir-cli/src/interrupt.rs
-260 crates/svalnir-cli/src/intervention_tests.rs
+258 crates/svalnir-cli/src/intervention_tests.rs
 38 crates/svalnir-cli/src/leftover_stop_tests.rs
 55 crates/svalnir-cli/src/lib.rs
 8 crates/svalnir-cli/src/main.rs
@@ -412,7 +412,7 @@
 41 crates/svalnir-cli/src/worktree_tests.rs
 24 crates/svalnir-cli/tests/fault_authority.rs
 8 crates/svalnir-cli/tests/full_pipe.rs
-27 crates/svalnir-cli/tests/stop_signal.rs
+25 crates/svalnir-cli/tests/stop_signal.rs
 19 crates/svalnir-gui/examples/process_read_cost.rs
 51 crates/svalnir-gui/src/actions/browser.rs
 304 crates/svalnir-gui/src/actions/cleanup.rs

@@ -231,6 +231,21 @@ enum Subject {
     Process,
 }
 
+fn individual_target(envelope: &RequestEnvelope) -> bool {
+    let TargetBinding::Application(binding) = &envelope.target.binding else {
+        return false;
+    };
+    matches!(
+        envelope.trigger.class,
+        svalnir_core::action::TriggerClass::Manual
+    ) && matches!(
+        envelope.principal.role,
+        svalnir_core::action::ClientRole::Cli
+    ) && matches!(binding.members.as_slice(), [member] if
+            crate::platform::process::individual_membership(&member.generation_id)
+                .is_ok_and(|membership| membership == binding.membership))
+}
+
 fn backend_of(kind: StepKind, subject: Subject, member: &ProcessIdentity) -> Backend<'_> {
     if subject == Subject::Process {
         // The one process of a process target has no application and no
@@ -792,6 +807,9 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
                 Some(Prior::Running) | None => {}
             }
             match backend_of(kind, subject, member) {
+                Backend::Follow if individual_target(envelope) => {
+                    second.push((index, member, Backend::Signal));
+                }
                 Backend::Follow => {
                     followers.push((index, member, observe(&self.source, member)));
                 }
@@ -873,7 +891,12 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
         // the instance gets no call (`docs/INTERFACES.md` section 4).
         let membership_block: Option<Outcome> = match &envelope.target.binding {
             TargetBinding::Application(application) => {
-                match check_membership(&self.source, member, &application.members) {
+                match check_membership(
+                    &self.source,
+                    member,
+                    &application.members,
+                    individual_target(envelope),
+                ) {
                     MembershipCheck::Same => None,
                     MembershipCheck::Left => Some(Outcome::skipped(
                         Failure::eligibility(code::MEMBERSHIP_CHANGED),

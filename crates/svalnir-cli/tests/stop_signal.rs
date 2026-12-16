@@ -42,43 +42,24 @@ fn child_entry() {
 
 /// A child process that is killed and collected when the value is
 /// dropped, also when the test fails.
-struct ChildGuard(Child);
+struct ChildGuard(svalnir_agent::executor::owner::TestChild);
 
 impl ChildGuard {
     fn pid(&self) -> Pid {
-        Pid::new(i32::try_from(self.0.id()).unwrap()).unwrap()
+        self.0.pid()
     }
 
     fn has_exited(&mut self) -> bool {
-        self.0.try_wait().unwrap().is_some()
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        // `Child::kill` addresses only the child of this value.
-        drop(self.0.kill());
-        drop(self.0.wait());
+        self.0.has_exited().unwrap()
     }
 }
 
 /// Starts the target: the test binary, which ignores `SIGTERM`, so that
 /// only a force step ends it before its life ends.
 fn spawn_target() -> ChildGuard {
-    let program: PathBuf = std::env::current_exe().unwrap();
     let guard = ChildGuard(
-        Command::new("/bin/sh")
-            .args(["-c", "trap '' TERM; exec \"$0\" \"$@\""])
-            .arg(&program)
-            .args(["--ignored", "--exact", CHILD_TEST])
-            .env(CHILD_VARIABLE, "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
+        svalnir_agent::executor::owner::TestChild::spawn(CHILD_TEST, CHILD_VARIABLE, true).unwrap(),
     );
-    // The target is the test binary, not the shell.
     let source = DarwinProcessSource::new();
     let limit: Instant = Instant::now() + Duration::from_secs(10);
     loop {

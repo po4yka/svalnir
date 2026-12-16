@@ -56,6 +56,7 @@ pub(super) fn check_membership<S: ProcessSource>(
     source: &S,
     member: &ProcessIdentity,
     members: &[ProcessIdentity],
+    individual: bool,
 ) -> MembershipCheck {
     match &member.association {
         // A process with no membership is the one process of a process
@@ -72,6 +73,22 @@ pub(super) fn check_membership<S: ProcessSource>(
             attribution: AttributionMethod::ResponsibleProcess,
             ..
         } => {
+            if individual {
+                let Ok(pid) = source.responsible_pid(member.pid) else {
+                    return MembershipCheck::Unknown;
+                };
+                let Ok(info) = source.process_info(pid) else {
+                    return MembershipCheck::Unknown;
+                };
+                return if pid != member.pid && info.pid == pid && !info.zombie
+                    && info.start_time <= member.start_time
+                    && crate::platform::process::application_instance(&info).as_ref() == Ok(instance_id)
+                {
+                    MembershipCheck::Same
+                } else {
+                    MembershipCheck::Left
+                };
+            }
             let owner = members.iter().find(|candidate| {
                 matches!(
                     &candidate.association,

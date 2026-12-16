@@ -2278,3 +2278,43 @@ fn the_hard_refusals_apply_to_a_target_of_one_process() {
         assert_all_skipped(&host, &report, expected, &ErrorFamily::Eligibility);
     }
 }
+
+#[test]
+fn an_individually_selected_helper_requires_its_original_responsible_generation() {
+    use svalnir_core::action::TargetBinding;
+    let mut request = content(
+        ActionClass::RequestApplicationExit,
+        Escalation::None,
+        vec![member(101, 11, helper())],
+        USER,
+    );
+    let TargetBinding::Application(binding) = &mut request.target.binding else {
+        panic!()
+    };
+    let selected = &mut binding.members[0];
+    let ProcessAssociation::Application { instance_id, .. } = &mut selected.association else {
+        panic!()
+    };
+    *instance_id = svalnir_core::id::ApplicationInstanceId::new(format!(
+        "app-100-{}",
+        super::fake::start_time(10).get()
+    ))
+    .unwrap();
+    binding.instance_id = instance_id.clone();
+    binding.membership =
+        crate::platform::process::individual_membership(&selected.generation_id).unwrap();
+    let envelope = Checked::new(request).unwrap();
+    let host = Host::new().with_process(100, 10).with_process(101, 11);
+    host.change(|world| {
+        world.responsible.insert(101, 100);
+    });
+    let _observation = observing(begin(&host, &envelope));
+    assert_eq!(host.calls(), vec![NativeCall::Signal(101, TERM)]);
+    let replaced = Host::new().with_process(100, 11).with_process(101, 11);
+    replaced.change(|world| {
+        world.responsible.insert(101, 100);
+    });
+    let report = finished(begin(&replaced, &envelope));
+    assert_eq!(replaced.calls(), Vec::<NativeCall>::new());
+    assert_eq!(code_of(&report.members[0].result), code::MEMBERSHIP_CHANGED);
+}

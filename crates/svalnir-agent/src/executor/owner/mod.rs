@@ -50,3 +50,8 @@ pub use verify::{
     ExecutableKind, ExecutableProblem, examine_executable, examine_program, executable_kind,
 };
 pub(crate) use verify::{ensure_trusted_directories, object_of, trusted_kind};
+
+#[cfg(feature = "test-support")]
+mod test_child;
+#[cfg(feature = "test-support")]
+pub use test_child::TestChild;

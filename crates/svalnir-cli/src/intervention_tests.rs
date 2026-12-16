@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2027,11 +2027,11 @@ fn child_entry() {
 
 /// A child process that is killed and collected when the value is
 /// dropped.
-pub(super) struct ChildGuard(Child);
+pub(super) struct ChildGuard(svalnir_agent::executor::owner::TestChild);
 
 impl ChildGuard {
     pub(super) fn pid(&self) -> Pid {
-        Pid::new(i32::try_from(self.0.id()).unwrap()).unwrap()
+        self.0.pid()
     }
 
     /// The target ID of the child: its process generation.
@@ -2043,47 +2043,17 @@ impl ChildGuard {
     }
 
     pub(super) fn has_exited(&mut self) -> bool {
-        self.0.try_wait().unwrap().is_some()
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        // `Child::kill` addresses only the child of this value.
-        drop(self.0.kill());
-        drop(self.0.wait());
+        self.0.has_exited().unwrap()
     }
 }
 
 /// Starts a child of this test. With `ignores_term`, the shell sets the
 /// disposition of `SIGTERM` and replaces itself with the test binary.
 pub(super) fn spawn_child(ignores_term: bool) -> ChildGuard {
-    let program = std::env::current_exe().unwrap();
-    let arguments = ["--ignored", "--exact", CHILD_TEST];
-    let configure = |command: &mut Command| {
-        command
-            .env(CHILD_VARIABLE, "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-    };
-    let guard: ChildGuard = if ignores_term {
-        let mut command = Command::new("/bin/sh");
-        configure(&mut command);
-        ChildGuard(
-            command
-                .args(["-c", "trap '' TERM; exec \"$0\" \"$@\""])
-                .arg(&program)
-                .args(arguments)
-                .spawn()
-                .unwrap(),
-        )
-    } else {
-        let mut command = Command::new(&program);
-        configure(&mut command);
-        ChildGuard(command.args(arguments).spawn().unwrap())
-    };
-    // The child is the test binary, not the shell, before it is a target.
+    let guard = ChildGuard(
+        svalnir_agent::executor::owner::TestChild::spawn(CHILD_TEST, CHILD_VARIABLE, ignores_term)
+            .unwrap(),
+    );
     let source = DarwinProcessSource::new();
     let limit: Instant = Instant::now() + Duration::from_secs(10);
     loop {

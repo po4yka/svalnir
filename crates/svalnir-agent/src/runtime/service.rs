@@ -44,7 +44,7 @@ struct Shared {
     /// True when the stop is a request of the owner of the handle, and
     /// not a failure of the service.
     requested: AtomicBool,
-    fast: AtomicBool,
+    interval: Mutex<Duration>,
     /// The newest sample that the driver did not take. One sample: a new
     /// one replaces an old one, so the retained samples are bounded.
     slot: Mutex<Option<Sample>>,
@@ -52,6 +52,10 @@ struct Shared {
 }
 
 impl Shared {
+    fn interval(&self) -> MutexGuard<'_, Duration> {
+        self.interval.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn slot(&self) -> MutexGuard<'_, Option<Sample>> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -147,7 +151,6 @@ fn collect_loop<E>(
     shared: &Shared,
     collector: &mut dyn Collector,
     events: &Receiver<E>,
-    settings: &ServiceSettings,
     clock: &dyn AgentClock,
 ) {
     let agent_now = || clock.now().map(|time| time.clock.now);
@@ -177,11 +180,7 @@ fn collect_loop<E>(
         }
         shared.wake.notify_all();
 
-        let interval: Duration = if shared.fast.load(Ordering::SeqCst) {
-            settings.pressure_sample_interval
-        } else {
-            settings.sample_interval
-        };
+        let interval = *shared.interval();
         // Wait in bounded parts, so that a stop request is read soon.
         while !shared.stop.load(Ordering::SeqCst) {
             let on_clock: Duration = agent_now()
@@ -233,6 +232,9 @@ pub fn run<E: Send>(
     clock: Arc<dyn AgentClock>,
 ) -> ShutdownReport {
     let shared: &Shared = &stop.0;
+    *shared.interval() = driver
+        .effective_interval(false)
+        .unwrap_or(settings.sample_interval);
     let collector_clock: Arc<dyn AgentClock> = Arc::clone(&clock);
     std::thread::scope(|scope| {
         // A panic in a tick stops the collector thread, so that the scope
@@ -248,7 +250,6 @@ pub fn run<E: Send>(
                     shared,
                     collector.as_mut(),
                     &events,
-                    &settings,
                     collector_clock.as_ref(),
                 );
             });
@@ -260,7 +261,13 @@ pub fn run<E: Send>(
         loop {
             let sample: Option<Sample> = shared.slot().take();
             let report: TickReport = driver.tick(sample);
-            shared.fast.store(report.fast_sampling, Ordering::SeqCst);
+            *shared.interval() = driver.effective_interval(report.fast_sampling).unwrap_or(
+                if report.fast_sampling {
+                    settings.pressure_sample_interval
+                } else {
+                    settings.sample_interval
+                },
+            );
             if shared.stop.load(Ordering::SeqCst) {
                 break;
             }

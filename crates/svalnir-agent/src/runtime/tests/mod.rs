@@ -2247,3 +2247,28 @@ fn a_pause_during_the_tick_stops_force() {
         child_sample(bench, member)
     });
 }
+
+#[test]
+fn the_collector_interval_changes_with_the_active_revision() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    let mut driver = bench.start();
+    assert_eq!(driver.effective_interval(false), None);
+    bench.text = config_text(&[
+        ("sample_interval = \"60s\"", "sample_interval = \"45s\""),
+        (
+            "pressure_sample_interval = \"5s\"",
+            "pressure_sample_interval = \"3s\"",
+        ),
+    ]);
+    bench.seed_authority();
+    driver.tick(None);
+    assert_eq!(
+        driver.effective_interval(false),
+        Some(Duration::from_secs(45))
+    );
+    assert_eq!(
+        driver.effective_interval(true),
+        Some(Duration::from_secs(3))
+    );
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+}

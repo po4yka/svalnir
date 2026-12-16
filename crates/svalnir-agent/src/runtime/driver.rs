@@ -810,6 +810,15 @@ impl Driver {
         let protect_foreground: bool = effective
             .as_ref()
             .is_none_or(|config| config.memory_guard().protect_foreground);
+        let agent = effective
+            .as_ref()
+            .unwrap_or(&self.settings.proposal)
+            .agent();
+        if let Ok(interval) =
+            Nanoseconds::try_from(agent.sample_interval.max(agent.pressure_sample_interval))
+        {
+            self.settings.sample_stale_after = Nanoseconds::new(interval.get().saturating_mul(3));
+        }
         self.effective = effective;
         let mut records = self.authority.records();
         if records
@@ -826,6 +835,15 @@ impl Driver {
         records.project_agents = agents;
         records.worktree_default_branches = branches;
         records.protect_foreground = protect_foreground;
+    }
+
+    pub(super) fn effective_interval(&self, fast: bool) -> Option<std::time::Duration> {
+        let agent = self.effective.as_ref()?.agent();
+        Some(if fast {
+            agent.pressure_sample_interval
+        } else {
+            agent.sample_interval
+        })
     }
 
     /// The inhibition of this instance: the later of the end of the

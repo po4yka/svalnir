@@ -2272,3 +2272,49 @@ fn the_collector_interval_changes_with_the_active_revision() {
     );
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }
+
+#[test]
+fn an_active_revision_shortens_a_collection_wait_that_already_started() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    let driver = bench.start();
+    let stop = StopHandle::new();
+    let _stop_at_end = StopAtEnd(stop.clone());
+    let collections = Arc::new(AtomicU64::new(0));
+    let collector = Box::new(QuietCollector {
+        clock: bench.clock.clone(),
+        collections: Arc::clone(&collections),
+    });
+    let (_events, receiver) = std::sync::mpsc::sync_channel::<()>(1);
+    let settings = ServiceSettings {
+        sample_interval: Duration::from_secs(120),
+        pressure_sample_interval: Duration::from_secs(60),
+        idle_interval: Duration::from_millis(20),
+    };
+    let service_stop = stop.clone();
+    let clock: Arc<dyn AgentClock> = Arc::new(bench.clock.clone());
+    let service = std::thread::spawn(move || {
+        run(driver, collector, receiver, settings, &service_stop, clock)
+    });
+    let wait = |count| {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while collections.load(Ordering::SeqCst) < count {
+            assert!(
+                Instant::now() < limit,
+                "the collector did not take sample {count}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(1);
+    bench.text = config_text(&[
+        ("sample_interval = \"60s\"", "sample_interval = \"2s\""),
+        (
+            "pressure_sample_interval = \"5s\"",
+            "pressure_sample_interval = \"1s\"",
+        ),
+    ]);
+    bench.seed_authority();
+    wait(2);
+    stop.request_stop();
+    assert!(service.join().unwrap().clean);
+}

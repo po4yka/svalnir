@@ -180,7 +180,6 @@ fn collect_loop<E>(
         }
         shared.wake.notify_all();
 
-        let interval = *shared.interval();
         // Wait in bounded parts, so that a stop request is read soon.
         while !shared.stop.load(Ordering::SeqCst) {
             let on_clock: Duration = agent_now()
@@ -188,6 +187,7 @@ fn collect_loop<E>(
                 .and_then(|(now, then)| now.checked_duration_since(then))
                 .map_or(Duration::ZERO, Duration::from);
             let elapsed: Duration = collected_at.elapsed().max(on_clock);
+            let interval = *shared.interval();
             if elapsed >= interval {
                 break;
             }

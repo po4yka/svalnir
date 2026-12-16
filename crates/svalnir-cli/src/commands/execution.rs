@@ -868,23 +868,15 @@ fn read_authority_record(
     let stored = journal
         .agent_record::<AuthorityState>(AgentRecord::Authority)
         .map_err(|error| journal_error(&error))?;
-    match stored {
-        Some(stored) if stored.record.principal == session::current_uid() => {
-            authority.records().state = Some(stored.record);
-            Ok(stored.revision)
-        }
-        Some(stored) => {
-            authority.records().state = None;
-            Ok(stored.revision)
-        }
-        None => {
-            authority.records().state = None;
-            // A journal with no record has the revision 0, so the first
-            // record that a client writes changes the revision and is
-            // read.
-            Ok(0)
-        }
-    }
+    let revision = stored.as_ref().map_or(0, |value| value.revision);
+    let state = stored
+        .map(|value| value.record)
+        .filter(|record| record.principal == session::current_uid());
+    authority
+        .records()
+        .install_state(journal, state, Some(revision))
+        .map_err(|error| journal_error(&error))?;
+    Ok(revision)
 }
 
 /// Stops a coordinator as the agent stops at a stop signal: it claims no

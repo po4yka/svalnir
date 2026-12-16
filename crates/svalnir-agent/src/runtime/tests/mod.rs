@@ -2228,3 +2228,22 @@ fn a_recovery_sample_at_grace_end_stops_force() {
         bench.sample(100 * GIBIBYTE, PressureState::Normal, Vec::new())
     });
 }
+
+#[test]
+fn a_pause_during_the_tick_stops_force() {
+    check_force_at_grace_end(|bench, active, member| {
+        let now = bench.clock.now();
+        let mut journal = bench.journal();
+        bench.footprint_hook.set(move || {
+            journal
+                .put_agent_record(
+                    AgentRecord::Authority,
+                    &paused(&active, now),
+                    None,
+                    wall(now),
+                )
+                .unwrap();
+        });
+        child_sample(bench, member)
+    });
+}

@@ -16,7 +16,7 @@ use svalnir_core::authority::ActionGrant;
 use svalnir_core::config::UserLayout;
 use svalnir_core::grant::{
     ActionRequest, AuthorityState, Authorization, AuthorizationContext, ControlClock,
-    IncidentBudget, InstanceInhibition, Refusal, authorize,
+    IncidentBudget, InstanceInhibition, Refusal, RefusalReason, authorize,
 };
 use svalnir_core::id::{IncidentId, PlanId};
 use svalnir_core::plan::{CleanupMode, PlanMode};
@@ -32,6 +32,7 @@ use crate::coordinator::{
     AuthoritySource, ForegroundCheck, RevisionSnapshot, TimeReading, TriggerStanding,
 };
 use crate::executor::fs::ApprovedRoots;
+use crate::journal::{AgentRecord, OperationJournal, OperationJournalError};
 use crate::protection::ProtectedLocations;
 use crate::rules::projects::{
     AgentListing, AgentStatus as _, LazyAgents, PROJECT_RULE_ID, PaseoAgents, UnitRecheck,
@@ -51,6 +52,8 @@ pub struct AuthorityRecords {
     /// record that this build can use: each automatic step is then
     /// refused, and so is each manual step, which needs a policy revision.
     pub state: Option<AuthorityState>,
+    revision_reader: Option<Box<OperationJournal>>,
+    revision: Option<u64>,
     /// The inhibitions of this instance.
     pub inhibition: InstanceInhibition,
     /// The rule registry.
@@ -117,11 +120,45 @@ impl fmt::Debug for AuthorityRecords {
 }
 
 impl AuthorityRecords {
+    pub fn install_state(
+        &mut self,
+        journal: &OperationJournal,
+        state: Option<AuthorityState>,
+        revision: Option<u64>,
+    ) -> Result<(), OperationJournalError> {
+        self.revision = None;
+        self.state = None;
+        if self
+            .revision_reader
+            .as_ref()
+            .is_none_or(|reader| reader.path() != journal.path())
+        {
+            self.revision_reader =
+                Some(Box::new(OperationJournal::open_read_only(journal.path())?));
+        }
+        self.revision = revision;
+        self.state = state;
+        Ok(())
+    }
+
+    fn revision_is_current(&self) -> bool {
+        self.revision_reader
+            .as_ref()
+            .zip(self.revision)
+            .is_some_and(|(reader, expected)| {
+                reader
+                    .agent_record_revision(AgentRecord::Authority)
+                    .is_ok_and(|current| current == expected)
+            })
+    }
+
     /// Records with no authority, no incident, and no trigger.
     pub fn new(principal: Uid, registry: Box<dyn RuleRegistry + Send>) -> Self {
         Self {
             principal,
             state: None,
+            revision_reader: None,
+            revision: None,
             inhibition: InstanceInhibition::default(),
             registry,
             incidents: Vec::new(),
@@ -186,7 +223,16 @@ impl AuthoritySource for SharedAuthority {
                 wall: time.wall,
             },
         };
-        authorize(&context, request)
+        let authorization = authorize(&context, request)?;
+        if !records.revision_is_current() {
+            return Err(Refusal {
+                reason: RefusalReason::PolicyRevisionMismatch,
+                stage: request.stage.clone(),
+                plan_id: request.plan.plan_id.clone(),
+                step_id: request.step_id.clone(),
+            });
+        }
+        Ok(authorization)
     }
 
     fn revisions(&self, mode: PlanMode, time: &TimeReading) -> RevisionSnapshot {

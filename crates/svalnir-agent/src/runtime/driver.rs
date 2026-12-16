@@ -771,6 +771,15 @@ impl Driver {
             self.authority_revision = None;
             self.authority_unread = true;
         }
+        self.install_policy(state, effective);
+        true
+    }
+
+    fn install_policy(
+        &mut self,
+        state: Option<AuthorityState>,
+        effective: Option<ValidatedConfig>,
+    ) {
         // The layouts of the configuration in effect, for the check of a
         // unit of `project.dependency-directory` before its step.
         let layouts: Vec<svalnir_core::config::UserLayout> = effective
@@ -803,13 +812,20 @@ impl Driver {
             .is_none_or(|config| config.memory_guard().protect_foreground);
         self.effective = effective;
         let mut records = self.authority.records();
-        records.state = state;
+        if records
+            .install_state(&self.records, state, self.authority_revision)
+            .is_err()
+        {
+            self.authority_revision = None;
+            self.authority_unread = true;
+            self.policy.problem = Some("authority_record_not_readable".to_owned());
+            return;
+        }
         records.project_layouts = layouts;
         records.protections = protections;
         records.project_agents = agents;
         records.worktree_default_branches = branches;
         records.protect_foreground = protect_foreground;
-        true
     }
 
     /// The inhibition of this instance: the later of the end of the

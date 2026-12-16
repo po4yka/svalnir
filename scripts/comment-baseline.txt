@@ -357,7 +357,7 @@
 41 crates/svalnir-cli/src/commands/duplicates.rs
 188 crates/svalnir-cli/src/commands/evict.rs
 19 crates/svalnir-cli/src/commands/exclusions.rs
-285 crates/svalnir-cli/src/commands/execution.rs
+282 crates/svalnir-cli/src/commands/execution.rs
 6 crates/svalnir-cli/src/commands/explain.rs
 54 crates/svalnir-cli/src/commands/history.rs
 32 crates/svalnir-cli/src/commands/home.rs

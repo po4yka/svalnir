@@ -4,11 +4,9 @@ use svalnir_core::id::MembershipSnapshotId;
 use svalnir_core::policy::{
     ForegroundStatus, ProtectionContext, SessionProcessCandidate, process_target_protection,
 };
-use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::session::{
-    ProcessKey, RecordReading, SessionAttribution, SessionFacts, SessionReport, SessionStatus,
+    ProcessKey, RecordReading, SessionAttribution, SessionFacts, SessionReport,
 };
-use svalnir_core::time::WallTime;
 
 use super::{ForegroundState, ProcessRecord, ProcessSnapshot};
 
@@ -41,15 +39,22 @@ pub fn idle_session_candidates(
             Some(SessionProcessCandidate {
                 candidate_id,
                 kind: session.kind,
-                facts: SessionFacts::of(process),
+                facts: SessionFacts {
+                    idle: records
+                        .get(&agent)
+                        .and_then(RecordReading::record)
+                        .and_then(|record| {
+                            svalnir_core::session::IdleSessionEvidence::observe(
+                                agent,
+                                session.kind,
+                                record,
+                                snapshot.captured_at,
+                            )
+                        }),
+                    ..SessionFacts::of(process)
+                },
                 state: session.state,
                 agent_process: process.process == agent,
-                idle_for: records
-                    .get(&agent)
-                    .and_then(RecordReading::record)
-                    .filter(|record| record.status == SessionStatus::Idle)
-                    .and_then(|record| record.status_since)
-                    .and_then(|since| elapsed(since, snapshot.captured_at)),
                 foreground: match record.foreground {
                     ForegroundState::Foreground => ForegroundStatus::Foreground,
                     ForegroundState::Background => ForegroundStatus::Background,
@@ -61,13 +66,4 @@ pub fn idle_session_candidates(
             })
         })
         .collect()
-}
-
-fn elapsed(since: WallTime, now: WallTime) -> Option<Nanoseconds> {
-    let nanos = |time: WallTime| {
-        i128::from(time.unix_seconds()) * 1_000_000_000 + i128::from(time.subsecond_nanoseconds())
-    };
-    u64::try_from(nanos(now) - nanos(since))
-        .ok()
-        .map(Nanoseconds::new)
 }

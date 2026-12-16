@@ -500,6 +500,7 @@ mod tests {
             executable.path = LosslessPath::from_bytes("/usr/bin/python3").unwrap();
         }
         let facts = svalnir_core::session::SessionFacts {
+            idle: None,
             markers: svalnir_core::session::SessionMarkers::from_names(["GEMINI_CLI"]),
             attribution: svalnir_core::session::SessionAttribution::Detached,
             leftover: true,

@@ -73,6 +73,7 @@ fn a_stop_of_a_session_process_records_the_footprint_before_the_stop() {
     let mut content = process_stop_content("plan_1", member, Escalation::None, bench.clock.now());
     if let svalnir_core::action::TargetBinding::Process(binding) = &mut content.targets[0].binding {
         binding.session = Some(svalnir_core::session::SessionFacts {
+            idle: None,
             markers: svalnir_core::session::SessionMarkers::from_names(["GEMINI_CLI"]),
             attribution: svalnir_core::session::SessionAttribution::Detached,
             leftover: true,

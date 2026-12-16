@@ -154,3 +154,30 @@ fn the_project_name_is_the_last_component() {
     assert_eq!(name("/Users/a/Projects/beta/").as_deref(), Some("beta"));
     assert_eq!(name("/").as_deref(), None);
 }
+
+#[test]
+fn idle_evidence_requires_the_same_continuous_interval_and_session() {
+    use super::IdleSessionEvidence;
+    use crate::time::WallTime;
+    let key = agent(16_723, START_SECONDS);
+    let text = record(16_723, "Tue Dec  1 16:33:19 2026", r#""status":"idle","#);
+    let mut live = parse_record(RecordForm::ClaudeCodeV1, text.as_bytes(), key)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let now = WallTime::from_unix(1_796_150_000, 0).unwrap_or_else(|error| panic!("{error}"));
+    let Some(evidence) =
+        IdleSessionEvidence::observe(key, super::AgentKind::ClaudeCode, &live, now)
+    else {
+        panic!("missing idle evidence")
+    };
+    assert!(evidence.still_idle(key, &live, now));
+    assert!(!evidence.still_idle(agent(16_723, START_SECONDS + 1), &live, now));
+    assert!(!evidence.still_idle(key, &live, evidence.since));
+    live.status = SessionStatus::Busy;
+    assert!(!evidence.still_idle(key, &live, now));
+    live.status = SessionStatus::Idle;
+    live.status_since = Some(now);
+    assert!(!evidence.still_idle(key, &live, now));
+    live.status_since = Some(evidence.since);
+    live.session_id.push('x');
+    assert!(!evidence.still_idle(key, &live, now));
+}

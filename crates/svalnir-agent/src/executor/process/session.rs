@@ -1,13 +1,3 @@
-//! The check of the session facts of a leftover immediately before a
-//! signal.
-//!
-//! Owning specifications: `docs/RESOURCE_MODEL.md` section 11 and
-//! `docs/ACTION_CONTRACTS.md` section 8. A process target with sealed
-//! session facts is a leftover of a closed coding-agent session. Before
-//! each signal, the executor reads the marker, the parent chain, and the
-//! leftover condition again from a new session snapshot. A fact that is
-//! different, or that is not known, gives no signal.
-
 use svalnir_core::process::ProcessIdentity;
 use svalnir_core::session::{
     AgentLiveness, ProcessKey, SessionAttribution, SessionFacts, SessionReport, attribute_sessions,
@@ -33,7 +23,7 @@ pub(super) enum SessionCheck {
 
 /// Checks the session facts of `member` against the sealed facts `sealed`
 /// with a new session snapshot of `source`.
-pub(super) fn check_leftover<S: ProcessSource>(
+pub(super) fn check_session<S: ProcessSource>(
     source: &S,
     member: &ProcessIdentity,
     sealed: &SessionFacts,
@@ -47,8 +37,31 @@ pub(super) fn check_leftover<S: ProcessSource>(
         return SessionCheck::NotInReport;
     };
     let facts: SessionFacts = SessionFacts::of(current);
-    let idle_session: bool = sealed.attribution == SessionAttribution::Attached && !sealed.leftover;
-    if facts == *sealed && (facts.is_leftover() || idle_session) {
+    if let Some(idle) = &sealed.idle
+        && current.attribution == SessionAttribution::Attached
+    {
+        if current.agent != Some(idle.agent)
+            || current.markers != sealed.markers
+            || current.leftover
+        {
+            return SessionCheck::Changed;
+        }
+        let home = crate::platform::account::process_account_source()
+            .home_directory()
+            .ok()
+            .flatten();
+        let reading =
+            crate::platform::process::read_session_record(home.as_deref(), idle.kind, idle.agent);
+        let (Some(record), Ok(now)) = (reading.record(), source.wall_now()) else {
+            return SessionCheck::Unknown;
+        };
+        return if idle.still_idle(idle.agent, record, now) {
+            SessionCheck::Same
+        } else {
+            SessionCheck::Changed
+        };
+    }
+    if facts == *sealed && facts.is_leftover() {
         return SessionCheck::Same;
     }
     if current.markers != sealed.markers {

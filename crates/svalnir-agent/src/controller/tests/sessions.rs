@@ -5,7 +5,7 @@ use svalnir_core::observation::{MetricKind, Scope, Unit, metric};
 use svalnir_core::policy::ApplicationCandidate;
 use svalnir_core::policy::{ForegroundStatus, ProtectionFact, SessionProcessCandidate};
 use svalnir_core::process::{AttributionMethod, ProcessAssociation};
-use svalnir_core::quantity::{Bytes, Nanoseconds};
+use svalnir_core::quantity::Bytes;
 use svalnir_core::session::{
     AgentKind, SessionAttribution, SessionFacts, SessionMarkers, SessionState,
 };
@@ -29,13 +29,26 @@ fn idle_process(idle_minutes: u64, at: u64) -> SessionProcessCandidate {
         process,
         kind: AgentKind::ClaudeCode,
         facts: SessionFacts {
+            idle: Some(svalnir_core::session::IdleSessionEvidence {
+                agent: svalnir_core::session::ProcessKey {
+                    pid: svalnir_core::process::Pid::new(9021).unwrap(),
+                    start_time: svalnir_core::process::ProcessStartTime::new(1),
+                },
+                kind: AgentKind::ClaudeCode,
+                session_digest: svalnir_core::digest::ContentDigest::of_bytes(b"session"),
+                since: svalnir_core::time::WallTime::from_unix(10, 0).unwrap(),
+                observed_at: svalnir_core::time::WallTime::from_unix(
+                    10 + i64::try_from(idle_minutes * 60).unwrap(),
+                    0,
+                )
+                .unwrap(),
+            }),
             markers: SessionMarkers::from_names(["CLAUDE_CODE_CHILD_SESSION"]),
             attribution: SessionAttribution::Attached,
             leftover: false,
         },
         state: SessionState::Open,
         agent_process: false,
-        idle_for: Some(Nanoseconds::new(idle_minutes * 60 * 1_000_000_000)),
         foreground: ForegroundStatus::Background,
         footprint: observation(
             metric::PROCESS_FOOTPRINT_BYTES,

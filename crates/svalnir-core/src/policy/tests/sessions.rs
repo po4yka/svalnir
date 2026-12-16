@@ -10,7 +10,7 @@ use crate::policy::{
     SimulationInput, SimulationReport, TriggerState, plan_intervention, simulate,
 };
 use crate::process::{ProcessAssociation, Uid};
-use crate::quantity::{Bytes, Nanoseconds};
+use crate::quantity::Bytes;
 use crate::session::{AgentKind, SessionAttribution, SessionFacts, SessionMarkers, SessionState};
 use crate::state::PressureState;
 use crate::time::WallTime;
@@ -20,10 +20,6 @@ const IDLE_TABLE: &str =
 
 fn harness() -> Harness {
     Harness::with_config(&format!("{BASE_CONFIG}{IDLE_TABLE}"))
-}
-
-fn minutes(count: u64) -> Nanoseconds {
-    Nanoseconds::new(count * 60 * 1_000_000_000)
 }
 
 fn session_process(name: &str, footprint: u64, idle: u64, seconds: u64) -> SessionProcessCandidate {
@@ -47,13 +43,23 @@ fn session_process(name: &str, footprint: u64, idle: u64, seconds: u64) -> Sessi
         process: identity,
         kind: AgentKind::ClaudeCode,
         facts: SessionFacts {
+            idle: Some(crate::session::IdleSessionEvidence {
+                agent: crate::session::ProcessKey {
+                    pid: crate::process::Pid::new(9021).unwrap(),
+                    start_time: crate::process::ProcessStartTime::new(1),
+                },
+                kind: AgentKind::ClaudeCode,
+                session_digest: crate::digest::ContentDigest::of_bytes(b"session"),
+                since: WallTime::from_unix(10, 0).unwrap(),
+                observed_at: WallTime::from_unix(10 + i64::try_from(idle * 60).unwrap(), 0)
+                    .unwrap(),
+            }),
             markers: SessionMarkers::from_names(["CLAUDE_CODE_CHILD_SESSION"]),
             attribution: SessionAttribution::Attached,
             leftover: false,
         },
         state: SessionState::Open,
         agent_process: false,
-        idle_for: Some(minutes(idle)),
         foreground: ForegroundStatus::Background,
         hard_protection: ProtectionFact::NotProtected,
     }
@@ -202,7 +208,7 @@ fn a_session_shorter_than_the_idle_period_or_busy_gives_no_candidate() {
         ReasonDetail::SessionNotIdle,
     );
     let mut busy = session_process("node", GIB, 90, 0);
-    busy.idle_for = None;
+    busy.facts.idle = None;
     assert_excluded(busy, ReasonDetail::SessionNotIdle);
 }
 

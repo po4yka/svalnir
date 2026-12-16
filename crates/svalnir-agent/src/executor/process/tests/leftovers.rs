@@ -156,6 +156,7 @@ fn spawn(marker: bool) -> ChildGuard {
 
 fn leftover_facts() -> SessionFacts {
     SessionFacts {
+        idle: None,
         markers: SessionMarkers::from_names(["GEMINI_CLI"]),
         attribution: SessionAttribution::Detached,
         leftover: true,
@@ -193,6 +194,16 @@ fn envelope_content(mut planned: ProcessIdentity, facts: SessionFacts) -> Envelo
 
 fn idle_session_envelope(planned: ProcessIdentity) -> RequestEnvelope {
     let facts = SessionFacts {
+        idle: Some(svalnir_core::session::IdleSessionEvidence {
+            agent: svalnir_core::session::ProcessKey {
+                pid: Pid::new(9021).unwrap(),
+                start_time: svalnir_core::process::ProcessStartTime::new(1),
+            },
+            kind: svalnir_core::session::AgentKind::GeminiCli,
+            session_digest: svalnir_core::digest::ContentDigest::of_bytes(b"session"),
+            since: WallTime::from_unix(10, 0).unwrap(),
+            observed_at: WallTime::from_unix(5000, 0).unwrap(),
+        }),
         markers: SessionMarkers::from_names(["GEMINI_CLI"]),
         attribution: SessionAttribution::Attached,
         leftover: false,

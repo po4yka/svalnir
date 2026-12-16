@@ -662,7 +662,7 @@ fn a_file_target_binds_the_path_and_the_object_of_its_root() {
 fn a_plan_of_the_first_schema_version_is_refused_and_no_field_gets_a_default() {
     let plan = seal(file_content(&ActionClass::EvictRegenerableData));
     let value = serde_json::to_value(&plan).unwrap();
-    assert_eq!(value["content"]["schema_version"], json!(15));
+    assert_eq!(value["content"]["schema_version"], json!(16));
     assert_eq!(
         value["content"]["targets"][0]["binding"]["layout"],
         json!("layout-v1")
@@ -748,16 +748,38 @@ fn an_automatic_process_target_is_one_process_of_an_idle_session_only() {
         Plan::seal(content)
     };
     let attached = SessionFacts {
+        idle: Some(crate::session::IdleSessionEvidence {
+            agent: crate::session::ProcessKey {
+                pid: crate::process::Pid::new(9021).unwrap(),
+                start_time: crate::process::ProcessStartTime::new(1),
+            },
+            kind: crate::session::AgentKind::ClaudeCode,
+            session_digest: crate::digest::ContentDigest::of_bytes(b"session"),
+            since: WallTime::from_unix(10, 0).unwrap(),
+            observed_at: WallTime::from_unix(5000, 0).unwrap(),
+        }),
         markers: SessionMarkers::from_names(["CLAUDE_CODE_CHILD_SESSION"]),
         attribution: SessionAttribution::Attached,
         leftover: false,
     };
     let leftover = SessionFacts {
+        idle: None,
         attribution: SessionAttribution::Detached,
         leftover: true,
         ..attached.clone()
     };
     with(TriggerClass::GlobalCriticalMemory, Some(attached.clone())).unwrap();
+    let missing = SessionFacts {
+        idle: None,
+        ..attached.clone()
+    };
+    assert_eq!(
+        with(TriggerClass::GlobalCriticalMemory, Some(missing)).unwrap_err(),
+        PlanError::Binding
+    );
+    let mut encoded = serde_json::to_value(&attached).unwrap();
+    encoded.as_object_mut().unwrap().remove("idle");
+    assert!(serde_json::from_value::<SessionFacts>(encoded).is_err());
     assert_eq!(
         with(TriggerClass::GlobalCriticalMemory, Some(leftover.clone())).unwrap_err(),
         PlanError::Binding

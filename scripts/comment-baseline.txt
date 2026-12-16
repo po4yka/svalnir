@@ -117,8 +117,8 @@
 82 crates/svalnir-agent/src/executor/process/mod.rs
 27 crates/svalnir-agent/src/executor/process/native.rs
 101 crates/svalnir-agent/src/executor/process/record.rs
-19 crates/svalnir-agent/src/executor/process/session.rs
-262 crates/svalnir-agent/src/executor/process/step.rs
+10 crates/svalnir-agent/src/executor/process/session.rs
+261 crates/svalnir-agent/src/executor/process/step.rs
 44 crates/svalnir-agent/src/executor/process/tests/children.rs
 40 crates/svalnir-agent/src/executor/process/tests/fake.rs
 23 crates/svalnir-agent/src/executor/process/tests/leftovers.rs

@@ -55,7 +55,6 @@ pub struct SessionProcessCandidate {
     pub facts: SessionFacts,
     pub state: SessionState,
     pub agent_process: bool,
-    pub idle_for: Option<Nanoseconds>,
     pub foreground: ForegroundStatus,
     pub footprint: Observation<Bytes>,
     pub hard_protection: ProtectionFact,
@@ -1201,9 +1200,13 @@ impl<'a> ApplicationChecks<'a> {
             (SessionAttribution::Attached, SessionState::Open)
                 if marked && !candidate.facts.leftover =>
             {
-                let idle: bool = candidate
-                    .idle_for
-                    .is_some_and(|idle_for| idle_for >= nanoseconds(entry.idle_period));
+                let idle: bool = candidate.facts.idle.as_ref().is_some_and(|evidence| {
+                    evidence.kind == candidate.kind
+                        && evidence.agent.pid != candidate.process.pid
+                        && evidence
+                            .duration()
+                            .is_some_and(|elapsed| elapsed >= nanoseconds(entry.idle_period))
+                });
                 if !idle {
                     add(Reason::TargetNotEligible, Detail::SessionNotIdle);
                 }

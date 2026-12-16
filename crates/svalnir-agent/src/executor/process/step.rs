@@ -36,7 +36,7 @@ use super::control::{
 use super::identity::{GenerationState, Revalidation, observe, revalidate};
 use super::membership::{MembershipCheck, check_membership};
 use super::record::{ExecutorError, Failure, Outcome, RecordBase, code};
-use super::session::{SessionCheck, check_leftover};
+use super::session::{SessionCheck, check_session};
 use crate::platform::process::{ProcessSource, QueryFailure};
 
 /// The number of consecutive polls with no clock value after which an
@@ -852,12 +852,11 @@ impl<S: ProcessSource, C: ProcessControl, K: StepClock> ProcessExecutor<S, C, K>
     /// fact that is different or not known permits no call; a process
     /// that exited is still reported as exited by the identity check.
     fn fact_block(&self, envelope: &RequestEnvelope, member: &ProcessIdentity) -> Option<Outcome> {
-        // The session facts of a leftover.
         let session_block: Option<Outcome> = match &envelope.target.binding {
             TargetBinding::Process(ProcessBinding {
                 session: Some(sealed),
                 ..
-            }) => match check_leftover(&self.source, member, sealed) {
+            }) => match check_session(&self.source, member, sealed) {
                 SessionCheck::Same => None,
                 SessionCheck::Changed => Some(Outcome::skipped(
                     Failure::eligibility(code::SESSION_CHANGED),

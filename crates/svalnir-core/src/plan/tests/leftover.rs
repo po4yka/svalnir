@@ -47,6 +47,7 @@ fn process(generation: &str, pid: i32, executable: &str) -> ProcessIdentity {
 
 fn leftover_facts() -> SessionFacts {
     SessionFacts {
+        idle: None,
         markers: SessionMarkers::from_names(["GEMINI_CLI"]),
         attribution: SessionAttribution::Detached,
         leftover: true,

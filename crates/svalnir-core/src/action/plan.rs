@@ -31,7 +31,7 @@ use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
-pub const PLAN_SCHEMA_VERSION: u32 = 15;
+pub const PLAN_SCHEMA_VERSION: u32 = 16;
 
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 
@@ -591,8 +591,11 @@ pub(super) fn check_process_binding(
     let facts_agree: bool = match (trigger, &binding.session) {
         (TriggerClass::Manual, facts) => facts.as_ref().is_none_or(SessionFacts::is_leftover),
         (TriggerClass::GlobalCriticalMemory, Some(facts)) => {
-            !facts.markers.is_empty()
-                && facts.attribution == SessionAttribution::Attached
+            facts.idle.as_ref().is_some_and(|idle| {
+                idle.agent.pid != binding.process.pid
+                    && idle.since <= idle.observed_at
+                    && facts.markers.of(idle.kind).is_some()
+            }) && facts.attribution == SessionAttribution::Attached
                 && !facts.leftover
         }
         _ => return Err(PlanError::Trigger),

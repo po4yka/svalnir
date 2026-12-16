@@ -134,7 +134,60 @@ impl SessionMarkers {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct IdleSessionEvidence {
+    pub agent: ProcessKey,
+    pub kind: AgentKind,
+    pub session_digest: crate::digest::ContentDigest,
+    pub since: crate::time::WallTime,
+    pub observed_at: crate::time::WallTime,
+}
+
+impl IdleSessionEvidence {
+    pub fn observe(
+        agent: ProcessKey,
+        kind: AgentKind,
+        record: &SessionRecord,
+        observed_at: crate::time::WallTime,
+    ) -> Option<Self> {
+        let since = record.status_since?;
+        if record.status != SessionStatus::Idle || since > observed_at {
+            return None;
+        }
+        Some(Self {
+            agent,
+            kind,
+            session_digest: crate::digest::ContentDigest::of_bytes(record.session_id.as_bytes()),
+            since,
+            observed_at,
+        })
+    }
+
+    pub fn duration(&self) -> Option<crate::quantity::Nanoseconds> {
+        let nanos = |time: crate::time::WallTime| {
+            i128::from(time.unix_seconds()) * 1_000_000_000
+                + i128::from(time.subsecond_nanoseconds())
+        };
+        u64::try_from(nanos(self.observed_at) - nanos(self.since))
+            .ok()
+            .map(crate::quantity::Nanoseconds::new)
+    }
+
+    pub fn still_idle(
+        &self,
+        agent: ProcessKey,
+        record: &SessionRecord,
+        now: crate::time::WallTime,
+    ) -> bool {
+        now >= self.observed_at
+            && Self::observe(agent, self.kind, record, self.observed_at).as_ref() == Some(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionFacts {
+    #[serde(deserialize_with = "crate::authority::required_option::deserialize")]
+    pub idle: Option<IdleSessionEvidence>,
     pub markers: SessionMarkers,
     pub attribution: SessionAttribution,
     pub leftover: bool,
@@ -142,13 +195,15 @@ pub struct SessionFacts {
 
 impl SessionFacts {
     pub fn is_leftover(&self) -> bool {
-        !self.markers.is_empty()
+        self.idle.is_none()
+            && !self.markers.is_empty()
             && self.attribution == SessionAttribution::Detached
             && self.leftover
     }
 
     pub fn of(process: &AttributedProcess) -> Self {
         Self {
+            idle: None,
             markers: process.markers.clone(),
             attribution: process.attribution,
             leftover: process.leftover,

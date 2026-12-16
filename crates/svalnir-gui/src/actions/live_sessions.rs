@@ -230,21 +230,10 @@ fn leftovers(
             }
         });
     }
-    // One plan binds the first batch; the rest needs a later plan with its
-    // own approval.
-    let batch = client::leftover_batches(&selected.leftovers, inputs.capacity)
-        .next()
-        .unwrap_or(&[]);
-    let later: usize = selected.leftovers.len().saturating_sub(batch.len());
-    if later > 0 {
-        notes.push(format!(
-            "{later} more leftovers need a later plan with its own approval: use Stop all leftovers again after this stop."
-        ));
-    }
-    let build = |mode: StopMode| -> Result<(Arc<Plan>, Vec<String>), ActionState> {
+    let build = |batch: &[client::SelectedLeftover<'_>], mode: StopMode| {
         let plan_text: String = client::new_id("plan");
         let (strategy, limits) = client::leftover_stop(mode, inputs.grace, batch.len());
-        let outcome: PlanOutcome = client::build_leftover_stop(&LeftoverStopPlan {
+        client::build_leftover_stop(&LeftoverStopPlan {
             plan_id: &plan_text,
             principal: inputs.principal,
             active: inputs.active,
@@ -257,17 +246,37 @@ fn leftovers(
             strategy,
             limits,
         })
-        .map_err(|error| build_error(&error))?;
-        let omitted: Vec<String> = omitted_notes(&outcome);
-        outcome
-            .plan
-            .map(|plan| (Arc::new(plan), omitted))
-            .ok_or_else(|| ActionState::refused("target_not_eligible"))
+        .map_err(|error| build_error(&error))
     };
-    let (quit, omitted) = build(StopMode::Graceful)?;
-    let (force, _) = build(StopMode::ImmediateForce)?;
-    notes.extend(omitted);
-    Ok((quit, force, StopScope::Leftovers, notes))
+    let batches = client::leftover_batches(&selected.leftovers, inputs.capacity);
+    let (batch, quit, later) = first_eligible(batches, selected.leftovers.len(), |batch| {
+        let outcome = build(batch, StopMode::Graceful)?;
+        notes.extend(omitted_notes(&outcome));
+        Ok(outcome.plan)
+    })?;
+    let force = build(batch, StopMode::ImmediateForce)?
+        .plan
+        .ok_or_else(|| ActionState::refused("target_not_eligible"))?;
+    if later > 0 {
+        notes.push(format!(
+            "{later} more leftovers need a later plan with its own approval: use Stop all leftovers again after this stop."
+        ));
+    }
+    Ok((Arc::new(quit), Arc::new(force), StopScope::Leftovers, notes))
+}
+
+fn first_eligible<'a, T, P>(
+    batches: std::slice::Chunks<'a, T>,
+    mut remaining: usize,
+    mut prepare: impl FnMut(&'a [T]) -> Result<Option<P>, ActionState>,
+) -> Result<(&'a [T], P, usize), ActionState> {
+    for batch in batches {
+        remaining = remaining.saturating_sub(batch.len());
+        if let Some(plan) = prepare(batch)? {
+            return Ok((batch, plan, remaining));
+        }
+    }
+    Err(ActionState::refused("target_not_eligible"))
 }
 
 /// The plans of the hand end of the open session `session`. The plans are
@@ -351,4 +360,15 @@ fn end(
     let (force, _) = build(StopMode::ImmediateForce)?;
     notes.extend(omitted);
     Ok((quit, force, StopScope::EndSession { busy }, notes))
+}
+
+#[test]
+fn a_protected_batch_does_not_hide_the_next_permitted_target() {
+    let candidates = [false, false, true, false, true];
+    let result = first_eligible(candidates.chunks(2), candidates.len(), |batch| {
+        Ok(batch.iter().position(|value| *value))
+    });
+    assert!(matches!(result, Ok(([true, false], 0, 1))));
+    let protected = [false, false];
+    assert!(first_eligible(protected.chunks(1), protected.len(), |_| Ok(None::<usize>)).is_err());
 }

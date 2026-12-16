@@ -422,7 +422,7 @@
 223 crates/svalnir-gui/src/actions/live.rs
 113 crates/svalnir-gui/src/actions/live_cleanup.rs
 21 crates/svalnir-gui/src/actions/live_detail.rs
-28 crates/svalnir-gui/src/actions/live_sessions.rs
+26 crates/svalnir-gui/src/actions/live_sessions.rs
 417 crates/svalnir-gui/src/actions/mod.rs
 54 crates/svalnir-gui/src/actions/queue.rs
 178 crates/svalnir-gui/src/app.rs

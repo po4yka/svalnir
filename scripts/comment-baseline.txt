@@ -350,7 +350,7 @@
 67 crates/svalnir-cli/src/commands/capacity.rs
 167 crates/svalnir-cli/src/commands/clean.rs
 17 crates/svalnir-cli/src/commands/cli_link.rs
-106 crates/svalnir-cli/src/commands/coding_agent.rs
+102 crates/svalnir-cli/src/commands/coding_agent.rs
 83 crates/svalnir-cli/src/commands/config.rs
 27 crates/svalnir-cli/src/commands/disk.rs
 44 crates/svalnir-cli/src/commands/doctor.rs

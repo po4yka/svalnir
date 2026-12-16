@@ -65,6 +65,33 @@ use svalnir_core::observation::Coverage;
 
 pub use swiftpm::{Pin, PinsProblem, SwiftPmCheckouts, read_pins};
 
+pub fn check_trash_directory(
+    path: &Path,
+    own_marker: Option<FileObjectEvidence>,
+) -> Result<(), Result<String, String>> {
+    let limits = DetectionLimits {
+        max_duration: Duration::from_secs(10),
+        ..DetectionLimits::default()
+    };
+    let detection = detect(path, &limits, None);
+    if let Some(problem) = detection.problem {
+        return Err(Err(format!(
+            "the repository check of the directory is not complete ({problem:?})"
+        )));
+    }
+    for repository in detection.repositories {
+        if !(own_marker.is_some()
+            && repository.work_tree.as_os_str().is_empty()
+            && repository.marker == MarkerKind::File
+            && repository.marker_name == b".git"
+            && repository.object == own_marker)
+        {
+            return Err(Ok(repository.work_tree.display().to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// The name of the object that marks a Git work tree: a directory, or a
 /// file that names the Git directory of a submodule or of a linked
 /// worktree.

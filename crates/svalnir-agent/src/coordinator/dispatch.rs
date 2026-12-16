@@ -380,6 +380,28 @@ fn filesystem_scope(binding: &TargetBinding) -> Option<(WorkCharge, Option<RuleR
     }
 }
 
+fn coding_agent_directory_refusal(
+    plan: &svalnir_core::action::Plan,
+    path: &Path,
+) -> Option<&'static str> {
+    let mut own_marker = None;
+    if let Some(worktree) = &plan.worktree {
+        if worktree.record.to_path_buf() == path {
+            return None;
+        }
+        own_marker = worktree
+            .directory
+            .as_ref()
+            .filter(|directory| directory.path.to_path_buf() == path)
+            .map(|directory| directory.dot_git);
+    }
+    match crate::rules::nested_git::check_trash_directory(path, own_marker) {
+        Ok(()) => None,
+        Err(Ok(_)) => Some("coding_agent_repository_target"),
+        Err(Err(_)) => Some("coding_agent_check_incomplete"),
+    }
+}
+
 fn is_force(step: &PlannedStep) -> bool {
     matches!(step.action_class, ActionClass::ForceApplicationExit)
 }
@@ -877,13 +899,42 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         .map(|code| (code, ErrorFamily::Eligibility))
     }
 
+    fn fresh_check_refused(
+        &mut self,
+        active: &mut Active,
+        step: &PlannedStep,
+        (charge, charged): (Option<WorkCharge>, bool),
+        rule: Option<&RuleRef>,
+        (binding, use_path): (&TargetBinding, &Path),
+    ) -> Result<bool, Fault> {
+        if self.rule_check_refused(active, step, (charge, charged), rule, (binding, use_path))? {
+            return Ok(true);
+        }
+        if active.principal.role == svalnir_core::action::ClientRole::CodingAgent
+            && step.action_class == ActionClass::MoveToTrash
+            && let TargetBinding::File(file) = binding
+            && file.object_type == svalnir_core::action::FileObjectType::Directory
+            && let Some(code) = coding_agent_directory_refusal(&active.plan, use_path)
+        {
+            self.end_refused(
+                active,
+                step,
+                (charge, charged),
+                code,
+                ErrorFamily::Eligibility,
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// The fresh checks of a step with a rule, immediately before its call:
     /// the producer activity and the use check ([`Self::fresh_refusal`]),
     /// then, for a file target, the checks of the rule ([`Self::rule_recheck`]),
     /// for example the layout and the protected children of a unit of a
     /// project directory. Ends the step and returns `true` when a check
     /// refuses it.
-    fn fresh_check_refused(
+    fn rule_check_refused(
         &mut self,
         active: &mut Active,
         step: &PlannedStep,

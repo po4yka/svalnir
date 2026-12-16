@@ -558,3 +558,29 @@ fn a_result_with_an_uncertain_submission_and_a_final_effect_is_unknown() {
         .unwrap();
     assert_eq!(stored, view.operation);
 }
+
+#[test]
+fn a_repository_created_after_admission_blocks_coding_agent_trash() {
+    let mut bench = Bench::new();
+    let directory = bench.tree.root.join("project");
+    std::fs::create_dir_all(directory.join("sub")).unwrap();
+    let plan = cleanup_plan(
+        "plan_git",
+        &bench.tree,
+        &ActionClass::MoveToTrash,
+        &["project"],
+        bench.clock.now(),
+    );
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let mut request = stored_request(&plan);
+    request.principal.role = svalnir_core::action::ClientRole::CodingAgent;
+    let id = admitted(&mut coordinator, request);
+    std::fs::create_dir(directory.join("sub/.git")).unwrap();
+    let view = run(&mut coordinator, &bench.clock, &id);
+    assert!(directory.join("sub/.git").exists());
+    assert_eq!(
+        view.operation.steps()[0].results()[0].effect,
+        TargetEffect::Skipped
+    );
+}

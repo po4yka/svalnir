@@ -233,42 +233,6 @@ fn examine(target: &LosslessPath, locations: &[Location]) -> Result<Finding, Inc
     })
 }
 
-/// For the worktree plan that a coding agent can apply, refuses the
-/// directory of the worktree when it holds a Git object other than its own
-/// `.git` file with the sealed identity, for example a clone in a directory
-/// that Git ignores. Its commits would go to the Trash with no check.
-fn check_worktree_directory(plan: &Plan) -> Result<(), Result<String, String>> {
-    use svalnir_agent::rules::nested_git::{self, DetectionLimits, MarkerKind};
-    let Some(directory) = plan
-        .worktree
-        .as_ref()
-        .and_then(|worktree| worktree.directory.as_ref())
-    else {
-        return Ok(());
-    };
-    let limits = DetectionLimits {
-        max_duration: std::time::Duration::from_secs(10),
-        ..DetectionLimits::default()
-    };
-    let path: PathBuf = directory.path.to_path_buf();
-    let detection = nested_git::detect(&path, &limits, None);
-    if let Some(problem) = &detection.problem {
-        return Err(Err(format!(
-            "the repository check of the worktree directory is not complete ({problem:?})"
-        )));
-    }
-    for repository in &detection.repositories {
-        let own: bool = repository.work_tree.as_os_str().is_empty()
-            && repository.marker == MarkerKind::File
-            && repository.marker_name == b".git"
-            && repository.object == Some(directory.dot_git);
-        if !own {
-            return Err(Ok(repository.work_tree.display().to_string()));
-        }
-    }
-    Ok(())
-}
-
 /// The principal of an apply request: the command line, or for
 /// `--coding-agent` a coding agent with the name that it declares. The
 /// name is checked first, then the switch of the configuration in effect,
@@ -401,7 +365,17 @@ pub(crate) fn check(plan: &Plan, home: Option<&Path>) -> Result<(), ErrorBody> {
     // and the plan has its own checks of the work. Each other Git object in
     // it refuses the plan.
     if super::worktree::coding_agent_accepts(plan) {
-        return match check_worktree_directory(plan) {
+        let Some(directory) = plan
+            .worktree
+            .as_ref()
+            .and_then(|worktree| worktree.directory.as_ref())
+        else {
+            return Err(incomplete("the worktree has no directory"));
+        };
+        return match svalnir_agent::rules::nested_git::check_trash_directory(
+            &directory.path.to_path_buf(),
+            Some(directory.dot_git),
+        ) {
             Ok(()) => Ok(()),
             Err(Ok(found)) => Err(refusal(
                 "coding_agent_repository_target",

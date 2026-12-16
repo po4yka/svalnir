@@ -16,15 +16,6 @@ use svalnir_core::id::DuplicateResultId;
 use svalnir_core::plan::ExcludedPaths;
 use svalnir_core::quantity::EntryCount;
 
-const TEMPORARY: [&str; 6] = [
-    "/tmp",
-    "/var/tmp",
-    "/var/folders",
-    "/private/tmp",
-    "/private/var/tmp",
-    "/private/var/folders",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DuplicateProgress {
     pub stage: DetectionStage,
@@ -114,7 +105,13 @@ pub fn has_copy_suffix(path: &Path) -> bool {
 
 fn in_transient_folder(path: &Path, home: Option<&Path>) -> bool {
     home.is_some_and(|home| path.starts_with(home.join("Downloads")))
-        || TEMPORARY.iter().any(|folder| path.starts_with(folder))
+        || path.strip_prefix("/").is_ok_and(|relative| {
+            let root = relative.strip_prefix("private").unwrap_or(relative);
+            root.starts_with("tmp")
+                || root
+                    .strip_prefix("var")
+                    .is_ok_and(|var| var.starts_with("tmp") || var.starts_with("folders"))
+        })
 }
 
 #[must_use]
@@ -513,6 +510,21 @@ mod tests {
             "photo copy.tar.gz",
         ] {
             assert!(!has_copy_suffix(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn temporary_locations_match_absolute_components_with_either_root() {
+        for prefix in ["", "/private"] {
+            for folder in ["tmp", "var/tmp", "var/folders"] {
+                let path = PathBuf::from(format!("{prefix}/{folder}"));
+                assert!(super::in_transient_folder(&path.join("x"), None));
+                assert!(!super::in_transient_folder(
+                    &path.with_extension("old"),
+                    None
+                ));
+                assert!(!super::in_transient_folder(Path::new(folder), None));
+            }
         }
     }
 

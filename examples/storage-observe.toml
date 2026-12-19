@@ -18,7 +18,7 @@ enabled = false
 [scan]
 scheduled_root = "~/GitRep"
 scheduled_interval = "1d"
-inspection_interval = "1d"
+inspection_interval = "8h"
 guarded_folders = []
 
 [history]

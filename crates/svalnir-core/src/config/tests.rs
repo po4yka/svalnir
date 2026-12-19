@@ -2142,6 +2142,6 @@ fn the_storage_example_observes_without_authorizing_actions() {
     assert_eq!(config.scan().scheduled_interval, Duration::from_hours(24));
     assert_eq!(
         config.scan().inspection_interval,
-        Some(Duration::from_hours(24))
+        Some(Duration::from_hours(8))
     );
 }

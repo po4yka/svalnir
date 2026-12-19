@@ -415,6 +415,12 @@ The budget generation is state of the controller of the agent, so only that cont
 
 ## 9. Disk guard
 
+### Scheduled eviction
+
+The optional [schedule](SCHEDULED_EVICTION.md) of an enabled disk guard has a separate trigger. It does not set a pressure level or create a low-space measurement. The reviewed schedule binds the rule subset, interval, quiet period and byte and unit limits. A change needs a new grant. The command to enable this revision requires both `--accept-permanent-eviction` and `--accept-scheduled-eviction`. The window must show the values in the confirmation. A read-only inspection, a forecast or a candidate list never implies acceptance.
+
+The controller waits one interval before the first run. It records the run before admission. It cannot replay the batch on restart. A new boot starts a new interval. Each target must still pass automatic lifecycle, activity, location, identity and budget checks. With no promoted automatic layout, the schedule has no eligible action.
+
 ### Entry and continuation
 
 Use the configured available-capacity measurement for the selected volume. The first baseline uses native user-available capacity; Foundation important/opportunistic estimates may be displayed but must not silently replace the triggering metric. [Apple's statistics][statfs] and [capacity guidance][capacity] describe distinct inputs.

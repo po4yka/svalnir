@@ -977,7 +977,7 @@ P3 · M · M4 · merges 1
 - **Changes**: `svalnir-agent` (`capacity`, `store`), `svalnir-cli`. Specification first: `docs/RESOURCE_MODEL.md`.
 - **Safety**: The history is bounded. The note authorizes no action.
 - **Accept**: With a controlled clock and injected totals: the retention bound and the growth order.
-- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --all` writes the unit total of each rule into the catalog store (version 3, table `rule_total`) at most one time each hour, with a retention of 30 days and at most 256 rules (`store::rule_total`). `report` has `capacity.rule_growth` (capacity schema version 4): at most five rules with the largest growth in the window and a note for a growth above 5 GB. Tests cover the hourly bound, the retention, and the growth order.
+- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --all` writes the unit total of each rule into the catalog store (version 3, table `rule_total`) at most one time each hour, with a retention of 30 days and at most 256 rules (`store::rule_total`). `report` has `capacity.rule_growth` (capacity schema version 5): at most five rules with the largest growth in the window and a note for a growth above 5 GB. Tests cover the hourly bound, the retention, and the growth order.
 - **Depends**: `CLN-01`.
 
 ### CLN-18 — Projects view
@@ -1010,6 +1010,7 @@ P2 · L · Later · merges 0
 - **Changes**: `svalnir-core` (`config`, `policy`, `grant`), `svalnir-agent` (`controller`, `runtime`), `svalnir-cli`, `svalnir-gui` (Automation). Specification first: `ROADMAP.md` (the decision of 2026-11-20 on time-based schedules changes), `docs/POLICY_SPEC.md`, `docs/ACTION_CONTRACTS.md` (budgets).
 - **Safety**: Only a rule in an approved lifecycle state with an automatic mode. A clear rule, an owner operation, and a user-configured layout are never in a run. The activation is an explicit grant, as for a guard. Each run is an automatic plan that only the controller of the agent admits, with outcome verification.
 - **Accept**: Policy simulation with a controlled clock: due and not due, the pause, an exhausted budget, and a restart in the middle of a run with no repeated removal.
+- **State**: The [schedule](SCHEDULED_EVICTION.md) has configuration, separate acceptance, a controller trigger and a bounded automatic path. The production rule registry has no promoted layout. A run on a host with approval remains open.
 - **Depends**: the promotion of one or more rules (`docs/VALIDATION.md` section 13).
 
 ## HIST: History

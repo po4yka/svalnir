@@ -328,7 +328,7 @@ The CLI will use **`clap` with its derive API**, plus `clap_complete` for shell 
 every 30 seconds and uses a 5-second interval under pressure. Both action guards
 are off. The 100 GiB warning and 25 GiB emergency levels are examples for a
 development Mac. Choose levels for the working space that your builds need.
-Set `scheduled_root` to an existing project directory. Omit that key and
+The example inspects rules every eight hours so that a one-day view can compare two measurements. It scans one directory each day. Set `scheduled_root` to an existing project directory. Omit that key and
 `scheduled_interval` to skip saved scans. Omit `inspection_interval` to skip
 background inspection. Review the whole document before activation. Applying
 a document replaces the active revision.

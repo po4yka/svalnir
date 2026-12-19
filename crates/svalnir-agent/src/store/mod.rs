@@ -190,8 +190,8 @@ Returns the storage or schema error when the catalog cannot be read."]
             .unwrap_or_else(|| Path::new("."));
         let canonical = parent
             .canonicalize()
-            .map_err(|_| StoreError::InvalidPath)?
-            .join(path.file_name().ok_or(StoreError::InvalidPath)?);
+            .map_err(|_| StoreError::NotAStateStore)?
+            .join(path.file_name().ok_or(StoreError::NotAStateStore)?);
         let connection = Connection::open_with_flags(
             canonical,
             OpenFlags::SQLITE_OPEN_READ_ONLY

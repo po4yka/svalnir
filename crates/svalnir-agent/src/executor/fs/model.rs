@@ -249,14 +249,17 @@ impl ExecutorLimits {
     pub const fn max_open_descriptors(&self) -> u32 {
         self.open_descriptors
     }
+
+    pub(crate) const TREE_ITEMS: EntryCount = EntryCount::new(100_000);
+    pub(crate) const TREE_LEVELS: u32 = 32;
 }
 
 impl Default for ExecutorLimits {
     /// 32 directory levels, 100 000 entries, and 48 descriptors.
     fn default() -> Self {
         Self {
-            tree_depth: 32,
-            tree_entries: 100_000,
+            tree_depth: Self::TREE_LEVELS,
+            tree_entries: Self::TREE_ITEMS.get(),
             open_descriptors: 48,
         }
     }

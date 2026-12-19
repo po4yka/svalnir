@@ -813,7 +813,7 @@ fn the_batch_ceilings_admit_the_exact_limit_and_skip_one_more() {
         assert_eq!(
             over.reasons,
             [explanation(
-                DecisionReason::BudgetExhausted,
+                DecisionReason::TargetNotEligible,
                 ReasonDetail::ExceedsBatchLimit
             )]
         );
@@ -1541,4 +1541,39 @@ fn exclusions_ignore_unicode_case_and_normalization_and_over_protect() {
     let decision: CleanupDecision =
         excluded_decision("/Users/tester", "~/Documents", "/Users/tester/Other/cache");
     assert_eq!(decision.decision, CandidateDecision::Eligible);
+}
+
+#[test]
+fn an_indivisible_target_does_not_exhaust_the_incident() {
+    let mut harness = with_incident();
+    let plan = plan_at(&mut harness, 35, vec![temporary("large", GIB + 1, 1)]);
+    let batch = &plan.first_batches[0];
+    assert!(!batch.admissible_now);
+    assert!(batch.blocked_by.contains(&explanation(
+        DecisionReason::TargetNotEligible,
+        ReasonDetail::ExceedsBatchLimit
+    )));
+    assert!(
+        batch
+            .blocked_by
+            .iter()
+            .all(|reason| reason.reason != DecisionReason::BudgetExhausted)
+    );
+    let next = plan_at(&mut harness, 40, vec![temporary("small", MIB, 5)]);
+    assert!(next.first_batches[0].admissible_now);
+}
+
+#[test]
+fn a_real_incident_limit_takes_priority_over_an_oversized_target() {
+    let mut harness = with_incident();
+    harness.disk.incidents[0].usage.consumed_bytes = Bytes::new(16 * GIB - 1);
+    let plan = plan_at(
+        &mut harness,
+        35,
+        vec![temporary("a", GIB + 1, 1), temporary("b", MIB, 1)],
+    );
+    assert!(plan.first_batches[0].blocked_by.contains(&explanation(
+        DecisionReason::BudgetExhausted,
+        ReasonDetail::ExceedsIncidentLimit
+    )));
 }

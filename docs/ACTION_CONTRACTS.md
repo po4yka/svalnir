@@ -282,6 +282,8 @@ A file target is one unit: one call removes it, and the executor reads no stop c
 
 ### EvictRegenerableData
 
+The executor permits 32 directory levels, including the root of the unit. Discovery uses at most 31 levels below that root. The rules that use bounded removal permit at most 100,000 entries per unit, including the root. A smaller rule limit still applies. An indivisible unit that exceeds a full batch limit is not eligible (`exceeds_batch_limit`). That unit alone cannot exhaust an incident budget.
+
 The rule defines the smallest supported candidate and executable unit. A folder candidate is not permission to run an unrestricted recursive deletion that discovers new children during execution.
 
 Enumerate bounded units under the approved protocol; revalidate before each unit or specifically justified batch. Skip newly appearing or changed entries. If a rule requires an indivisible native lifecycle operation, the entire operation must fit its bounds before submission.

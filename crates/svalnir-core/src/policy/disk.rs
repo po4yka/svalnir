@@ -1160,6 +1160,7 @@ fn fill_batch(
         .min(allowance.incident_items_remaining);
     let mut rank: u32 = 0;
     let mut budget_block: Option<Explanation> = None;
+    let mut oversized = None;
     for candidate in ranked {
         rank = rank.saturating_add(1);
         let mut decision: CleanupDecision = decision_for(candidate, Vec::new());
@@ -1169,8 +1170,13 @@ fn fill_batch(
             continue;
         };
         if let Some(detail) = allowance.exceeded(work, items) {
-            let reason: Explanation = Explanation::new(DecisionReason::BudgetExhausted, detail);
-            budget_block.get_or_insert(reason);
+            let (block, reason) = if detail == ReasonDetail::ExceedsBatchLimit {
+                (&mut oversized, DecisionReason::TargetNotEligible)
+            } else {
+                (&mut budget_block, DecisionReason::BudgetExhausted)
+            };
+            let reason = Explanation::new(reason, detail);
+            block.get_or_insert(reason);
             decision.reasons = vec![reason];
             decision.decision = CandidateDecision::Skipped;
         } else if bytes_left == Bytes::ZERO || items_left == EntryCount::ZERO {
@@ -1214,6 +1220,6 @@ fn fill_batch(
         decisions.push(decision);
     }
 
-    finish_batch(&mut batch, trigger, authority, budget_block);
+    finish_batch(&mut batch, trigger, authority, budget_block.or(oversized));
     batch
 }

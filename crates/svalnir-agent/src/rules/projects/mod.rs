@@ -293,7 +293,10 @@ fn declaration(table: &[ProjectLayout]) -> Result<RuleDeclaration, RegistryError
         executor: ExecutorRole::User,
         rebuild_cost: RebuildCost::Medium,
         budget: RuleBudget {
-            per_candidate: WorkCharge::new(Bytes::new(20 * GIBIBYTE), EntryCount::new(2_000_000)),
+            per_candidate: WorkCharge::new(
+                Bytes::new(20 * GIBIBYTE),
+                crate::executor::fs::ExecutorLimits::TREE_ITEMS,
+            ),
             per_pass: WorkCharge::new(Bytes::new(100 * GIBIBYTE), EntryCount::new(4_000_000)),
             measurement_expiry: Nanoseconds::new(10 * MINUTE),
         },

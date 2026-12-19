@@ -370,7 +370,10 @@ fn declaration() -> Result<RuleDeclaration, RegistryError> {
         executor: ExecutorRole::User,
         rebuild_cost: RebuildCost::Medium,
         budget: RuleBudget {
-            per_candidate: WorkCharge::new(Bytes::new(20 * GIBIBYTE), EntryCount::new(500_000)),
+            per_candidate: WorkCharge::new(
+                Bytes::new(20 * GIBIBYTE),
+                crate::executor::fs::ExecutorLimits::TREE_ITEMS,
+            ),
             per_pass: WorkCharge::new(Bytes::new(50 * GIBIBYTE), EntryCount::new(1_000_000)),
             measurement_expiry: Nanoseconds::new(10 * MINUTE),
         },

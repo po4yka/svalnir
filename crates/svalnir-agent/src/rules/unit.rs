@@ -894,7 +894,11 @@ fn measure_unit(
     // names below it as the ceiling is over the ceiling.
     let scan_limit: u64 = remaining.min(ceiling.items.get());
     let limits: ScanLimits = ScanLimits {
-        max_depth: bounds.control.limits.max_depth,
+        max_depth: bounds
+            .control
+            .limits
+            .max_depth
+            .min(crate::executor::fs::ExecutorLimits::TREE_LEVELS - 1),
         max_entries: EntryCount::new(scan_limit),
         max_largest_files: 0,
         max_largest_directories: 0,

@@ -3279,3 +3279,41 @@ fn a_root_marker_that_cannot_be_read_is_a_denied_capability() {
         "{error:?}"
     );
 }
+
+#[test]
+fn every_unlink_rule_fits_the_executor_entry_limit() {
+    use crate::executor::fs::ExecutorLimits;
+    let registry = ReviewedRules::new().unwrap();
+    let limits = ExecutorLimits::default();
+    let mut checked = 0;
+    for rule in registry.rules() {
+        if rule.deletion_method == svalnir_core::rule::DeletionMethod::BoundedUnlink
+            && rule.modes.contains(&RuleMode::ManualEviction)
+        {
+            assert!(
+                rule.budget.per_candidate.items.get() <= limits.max_tree_entries(),
+                "{}",
+                rule.reference.id
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 3);
+}
+
+#[test]
+fn discovery_does_not_plan_a_tree_deeper_than_the_executor_can_remove() {
+    let (fixture, project) = xcode_fixture();
+    let max = crate::executor::fs::ExecutorLimits::default().max_tree_depth();
+    let mut nested = project.join("Index.noindex/DataStore");
+    for _ in 1..max {
+        nested.push("d");
+    }
+    fs::create_dir_all(&nested).unwrap();
+    let discovery = discover_xcode(&fixture);
+    assert_eq!(
+        skip_of(&discovery, &unit("Index.noindex")).reasons,
+        [SkipReason::MeasurementIncomplete]
+    );
+    assert_eq!(discovery.candidates.len(), 2);
+}

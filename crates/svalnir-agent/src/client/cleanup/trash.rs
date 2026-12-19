@@ -42,7 +42,7 @@ use crate::scan::{LargeFile, ScanResult};
 const PLAN_WORK_BYTES: u64 = 1 << 50;
 const PLAN_WORK_ITEMS: u64 = 4_000_000;
 /// The work ceiling of one batch of a manual cleanup plan.
-const BATCH_WORK_ITEMS: u64 = 100_000;
+const BATCH_WORK_ITEMS: EntryCount = crate::executor::fs::ExecutorLimits::TREE_ITEMS;
 
 /// The cleanup root of a scan: the scan root, with its current identity
 /// and its volume.
@@ -418,10 +418,7 @@ fn build(
                 Bytes::new(PLAN_WORK_BYTES),
                 EntryCount::new(PLAN_WORK_ITEMS),
             ),
-            batch: WorkCharge::new(
-                Bytes::new(PLAN_WORK_BYTES),
-                EntryCount::new(BATCH_WORK_ITEMS),
-            ),
+            batch: WorkCharge::new(Bytes::new(PLAN_WORK_BYTES), BATCH_WORK_ITEMS),
             execution_deadline: super::EXECUTION_DEADLINE,
             verification_window: super::VERIFICATION_WINDOW,
         },

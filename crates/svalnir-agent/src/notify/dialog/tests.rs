@@ -261,3 +261,18 @@ fn a_dialog_has_the_product_name_a_short_title_and_one_sentence() {
         }
     }
 }
+
+#[test]
+fn an_early_cancellation_is_distinct_from_a_reply_or_a_timeout() {
+    use super::dialog_result;
+
+    let fast = Duration::from_secs(1);
+    assert_eq!(dialog_result(0, false, fast), Ok(()));
+    assert_eq!(dialog_result(0, true, fast), Err(DisplayError::ClosedEarly));
+    assert_eq!(
+        dialog_result(0, true, Duration::from_secs(59)),
+        Err(DisplayError::ClosedEarly)
+    );
+    assert_eq!(dialog_result(0, true, Duration::from_secs(60)), Ok(()));
+    assert_eq!(dialog_result(3, true, fast), Err(DisplayError::Code(3)));
+}

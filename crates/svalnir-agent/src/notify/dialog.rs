@@ -8,15 +8,6 @@
 //! ([`NoticeKind::is_urgent`]); it does not show the other kinds, and the
 //! service does not queue them ([`NotificationCenter::presents`]).
 //!
-//! The native call is `CFUserNotificationDisplayNotice`. The Apple
-//! reference states that it "returns immediately" and does not wait for a
-//! response, and it states no thread requirement. The worker thread of
-//! [`super::NotificationService`] calls it, so the controller and the
-//! coordinator never wait for it. The dialog closes after
-//! [`DIALOG_TIMEOUT_SECONDS`] or when the user dismisses it. A return value
-//! that is not 0 is a failed post: the worker counts it and does not try
-//! again.
-//!
 //! The text of a dialog is the name of the product, the title of the
 //! notice, and one sentence for the kind. It has no path, no process
 //! argument, no process name, no environment value, and no secret.
@@ -71,14 +62,15 @@ pub fn dialog_text(notice: &Notice) -> Option<DialogText> {
 pub enum DisplayError {
     /// A text did not become a native string.
     NotAString,
-    /// `CFUserNotificationDisplayNotice` returned this code, not 0.
+    /// `CFUserNotificationDisplayAlert` returned this code, not 0.
     Code(i32),
+    ClosedEarly,
 }
 
 /// The native call that shows one dialog. A test uses a fake; the agent
 /// uses [`CoreFoundationDialog`].
 pub trait DialogDisplay: Send {
-    /// Shows `text` and returns at once.
+    /// Shows `text` until dismissal or timeout.
     ///
     /// # Errors
     ///
@@ -122,15 +114,18 @@ impl<D: DialogDisplay> NotificationCenter for DialogCenter<D> {
                 DisplayError::NotAString => {
                     "the text of the dialog did not become a native string".to_owned()
                 }
+                DisplayError::ClosedEarly => {
+                    "the system cancelled the dialog before its timeout".to_owned()
+                }
                 DisplayError::Code(code) => {
-                    format!("CFUserNotificationDisplayNotice returned {code}")
+                    format!("CFUserNotificationDisplayAlert returned {code}")
                 }
             })
         })
     }
 }
 
-/// The dialog of Core Foundation: `CFUserNotificationDisplayNotice` with
+/// The dialog of Core Foundation: `CFUserNotificationDisplayAlert` with
 /// the note alert level and [`DIALOG_TIMEOUT_SECONDS`].
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, Default)]
@@ -161,27 +156,50 @@ fn native_string(
 #[cfg(target_os = "macos")]
 impl DialogDisplay for CoreFoundationDialog {
     fn show(&mut self, text: &DialogText) -> Result<(), DisplayError> {
-        use objc2_core_foundation::{CFUserNotification, kCFUserNotificationNoteAlertLevel};
+        use objc2_core_foundation::{
+            CFUserNotification, kCFUserNotificationCancelResponse,
+            kCFUserNotificationNoteAlertLevel,
+        };
         let header = native_string(&text.header).ok_or(DisplayError::NotAString)?;
         let message = native_string(&text.message).ok_or(DisplayError::NotAString)?;
-        // No icon, no sound, no localization, and the default button
-        // title ("OK"). The call sends the request and returns; the
-        // strings are released when they go out of scope.
-        let code: i32 = CFUserNotification::display_notice(
-            DIALOG_TIMEOUT_SECONDS,
-            kCFUserNotificationNoteAlertLevel,
-            None,
-            None,
-            None,
-            Some(&header),
-            Some(&message),
-            None,
-        );
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(DisplayError::Code(code))
-        }
+        let mut response = 0;
+        let started = std::time::Instant::now();
+        // SAFETY: The retained strings and writable response live through the call. Core Foundation permits absent URLs and button titles.
+        let code = unsafe {
+            CFUserNotification::display_alert(
+                DIALOG_TIMEOUT_SECONDS,
+                kCFUserNotificationNoteAlertLevel,
+                None,
+                None,
+                None,
+                Some(&header),
+                Some(&message),
+                None,
+                None,
+                None,
+                &raw mut response,
+            )
+        };
+        dialog_result(
+            code,
+            response == kCFUserNotificationCancelResponse,
+            started.elapsed(),
+        )
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn dialog_result(
+    code: i32,
+    cancelled: bool,
+    elapsed: std::time::Duration,
+) -> Result<(), DisplayError> {
+    if code != 0 {
+        Err(DisplayError::Code(code))
+    } else if cancelled && elapsed < std::time::Duration::from_secs_f64(DIALOG_TIMEOUT_SECONDS) {
+        Err(DisplayError::ClosedEarly)
+    } else {
+        Ok(())
     }
 }
 

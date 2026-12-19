@@ -159,7 +159,7 @@
 42 crates/svalnir-agent/src/lib.rs
 129 crates/svalnir-agent/src/main.rs
 227 crates/svalnir-agent/src/notify.rs
-55 crates/svalnir-agent/src/notify/dialog.rs
+43 crates/svalnir-agent/src/notify/dialog.rs
 12 crates/svalnir-agent/src/notify/dialog/tests.rs
 36 crates/svalnir-agent/src/notify/tests.rs
 112 crates/svalnir-agent/src/observe.rs

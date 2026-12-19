@@ -3761,3 +3761,27 @@ fn doctor_shows_the_notification_capability_of_the_agent() {
 fn unload_call() -> String {
     format!("unload {LAUNCH_AGENT_LABEL}")
 }
+
+#[test]
+fn enabling_a_scheduled_guard_also_requires_schedule_acceptance() {
+    let world = World::new();
+    let text = BALANCED_CONFIG.replace("[memory_guard]", "approved_rules=['xcode.inactive-derived-data']\n[disk_guard.schedule]\ninterval='1d'\nquiet_period='1h'\nbyte_limit='1MiB'\nunit_limit=3\napproved_rules=['xcode.inactive-derived-data']\n[memory_guard]");
+    let revision = world.activate(&text, "none");
+    let mut enable = vec![
+        "policy",
+        "enable",
+        "disk-guard",
+        "--accept-permanent-eviction",
+        "--expected-revision",
+        &revision,
+    ];
+    let refused = json(&world.environment, &enable);
+    assert_eq!(refused.error_code(), "schedule_acceptance_mismatch");
+    enable.push("--accept-scheduled-eviction");
+    let result = json(&world.environment, &enable).result();
+    assert_eq!(result["report"]["schedule"]["unit_limit"], "3");
+    assert_eq!(
+        result["report"]["schedule"]["approved_rules"][0],
+        "xcode.inactive-derived-data"
+    );
+}

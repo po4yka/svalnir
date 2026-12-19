@@ -1031,6 +1031,11 @@ pub struct PolicyEnableArgs {
     /// Accept permanent eviction of approved regenerable data.
     #[arg(long)]
     pub accept_permanent_eviction: bool,
+    #[arg(
+        long,
+        help = "Also accept permanent eviction on the approved schedule without disk pressure."
+    )]
+    pub accept_scheduled_eviction: bool,
     /// Accept the request for an exit of eligible applications, with no
     /// force quit.
     #[arg(long)]

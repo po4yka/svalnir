@@ -14,7 +14,7 @@ use serde::Serialize;
 use svalnir_agent::journal::{OperationJournal, OperationJournalError};
 use svalnir_core::action::ActionClass;
 use svalnir_core::authority::{ActionGrantRef, Generation};
-use svalnir_core::config::ValidatedConfig;
+use svalnir_core::config::{EvictionSchedule, ValidatedConfig};
 use svalnir_core::grant::{
     Acceptance, Acknowledged, AcknowledgementLevel, ActivationRefusal, ActivationReport,
     AuthorityState, Change, ControlRefusal, DisableRequest, EnableRefusal, EnableReport,
@@ -454,7 +454,50 @@ struct EnableView {
     /// The acceptances that the recorded grant has: `permanent_eviction`,
     /// `application_exit`, or `force_quit`.
     acceptances: Vec<Acceptance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule: Option<EvictionSchedule>,
     standing: GuardStanding,
+}
+
+fn reviewed_schedule(
+    arguments: &PolicyEnableArgs,
+    state: &AuthorityState,
+) -> Result<Option<EvictionSchedule>, ErrorBody> {
+    let schedule = state
+        .active
+        .as_ref()
+        .filter(|_| arguments.policy.policy == PolicyName::DiskGuard)
+        .and_then(|active| active.scope.disk.schedule.clone());
+    if arguments.accept_scheduled_eviction != schedule.is_some() {
+        let message = if schedule.is_some() {
+            "this revision permits permanent removal with no disk pressure. Review disk_guard.schedule and add --accept-scheduled-eviction to approve it"
+        } else {
+            "this guard has no scheduled eviction in the active revision. Remove --accept-scheduled-eviction"
+        };
+        return Err(ErrorBody::new(
+            "schedule_acceptance_mismatch",
+            ErrorFamily::Authority,
+            ErrorStage::Admission,
+            message,
+        )
+        .with_fields(&["accept_scheduled_eviction"]));
+    }
+    Ok(schedule)
+}
+
+fn schedule_note(schedule: &EvictionSchedule) -> String {
+    let interval = Duration::from(schedule.interval);
+    let quiet = Duration::from(schedule.quiet_period);
+    let rules = schedule
+        .approved_rules
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "\nScheduled removal can run every {interval:?} even with free space. After {quiet:?} of inactivity, a run can remove up to {} units and {} bytes. The approved rules are {rules}.",
+        schedule.unit_limit, schedule.byte_limit,
+    )
 }
 
 pub(crate) fn policy_enable(
@@ -485,6 +528,7 @@ pub(crate) fn policy_enable(
     if reviewed.is_none() && arguments.expected_revision.is_some() {
         return Err(revision_conflict(None, Some(&active), "").into());
     }
+    let schedule = reviewed_schedule(arguments, &stored.state)?;
     // With no named revision, an interactive user reviews the revision in
     // effect and the action classes here. The request then binds the
     // revision that the question showed. `persist` writes the record only
@@ -495,8 +539,9 @@ pub(crate) fn policy_enable(
     let reviewed: Option<PolicyRevisionId> = if arguments.expected_revision.is_some() {
         reviewed
     } else {
+        let note = schedule.as_ref().map_or_else(String::new, schedule_note);
         let question: String = format!(
-            "Enable {} for revision {} with the standing action classes: {}?\nEligible incidents then proceed with no further question.",
+            "Enable {} for revision {} with the standing action classes: {}?\nEligible incidents then proceed with no further question.{note}",
             policy.as_str(),
             active,
             class_names(&accepted)
@@ -557,6 +602,7 @@ pub(crate) fn policy_enable(
         inhibition: acknowledged.inhibition,
         report: EnableView {
             acceptances: acceptances_of(&acknowledged.report.action_classes),
+            schedule,
             report: acknowledged.report,
             standing,
         },

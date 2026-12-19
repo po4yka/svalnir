@@ -125,6 +125,9 @@ impl Template {
                 allow_changes: true,
             },
             scan: ScanSettings {
+                scheduled_root: None,
+                scheduled_interval: Duration::from_hours(24),
+                inspection_interval: None,
                 guarded_folders: Vec::new(),
             },
             history: History {

@@ -1040,8 +1040,58 @@ fn read_scan(
                 .ok_or_else(|| format!("the value is not a guarded folder; use {values}"))
         },
     );
+    let scheduled_root = match table.text(context, "scheduled_root") {
+        Read::Valid((_, text)) => match ConfigPath::parse(text) {
+            Ok(path) if path.base() == super::PathBase::Home => Some(path),
+            _ => {
+                context.report(
+                    FindingCode::InvalidPath,
+                    &table.key_path("scheduled_root"),
+                    "use a path below ~/ for a scheduled scan",
+                );
+                None
+            }
+        },
+        _ => None,
+    };
+    let scheduled_interval = match table.duration(context, "scheduled_interval") {
+        Read::Valid(value)
+            if scheduled_root.is_some()
+                && [Duration::from_hours(24), Duration::from_hours(168)].contains(&value) =>
+        {
+            value
+        }
+        Read::Valid(_) => {
+            context.report(
+                FindingCode::OutOfRange,
+                &table.key_path("scheduled_interval"),
+                "set scheduled_root and use 1d or 7d",
+            );
+            defaults.scheduled_interval
+        }
+        _ => defaults.scheduled_interval,
+    };
+    let inspection_interval = match table.duration(context, "inspection_interval") {
+        Read::Valid(value)
+            if (Duration::from_hours(1)..=Duration::from_hours(24 * 30)).contains(&value) =>
+        {
+            Some(value)
+        }
+        Read::Valid(_) => {
+            context.report(
+                FindingCode::OutOfRange,
+                &table.key_path("inspection_interval"),
+                "use 1h to 30d",
+            );
+            None
+        }
+        _ => None,
+    };
     table.finish(context);
     ScanSettings {
+        scheduled_root,
+        scheduled_interval,
+        inspection_interval,
         guarded_folders: if absent {
             defaults.guarded_folders.clone()
         } else {

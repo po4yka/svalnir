@@ -2048,3 +2048,31 @@ fn an_idle_session_entry_needs_a_known_and_unique_agent() {
         "memory_guard.idle_sessions[1].agent",
     );
 }
+
+#[test]
+fn scheduled_reads_need_explicit_bounded_settings() {
+    let parse = |settings: &str| {
+        parse_and_validate(&format!("schema_version = 1\n[scan]\n{settings}")).result
+    };
+    let defaults = parse("").unwrap();
+    assert!(defaults.scan().scheduled_root.is_none());
+    assert!(defaults.scan().inspection_interval.is_none());
+    let config =
+        parse("scheduled_root='~/Projects'\nscheduled_interval='7d'\ninspection_interval='1h'")
+            .unwrap();
+    assert_eq!(config.scan().scheduled_interval, Duration::from_hours(168));
+    assert_eq!(
+        config.scan().inspection_interval,
+        Some(Duration::from_hours(1))
+    );
+    for invalid in [
+        "scheduled_root='/'",
+        "scheduled_root='~/../Other'",
+        "scheduled_interval='1d'",
+        "scheduled_root='~/Projects'\nscheduled_interval='1h'",
+        "inspection_interval='5m'",
+        "inspection_interval='31d'",
+    ] {
+        assert!(parse(invalid).is_err(), "{invalid}");
+    }
+}

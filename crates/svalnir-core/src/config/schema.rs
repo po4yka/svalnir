@@ -406,6 +406,9 @@ impl GuardedFolder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScanSettings {
+    pub scheduled_root: Option<ConfigPath>,
+    pub scheduled_interval: Duration,
+    pub inspection_interval: Option<Duration>,
     pub guarded_folders: Vec<GuardedFolder>,
 }
 

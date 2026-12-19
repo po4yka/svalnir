@@ -374,6 +374,9 @@ struct CodingAgentsView {
 /// The `[scan]` table.
 #[derive(Debug, Clone, Serialize)]
 struct ScanView {
+    scheduled_root: Option<String>,
+    scheduled_interval_seconds: Option<u64>,
+    inspection_interval_seconds: Option<u64>,
     guarded_folders: Vec<&'static str>,
 }
 
@@ -473,6 +476,20 @@ impl ShowView {
                 allow_changes: config.coding_agents().allow_changes,
             },
             scan: ScanView {
+                scheduled_root: config
+                    .scan()
+                    .scheduled_root
+                    .as_ref()
+                    .map(ToString::to_string),
+                scheduled_interval_seconds: config
+                    .scan()
+                    .scheduled_root
+                    .as_ref()
+                    .map(|_| config.scan().scheduled_interval.as_secs()),
+                inspection_interval_seconds: config
+                    .scan()
+                    .inspection_interval
+                    .map(|value| value.as_secs()),
                 guarded_folders: config
                     .scan()
                     .guarded_folders

@@ -2,6 +2,7 @@
 //! reads a clock, a file, or a process, and no test changes the host.
 
 mod rearm;
+mod schedule;
 mod sessions;
 pub(crate) mod support;
 

@@ -4,6 +4,8 @@
 //! runtime gives the time and the observations and carries out the
 //! intents.
 
+mod schedule;
+
 use std::time::Duration;
 
 use serde::Serialize;
@@ -1663,6 +1665,13 @@ impl<'a> Run<'a> {
                     .copied()
             })
             .collect();
+        Self::batch_from_targets(&in_batch, first_batch)
+    }
+
+    fn batch_from_targets(
+        in_batch: &[&'a PreparedCandidate],
+        first_batch: &svalnir_core::policy::FirstBatch,
+    ) -> Result<Batch<'a>, Vec<BlockedReason>> {
         let first: &PreparedCandidate = in_batch
             .first()
             .copied()
@@ -2194,7 +2203,7 @@ impl<'a> Run<'a> {
         if self.intents.is_empty() {
             self.intents.push(Intent::Idle);
         }
-        let incidents: Vec<IncidentBudget> = self
+        let mut incidents: Vec<IncidentBudget> = self
             .state
             .disk_incidents
             .iter()
@@ -2206,6 +2215,9 @@ impl<'a> Run<'a> {
                     .map(|record| record.budget.clone()),
             )
             .collect();
+        if let Some(id) = self.state.scheduled_incident() {
+            incidents.push(self.open_budget(id, PolicyId::DiskGuard));
+        }
         let startup_capacity = disk.and_then(|view| {
             let trigger =
                 view.evaluation.volumes.iter().find(|trigger| {
@@ -2486,6 +2498,7 @@ pub fn step(prior: &ControllerState, input: &StepInput<'_>) -> StepOutput {
     });
     if let Some(view) = &disk {
         run.decide_disk(view, memory_quiet);
+        run.decide_schedule(view, memory.as_ref());
     }
     run.finish(disk.as_ref(), memory.as_ref())
 }

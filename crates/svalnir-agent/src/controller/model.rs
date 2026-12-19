@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use svalnir_core::action::{Plan, TriggerClass, WorkCharge};
+use svalnir_core::authority::ActionGrantRef;
 use svalnir_core::config::ValidatedConfig;
 use svalnir_core::file::{FileObjectEvidence, LosslessPath};
 use svalnir_core::grant::{AuthorityState, EvidenceStamp, IncidentBudget, InstanceInhibition};
@@ -172,6 +173,9 @@ impl Guard {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TriggerKey {
+    Scheduled {
+        volume_id: VolumeId,
+    },
     /// The capacity trigger of one volume.
     Disk {
         /// The volume.
@@ -191,6 +195,7 @@ impl TriggerKey {
     pub const fn class(&self) -> TriggerClass {
         match self {
             Self::Disk { .. } => TriggerClass::DiskPressure,
+            Self::Scheduled { .. } => TriggerClass::ScheduledEviction,
             Self::GlobalMemory => TriggerClass::GlobalCriticalMemory,
             Self::Budget { .. } => TriggerClass::ApplicationBudget,
         }
@@ -313,6 +318,7 @@ pub struct ControllerState {
     /// The windows, the latches, the incidents, and the cooldowns of the
     /// policy evaluation.
     pub policy: PolicyState,
+    pub schedule: Option<ScheduledRun>,
     /// One record for each open disk incident.
     pub disk_incidents: Vec<DiskIncidentRecord>,
     /// The record of the open memory incident.
@@ -342,6 +348,15 @@ pub struct ControllerState {
     /// True after a clean stop wrote the record. A record that a running
     /// agent wrote has `false`.
     pub clean_stop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledRun {
+    pub anchor: MonotonicMark,
+    pub grant: ActionGrantRef,
+    #[serde(skip)]
+    pub preparing: Option<PreparationMode>,
 }
 
 /// A time of the monotonic clock with its clock domain and its boot. A
@@ -385,6 +400,7 @@ impl Default for ControllerState {
         Self {
             schema_version: CONTROLLER_STATE_VERSION,
             policy: PolicyState::default(),
+            schedule: None,
             disk_incidents: Vec::new(),
             memory_incident: None,
             outstanding: None,
@@ -421,12 +437,20 @@ impl ControllerState {
         self.disk_incidents
             .iter()
             .map(|incident| incident.incident_id.clone())
+            .chain(self.scheduled_incident().cloned())
             .chain(
                 self.memory_incident
                     .iter()
                     .map(|incident| incident.incident_id.clone()),
             )
             .collect()
+    }
+
+    pub(super) fn scheduled_incident(&self) -> Option<&IncidentId> {
+        self.outstanding
+            .as_ref()
+            .filter(|plan| matches!(plan.trigger, TriggerKey::Scheduled { .. }))
+            .map(|plan| &plan.incident_id)
     }
 
     /// The record to store: this state with each qualification window
@@ -445,6 +469,9 @@ impl ControllerState {
         for budget in &mut view.policy.memory.budgets {
             budget.stop_window = QualificationWindow::Idle;
             budget.recovery_window = QualificationWindow::Idle;
+        }
+        if let Some(schedule) = &mut view.schedule {
+            schedule.preparing = None;
         }
         view.reported.clear();
         view.quiet_since.clear();

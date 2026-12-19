@@ -2528,3 +2528,47 @@ fn a_scheduled_scan_waits_for_normal_capacity_and_survives_a_restart() {
     assert_eq!(count(), 1);
     assert_eq!(fs::read(file).unwrap(), b"build");
 }
+
+#[test]
+fn a_scheduled_eviction_reaches_the_coordinator_once_with_spare_capacity() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.text.push_str("\n[disk_guard.schedule]\ninterval='1d'\nquiet_period='1d'\nbyte_limit='1MiB'\nunit_limit=1\napproved_rules=['test.cache']\n");
+    bench.seed_authority();
+    let first = bench.file("a");
+    let second = bench.file("b");
+    let mut driver = bench.start();
+    let sample = || bench.sample(50 * GIBIBYTE, PressureState::Normal, Vec::new());
+    driver.tick(Some(sample()));
+    assert!(bench.modes.lock().unwrap().is_empty());
+    bench.clock.advance(86_400 * SECOND);
+    driver.tick(Some(sample()));
+    assert_eq!(*bench.modes.lock().unwrap(), [PreparationMode::Refresh]);
+    for _ in 0..8 {
+        driver.tick(None);
+    }
+    assert_ne!(
+        first.exists(),
+        second.exists(),
+        "{:?}",
+        driver.controller_status()
+    );
+    assert!(driver.controller_state().disk_incidents.is_empty());
+    assert_eq!(bench.notes.1.lock().unwrap().len(), 1);
+    assert_eq!(
+        bench.notes.1.lock().unwrap()[0].state,
+        OperationState::Completed
+    );
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+    let mut restarted = bench.start();
+    for _ in 0..4 {
+        bench.clock.advance(SAMPLE);
+        restarted.tick(Some(bench.sample(
+            50 * GIBIBYTE,
+            PressureState::Normal,
+            Vec::new(),
+        )));
+    }
+    assert_ne!(first.exists(), second.exists());
+    assert_eq!(bench.notes.1.lock().unwrap().len(), 1);
+    assert!(restarted.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+}

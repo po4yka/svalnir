@@ -75,7 +75,8 @@ pub use self::model::{
     MAX_PREPARED_CANDIDATES, MAX_REPORTS, MAX_STATUS_REASONS, MAX_UNKNOWN_OPERATIONS,
     MemoryIncidentRecord, MonotonicMark, Notification, Observations, OperationResult, Outstanding,
     PreparationMode, PreparedCandidate, PriorState, QuietMark, ReduceReason, ReportedCondition,
-    RuleUsage, StepInput, StepOutput, Summary, TriggerKey, TriggerRecord, UnknownEffects,
+    RuleUsage, ScheduledRun, StepInput, StepOutput, Summary, TriggerKey, TriggerRecord,
+    UnknownEffects,
 };
 pub use self::rearm::RearmFailure;
 pub use self::step::step;

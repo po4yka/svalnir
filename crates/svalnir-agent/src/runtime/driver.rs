@@ -18,6 +18,7 @@ use svalnir_core::digest::ContentDigest;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::grant::{AuthorityState, ControlClock, InstanceInhibition, MeasurementFloor};
 use svalnir_core::id::{ExecutorEpochId, IncidentId, OperationId, RuleId};
+use svalnir_core::observation::Observation;
 use svalnir_core::policy::CapacityLevel;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{ByteDelta, Bytes, Nanoseconds};
@@ -1326,6 +1327,7 @@ impl Driver {
         let rearmed: bool = self.serve_rearm(&time);
         worked |= rearmed;
         self.collect_finished(&time);
+        let schedule_ready = self.harvest_schedule(&time);
         let invalidated: bool = self.read_invalidation(&time);
 
         // The controller evaluates a new sample, a report, a plan in
@@ -1340,6 +1342,7 @@ impl Driver {
                 .is_none_or(|age| age >= self.settings.sample_stale_after)
         });
         let evaluate: bool = has_new_sample
+            || schedule_ready
             || authority_changed
             || rearmed
             || acknowledged
@@ -1370,27 +1373,7 @@ impl Driver {
         } else {
             RunState::Running
         };
-        if has_new_sample && let Some((level, available)) = self.startup_capacity {
-            self.notifier
-                .disk_pressure(level, available, time.clock.now);
-        }
-        let unavailable = self.history.unavailable();
-        if !self.over_budget && !self.record_health.unavailable() && !self.stopping {
-            self.connect_history(time.clock.now);
-            if has_new_sample {
-                self.history.retain(
-                    time.clock.now,
-                    self.startup_capacity
-                        .map_or(CapacityLevel::Unknown, |(level, _)| level),
-                    self.optional_reduced,
-                    &self.observations,
-                    sleep.as_ref(),
-                );
-            }
-        }
-        if unavailable != self.history.unavailable() {
-            self.last_status_at = None;
-        }
+        self.publish_measurements(time.clock.now, has_new_sample, sleep.as_ref());
         self.update_schedule(&time, has_new_sample);
         self.write_status(&time, run_state, status);
         self.maintain(&time);
@@ -1399,6 +1382,61 @@ impl Driver {
             wake_at,
             fast_sampling: self.fast_sampling,
         }
+    }
+
+    fn publish_measurements(
+        &mut self,
+        now: MonotonicNanos,
+        has_new_sample: bool,
+        sleep: Option<&Observation<Nanoseconds>>,
+    ) {
+        if has_new_sample && let Some((level, available)) = self.startup_capacity {
+            self.notifier.disk_pressure(level, available, now);
+        }
+        let unavailable = self.history.unavailable();
+        if !self.over_budget && !self.record_health.unavailable() && !self.stopping {
+            self.connect_history(now);
+            if has_new_sample {
+                self.history.retain(
+                    now,
+                    self.startup_capacity
+                        .map_or(CapacityLevel::Unknown, |(level, _)| level),
+                    self.optional_reduced,
+                    &self.observations,
+                    sleep,
+                );
+            }
+        }
+        if unavailable != self.history.unavailable() {
+            self.last_status_at = None;
+        }
+    }
+
+    fn harvest_schedule(&mut self, time: &TimeReading) -> bool {
+        let Some(run) = self
+            .state
+            .schedule
+            .as_ref()
+            .filter(|run| run.preparing.is_some())
+        else {
+            return false;
+        };
+        let config = self.effective.as_ref().unwrap_or(&self.settings.proposal);
+        if let Some(candidates) = self.candidates.take_ready(config) {
+            self.observations.candidates = Some(candidates);
+        }
+        self.observations.candidates.as_ref().is_some_and(|set| {
+            set.complete
+                && !set.invalidated
+                && set.prepared_at >= run.anchor.at
+                && time
+                    .clock
+                    .now
+                    .checked_duration_since(set.prepared_at)
+                    .is_some_and(|age| {
+                        std::time::Duration::from(age) <= config.agent().decision_sample_max_age
+                    })
+        })
     }
 
     /// Reads the `FSEvents` invalidation of the candidate source. Returns

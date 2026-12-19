@@ -41,6 +41,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use svalnir_core::config::ValidatedConfig;
 use svalnir_core::id::{RuleId, VolumeId};
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::EntryCount;
@@ -322,6 +323,25 @@ impl RuleCandidateSource {
 }
 
 impl CandidateSource for RuleCandidateSource {
+    fn take_ready(&mut self, config: &ValidatedConfig) -> Option<CandidateSet> {
+        let worker = self
+            .worker
+            .as_ref()
+            .filter(|worker| worker.handle.is_finished())?;
+        let host = DiscoveryHost::automatic(self.principal, self.locations.clone(), config);
+        let scope = (
+            config.disk_guard().approved_rules.clone(),
+            host.user_exclusions,
+        );
+        let applicable = worker.scope == scope;
+        self.take_finished(&scope);
+        if applicable {
+            self.latest.clone()
+        } else {
+            None
+        }
+    }
+
     fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet> {
         let rules: Vec<RuleId> = request.config.disk_guard().approved_rules.clone();
         let host: DiscoveryHost =
@@ -515,6 +535,26 @@ mod tests {
                 config,
             })
             .map(|set| (set.complete, set.candidates.len()))
+    }
+
+    #[test]
+    fn a_scheduled_refresh_can_deliver_once_between_samples_without_starting_another_scan() {
+        use std::time::{Duration, Instant};
+        let (_directory, mut source, volume) = source();
+        let config = approved();
+        assert!(count(&mut source, PreparationMode::Refresh, &volume, &config, 2).is_none());
+        let start = Instant::now();
+        let found = loop {
+            if let Some(set) = source.take_ready(&config) {
+                break set;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(found.complete);
+        assert_eq!(found.candidates.len(), 3);
+        assert!(source.take_ready(&config).is_none());
+        assert!(source.worker.is_none());
     }
 
     #[test]

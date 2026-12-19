@@ -115,6 +115,10 @@ pub trait CandidateSource: Send {
     /// that the source has no set: the disk guard then makes no plan.
     fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet>;
 
+    fn take_ready(&mut self, _config: &ValidatedConfig) -> Option<CandidateSet> {
+        None
+    }
+
     /// Stops a discovery that runs now. The driver calls it when optional
     /// work is reduced (memory pressure, a pause, the budget of the agent)
     /// and at a stop. The default is a source with no background work.

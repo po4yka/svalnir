@@ -87,6 +87,8 @@
 set -euo pipefail
 
 readonly RULE="xcode.inactive-derived-data"
+readonly BATCH_BYTES=1073741824
+readonly BATCH_ITEMS=256
 readonly FIXTURE_MARKER_NAME=".svalnir-promotion-fixture"
 
 fail() {
@@ -328,6 +330,7 @@ check_projects_file() {
         || fail "the reserve project must not be the first project with no role"
     while IFS= read -r line; do
         IFS='|' read -r name path scheme destination role <<<"$line"
+        case "$name" in '' | . | .. | *[!A-Za-z0-9._-]*) fail "invalid fixture name in the projects file" ;; esac
         case "$role" in '' | reserve | orphan) ;; *) fail "the project $name has the unknown role '$role'" ;; esac
         case "$path" in /*.xcodeproj) ;; *) fail "the project $name needs an absolute path to an .xcodeproj" ;; esac
     done < <(project_lines)
@@ -419,6 +422,24 @@ is_fixture_directory() {
     fi
     names_marked_project "$workspace" || return 1
     printf '%s\t%s\t%s\n' "$name" "$workspace" "$run_id" >>"$(manifest)"
+}
+
+fixture_in_scope() {
+    local workspace line name path scheme destination role
+    is_fixture_directory "$1" || return 1
+    workspace="$(manifest_workspace "$1")" || return 1
+    while IFS= read -r line; do
+        IFS='|' read -r name path scheme destination role <<<"$line"
+        if [ "$path" = "$workspace" ]; then
+            if [ "$mode" = orphan ]; then
+                [ "$role" = orphan ]
+            else
+                [ "$role" != orphan ] && project_is_marked "$path"
+            fi
+            return
+        fi
+    done < <(project_lines)
+    return 1
 }
 
 # The fixture directory of the project PATH, from the manifest.
@@ -535,7 +556,7 @@ protect_derived_data() {
     : >"$protected"
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        is_fixture_directory "$name" && continue
+        fixture_in_scope "$name" && continue
         path="$derived_data/$name"
         has_line "$listed" "$path" || add_exclusion foreign "$path"
         printf '%s\n' "$path" >>"$protected"
@@ -744,27 +765,67 @@ check_relative() {
 # substitution, so that a stop stops the script.
 plan_target_count=0
 check_plan_targets() {
-    local file="$1" index=0 kind encoding relative name path reserve=""
+    local file="$1" index=0 kind encoding relative name path reserve="" count base bytes items
+    plan_target_count=0
+    plan_fitting_count=0
     [ -f "$(reserve_file)" ] && IFS= read -r reserve <"$(reserve_file)"
-    while kind="$(plutil -extract "result.explanation.targets.$index.kind" raw -o - "$file" 2>/dev/null)"; do
+    count="$(plutil -extract result.explanation.targets raw -expect array -o - "$file" 2>/dev/null)" \
+        || fail "$file: cannot read the targets of the plan; stop"
+    [ "$count" -le 4096 ] && [ "$count" = "$(json_value "$file" result.explanation.totals.targets)" ] \
+        || fail "$file: invalid target count; stop"
+    [ "$(json_value "$file" result.explanation.mode.mode)" = evict ] \
+        || fail "$file: expected an eviction plan; stop"
+    if [ "$count" -gt 0 ]; then
+        [ "$(json_value "$file" result.discovery.complete)" = true ] \
+            || fail "$file: discovery is incomplete; stop"
+        [ "$(json_value "$file" result.explanation.plan.plan_id)" != absent ] \
+            && [[ "$(json_value "$file" result.explanation.plan.digest)" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || fail "$file: missing plan identifier or digest; stop"
+    fi
+    while [ "$index" -lt "$count" ]; do
+        base="result.explanation.targets.$index"
+        kind="$(json_value "$file" "$base.kind")"
         [ "$kind" = file ] || fail "$file: target $index is not a file target; stop"
         encoding="$(json_value "$file" "result.explanation.targets.$index.relative_entry.encoding")"
         relative="$(json_value "$file" "result.explanation.targets.$index.relative_entry.value")"
         [ "$encoding" = utf8 ] || fail "$file: target $index has a path that is not UTF-8; stop"
         check_relative "$relative"
         name="${relative%%/*}"
-        is_fixture_directory "$name" \
+        fixture_in_scope "$name" \
             || fail "$file: the target $relative is not in a fixture directory; stop before an apply"
         [ "$derived_data/$name" != "$reserve" ] \
             || fail "$file: the target $relative is in the reserve directory; stop"
-        path="$(json_value "$file" "result.explanation.targets.$index.path.value")"
-        case "$path" in
-            absent | "$derived_data/$relative") ;;
-            *) fail "$file: the target $relative has the path $path, which is not below $derived_data; stop" ;;
-        esac
+        path="$(json_value "$file" "$base.path.value")"
+        [ "$(json_value "$file" "$base.path.encoding")" = utf8 ] && [ "$path" = "$derived_data/$relative" ] \
+            || fail "$file: the path of $relative does not match its fixture; stop"
+        [ "$(json_value "$file" "$base.rule.id")" = "$RULE" ] && [ "$(json_value "$file" "$base.rule.revision")" = r4 ] \
+            || fail "$file: unexpected rule or revision for $relative; stop"
+        if [ "$mode" = orphan ]; then
+            [ "$name" = "$relative" ] || fail "$file: $relative is not an orphan fixture; stop"
+        else
+            case "${relative#*/}" in
+                Build/Products | Build/Intermediates.noindex | Index.noindex) ;;
+                *) fail "$file: $relative is not a reviewed project unit; stop" ;;
+            esac
+        fi
+        items="$(plutil -extract "$base.admission_charge.items" raw -expect integer -o - "$file" 2>/dev/null)" \
+            || fail "$file: missing item count for $relative; stop"
+        bytes="$(plutil -extract "$base.admission_charge.work_bytes" raw -expect integer -o - "$file" 2>/dev/null)" \
+            || fail "$file: missing work bytes for $relative; stop"
+        [ "$items" -gt 0 ] && [ "$items" -le 100000 ] && [ "$bytes" -ge 0 ] && [ "$bytes" -le 21474836480 ] \
+            || fail "$file: $relative exceeds the r4 unit limits or has an invalid charge; stop"
+        if [ "$items" -le "$BATCH_ITEMS" ] && [ "$bytes" -le "$BATCH_BYTES" ]; then
+            plan_fitting_count=$((plan_fitting_count + 1))
+        fi
         index=$((index + 1))
     done
     plan_target_count="$index"
+}
+
+check_auto_batch() {
+    [ "$plan_fitting_count" -gt 0 ] \
+        || fail "step 20: none of the $plan_target_count units fits a batch ($BATCH_BYTES bytes and $BATCH_ITEMS entries); automatic case not run"
+    note "Step 20: $plan_fitting_count of $plan_target_count units fit a batch ($BATCH_BYTES bytes and $BATCH_ITEMS entries)."
 }
 
 # 0 when the plan FILE has a target in the directory NAME of the root.
@@ -779,7 +840,12 @@ plan_has_target_in() {
 
 plan() {
     protect_derived_data "$1"
-    record "$1" json "$svalnir" clean plan --mode evict --rule "$RULE" --format json || true
+    if [ "$(current_revision)" = none ]; then
+        write_base_config
+        apply_config "$1-initial-config" "$out_dir/config.toml"
+    fi
+    record "$1" json "$svalnir" clean plan --mode evict --rule "$RULE" --format json \
+        || fail "$1: plan command failed; read $1.json and $1.err"
     check_plan_targets "$out_dir/$1.json"
     printf '    plan_id %s, targets %s, discovery.complete %s\n' \
         "$(json_value "$out_dir/$1.json" result.explanation.plan.plan_id)" \
@@ -792,7 +858,10 @@ plan() {
 apply() {
     protect_derived_data "$1-protection"
     check_plan_targets "$out_dir/$2.json"
-    record_interactive "$1" json "$svalnir" clean apply --plan "$3" --format json || true
+    [ "$plan_target_count" -gt 0 ] && [ "$(json_value "$out_dir/$2.json" result.explanation.plan.plan_id)" = "$3" ] \
+        || fail "$2: no targets or a different plan identifier; stop"
+    record_interactive "$1" json "$svalnir" clean apply --plan "$3" --only-modes evict \
+        --digest "$(json_value "$out_dir/$2.json" result.explanation.plan.digest)" --format json || true
 }
 
 # Adds each fixture directory of the DerivedData root to the manifest, with
@@ -810,13 +879,31 @@ classify_root() {
 
 # --- Builds -----------------------------------------------------------------
 
+run_build() {
+    if command -v build-gate >/dev/null 2>&1 && [ "${BUILD_GATE_HELD:-0}" != 1 ]; then
+        build-gate -- "$@"
+    else
+        "$@"
+    fi
+}
+
+check_build_fixture() {
+    if [ ! -d "$1" ] || [ -L "$1" ] || ! project_is_marked "$1"; then
+        fail "not a marked fixture project of this run: $1"
+    fi
+    case "$(resolved "$1")/" in
+        "$(resolved "$derived_data")/"*) fail "the fixture project is inside DerivedData: $1" ;;
+    esac
+}
+
 # build NAME_PREFIX LINE ACTION...: one xcodebuild of a listed project.
 build_project() {
     local prefix="$1" line="$2" name path scheme destination
     shift 2
     IFS='|' read -r name path scheme destination _ <<<"$line"
-    record "$prefix-$name" txt /usr/bin/time -p xcodebuild -project "$path" -scheme "$scheme" \
-        -destination "$destination" "$@" || true
+    check_build_fixture "$path"
+    record "$prefix-$name" txt run_build /usr/bin/time -p xcodebuild -jobs 4 -project "$path" -scheme "$scheme" \
+        -destination "$destination" "$@" || fail "fixture build failed: $prefix-$name"
 }
 
 # each_project ROLE PREFIX ACTION...: builds each project of the role ROLE;
@@ -840,24 +927,27 @@ each_project() {
 # build database exists. Sets long_build_pid.
 long_build_pid=""
 start_long_build() {
-    local prefix="$1" name path scheme destination waited=0
+    local prefix="$1" name path scheme destination directory waited=0
     IFS='|' read -r name path scheme destination _ <<<"$(first_project_line)"
     manual "Step ${prefix#step}: change one source file of the project $name, so that its next build takes more than one minute. Do not clean the project: a clean removes its units."
-    printf '$ xcodebuild -project %q -scheme %q -destination %q build\n# started at %s\n' \
+    check_build_fixture "$path"
+    directory="$(fixture_directory_of "$path")" || fail "$prefix: missing fixture directory"
+    printf '$ run_build xcodebuild -jobs 4 -project %q -scheme %q -destination %q build\n# started at %s\n' \
         "$path" "$scheme" "$destination" "$(utc)" >"$out_dir/$prefix-build.cmd"
-    xcodebuild -project "$path" -scheme "$scheme" -destination "$destination" build \
+    run_build xcodebuild -jobs 4 -project "$path" -scheme "$scheme" -destination "$destination" build \
         </dev/null >"$out_dir/$prefix-build.txt" 2>"$out_dir/$prefix-build.err" &
     long_build_pid=$!
     while [ "$waited" -lt 120 ]; do
-        if find "$derived_data" -path '*/XCBuildData/build.db' -newer "$out_dir/$prefix-build.cmd" \
-            2>/dev/null | grep -q .; then
+        kill -0 "$long_build_pid" 2>/dev/null || fail "$prefix: fixture build ended before the activity check"
+        if find "$directory" -path '*/XCBuildData/build.db' -newer "$out_dir/$prefix-build.cmd" \
+            2>/dev/null | grep . >/dev/null; then
             break
         fi
         sleep 1
         waited=$((waited + 1))
     done
     if [ "$waited" -ge 120 ]; then
-        note "Step ${prefix#step}: no build database changed in 120 s; the build may not be in progress. Write that in the record."
+        fail "$prefix: no fixture build database changed in 120 s; activity case not run"
     fi
 }
 
@@ -866,6 +956,7 @@ finish_long_build() {
     wait "$pid" || status=$?
     long_build_pid=""
     printf '# ended at %s\n# exit status: %s\n' "$(utc)" "$status" >>"$out_dir/$prefix-build.cmd"
+    [ "$status" -eq 0 ] || fail "$prefix: fixture build failed"
 }
 
 # --- Steps ------------------------------------------------------------------
@@ -885,9 +976,13 @@ step3() {
     manual "Step 3: on a branch, set the lifecycle state of the layout derived-data-project-v1 in crates/svalnir-agent/src/rules/xcode.rs to automatic_eviction_validated, with the record_id of the record as its reference. Commit it on that branch. Do not merge it."
     record step03-lifecycle txt grep -n 'AutomaticEvictionValidated' "$repo_root/crates/svalnir-agent/src/rules/xcode.rs" || true
     record step03-revision txt git -C "$repo_root" rev-parse HEAD || true
-    (cd "$repo_root" && record step03-check txt scripts/check.sh) || true
-    (cd "$repo_root" && record step03-build txt cargo build --release --locked --workspace --bins) || true
-    record step03-shasum txt shasum -a 256 "$svalnir" "$svalnir_agent" || true
+    (cd "$repo_root" && record step03-check txt run_build scripts/check.sh) || fail "step 3: checks failed"
+    (cd "$repo_root" && record step03-build txt run_build cargo build --release --jobs 2 --locked --workspace --bins --target-dir "$repo_root/target") \
+        || fail "step 3: release build failed"
+    if ! cmp -s "$svalnir" "$repo_root/target/release/svalnir" || ! cmp -s "$svalnir_agent" "$repo_root/target/release/svalnir-agent"; then
+        fail "step 3: --bin differs from the build of this run"
+    fi
+    record step03-shasum txt shasum -a 256 "$svalnir" "$svalnir_agent"
 }
 
 step4() {
@@ -1109,6 +1204,8 @@ enabled = true
 volumes = ["startup-data"]
 approved_rules = ["$RULE"]
 automatic_mode = "permanent"
+batch_limit = "${BATCH_BYTES}B"
+batch_item_limit = $BATCH_ITEMS
 emergency_below = "1GiB"
 reclaim_below = "${reclaim}GiB"
 warn_below = "${warn}GiB"
@@ -1160,6 +1257,8 @@ enable_disk_guard() {
 
 step20() {
     local available
+    plan step20-preflight
+    check_auto_batch
     record step20-status json "$svalnir" status --format json || true
     available="$(available_bytes "$out_dir/step20-status.json")"
     write_auto_config "$out_dir/config-step20.toml" "$available" -5
@@ -1323,6 +1422,25 @@ expect_stop() {
     printf 'self-test: %s: ok (stopped)\n' "$label"
 }
 
+test_target() {
+    printf '{"kind":"file","relative_entry":{"encoding":"utf8","value":"%s"},"path":{"encoding":"utf8","value":"%s/%s"},"rule":{"id":"%s","revision":"r4"},"admission_charge":{"items":%s,"work_bytes":%s}}' \
+        "$1" "$derived_data" "$1" "$RULE" "$2" "$3"
+}
+
+test_plan() {
+    printf '{"result":{"discovery":{"complete":true},"explanation":{"mode":{"mode":"evict"},"plan":{"plan_id":"fixture","digest":"sha256:%064d"},"targets":[%s],"totals":{"targets":%s}}}}\n' 0 "$1" "$2"
+}
+
+test_resumed_run() {
+    local svalnir_agent="$self_test_dir/run-marker"
+    printf '%s\n' "$run_id" >"$out_dir/step02-run-id.txt"
+    shasum -a 256 "$svalnir" "$svalnir_agent" >"$out_dir/step03-shasum.txt"
+    printf '%s\n' "$SVALNIR_STATE_DIR" >"$out_dir/step04-state-dir.txt"
+    verify_resumed_run
+    svalnir_agent="$out_dir/step04-state-dir.txt"
+    expect_stop "a changed executable" "executables do not match" verify_resumed_run
+}
+
 self_test_cleanup() {
     [ -n "${self_test_dir:-}" ] || return 0
     chmod -R u+rwx "$self_test_dir" 2>/dev/null || true
@@ -1346,6 +1464,7 @@ self_test() {
 
     local expected="$self_test_dir/expected.txt" listed="$self_test_dir/listed.txt" before="$self_test_dir/before.txt"
     local projects="$self_test_dir/projects"
+    test_resumed_run
     make_fixture_project Main "$run_id"
     make_fixture_project Reserve "$run_id"
     make_fixture_project Unmarked
@@ -1358,6 +1477,8 @@ unmarked|$projects/Unmarked/Unmarked.xcodeproj|Unmarked|platform=macOS
 other|$projects/Other/Other.xcodeproj|Other|platform=macOS
 EOF
     check_projects_file
+    check_build_fixture "$projects/Main/Main.xcodeproj"
+    expect_stop "an unmarked build" "not a marked fixture project" check_build_fixture "$projects/Unmarked/Unmarked.xcodeproj"
     make_fixture_directory Main-aaaa "$projects/Main/Main.xcodeproj"
     make_fixture_directory Reserve-bbbb "$projects/Reserve/Reserve.xcodeproj"
     make_fixture_directory Unmarked-cccc "$projects/Unmarked/Unmarked.xcodeproj"
@@ -1427,15 +1548,36 @@ EOF
     expect_stop "a name that the configuration refuses" "was refused (invalid_exclusion_path)" \
         protect_derived_data self-test-bad
     rmdir "$derived_data/Bad[1]-iiii"
-    printf '{"result":{"explanation":{"targets":[{"kind":"file","relative_entry":{"encoding":"utf8","value":"Main-aaaa/Build/Products"},"path":{"encoding":"utf8","value":"%s/Main-aaaa/Build/Products"}},{"kind":"file","relative_entry":{"encoding":"utf8","value":"Real-eeee/Build/Products"}}]}}}\n' \
-        "$derived_data" >"$self_test_dir/plan.json"
-    expect_stop "a plan target outside a fixture directory" "is not in a fixture directory" \
-        check_plan_targets "$self_test_dir/plan.json"
-    printf '{"result":{"explanation":{"targets":[{"kind":"file","relative_entry":{"encoding":"utf8","value":"Main-aaaa/Build/Products"},"path":{"encoding":"utf8","value":"%s/Main-aaaa/Build/Products"}}]}}}\n' \
-        "$derived_data" >"$self_test_dir/plan.json"
-    check_plan_targets "$self_test_dir/plan.json"
+    local file="$self_test_dir/plan.json" target outside
+    target="$(test_target Main-aaaa/Build/Products "$BATCH_ITEMS" "$BATCH_BYTES")"
+    outside="$(test_target Real-eeee/Build/Products 1 1)"
+    test_plan "" 0 >"$file"
+    check_plan_targets "$file"
+    expect_stop "an empty automatic case" "automatic case not run" check_auto_batch
+    test_plan "$target,$outside" 2 >"$file"
+    expect_stop "a plan target outside a fixture directory" "is not in a fixture directory" check_plan_targets "$file"
+    test_plan "$target,{},$outside" 3 >"$file"
+    expect_stop "a missing target kind" "target 1 is not a file target" check_plan_targets "$file"
+    test_plan "$target" 2 >"$file"
+    expect_stop "a missing target" "invalid target count" check_plan_targets "$file"
+    test_plan "$(test_target Main-aaaa/Logs 1 1)" 1 >"$file"
+    expect_stop "an unreviewed directory" "is not a reviewed project unit" check_plan_targets "$file"
+    test_plan "$(test_target Main-aaaa/Index.noindex 100001 1)" 1 >"$file"
+    expect_stop "the executor entry limit" "exceeds the r4 unit limits" check_plan_targets "$file"
+    test_plan "$(test_target Main-aaaa/Index.noindex 257 1),$(test_target Main-aaaa/Build/Products 1 1073741825)" 2 >"$file"
+    check_plan_targets "$file"
+    expect_stop "no unit fits a batch" "automatic case not run" check_auto_batch
+    test_plan "$target" 1 >"$file"
+    mode=orphan
+    expect_stop "a project in an orphan run" "is not in a fixture directory" check_plan_targets "$file"
+    mode=self_test
+    check_plan_targets "$file"
     [ "$plan_target_count" -eq 1 ] || fail "self-test: a plan with one fixture target was not accepted"
-    printf 'self-test: a plan with one fixture target: ok\n'
+    check_auto_batch
+    write_auto_config "$self_test_dir/automatic.toml" 21474836480 -5
+    "$svalnir" config validate --config "$self_test_dir/automatic.toml" --format json >/dev/null \
+        || fail "self-test: the configuration with batch limits is not valid"
+    printf 'self-test: a fixture at both batch limits: ok\n'
     expect_stop "a target path with '..'" "has the component '..'" \
         check_relative "Main-aaaa/../Real-eeee/Build"
     mkdir -p "$self_test_dir/elsewhere"
@@ -1449,6 +1591,15 @@ EOF
     # count.
     rm -r "$projects/Main"
     is_fixture_directory Main-aaaa || fail "self-test: the fixture directory of a removed project is not a fixture"
+    if fixture_in_scope Main-aaaa; then fail "self-test: a missing project is in the regular run"; fi
+    printf 'missing|%s/Main/Main.xcodeproj|Main|platform=macOS|orphan\n' "$projects" >"$self_test_dir/orphan.txt"
+    local saved_projects="$projects_file"
+    projects_file="$self_test_dir/orphan.txt"
+    mode=orphan
+    test_plan "$(test_target Main-aaaa 1 1)" 1 >"$file"
+    check_plan_targets "$file"
+    projects_file="$saved_projects"
+    mode=self_test
     agent_running && fail "self-test: an agent was found for the temporary state directory"
     printf 'self-test: a fixture directory with no project folder stays a fixture: ok\n'
 
@@ -1491,6 +1642,15 @@ on_exit() {
     exit "$status"
 }
 
+verify_resumed_run() {
+    printf '%s\n' "$run_id" | cmp -s "$out_dir/step02-run-id.txt" - \
+        || fail "the run marker does not match step 2; stop"
+    shasum -a 256 "$svalnir" "$svalnir_agent" | cmp -s "$out_dir/step03-shasum.txt" - \
+        || fail "the executables do not match step 3; stop"
+    printf '%s\n' "$SVALNIR_STATE_DIR" | cmp -s "$out_dir/step04-state-dir.txt" - \
+        || fail "the state directory does not match step 4; stop"
+}
+
 configure_run() {
     [ -n "$projects_file" ] || fail "--projects FILE is necessary"
     [ -f "$projects_file" ] || fail "the projects file does not exist: $projects_file"
@@ -1520,6 +1680,9 @@ configure_run() {
     mkdir -p "$out_dir"
     out_dir="$(cd "$out_dir" && pwd -P)"
     mkdir -p "$out_dir/exclusions"
+    if [ "$mode" = orphan ] || { [ "$first_step" -gt 4 ] && [ "$last_step" -ge 9 ]; }; then
+        verify_resumed_run
+    fi
     # The root must be readable before the first step.
     root_entries >/dev/null
     ! agent_running \

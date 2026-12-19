@@ -22,7 +22,7 @@ Section 13 of [VALIDATION.md](../VALIDATION.md#13-rule-promotion-record-and-host
   echo $? > step09-plan.status
   ```
 
-- Before you commit an evidence file, read it. The account of the run has no personal data, but each path names its home directory.
+- Read each evidence file before you commit it. Remove personal data, unrelated paths and process arguments. The run uses the account of the owner.
 - Write the result of each step in `observed_results` of the record, and each file in `evidence_paths`.
 
 ### Run the steps with the script
@@ -30,6 +30,10 @@ Section 13 of [VALIDATION.md](../VALIDATION.md#13-rule-promotion-record-and-host
 `scripts/xcode-promotion-run.sh` runs each step of the tables below that a script can run, in the account of the owner. It shows each manual step and waits for Enter, and it writes each output into one directory, by default `docs/validation/xcode.inactive-derived-data-r4/`. For each command, the script writes `NAME.cmd` (the command, the start and end time in UTC, and the exit status), the standard output in `NAME.json` or `NAME.txt`, and the standard error in `NAME.err`. `manual-steps.txt` has each manual step and each note with its time, `fixture-directories.txt` has each fixture directory of the `DerivedData` root, `own-exclusions.txt` has each path exclusion that the script added and did not remove yet, and `exclusions/` has the list of the excluded paths of each protection and of each release.
 
 The script protects each project that is not a fixture, as section 13 says: before each step from step 9 on, before each plan, and before each apply, it adds a path exclusion for each entry of the `DerivedData` root that is not a fixture directory, and it stops before an apply when a target of a plan is not in a fixture directory. At the end, and after an error or Control-C, it removes only its own exclusions. Do each step that makes or applies a plan through the script, not by hand: a command that you type has no such protection.
+
+The script checks the fixture marker before each build. It excludes orphan projects during the project run and excludes other projects during the orphan run. The activity check waits for the build database of the selected fixture. A build of another project cannot supply that evidence.
+
+For each nonempty plan, the script checks that discovery finished, that the target count agrees with the list and that each target has the expected absolute and relative paths, rule revision and charge. For a project, only `Build/Products`, `Build/Intermediates.noindex` and `Index.noindex` qualify. The orphan run accepts only the fixture directory of a listed orphan project. The interactive apply command binds the plan identifier, digest and `evict` mode. It still requires the owner to confirm the removal.
 
 The script does not start, and changes nothing, when one of these is true:
 
@@ -59,9 +63,17 @@ To run the procedure:
 8. For each further Xcode version, set `DEVELOPER_DIR` and run `--steps 6-8` with a new output directory (`--out DIR`).
 9. Read each output, then fill in the record as "After the run" below says.
 
+### Limits and conditions for a valid run
+
+- Step 3 stops if the checks or the release build fail. The tests of the main branch expect the layouts to be `proposed`. On the isolated validation branch, verify the exact candidate state and record reference for the selected layout and preserve the checks for all other layouts. The orphan layout needs its own manual validation and record. Never merge a candidate state without the corresponding approval.
+- Step 3 builds in `target/release` with at most two jobs. If you specify `--bin` for this step, the binaries must match those of the build. Each Xcode build uses at most four jobs. The script uses `build-gate` when available. When you resume the run for a plan or an orphan case, use the same output directory. The script compares the run identifier, paths and digests of the binaries and the state directory with steps 2 to 4. If the isolated state has no configuration revision before the first plan, the script applies the base configuration with all current exclusions.
+- A unit of revision `r4` can have at most 20 GiB of work and 100,000 entries. The executor permits 32 directory levels including the unit. Record units that discovery skips or cannot measure.
+- Before it enables the disk guard, step 20 makes a manual plan without applying it. Keep `step20-preflight.json`. Check `admission_charge.work_bytes` and `admission_charge.items` for each target. At least one complete unit must fit **both** limits of the automatic batch, 1 GiB and 256 entries. The script sets these limits in each automatic configuration. A larger unit cannot be split. If no unit fits, record the automatic case as `not_run`. Use a smaller disposable fixture and repeat the applicable age checks. Do not increase the limits to obtain a result.
+- Passing this check gives no credit for an automatic removal. Verify the operation and its effects in step 22. Step 23 also needs an eligible unit left when the build starts. If no such unit remains, record that case as `not_run`.
+
 Before the run, make sure that no process of the account runs an executable whose file was removed or replaced, for example a tool that a package manager updated while it ran. Such a process made the process inventory of the rule incomplete, and each unit was then blocked with `activity_unknown` (host run 5, D-20). The build corrects this: the inventory reads the text image of such a process, and is incomplete only when that image cannot be read or has no path ([CLEANUP_RULES.md](../CLEANUP_RULES.md) section 11). The correction is not validated on a host, so the precaution stays.
 
-The script uses the binaries of step 3 in `target/release` (or `--bin DIR`) and `SVALNIR_STATE_DIR` (default `~/svalnir-validation-state`). It never installs a service. It is not evidence by itself: the record is the evidence. `scripts/xcode-promotion-run.sh --self-test --bin DIR` (the `promotion` step of `scripts/check.sh`) tests the exclusion step and the release step against a fixture `DerivedData` root in a temporary directory; it runs no step of the procedure.
+The script uses the binaries of step 3 in `target/release` (or `--bin DIR`) and `SVALNIR_STATE_DIR` (default `~/svalnir-validation-state`). It never installs a service. It is not evidence by itself: the record is the evidence. `scripts/xcode-promotion-run.sh --self-test --bin DIR` (the `promotion` step of `scripts/check.sh`) checks temporary fixture exclusions, their release, plan validation and batch limits. It runs no host step and grants no access.
 
 ### Preparation (steps 1 to 5)
 
@@ -69,7 +81,7 @@ The script uses the binaries of step 3 in `target/release` (or `--bin DIR`) and 
 | --- | --- | --- |
 | 1 | `printf 'RUN_ID\n' > ~/.svalnir-xcode-promotion-run` | `step02-run-id.txt` |
 | 2 | `sw_vers`; `xcodebuild -version`; `diskutil info /System/Volumes/Data`; `git rev-parse HEAD` | `step02-*.txt`; `host_versions`, `producer_versions`, `filesystems` |
-| 3 | On a branch, set the lifecycle state of the layout in `crates/svalnir-agent/src/rules/xcode.rs` to `automatic_eviction_validated`, with the `record_id` of the record as its reference. Then `scripts/check.sh`; `cargo build --release --locked --workspace --bins`; `shasum -a 256 target/release/svalnir target/release/svalnir-agent` | `step03-check.cmd` (with the exit status), `step03-shasum.txt`; `fixture_test_revision`, `artifact_digest`, `source_revision` |
+| 3 | On a branch, set the lifecycle state of the layout in `crates/svalnir-agent/src/rules/xcode.rs` to `automatic_eviction_validated`, with the `record_id` of the record as its reference. Then `scripts/check.sh`; `cargo build --release --jobs 2 --locked --workspace --bins --target-dir target`; `shasum -a 256 target/release/svalnir target/release/svalnir-agent` | `step03-check.cmd` (with the exit status), `step03-shasum.txt`; `fixture_test_revision`, `artifact_digest`, `source_revision` |
 | 4 | `export SVALNIR_STATE_DIR="$HOME/svalnir-validation-state"` | Use the same value in each later command |
 | 5 | Make three or more disposable Xcode projects with the fixture marker, one of them the reserve project, as section 13 step 5 describes | `step05-fixture-manifest.txt`; `fixture_manifest` |
 

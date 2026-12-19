@@ -354,6 +354,9 @@ impl RuleInspection {
     /// unit has such a figure, or the sum is 0: the rule then has no tile.
     #[must_use]
     pub fn reclaim_figure(&self) -> Option<u64> {
+        if self.problem.is_some() {
+            return None;
+        }
         let figures = self.units.iter().filter(|unit| unit.counts_for_reclaim());
         let sum: u64 = figures
             .filter_map(|unit| unit.size)
@@ -1194,6 +1197,9 @@ mod tests {
         let snapshot: CleanupSnapshot = super::super::fixture_cleanup::snapshot();
         let tiles = chart_rules(&snapshot);
         assert_ne!(tiles.len(), 0);
+        let mut incomplete = tiles[0].0.clone();
+        incomplete.problem = Some("inspection incomplete".to_owned());
+        assert_eq!(incomplete.reclaim_figure(), None);
         for (rule, figure) in &tiles {
             let expected: u64 = rule
                 .units

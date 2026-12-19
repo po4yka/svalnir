@@ -338,6 +338,8 @@ fn the_orphan_layout_of_xcode_is_listed(cx: &mut TestAppContext) {
     let (handle, _view) = open(FixtureSource::new(FixtureScenario::Healthy), cx);
     let layout = label(handle, &format!("cleanup-layout-{XCODE}-1"), cx).expect("layout");
     assert_eq!(layout, "Layout derived-data-orphan-v1: proposed");
+    let root = label(handle, &format!("cleanup-root-{XCODE}-0"), cx).expect("root");
+    assert!(root.ends_with("DerivedData: examined"), "{root}");
 }
 
 /// A model on a fixture source whose first host reading is in, so that an

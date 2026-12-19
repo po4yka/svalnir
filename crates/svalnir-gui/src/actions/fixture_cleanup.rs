@@ -418,13 +418,9 @@ fn xcode_rule() -> RuleInspection {
         ],
         roots: vec![root(
             "/Users/fixture/Library/Developer/Xcode/DerivedData",
-            "not inspected",
+            "examined",
         )],
         notes: vec!["The layout derived-data-orphan-v1 is the project directory whose project is gone; it is for a manual eviction only.".to_owned()],
-        problem: Some(
-            "This build has no inspection for this rule. A plan of the evict mode finds its units."
-                .to_owned(),
-        ),
         ..base(
             "xcode.inactive-derived-data",
             RuleFamily::Xcode,

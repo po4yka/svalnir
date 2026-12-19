@@ -53,6 +53,7 @@ use crate::rules::{SharedEnvironment, automatic_roots};
 use crate::store::RetentionPolicy;
 
 mod history;
+mod scheduled;
 use history::SampleHistory;
 
 /// The file name of the operation journal in the state directory.
@@ -218,6 +219,7 @@ pub struct Driver {
     notifier: Box<dyn Notifier>,
     footprint: Box<dyn SelfFootprint>,
     history: SampleHistory,
+    scheduled: scheduled::Scheduled,
     startup_capacity: Option<(CapacityLevel, Bytes)>,
     capabilities: Option<CapabilitySummary>,
 
@@ -634,6 +636,7 @@ impl Driver {
             notifier: parts.notifier,
             footprint: parts.footprint,
             history: SampleHistory::new(state_directory),
+            scheduled: scheduled::Scheduled::new(state_directory),
             startup_capacity: None,
             capabilities: parts.capabilities,
             state,
@@ -1388,6 +1391,7 @@ impl Driver {
         if unavailable != self.history.unavailable() {
             self.last_status_at = None;
         }
+        self.update_schedule(&time, has_new_sample);
         self.write_status(&time, run_state, status);
         self.maintain(&time);
         TickReport {
@@ -1582,6 +1586,9 @@ impl Driver {
         if self.history.unavailable() {
             degraded.push("sample_store".to_owned());
         }
+        if self.scheduled.failed {
+            degraded.push("scheduled_storage".to_owned());
+        }
         if let Some(reason) = &self.lifecycle.degraded_reason {
             degraded.push(reason.clone());
         }
@@ -1696,6 +1703,7 @@ impl Driver {
     /// registration. In each other case the registration stays, and the
     /// next start reconciles.
     pub fn shutdown(mut self, idle: &mut dyn Idle) -> ShutdownReport {
+        self.scheduled.cancel();
         self.stopping = true;
         self.candidates.cancel();
         let give_up_at: Option<MonotonicNanos> = self.clock.now().map(|time| {

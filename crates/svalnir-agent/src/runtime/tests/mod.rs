@@ -2464,3 +2464,67 @@ fn the_agent_warns_for_low_disk_space_with_no_automatic_authority() {
     assert!(bench.status().controller.unwrap().observation_only);
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_scheduled_scan_waits_for_normal_capacity_and_survives_a_restart() {
+    use crate::store::Store;
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench
+        .text
+        .push_str("\n[scan]\nscheduled_root = '~/builds'\nscheduled_interval = '1d'\n");
+    let root = bench.home.join("builds");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("output");
+    fs::write(&file, b"build").unwrap();
+    bench.seed_authority();
+    let mut driver = bench.start();
+    let path = bench.state.join(crate::client::state::CATALOG_FILE_NAME);
+    let count = || {
+        Store::open_read_only(&path)
+            .unwrap()
+            .scan_count()
+            .unwrap()
+            .get()
+    };
+    for _ in 0..3 {
+        driver.tick(Some(bench.sample(
+            15 * GIBIBYTE,
+            PressureState::Normal,
+            Vec::new(),
+        )));
+        bench.clock.advance(SAMPLE);
+    }
+    assert_eq!(count(), 0);
+    for _ in 0..10 {
+        driver.tick(Some(bench.sample(
+            42 * GIBIBYTE,
+            PressureState::Normal,
+            Vec::new(),
+        )));
+        bench.clock.advance(SAMPLE);
+        std::thread::sleep(Duration::from_millis(10));
+        if count() == 1 {
+            break;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(count(), 1, "{:?}", bench.status().degraded);
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+    let mut driver = bench.start();
+    for _ in 0..4 {
+        driver.tick(Some(bench.sample(
+            42 * GIBIBYTE,
+            PressureState::Normal,
+            Vec::new(),
+        )));
+        bench.clock.advance(SAMPLE);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+    assert_eq!(count(), 1);
+    assert_eq!(fs::read(file).unwrap(), b"build");
+}

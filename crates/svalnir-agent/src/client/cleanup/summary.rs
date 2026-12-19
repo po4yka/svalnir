@@ -33,6 +33,30 @@ use crate::rules::{
 };
 use crate::scan::CancellationToken;
 
+use crate::store::{MAX_RULE_TOTALS, RuleTotal};
+
+#[must_use]
+pub fn rule_totals(records: &[RuleRecord]) -> Vec<RuleTotal> {
+    records
+        .iter()
+        .take(MAX_RULE_TOTALS)
+        .map(|record| RuleTotal {
+            rule_id: record.rule.reference.id.as_str().to_owned(),
+            unit_bytes: record
+                .units
+                .iter()
+                .filter_map(|unit| unit.reclaim.as_ref())
+                .fold(0_u64, |sum, reclaim| {
+                    sum.saturating_add(reclaim.bytes.get())
+                }),
+            units: u64::try_from(record.units.len()).unwrap_or(u64::MAX),
+            complete: record.complete
+                && matches!(record.status, InspectionStatus::Inspected)
+                && record.units.iter().all(|unit| unit.reclaim.is_some()),
+        })
+        .collect()
+}
+
 /// The kind of a rule in the summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

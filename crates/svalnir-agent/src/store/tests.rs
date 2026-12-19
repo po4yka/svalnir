@@ -199,6 +199,15 @@ fn read_only_access_neither_creates_nor_writes_a_catalog() {
     let mut store = Store::open_read_only(&path).unwrap();
     assert_eq!(store.version().unwrap(), STATE_STORE_VERSION);
     assert!(store.insert_scan(&scan_record("forbidden", 1)).is_err());
+    #[cfg(unix)]
+    {
+        let link = directory.0.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(Store::open_read_only(&link).is_err());
+        let parent = directory.0.join("parent");
+        std::os::unix::fs::symlink(&directory.0, &parent).unwrap();
+        assert!(Store::open_read_only(&parent.join("state.sqlite")).is_ok());
+    }
 }
 
 #[test]

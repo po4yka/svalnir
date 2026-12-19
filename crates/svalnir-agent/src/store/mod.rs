@@ -184,8 +184,16 @@ Returns the storage or schema error when the catalog cannot be read."]
         if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
             return Err(StoreError::NotAStateStore);
         }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let canonical = parent
+            .canonicalize()
+            .map_err(|_| StoreError::InvalidPath)?
+            .join(path.file_name().ok_or(StoreError::InvalidPath)?);
         let connection = Connection::open_with_flags(
-            path,
+            canonical,
             OpenFlags::SQLITE_OPEN_READ_ONLY
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,

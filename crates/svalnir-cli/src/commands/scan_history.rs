@@ -53,8 +53,7 @@ fn existing_store(environment: &Environment) -> Result<Option<Store>, ErrorBody>
             });
         }
     }
-    let (options, _) = super::scan::catalog_limits();
-    Store::open(&path, &options)
+    Store::open_read_only(&path)
         .map(Some)
         .map_err(|error| store_error(&error))
 }

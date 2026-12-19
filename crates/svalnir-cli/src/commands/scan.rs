@@ -24,7 +24,7 @@ use svalnir_agent::scan::{
     ScanError, ScanLimits, ScanObservations, ScanRequest, ScanResult, ScanTimestamp, WallScanClock,
     run_scan, user_scan_workers,
 };
-use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError, StoreOptions};
+use svalnir_agent::store::{RetentionPolicy, ScanRecord, Store, StoreError};
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::{AdapterId, SampleId, ScanId};
 use svalnir_core::observation::{Coverage, Observation, Sample, Source};
@@ -376,8 +376,7 @@ fn storage_part(
         }
         Err(_) => return (None, Some(StorageUnavailable::CatalogStoreError)),
     }
-    let (options, _) = catalog_limits();
-    let Ok(store) = Store::open(&path, &options) else {
+    let Ok(store) = Store::open_read_only(&path) else {
         return (None, Some(StorageUnavailable::CatalogStoreError));
     };
     match newest_saved_scan(&store, None) {
@@ -975,20 +974,26 @@ fn store_error(error: &StoreError) -> ErrorBody {
     }
 }
 
-/// The store options and the retention of the catalog store: the `[history]`
-/// values of the configuration template. This build has no effective
-/// configuration revision, so a proposal file does not change them.
-pub(super) fn catalog_limits() -> (StoreOptions, Option<RetentionPolicy>) {
-    svalnir_agent::client::storage::catalog_limits()
-}
-
-/// Opens the catalog store for a write. Verifies the home directory, then
-/// creates the state directory.
-fn open_catalog_for_write(environment: &Environment) -> Result<Store, ErrorBody> {
+fn open_catalog_for_write(
+    environment: &Environment,
+) -> Result<(Store, Option<RetentionPolicy>), ErrorBody> {
     super::home::verify(environment)?;
     environment.create_state_directory()?;
-    let (options, _) = catalog_limits();
-    Store::open(&environment.catalog_path()?, &options).map_err(|error| store_error(&error))
+    let (options, retention) =
+        svalnir_agent::client::storage::effective_catalog_limits(&environment.state_directory()?)
+            .map_err(|message| ErrorBody {
+            code: "catalog_limits_unavailable".into(),
+            family: ErrorFamily::Recording,
+            stage: ErrorStage::Storage,
+            message,
+            fields: &[],
+            operation_id: None,
+            plan_id: None,
+            next_action: NextAction::None,
+        })?;
+    Store::open(&environment.catalog_path()?, &options)
+        .map(|store| (store, retention))
+        .map_err(|error| store_error(&error))
 }
 
 /// Stops the watcher when the scan ends, also when the scan panics.
@@ -1133,7 +1138,7 @@ pub(crate) fn scan_root(
     // writable fails before the work and not after it.
     // A root that is not a directory cannot be scanned, so nothing is created
     // for it.
-    let mut store: Option<Store> = if save && root.is_dir() {
+    let mut store = if save && root.is_dir() {
         Some(open_catalog_for_write(environment)?)
     } else {
         None
@@ -1182,7 +1187,7 @@ pub(crate) fn scan_root(
         save_detail = Some("the root is not a directory, so no store was opened".to_owned());
     }
     let mut retention_error: Option<String> = None;
-    if let Some(store) = &mut store {
+    if let Some((store, retention)) = &mut store {
         if result.completion == ScanCompletion::Cancelled {
             save_state = SaveState::NotSavedInterrupted;
         } else {
@@ -1207,8 +1212,8 @@ pub(crate) fn scan_root(
             .map_err(|error| store_error(&error))?;
             // The record is committed. A retention failure does not undo it,
             // and the size rule of the retention can remove the new record.
-            if let (_, Some(retention)) = catalog_limits()
-                && let Err(error) = store.apply_retention(now, &retention)
+            if let Some(retention) = retention
+                && let Err(error) = store.apply_retention(now, retention)
             {
                 retention_error = Some(error.to_string());
             }
@@ -1287,8 +1292,7 @@ pub(crate) fn load_report(scan: &str, environment: &Environment) -> Result<Saved
             });
         }
     }
-    let (options, _) = catalog_limits();
-    let store: Store = Store::open(&path, &options).map_err(|error| store_error(&error))?;
+    let store: Store = Store::open_read_only(&path).map_err(|error| store_error(&error))?;
     let record: ScanRecord = store
         .scan(&scan_id)
         .map_err(|error| store_error(&error))?

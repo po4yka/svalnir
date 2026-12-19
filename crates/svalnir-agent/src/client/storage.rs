@@ -156,14 +156,26 @@ pub fn config_in_effect(state_directory: &Path) -> Result<Option<ValidatedConfig
     }
 }
 
-/// The options and the retention of the catalog store for a saved scan:
-/// the `[history]` limits of the configuration template, because a scan
-/// has no effective revision of its own (`docs/INTERFACES.md` section 4,
-/// "Catalog store"). `svalnir scan --save` and the window use them.
+#[doc = "Reads active history limits, using defaults only before activation.
+
+# Errors
+Returns the error of the authority record."]
+pub fn effective_catalog_limits(
+    state_directory: &Path,
+) -> Result<(StoreOptions, Option<RetentionPolicy>), String> {
+    Ok(config_in_effect(state_directory)?
+        .as_ref()
+        .map_or_else(catalog_limits, |config| limits(Some(config))))
+}
+
 #[must_use]
 pub fn catalog_limits() -> (StoreOptions, Option<RetentionPolicy>) {
     let template = svalnir_core::config::parse_and_validate("schema_version = 1\n");
-    match template.config() {
+    limits(template.config())
+}
+
+fn limits(config: Option<&ValidatedConfig>) -> (StoreOptions, Option<RetentionPolicy>) {
+    match config {
         Some(config) => {
             let history = config.history();
             (

@@ -176,6 +176,34 @@ impl Store {
         Self::open_with_migrations(path, options, MIGRATIONS)
     }
 
+    #[doc = "Opens a current catalog without creating or migrating it.
+
+# Errors
+Returns the storage or schema error when the catalog cannot be read."]
+    pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
+        if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            return Err(StoreError::NotAStateStore);
+        }
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        connection.busy_timeout(StoreOptions::default().busy_timeout)?;
+        let found = migration::recorded_version(&connection, STATE_STORE_VERSION)?;
+        if found != STATE_STORE_VERSION {
+            return Err(StoreError::OlderVersion {
+                found,
+                supported: STATE_STORE_VERSION,
+            });
+        }
+        Ok(Self {
+            connection,
+            page_limit: None,
+        })
+    }
+
     /// Reads the version that the store file at `path` records, also a
     /// version that this build does not read. `None`: no file is at the
     /// path. An earlier version is one that [`Store::open`] migrates.

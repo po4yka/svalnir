@@ -56,7 +56,16 @@ fn record_totals(environment: &Environment, records: &[RuleRecord]) -> &'static 
     let Ok(path) = environment.catalog_path() else {
         return "no_catalog_store";
     };
-    let Ok(mut store) = super::capacity::existing_catalog(&path) else {
+    if !path.is_file() {
+        return "no_catalog_store";
+    }
+    let Ok(state) = environment.state_directory() else {
+        return "failed";
+    };
+    let Ok((options, _)) = svalnir_agent::client::storage::effective_catalog_limits(&state) else {
+        return "failed";
+    };
+    let Ok(mut store) = svalnir_agent::store::Store::open(&path, &options) else {
         return "no_catalog_store";
     };
     let Some(now) = std::time::SystemTime::now()

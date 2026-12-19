@@ -190,6 +190,18 @@ fn an_empty_file_is_migrated_to_the_current_version() {
 }
 
 #[test]
+fn read_only_access_neither_creates_nor_writes_a_catalog() {
+    let directory = TempDir::new();
+    let path = directory.database();
+    assert!(Store::open_read_only(&path).is_err());
+    assert!(!path.exists());
+    drop(Store::open(&path, &options()).unwrap());
+    let mut store = Store::open_read_only(&path).unwrap();
+    assert_eq!(store.version().unwrap(), STATE_STORE_VERSION);
+    assert!(store.insert_scan(&scan_record("forbidden", 1)).is_err());
+}
+
+#[test]
 fn a_reopened_store_keeps_its_version_and_rows() {
     let directory = TempDir::new();
     {

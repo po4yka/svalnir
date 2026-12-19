@@ -661,24 +661,58 @@ fn inspect_clear(
     inspection
 }
 
-/// The derived data of Xcode: this build has no inspection of it. Its orphan
-/// layout is for a manual eviction only.
-fn xcode_inspection(registry: &ReviewedRules) -> RuleInspection {
-    let xcode: &Rule = registry.xcode_derived_data().rule();
-    let mut derived: RuleInspection = empty_inspection(
-        xcode,
-        RuleFamily::Xcode,
+fn generated_inspection(
+    registry: &ReviewedRules,
+    record: cleanup::summary::RuleRecord,
+    family: RuleFamily,
+) -> RuleInspection {
+    use cleanup::summary::ReclaimBasis;
+    let mut inspection = empty_inspection(
+        &record.rule,
+        family,
         Some(PlanKind::Evict),
-        cleanup::permits_evict(registry, xcode),
+        cleanup::permits_evict(registry, &record.rule),
     );
-    derived.notes = vec![format!(
-        "The layout {XCODE_ORPHAN_LAYOUT} is the project directory whose project is gone; it is for a manual eviction only."
-    )];
-    derived.problem = Some(
-        "This build has no inspection for this rule. A plan of the evict mode finds its units."
-            .to_owned(),
-    );
-    derived
+    if family == RuleFamily::Xcode {
+        inspection.notes.push(format!(
+            "The layout {XCODE_ORPHAN_LAYOUT} is for projects that no longer exist. It requires manual approval."
+        ));
+    }
+    if !record.complete {
+        inspection.problem = Some("The inspection could not measure all locations.".to_owned());
+    }
+    inspection.roots = record
+        .roots
+        .into_iter()
+        .map(|root| RootRow {
+            path: path_text(root.path.as_deref()),
+            state: root.problem.unwrap_or_else(|| "examined".to_owned()),
+        })
+        .collect();
+    for unit in record.units {
+        let size_kind = match unit.reclaim.map(|figure| figure.basis) {
+            Some(ReclaimBasis::PrivateAllocated) => SizeKind::PrivateAllocated,
+            Some(ReclaimBasis::AllocatedUpperBound) => SizeKind::AllocatedUpperBound,
+            None => SizeKind::AllocatedNotReclaim,
+        };
+        push_unit(
+            &mut inspection,
+            UnitRow {
+                path: path_text(Some(&unit.path)),
+                size: unit.reclaim.map(|figure| figure.bytes.get()),
+                size_kind,
+                partial: unit.partial,
+                reason: (!unit.refusals.is_empty()).then(|| unit.refusals.join(", ")),
+                exclude_path: exclusion_path(Some(&unit.path)),
+                worktree: None,
+                facts: UnitFacts {
+                    layout: unit.layout,
+                    ..UnitFacts::default()
+                },
+            },
+        );
+    }
+    inspection
 }
 
 /// The reason of an inspection that `cancel` stopped. Its partial result is
@@ -811,7 +845,20 @@ pub(super) fn inspect_rules(
     let (worktree, worktree_report) = worktree_inspection(&host, registry, cancel);
     rules.push(worktree);
     stopped()?;
-    rules.push(xcode_inspection(registry));
+    let discovery = host.inspection();
+    let evidence = host.evidence.as_ref();
+    rules.push(generated_inspection(
+        registry,
+        cleanup::summary::inspect_xcode(registry, &discovery, evidence, cancel),
+        RuleFamily::Xcode,
+    ));
+    stopped()?;
+    rules.push(generated_inspection(
+        registry,
+        cleanup::summary::inspect_temporary(registry, &discovery, evidence, cancel),
+        RuleFamily::Temporary,
+    ));
+    stopped()?;
     let mut snapshot = CleanupSnapshot {
         rules,
         captured_at: SystemTime::now(),
@@ -1594,6 +1641,37 @@ mod tests {
             matches!(&result, Err(ActionState::Refused { code, .. }) if code == "discovery_not_complete"),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn generated_inspections_show_proposed_units_without_authority() {
+        use svalnir_agent::rules::fixture::{derived_data_root, write_project, write_workspace};
+        let home = Home::with_cargo_cache();
+        let root = derived_data_root(&home.path);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = write_workspace(&home.path.join("src"), "App").unwrap();
+        write_project(&root, "App-abcdefghijklmnopqrstuvwxyzab", &project).unwrap();
+        let snapshot = inspect_rules(
+            &ReviewedRules::new().unwrap(),
+            Some(&home.state),
+            &home.environment(ProducerProcesses::NotRunning),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let xcode = snapshot
+            .rules
+            .iter()
+            .find(|rule| rule.rule == "xcode.inactive-derived-data")
+            .unwrap();
+        assert!(xcode.units.iter().any(|unit| unit.size.is_some()));
+        assert!(!xcode.permits_plan);
+        assert!(
+            snapshot
+                .rules
+                .iter()
+                .any(|rule| rule.rule == "svalnir.expired-temporary" && !rule.permits_plan)
+        );
+        assert!(root.exists());
     }
 
     #[test]

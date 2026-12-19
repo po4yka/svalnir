@@ -47,6 +47,7 @@ pub enum RuleFamily {
     Worktree,
     /// The derived data of Xcode.
     Xcode,
+    Temporary,
 }
 
 impl RuleFamily {
@@ -60,6 +61,7 @@ impl RuleFamily {
             Self::Clear => "Clear cache",
             Self::Worktree => "Worktree",
             Self::Xcode => "Xcode",
+            Self::Temporary => "Svalnir temporary files",
         }
     }
 }

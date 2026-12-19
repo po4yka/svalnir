@@ -40,7 +40,7 @@ use crate::text::{
 };
 
 /// The version of the field set of the capacity part.
-pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 4;
+pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 5;
 
 /// The number of the newest saved scans that a report examines for a scan
 /// of the startup data volume.
@@ -57,6 +57,8 @@ pub(crate) enum ThresholdSource {
     Argument,
     /// `disk_guard.warn_below` of the configuration template.
     ConfigurationTemplate,
+    ActiveRevision,
+    PolicyUnavailable,
 }
 
 /// Why the capacity history has no value.
@@ -158,12 +160,14 @@ pub(crate) fn assemble(inputs: CapacityInputs<'_>) -> CapacityView {
         Ok(history) => (Some(history), None, None),
         Err((reason, detail)) => (None, Some(reason), detail),
     };
-    let time_to_threshold: Option<ThresholdForecast> = identity_of(inputs.disk).map(|_| {
-        let points: Vec<SeriesPoint> = history.as_ref().map_or_else(Vec::new, |history| {
-            series_points(history, inputs.current_sleep.as_ref())
+    let time_to_threshold: Option<ThresholdForecast> = identity_of(inputs.disk)
+        .filter(|_| !matches!(inputs.threshold_source, ThresholdSource::PolicyUnavailable))
+        .map(|_| {
+            let points: Vec<SeriesPoint> = history.as_ref().map_or_else(Vec::new, |history| {
+                series_points(history, inputs.current_sleep.as_ref())
+            });
+            current_forecast(&points, inputs.disk, inputs.threshold, inputs.limits)
         });
-        forecast(&points, inputs.threshold, inputs.limits)
-    });
     let groups: Option<CapacityGroups> = match (inputs.disk, inputs.groups) {
         (DiskReading::Measured { capacity, .. }, Some(readings)) => {
             let used: Option<Bytes> = match (capacity.total.value(), capacity.free.value()) {
@@ -190,18 +194,81 @@ pub(crate) fn assemble(inputs: CapacityInputs<'_>) -> CapacityView {
     }
 }
 
-/// The threshold and the sample interval of the configuration template.
-/// This build has no effective configuration revision for a read-only
-/// command, as for `scan --save`.
-fn template_values() -> (Option<Bytes>, Duration) {
-    let template = config::parse_and_validate("schema_version = 1\n");
-    match template.config() {
-        Some(config) => (
-            Some(config.disk_guard().warn_below),
-            config.agent().sample_interval,
-        ),
-        None => (None, Duration::from_secs(60)),
+fn policy_values(
+    active: Result<Option<config::ValidatedConfig>, String>,
+    requested: Option<Bytes>,
+) -> (Bytes, ThresholdSource, EstimateLimits) {
+    let source = match &active {
+        Ok(Some(_)) => ThresholdSource::ActiveRevision,
+        Ok(None) => ThresholdSource::ConfigurationTemplate,
+        Err(_) => ThresholdSource::PolicyUnavailable,
+    };
+    let config = active.ok().flatten().or_else(|| {
+        config::parse_and_validate("schema_version = 1\n")
+            .result
+            .ok()
+    });
+    let threshold = requested
+        .or_else(|| config.as_ref().map(|c| c.disk_guard().warn_below))
+        .unwrap_or(Bytes::ZERO);
+    let interval = config
+        .as_ref()
+        .and_then(|c| Nanoseconds::try_from(c.agent().sample_interval).ok())
+        .unwrap_or(Nanoseconds::new(60_000_000_000));
+    (
+        threshold,
+        if requested.is_some() && !matches!(source, ThresholdSource::PolicyUnavailable) {
+            ThresholdSource::Argument
+        } else {
+            source
+        },
+        EstimateLimits::for_sample_interval(interval),
+    )
+}
+
+fn current_forecast(
+    points: &[SeriesPoint],
+    disk: &DiskReading,
+    threshold: Bytes,
+    limits: EstimateLimits,
+) -> ThresholdForecast {
+    let mut result = forecast(points, threshold, limits);
+    let Some(last) = points.last() else {
+        return result;
+    };
+    let (DiskReading::Measured { capacity, .. }, TimeToThreshold::Estimate(_)) =
+        (disk, &result.result)
+    else {
+        if !matches!(disk, DiskReading::Measured { .. }) {
+            result.result = TimeToThreshold::NoEstimate {
+                reason: NoEstimateReason::CurrentUnavailable,
+            };
+        }
+        return result;
+    };
+    let current = &capacity.available;
+    let sample = &current.sample;
+    let reason = if current.value().is_none() {
+        Some(NoEstimateReason::CurrentUnavailable)
+    } else if current.value().is_some_and(|value| *value <= threshold) {
+        Some(NoEstimateReason::AtOrBelowThreshold)
+    } else if sample.boot_id != last.sample.boot_id
+        || sample.clock_domain != last.sample.clock_domain
+    {
+        Some(NoEstimateReason::BootChanged)
+    } else if sample
+        .started_monotonic_ns
+        .checked_duration_since(last.sample.started_monotonic_ns)
+        .is_none_or(|age| age > limits.max_gap)
+    {
+        Some(NoEstimateReason::Gap)
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        result.result = TimeToThreshold::NoEstimate { reason };
     }
+    result
 }
 
 /// The wall-clock time `window` before now.
@@ -257,8 +324,7 @@ pub(crate) fn existing_catalog(path: &Path) -> Result<Store, (HistoryUnavailable
             ));
         }
     }
-    let (options, _) = super::scan::catalog_limits();
-    Store::open(path, &options).map_err(|error| {
+    Store::open_read_only(path).map_err(|error| {
         (
             HistoryUnavailable::CatalogStoreError,
             Some(error.to_string()),
@@ -288,17 +354,15 @@ pub(crate) fn collect(
 ) -> CapacityView {
     let window: Nanoseconds =
         Nanoseconds::try_from(request.window).unwrap_or(Nanoseconds::new(u64::MAX));
-    let (template_threshold, sample_interval) = template_values();
-    let (threshold, threshold_source): (Bytes, ThresholdSource) = match request.threshold {
-        Some(threshold) => (threshold, ThresholdSource::Argument),
-        None => (
-            template_threshold.unwrap_or(Bytes::new(0)),
-            ThresholdSource::ConfigurationTemplate,
-        ),
-    };
-    let limits: EstimateLimits = EstimateLimits::for_sample_interval(
-        Nanoseconds::try_from(sample_interval).unwrap_or(Nanoseconds::new(60_000_000_000)),
-    );
+    let active = catalog
+        .as_deref()
+        .map_err(Clone::clone)
+        .and_then(|path| {
+            path.parent()
+                .ok_or_else(|| "catalog has no parent".to_owned())
+        })
+        .and_then(svalnir_agent::client::storage::config_in_effect);
+    let (threshold, threshold_source, limits) = policy_values(active, request.threshold);
     let host: Host = match Host::open() {
         Ok(host) => host,
         Err(error) => {
@@ -405,6 +469,7 @@ fn entry_text<T: ObservationValue>(
 
 fn no_estimate_text(reason: NoEstimateReason) -> &'static str {
     match reason {
+        NoEstimateReason::CurrentUnavailable => "current capacity is unavailable",
         NoEstimateReason::TooFewSamples => "too few stored samples",
         NoEstimateReason::AtOrBelowThreshold => {
             "the available capacity is at the threshold or below it"
@@ -682,7 +747,12 @@ impl CapacityView {
                 &format!("unavailable ({reason}{detail})"),
             );
         }
-        if let Some(forecast) = &self.time_to_threshold {
+        if matches!(self.threshold_source, ThresholdSource::PolicyUnavailable) {
+            put_line!(
+                out,
+                "Time to threshold unavailable: cannot read the active policy."
+            );
+        } else if let Some(forecast) = &self.time_to_threshold {
             render_forecast(out, forecast);
         }
         if let Some(growth) = &self.rule_growth {
@@ -728,7 +798,8 @@ pub(crate) mod tests {
     const MINUTE: u64 = 60_000_000_000;
 
     fn measured() -> DiskReading {
-        let (identity, capacity, foundation) = volume_capacity();
+        let (identity, mut capacity, foundation) = volume_capacity();
+        capacity.available = available_sample(20, 100 * GIB);
         DiskReading::Measured {
             identity,
             capacity,
@@ -800,6 +871,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn forecast_respects_the_active_revision_and_live_capacity() {
+        let active = || {
+            svalnir_core::config::parse_and_validate("schema_version = 1\n[agent]\nsample_interval = \"5m\"\n[disk_guard]\nwarn_below = \"21GiB\"").result.unwrap()
+        };
+        let (threshold, source, limits) = super::policy_values(Ok(Some(active())), None);
+        assert_eq!(threshold.get(), 21 * GIB);
+        assert!(matches!(source, ThresholdSource::ActiveRevision));
+        assert_eq!(limits.max_gap.get(), 15 * MINUTE);
+        let (threshold, source, _) = super::policy_values(Ok(Some(active())), Some(Bytes::new(2)));
+        assert_eq!(threshold.get(), 2);
+        assert!(matches!(source, ThresholdSource::Argument));
+        let context = collection_context();
+        for (minute, free, reason) in [(25, 100, "gap"), (20, 12, "at_or_below_threshold")] {
+            let mut disk = measured();
+            if let DiskReading::Measured { capacity, .. } = &mut disk {
+                capacity.available = available_sample(minute, free * GIB);
+            }
+            let view = assemble(inputs(&context, &disk, Ok(history(&context))));
+            let json = serde_json::to_value(view).unwrap();
+            assert_eq!(json["time_to_threshold"]["result"]["reason"], reason);
+        }
+    }
+
+    #[test]
     fn the_groups_are_in_the_report_and_their_sum_is_bounded() {
         use svalnir_agent::capacity::groups::{GroupReadings, GroupValue, VolumeUse};
         let context: CollectionContext = collection_context();
@@ -838,7 +933,7 @@ pub(crate) mod tests {
     #[test]
     fn the_structured_output_has_a_versioned_field_set() {
         let value = serde_json::to_value(view()).unwrap();
-        assert_eq!(value["schema_version"], 4);
+        assert_eq!(value["schema_version"], 5);
         assert!(value["groups"].is_null());
         assert_eq!(value["selector"], "startup-data");
         assert_eq!(value["window_ns"], "86400000000000");

@@ -489,7 +489,7 @@ pub struct ReportArgs {
     )]
     pub limit: u32,
     /// Available capacity of the estimate. Default: `disk_guard.warn_below`
-    /// of the configuration template.
+    /// of the active policy, or of the template when no policy is active.
     #[arg(long, value_name = "SIZE", value_parser = byte_size)]
     pub threshold: Option<Bytes>,
     #[command(flatten)]

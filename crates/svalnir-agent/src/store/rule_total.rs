@@ -96,7 +96,7 @@ impl Store {
     pub fn rule_growth(&self, from_unix_s: i64) -> Result<Vec<RuleGrowth>, StoreError> {
         let mut statement = self.connection.prepare(
             "SELECT rule_id, captured_unix_s, unit_bytes, complete FROM rule_total \
-             WHERE captured_unix_s >= ?1 ORDER BY rule_id, captured_unix_s",
+             WHERE complete = 1 AND captured_unix_s >= ?1 ORDER BY rule_id, captured_unix_s",
         )?;
         let rows = statement.query_map([from_unix_s], |row| {
             Ok((
@@ -161,6 +161,18 @@ mod tests {
             units: 1,
             complete: true,
         }
+    }
+
+    #[test]
+    fn partial_measurements_are_not_baselines() {
+        let mut store = Store::open_in_memory(&StoreOptions::default()).unwrap();
+        let mut partial = total("a", 0);
+        partial.complete = false;
+        store.record_rule_totals(0, &[partial]).unwrap();
+        store.record_rule_totals(3600, &[total("a", 100)]).unwrap();
+        assert!(store.rule_growth(0).unwrap().is_empty());
+        store.record_rule_totals(7200, &[total("a", 108)]).unwrap();
+        assert_eq!(store.rule_growth(0).unwrap()[0].growth_bytes, 8);
     }
 
     #[test]

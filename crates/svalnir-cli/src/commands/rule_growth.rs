@@ -6,17 +6,20 @@ use crate::text::{human_bytes, put_line};
 pub(crate) const MAX_GROWTH_ROWS: usize = 5;
 pub(crate) const GROWTH_NOTE_BYTES: u64 = 5_000_000_000;
 
-const GROWTH_STATEMENT: &str = "The growth is the last unit total of a rule minus its first total in the window, from the summaries of `clean inspect --all`; it is a change of an estimate, not an observed capacity change.";
+const GROWTH_STATEMENT: &str = "The growth is the last unit total of a rule minus its first total in the window, from scheduled inspections or `clean inspect --all`; it is a change of an estimate, not an observed capacity change.";
 const GROWTH_NOTE: &str = "A rule grew by more than 5 GB in the window. `svalnir clean inspect --rule RULE` shows its units; the note authorizes no action.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct RuleGrowthView {
     pub(crate) rules: Vec<RuleGrowth>,
+    pub(crate) comparable_rules: usize,
     pub(crate) statement: &'static str,
     pub(crate) note: Option<&'static str>,
 }
 
 pub(crate) fn growth_view(mut growth: Vec<RuleGrowth>) -> RuleGrowthView {
+    growth.retain(|row| row.complete);
+    let comparable_rules = growth.len();
     growth.retain(|row| row.growth_bytes > 0);
     growth.truncate(MAX_GROWTH_ROWS);
     let above: bool = growth
@@ -24,6 +27,7 @@ pub(crate) fn growth_view(mut growth: Vec<RuleGrowth>) -> RuleGrowthView {
         .any(|row| u64::try_from(row.growth_bytes).is_ok_and(|bytes| bytes > GROWTH_NOTE_BYTES));
     RuleGrowthView {
         rules: growth,
+        comparable_rules,
         statement: GROWTH_STATEMENT,
         note: above.then_some(GROWTH_NOTE),
     }
@@ -32,8 +36,13 @@ pub(crate) fn growth_view(mut growth: Vec<RuleGrowth>) -> RuleGrowthView {
 impl RuleGrowthView {
     pub(crate) fn render(&self, out: &mut String) {
         put_line!(out, "\nGrowth by rule (estimate)");
-        if self.rules.is_empty() {
-            put_line!(out, "  No rule grew in the window.");
+        if self.comparable_rules == 0 {
+            put_line!(
+                out,
+                "  Insufficient data. Each rule needs two complete measurements in this window."
+            );
+        } else if self.rules.is_empty() {
+            put_line!(out, "  No measured rule grew in the window.");
         }
         for row in &self.rules {
             put_line!(
@@ -71,6 +80,21 @@ mod tests {
             growth_bytes: growth,
             complete: true,
         }
+    }
+
+    #[test]
+    fn an_incomplete_baseline_cannot_trigger_a_growth_alert() {
+        let mut partial = row("a", 9_000_000_000);
+        partial.complete = false;
+        for rows in [vec![], vec![partial]] {
+            let view = growth_view(rows);
+            let mut text = String::new();
+            view.render(&mut text);
+            assert!(text.contains("Insufficient data"));
+            assert!(view.note.is_none());
+        }
+        let view = growth_view(vec![row("b", 0)]);
+        assert_eq!(view.comparable_rules, 1);
     }
 
     #[test]

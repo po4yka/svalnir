@@ -83,6 +83,7 @@ impl EstimateLimits {
 pub enum NoEstimateReason {
     /// The series has fewer samples than the limit.
     TooFewSamples,
+    CurrentUnavailable,
     /// The available capacity of the newest sample is at the threshold or
     /// below it.
     AtOrBelowThreshold,
@@ -112,6 +113,7 @@ impl NoEstimateReason {
     /// The wire spelling of the reason.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::CurrentUnavailable => "current_unavailable",
             Self::TooFewSamples => "too_few_samples",
             Self::AtOrBelowThreshold => "at_or_below_threshold",
             Self::BootChanged => "boot_changed",

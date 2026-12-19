@@ -442,6 +442,47 @@ fixture_in_scope() {
     return 1
 }
 
+automatic_root_snapshot=""
+
+verify_automatic_root() {
+    local entries identity name path snapshot count=0
+    if [ ! -d "$derived_data" ] || [ ! -O "$derived_data" ] || [ "$(resolved "$derived_data")" != "$derived_data" ]; then
+        fail "automatic validation needs an isolated DerivedData directory of the owner, with no symbolic links"
+    fi
+    snapshot="$(stat -f '%d:%i' "$derived_data")" || fail "cannot identify the DerivedData root"
+    entries="$(root_entries)" || fail "cannot inspect the automatic validation root"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        path="$derived_data/$name"
+        [ ! -L "$path" ] && [ -O "$path" ] || fail "automatic validation refuses links and entries of another owner"
+        case "$name" in
+            .DS_Store)
+                [ -f "$path" ] || fail "unexpected .DS_Store in the automatic validation root"
+                continue
+                ;;
+            ModuleCache.noindex | SDKStatCaches.noindex | SymbolCache.noindex | CompilationCache.noindex)
+                [ -d "$path" ] || fail "unexpected shared cache in the automatic validation root"
+                continue
+                ;;
+        esac
+        manifest_workspace "$name" >/dev/null || fail "automatic validation refuses a project outside the fixture manifest"
+        if fixture_in_scope "$name"; then
+            count=$((count + 1))
+        elif ! mode=orphan fixture_in_scope "$name"; then
+            fail "automatic validation refuses an unverified fixture"
+        fi
+        identity="$(stat -f '%d:%i:%N' "$path")" || fail "cannot identify a fixture directory"
+        snapshot+=$'\n'"$identity"
+    done <<<"$entries"
+    [ "$count" -gt 0 ] || fail "automatic validation needs a marked project"
+    snapshot="$(LC_ALL=C sort <<<"$snapshot")" || fail "cannot read the identities of the fixtures"
+    if [ -z "$automatic_root_snapshot" ]; then
+        automatic_root_snapshot="$snapshot"
+    elif [ "$snapshot" != "$automatic_root_snapshot" ]; then
+        fail "the DerivedData root or the fixture directories changed during automatic validation"
+    fi
+}
+
 # The fixture directory of the project PATH, from the manifest.
 fixture_directory_of() {
     local entry workspace run
@@ -546,6 +587,7 @@ has_line() {
 # writes each excluded path to exclusions/LABEL.txt.
 protect_derived_data() {
     local label="$1" entries listed protected name path
+    if [ -n "$automatic_root_snapshot" ]; then verify_automatic_root; fi
     [ -x "$svalnir" ] || fail "no svalnir in $bin_dir; the protection needs it; stop"
     mkdir -p "$out_dir/exclusions"
     entries="$(mktemp "$out_dir/entries.XXXXXX")"
@@ -1249,6 +1291,7 @@ apply_config() {
 }
 
 enable_disk_guard() {
+    verify_automatic_root
     record "$1" json "$svalnir" policy enable disk-guard --accept-permanent-eviction \
         --expected-revision "$(current_revision)" --format json \
         || fail "$1: policy enable failed; read $1.json and $1.err"
@@ -1272,6 +1315,7 @@ agent_pid_file() {
 }
 
 step21() {
+    verify_automatic_root
     ! agent_running || fail "step 21: an agent already runs with the state directory $SVALNIR_STATE_DIR; stop it first"
     printf '$ %q --foreground --state-dir %q\n# started at %s\n' "$svalnir_agent" "$SVALNIR_STATE_DIR" "$(utc)" \
         >"$out_dir/step21-agent.cmd"
@@ -1431,6 +1475,22 @@ test_plan() {
     printf '{"result":{"discovery":{"complete":true},"explanation":{"mode":{"mode":"evict"},"plan":{"plan_id":"fixture","digest":"sha256:%064d"},"targets":[%s],"totals":{"targets":%s}}}}\n' 0 "$1" "$2"
 }
 
+test_isolated_root() {
+    local derived_data="$self_test_dir/Isolated" automatic_root_snapshot=""
+    make_fixture_directory Main-aaaa "$self_test_dir/projects/Main/Main.xcodeproj"
+    mkdir "$derived_data/ModuleCache.noindex"
+    verify_automatic_root
+    verify_automatic_root
+    make_fixture_directory Foreign-bbbb "$self_test_dir/other/Foreign.xcodeproj"
+    expect_stop "a foreign project after the first check" "outside the fixture manifest" verify_automatic_root
+    local other="$self_test_dir/Changed"
+    mkdir "$other"
+    mv "$derived_data/Foreign-bbbb" "$other/"
+    mv "$derived_data/Main-aaaa" "$other/"
+    make_fixture_directory Main-aaaa "$self_test_dir/projects/Main/Main.xcodeproj"
+    expect_stop "a replaced fixture" "fixture directories changed" verify_automatic_root
+}
+
 test_resumed_run() {
     local svalnir_agent="$self_test_dir/run-marker"
     printf '%s\n' "$run_id" >"$out_dir/step02-run-id.txt"
@@ -1507,6 +1567,8 @@ EOF
     printf 'Main-aaaa\t%s\t%s\nReserve-bbbb\t%s\t%s\n' "$projects/Main/Main.xcodeproj" "$run_id" \
         "$projects/Reserve/Reserve.xcodeproj" "$run_id" >"$expected"
     expect_same "the fixture manifest" "$expected" "$(manifest)"
+    expect_stop "a mixed DerivedData root" "automatic validation refuses" verify_automatic_root
+    test_isolated_root
 
     # A second protection adds only the new entry.
     make_fixture_directory Later-hhhh "$self_test_dir/real/Later.xcodeproj"
@@ -1682,6 +1744,9 @@ configure_run() {
     mkdir -p "$out_dir/exclusions"
     if [ "$mode" = orphan ] || { [ "$first_step" -gt 4 ] && [ "$last_step" -ge 9 ]; }; then
         verify_resumed_run
+    fi
+    if [ "$mode" = steps ] && [ "$first_step" -eq 20 ]; then
+        verify_automatic_root
     fi
     # The root must be readable before the first step.
     root_entries >/dev/null

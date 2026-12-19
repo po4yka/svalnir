@@ -936,6 +936,7 @@ fn guard_led(active: bool, glow: bool, tokens: &Tokens) -> AnyElement {
 
 fn policies_card(
     service: &Loadable<ServiceSnapshot>,
+    agent: &Loadable<AgentSnapshot>,
     paused: bool,
     glow: bool,
     tokens: &Tokens,
@@ -951,9 +952,12 @@ fn policies_card(
             });
             let mut body = v_flex().gap(tokens::SPACE_3);
             for row in &snapshot.guards {
-                let (text, tone, detail) =
-                    super::automation::guard_pill(row.standing, paused, row.detail);
-                let acting: bool = row.standing == GuardState::Active && !paused;
+                let current = matches!(service, Loadable::Ready(_))
+                    && matches!(agent, Loadable::Ready(agent) if matches!(agent.state, AgentState::Reporting { .. }));
+                let (standing, detail) =
+                    super::automation::readiness(row.standing, current, row.detail);
+                let (text, tone, detail) = super::automation::guard_pill(standing, paused, detail);
+                let acting = standing == GuardState::Active && !paused;
                 body = body.child(
                     v_flex()
                         .gap(tokens::SPACE_1)
@@ -1235,7 +1239,7 @@ impl Render for OverviewScreen {
                 },
             ),
             agent_card(&agent, glow_on, tokens),
-            policies_card(&service, paused, glow_on, tokens),
+            policies_card(&service, &agent, paused, glow_on, tokens),
             intervention_card(&service, &mono, tokens),
         ];
         let reduce: bool = cx.reduce_motion();

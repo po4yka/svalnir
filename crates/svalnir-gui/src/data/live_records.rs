@@ -460,6 +460,44 @@ fn open_incidents(journal: &OperationJournal) -> Vec<(PolicyId, IncidentRow)> {
         .collect()
 }
 
+pub(super) fn live_guard(
+    state: &AuthorityState,
+    policy: PolicyId,
+    standing: svalnir_core::grant::GuardStanding,
+) -> GuardRow {
+    use svalnir_agent::rules::ReviewedRules;
+    use svalnir_core::rule::RuleMode;
+    let mut row = GuardRow::new(policy.as_str(), standing);
+    if policy != PolicyId::DiskGuard || row.standing != super::model::GuardState::Active {
+        return row;
+    }
+    static RULES: std::sync::LazyLock<Option<ReviewedRules>> =
+        std::sync::LazyLock::new(|| ReviewedRules::new().ok());
+    let grant = state.guard(policy).and_then(|guard| guard.grant.as_ref());
+    let permitted = state.active.as_ref().is_some_and(|active| {
+        active.scope.disk.rules.iter().any(|approved| {
+            grant.is_some_and(|grant| grant.rules.contains(&approved.reference))
+                && RULES.as_ref().is_some_and(|registry| {
+                    registry.lookup(&approved.reference).is_ok_and(|rule| {
+                        rule.layouts.iter().any(|layout| {
+                            rule.permits(&layout.layout, &RuleMode::AutomaticEviction)
+                                .is_ok()
+                        })
+                    })
+                })
+        })
+    });
+    if !permitted {
+        row.standing = super::model::GuardState::Blocked;
+        row.detail = if RULES.is_none() {
+            "The grant is active. The cleanup rules are unavailable."
+        } else {
+            "The grant is active. No approved rule can clean automatically in this build."
+        };
+    }
+    row
+}
+
 fn guard_details(
     state: &AuthorityState,
     now: WallTime,
@@ -468,7 +506,7 @@ fn guard_details(
     observe::guard_standings(state, now)
         .into_iter()
         .map(|(policy, standing)| {
-            let row: GuardRow = GuardRow::new(policy.as_str(), standing);
+            let row = live_guard(state, policy, standing);
             let authority = state.guard(policy);
             let scope = state.active.as_ref().map(|active| &active.scope);
             let (requested, thresholds) = match (scope, policy) {
@@ -1599,6 +1637,18 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
             directory,
             _child: child,
         }
+    }
+
+    #[test]
+    fn disk_authority_alone_cannot_report_runnable_cleanup() {
+        use super::super::model::GuardState;
+        use svalnir_core::grant::GuardStanding;
+        let state = authority();
+        let disk = super::live_guard(&state, PolicyId::DiskGuard, GuardStanding::Active);
+        assert_eq!(disk.standing, GuardState::Blocked);
+        assert!(disk.detail.contains("No approved rule"));
+        let memory = super::live_guard(&state, PolicyId::MemoryGuard, GuardStanding::Active);
+        assert_eq!(memory.standing, GuardState::Active);
     }
 
     #[test]

@@ -329,6 +329,7 @@ pub enum GuardState {
     Active,
     /// The guard has none, for the reason in the detail.
     Inactive,
+    Blocked,
 }
 
 /// The standing of one guard.

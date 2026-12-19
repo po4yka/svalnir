@@ -35,6 +35,22 @@ use std::time::{Duration, SystemTime};
 use svalnir_core::policy::PolicyId;
 
 #[must_use]
+pub(super) fn readiness(
+    standing: GuardState,
+    current: bool,
+    detail: &'static str,
+) -> (GuardState, &'static str) {
+    if standing == GuardState::Active && !current {
+        (
+            GuardState::Blocked,
+            "The grant is active. Current agent status is unavailable.",
+        )
+    } else {
+        (standing, detail)
+    }
+}
+
+#[must_use]
 pub fn guard_pill(
     standing: GuardState,
     paused: bool,
@@ -47,6 +63,7 @@ pub fn guard_pill(
             Tone::Warning,
             "Automation is paused: the guard starts no new action until the pause ends.",
         ),
+        (GuardState::Blocked, _) => ("Blocked", Tone::Warning, detail),
         (GuardState::Inactive, _) => ("Inactive", Tone::Neutral, detail),
     }
 }
@@ -789,7 +806,11 @@ fn guard_card(
     tokens: &Tokens,
 ) -> AnyElement {
     let name: &str = guard.name;
-    let (text, tone, detail) = guard_pill(guard.standing, paused, guard.detail);
+    let current = !stale
+        && matches!(&model.agent, crate::data::model::Loadable::Ready(agent)
+        if matches!(agent.state, crate::data::model::AgentState::Reporting { .. }));
+    let (standing, detail) = readiness(guard.standing, current, guard.detail);
+    let (text, tone, detail) = guard_pill(standing, paused, detail);
     // The title is the guard name as words ("Disk guard"); `name` stays the
     // identifier of the element ids and of the CLI.
     let header: ShellHeader = ShellHeader::new(IconName::Settings, super::common::spaced(name))
@@ -1055,6 +1076,22 @@ mod tests {
             id: "inc-status".to_owned(),
             generation: 4,
         }]
+    }
+
+    #[test]
+    fn an_old_agent_reading_cannot_light_an_active_guard() {
+        assert_eq!(
+            readiness(GuardState::Active, false, "active").0,
+            GuardState::Blocked
+        );
+        assert_eq!(
+            readiness(GuardState::Active, true, "active").0,
+            GuardState::Active
+        );
+        assert_eq!(
+            readiness(GuardState::Inactive, false, "off").0,
+            GuardState::Inactive
+        );
     }
 
     #[test]

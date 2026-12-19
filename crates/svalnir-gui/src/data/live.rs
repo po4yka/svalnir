@@ -1245,7 +1245,7 @@ fn agent_state_from_status(run: RunState, written: SystemTime, now: SystemTime) 
 fn guard_rows(state: &AuthorityState, now: WallTime) -> Vec<GuardRow> {
     observe::guard_standings(state, now)
         .into_iter()
-        .map(|(policy, standing)| GuardRow::new(policy.as_str(), standing))
+        .map(|(policy, standing)| live_records::live_guard(state, policy, standing))
         .collect()
 }
 

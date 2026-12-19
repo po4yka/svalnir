@@ -820,6 +820,10 @@ Test actual artifacts and supported OS combinations. A successful pure serializa
 
 The implementation must publish complete request/response schemas, finite effective limits, compatibility policy, and evidence for the methods it enables.
 
+### Guard readiness in Overview and Automation
+
+The window shows a guard as blocked if it has an active grant but no current report from the agent. For the disk guard, at least one selected rule revision must also be in the grant and have a layout that permits automatic eviction in this build. A blocked guard keeps its grant. These checks inform the user. Each action still needs current evidence and admission.
+
 ## 17. MCP server for coding agents
 
 Owner decision of 2026-11-22: Svalnir has an MCP server for a coding agent, with the same authority as the CLI and no new path that changes state. `svalnir mcp` reads JSON-RPC 2.0 messages on stdin and writes the responses on stdout, as the stdio transport of the [Model Context Protocol][mcp] specifies. [THREAT_MODEL.md](THREAT_MODEL.md) section 7 has the residual risk of this server.

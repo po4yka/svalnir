@@ -522,6 +522,9 @@ fn guard_details(
             GuardDetail {
                 policy,
                 name: row.name,
+                schedule: scope
+                    .filter(|_| policy == PolicyId::DiskGuard)
+                    .and_then(|scope| scope.disk.schedule.clone()),
                 scope_classes: scope.map_or_else(Vec::new, |scope| scope.action_classes(policy)),
                 incidents: incidents
                     .iter()

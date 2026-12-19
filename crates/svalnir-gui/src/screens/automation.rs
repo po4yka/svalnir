@@ -460,6 +460,23 @@ fn grant_block(
     inset(block, tokens)
 }
 
+fn schedule_text(schedule: &svalnir_core::config::EvictionSchedule) -> String {
+    use crate::data::records::ThresholdQuantity;
+    let rules = schedule
+        .approved_rules
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let interval = threshold_text(ThresholdQuantity::Nanoseconds(schedule.interval.get()));
+    let quiet = threshold_text(ThresholdQuantity::Nanoseconds(schedule.quiet_period.get()));
+    let bytes = threshold_text(ThresholdQuantity::Bytes(schedule.byte_limit.get()));
+    let units = super::common::count(schedule.unit_limit.get(), "unit", "units");
+    format!(
+        "This schedule permits permanent removal every {interval}, even with free space. Each run can remove up to {units} and {bytes} after {quiet} of inactivity. The approved rules are {rules}."
+    )
+}
+
 /// The enable or disable control of a guard. An enable needs a revision in
 /// effect that gives the guard action classes.
 fn guard_controls(
@@ -473,6 +490,15 @@ fn guard_controls(
     let policy = guard.policy;
     let busy: bool = model.actions.is_busy(&Slot::Guard(policy));
     let mut column = v_flex().gap(tokens::SPACE_2);
+    let schedule = guard.schedule.as_ref().map(schedule_text);
+    if let Some(text) = &schedule {
+        column = column.child(body_line(
+            "automation-scheduled-eviction",
+            text.clone(),
+            false,
+            tokens,
+        ));
+    }
     if guard.enabled {
         column = column.child(
             h_flex().child(
@@ -506,6 +532,7 @@ fn guard_controls(
                         policy,
                         revision.clone(),
                         classes.clone(),
+                        schedule.clone(),
                         window,
                         cx,
                     );
@@ -925,6 +952,24 @@ mod tests {
 
     fn now() -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000)
+    }
+
+    #[test]
+    fn a_schedule_confirmation_names_the_limits_quiet_period_and_rules() {
+        let config = svalnir_core::config::parse_and_validate(
+            "schema_version=1\n[disk_guard]\nenabled=true\napproved_rules=['example.cache']\n[disk_guard.schedule]\ninterval='7d'\nquiet_period='6h'\nbyte_limit='1GiB'\nunit_limit=4\napproved_rules=['example.cache']"
+        ).result.unwrap();
+        let text = schedule_text(config.disk_guard().schedule.as_ref().unwrap());
+        for part in [
+            "permanent removal",
+            "7 d",
+            "6 h",
+            "1 GiB",
+            "4 units",
+            "example.cache",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
     }
 
     fn grant(revoked: bool, in_effect: bool, expires_at: Option<SystemTime>) -> GrantRow {

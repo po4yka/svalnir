@@ -392,6 +392,7 @@ pub(super) fn automation(scenario: FixtureScenario) -> AutomationSnapshot {
                 GuardDetail {
                     policy: *policy,
                     name: row.name,
+                    schedule: None,
                     scope_classes: if !present {
                         Vec::new()
                     } else if *policy == PolicyId::DiskGuard {

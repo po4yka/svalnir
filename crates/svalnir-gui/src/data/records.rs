@@ -325,6 +325,7 @@ pub struct GuardDetail {
     /// The action classes that the revision in effect gives the guard. An
     /// enable accepts exactly these classes.
     pub scope_classes: Vec<ActionClass>,
+    pub schedule: Option<svalnir_core::config::EvictionSchedule>,
     /// The open incidents that the last status record of the agent has.
     /// Empty when the record has none or was not read.
     pub incidents: Vec<IncidentRow>,

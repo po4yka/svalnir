@@ -176,6 +176,7 @@ pub fn open_enable(
     policy: PolicyId,
     revision: String,
     classes: Vec<ActionClass>,
+    schedule: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -209,6 +210,7 @@ pub fn open_enable(
                         tokens,
                     ))
                     .child(tags)
+                    .children(schedule.as_ref().map(|text| body_line("confirm-scheduled-eviction", text.clone(), false, tokens)))
                     .child(body_line(
                         "confirm-consequence",
                         enable_consequence(&classes),

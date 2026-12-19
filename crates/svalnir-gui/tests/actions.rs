@@ -1128,3 +1128,52 @@ fn a_count_that_fails_has_no_delete_button(cx: &mut TestAppContext) {
     click(handle, "confirm-cancel", cx);
     assert_eq!(state_of(&view, &Slot::HistoryPrune, cx), None);
 }
+
+#[gpui_kit::test]
+fn scheduled_eviction_displays_the_same_limits_on_the_card_and_before_approval(
+    cx: &mut TestAppContext,
+) {
+    use svalnir_core::{config::parse_and_validate, policy::PolicyId};
+
+    let (handle, view) = open(
+        FixtureSource::new(FixtureScenario::Healthy),
+        Screen::Automation,
+        cx,
+    );
+    let config = parse_and_validate(
+        "schema_version=1\n[disk_guard]\nenabled=true\napproved_rules=['xcode.inactive-derived-data']\n[disk_guard.schedule]\ninterval='1d'\nquiet_period='6h'\nbyte_limit='512MiB'\nunit_limit=8\napproved_rules=['xcode.inactive-derived-data']"
+    ).result.unwrap();
+    let model = cx.update(|cx| view.read(cx).model().clone());
+    model.update(cx, |model, cx| {
+        let mut snapshot = model.automation.value().unwrap().as_ref().clone();
+        let guard = snapshot
+            .guards
+            .iter_mut()
+            .find(|guard| guard.policy == PolicyId::DiskGuard)
+            .unwrap();
+        guard.enabled = false;
+        guard.grant = None;
+        guard.schedule.clone_from(&config.disk_guard().schedule);
+        model.automation = Loadable::Ready(Arc::new(snapshot));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let card = label(handle, "automation-scheduled-eviction", cx).unwrap();
+    for text in [
+        "1 d",
+        "6 h",
+        "512 MiB",
+        "8 units",
+        "xcode.inactive-derived-data",
+        "permanent removal",
+    ] {
+        assert!(card.contains(text), "{card}");
+    }
+    click(handle, "automation-enable-disk-guard", cx);
+    assert_eq!(label(handle, "confirm-scheduled-eviction", cx), Some(card));
+    let line = bounds_of(handle, "confirm-scheduled-eviction", cx).unwrap();
+    let button = bounds_of(handle, "confirm-ok", cx).unwrap();
+    assert!(line.bottom() <= button.origin.y, "{line:?} {button:?}");
+    click(handle, "confirm-cancel", cx);
+    assert_eq!(state_of(&view, &Slot::Guard(PolicyId::DiskGuard), cx), None);
+}

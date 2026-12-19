@@ -1220,7 +1220,7 @@ fn reclaim_chart(
             .child(caption(
                 "cleanup-reclaim-scale",
                 format!(
-                    "{} The figure of a rule is the sum of the estimates of its listed units with no reason: private allocated bytes, or allocated bytes as an upper estimate. A rule with no figure has no tile and stays in the list below. A dim tile: the lifecycle state of the rule permits no plan in this build.",
+                    "{} These estimates include only fully measured units with no refusal. Dim tiles show potential savings for rules that cannot run in this build. The folder legend excludes blocked rules.",
                     scale_caption(per_cell, total)
                 ),
                 tokens,
@@ -1937,7 +1937,11 @@ fn rules_body(
         .id("cleanup-rules")
         .test_support()
         .aria_label(format!("{} cleanup rules", snapshot.rules.len()))
-        .children(reclaim_chart(snapshot, model_entity, model, dark, tokens))
+        .child(if matches!(model.cleanup, Loadable::Stale(_)) {
+            caption("cleanup-outdated", "This inspection is out of date. Inspect again to update the estimates.", tokens)
+        } else {
+            v_flex().children(reclaim_chart(snapshot, model_entity, model, dark, tokens)).into_any_element()
+        })
         .child(queue_control(model_entity, model, tokens))
         .children(
             snapshot

@@ -1859,6 +1859,13 @@ impl AppModel {
         age(&mut self.automation, now, interval);
         age(&mut self.controller, now, interval);
         age(&mut self.history_records, now, interval);
+        if let Loadable::Ready(snapshot) = &self.cleanup
+            && !now
+                .duration_since(snapshot.captured_at)
+                .is_ok_and(|age| age < Duration::from_mins(15))
+        {
+            self.cleanup = Loadable::Stale(Arc::clone(snapshot));
+        }
     }
 }
 

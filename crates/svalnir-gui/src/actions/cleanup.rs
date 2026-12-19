@@ -165,6 +165,7 @@ impl UnitRow {
     #[must_use]
     pub const fn counts_for_reclaim(&self) -> bool {
         self.reason.is_none()
+            && !self.partial
             && matches!(
                 self.size_kind,
                 SizeKind::PrivateAllocated | SizeKind::AllocatedUpperBound
@@ -1199,6 +1200,7 @@ mod tests {
                 .iter()
                 .filter(|unit| {
                     unit.reason.is_none()
+                        && !unit.partial
                         && matches!(
                             unit.size_kind,
                             SizeKind::PrivateAllocated | SizeKind::AllocatedUpperBound

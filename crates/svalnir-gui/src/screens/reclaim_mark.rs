@@ -10,16 +10,36 @@ pub fn reclaim_by_segment(
     paths: &[Option<PathBuf>],
     cleanup: &Loadable<CleanupSnapshot>,
 ) -> Vec<u64> {
-    let (Loadable::Ready(snapshot) | Loadable::Stale(snapshot)) = cleanup else {
+    let Loadable::Ready(snapshot) = cleanup else {
         return vec![0; paths.len()];
     };
-    let units: Vec<(&Path, u64)> = snapshot
+    let mut units: Vec<(&Path, u64)> = snapshot
         .rules
         .iter()
+        .filter(|rule| {
+            rule.permits_plan
+                && rule.problem.is_none()
+                && matches!(
+                    rule.plan,
+                    Some(
+                        crate::actions::cleanup::PlanKind::Evict
+                            | crate::actions::cleanup::PlanKind::Owner
+                    )
+                )
+        })
         .flat_map(|rule| rule.units.iter())
         .filter(|unit| unit.counts_for_reclaim())
         .filter_map(|unit| Some((Path::new(&unit.path), unit.size?)))
         .collect();
+    units.sort_unstable();
+    let mut parent: Option<&Path> = None;
+    units.retain(|(path, _)| {
+        if parent.is_some_and(|ancestor| path.starts_with(ancestor)) {
+            return false;
+        }
+        parent = Some(*path);
+        true
+    });
     paths
         .iter()
         .map(|path| {
@@ -64,6 +84,38 @@ mod tests {
             worktree: None,
             facts: UnitFacts::default(),
         }
+    }
+
+    #[test]
+    fn stale_incomplete_or_blocked_units_give_no_available_reclaim() {
+        let mut snapshot = crate::actions::fixture_cleanup::snapshot();
+        snapshot.rules.truncate(1);
+        snapshot.rules[0].units = vec![
+            unit("/a/cache", 10, SizeKind::PrivateAllocated, None),
+            unit("/a/cache/inside", 8, SizeKind::PrivateAllocated, None),
+            unit("/a/b", 5, SizeKind::AllocatedUpperBound, None),
+        ];
+        snapshot.rules[0].units[2].partial = true;
+        let paths = [Some(PathBuf::from("/a"))];
+        let estimates = |record: &CleanupSnapshot| {
+            reclaim_by_segment(
+                &paths,
+                &Loadable::Ready(std::sync::Arc::new(record.clone())),
+            )
+        };
+        assert_eq!(estimates(&snapshot), vec![10]);
+        assert_eq!(
+            reclaim_by_segment(
+                &paths,
+                &Loadable::Stale(std::sync::Arc::new(snapshot.clone()))
+            ),
+            vec![0]
+        );
+        snapshot.rules[0].problem = Some("busy".to_owned());
+        assert_eq!(estimates(&snapshot), vec![0]);
+        snapshot.rules[0].problem = None;
+        snapshot.rules[0].permits_plan = false;
+        assert_eq!(estimates(&snapshot), vec![0]);
     }
 
     #[test]

@@ -541,6 +541,24 @@ fn authority_records(
     records
 }
 
+fn reconcile_startup(
+    coordinator: &mut Coordinator<OperationJournal>,
+    units_per_tick: u32,
+) -> Result<(), DriverError> {
+    // Reconcile before anything else. A step does the pending
+    // reconciliation first and claims no request while it is pending.
+    let mut units: u32 = 0;
+    while coordinator.reconciliation_pending() {
+        if units >= units_per_tick.max(1).saturating_mul(64) {
+            return Err(DriverError::Reconciliation);
+        }
+        units = units.saturating_add(1);
+        coordinator.step();
+    }
+
+    Ok(())
+}
+
 impl Driver {
     /// Starts the agent on the journal of `state_directory`.
     ///
@@ -600,16 +618,7 @@ impl Driver {
             Start::Busy { holder, .. } => return Ok(DriverStart::Busy { holder }),
         };
 
-        // Reconcile before anything else. A step does the pending
-        // reconciliation first and claims no request while it is pending.
-        let mut units: u32 = 0;
-        while coordinator.reconciliation_pending() {
-            if units >= settings.coordinator_units.max(1).saturating_mul(64) {
-                return Err(DriverError::Reconciliation);
-            }
-            units = units.saturating_add(1);
-            coordinator.step();
-        }
+        reconcile_startup(&mut coordinator, settings.coordinator_units)?;
 
         let Restored {
             lifecycle,

@@ -166,7 +166,7 @@ impl Driver {
                     cancel,
                     revision: self.authority_revision,
                     start: now,
-                })
+                });
             }
             Err(_) => self.scheduled.failed = true,
         }

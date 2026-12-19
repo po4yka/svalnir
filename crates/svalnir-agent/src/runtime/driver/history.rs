@@ -54,17 +54,14 @@ impl SampleHistory {
             busy_timeout: Duration::ZERO,
             max_database_size: self.limit,
         };
-        match Store::open(&self.path, &options) {
-            Ok(store) => {
-                self.store = Some(store);
-                self.failure = None;
+        if let Ok(store) = Store::open(&self.path, &options) {
+            self.store = Some(store);
+            self.failure = None;
+        } else {
+            if self.failure.is_none() {
+                tracing::warn!("the catalog store is not usable");
             }
-            Err(_) => {
-                if self.failure.is_none() {
-                    tracing::warn!("the catalog store is not usable");
-                }
-                self.failure = Some(now);
-            }
+            self.failure = Some(now);
         }
     }
 

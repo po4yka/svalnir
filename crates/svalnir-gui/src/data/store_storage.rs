@@ -13,7 +13,9 @@ use svalnir_agent::scan::CancellationToken;
 use super::{AppModel, ScanGate, scan_allowed};
 use crate::data::DataSource;
 use crate::data::folder_index::IndexLookup;
-use crate::data::model::{ChildSize, Loadable, OperationPhase, ScanState, ScanSummary};
+use crate::data::model::{
+    CategoryState, ChildSize, Loadable, OperationPhase, ScanState, ScanSummary,
+};
 use crate::data::records::{HistorySnapshot, OperationDetail};
 
 /// The most children of one shown folder that one new measurement after an
@@ -44,6 +46,14 @@ pub fn stale_children<S: std::hash::BuildHasher>(
         .checked_sub(summary.elapsed.unwrap_or_default())
         .unwrap_or(summary.finished_at);
     let mut stale: BTreeSet<PathBuf> = BTreeSet::new();
+    let rows = std::cell::LazyCell::new(|| {
+        summary
+            .children
+            .iter()
+            .filter(|row| row.group.is_none())
+            .map(|row| row.path.as_path())
+            .collect::<std::collections::HashSet<_>>()
+    });
     for operation in operations {
         let settled: bool = !matches!(
             operation.phase,
@@ -55,21 +65,20 @@ pub fn stale_children<S: std::hash::BuildHasher>(
         }
         handled.insert(operation.operation_id.clone());
         for target in &operation.targets {
-            // Only a child with a row of its own: a target in a group row of
-            // the index (the direct files, the folders with no record) has
-            // no row to mark, and Rescan measures it.
-            if let Some(child) = target
-                .path
-                .as_deref()
-                .and_then(|path| child_containing(&summary.root, path))
-                .filter(|child| {
-                    summary
-                        .children
-                        .iter()
-                        .any(|row| row.group.is_none() && &row.path == child)
-                })
-            {
-                stale.insert(child);
+            let Some(path) = target.path.as_deref() else {
+                continue;
+            };
+            if summary.root.starts_with(path) {
+                stale.insert(summary.root.clone());
+            } else if let Some(child) = child_containing(&summary.root, path) {
+                if rows.contains(child.as_path()) {
+                    stale.insert(child);
+                } else if summary.saved
+                    || summary.from_index()
+                    || rows.len() < summary.children.len()
+                {
+                    stale.insert(summary.root.clone());
+                }
             }
         }
     }
@@ -79,6 +88,15 @@ pub fn stale_children<S: std::hash::BuildHasher>(
 /// `summary` with the children of `stale` marked stale.
 fn with_stale(summary: &ScanSummary, stale: &BTreeSet<PathBuf>) -> ScanSummary {
     let mut next: ScanSummary = summary.clone();
+    next.categories =
+        CategoryState::Unavailable("Rescan to update categories after cleanup".to_owned());
+    next.kinds = None;
+    next.largest_files.clear();
+    next.largest_directories.clear();
+    next.complete = false;
+    if stale.contains(&summary.root) {
+        next.children.retain(|row| row.group.is_none());
+    }
     for path in stale {
         next.remeasured.remove(path);
         next.stale.insert(path.clone());
@@ -154,6 +172,7 @@ impl AppModel {
         self.handled_operations
             .retain(|root, _| !root.starts_with(&summary.root));
         self.index_notice = None;
+        self.checked_history = None;
     }
 
     /// Shows `next` and keeps it as the view of its folder, so that its
@@ -166,6 +185,11 @@ impl AppModel {
         }
         if let Some(view) = self.folder_views.get_mut(&next.root) {
             *view = Arc::clone(&next);
+        }
+        if let Some(record) = self.scan_records.iter_mut().find(|record| {
+            record.latest.root == next.root && record.latest.finished_at == next.finished_at
+        }) {
+            record.latest = Arc::clone(&next);
         }
         self.scan = ScanState::Done(next);
     }
@@ -182,6 +206,17 @@ impl AppModel {
         let Some(base) = self.index_base.clone() else {
             return false;
         };
+        if root != base.root
+            && base
+                .stale
+                .iter()
+                .chain(&base.remeasured)
+                .any(|changed| root.starts_with(changed))
+        {
+            self.index_notice =
+                Some("The folder changed after the scan. A new scan measures it.".to_owned());
+            return false;
+        }
         let Some(index) = base.index.clone() else {
             return false;
         };
@@ -212,11 +247,13 @@ impl AppModel {
             return false;
         };
         self.stop_remeasure();
+        self.queue_stale(&shown);
         self.scan = ScanState::Done(shown);
         // The history is checked again for this folder; an operation that
         // it already counted does not count again.
         self.checked_history = None;
         self.check_operations(cx);
+        self.start_remeasure(cx);
         cx.notify();
         true
     }
@@ -236,10 +273,42 @@ impl AppModel {
         {
             return;
         }
+        if let Loadable::Ready(snapshot) = &self.cleanup
+            && history.operations.iter().any(|operation| {
+                operation.admitted_at >= snapshot.captured_at
+                    && !matches!(
+                        operation.phase,
+                        OperationPhase::Pending | OperationPhase::Running
+                    )
+                    && operation.targets.iter().any(|target| target.path.is_some())
+            })
+        {
+            self.cleanup = Loadable::Stale(Arc::clone(snapshot));
+        }
         self.checked_history = Some(Arc::clone(&history));
         let ScanState::Done(summary) = &self.scan else {
             return;
         };
+        for record in &mut self.scan_records {
+            if record.latest.root == summary.root {
+                continue;
+            }
+            let handled = self
+                .handled_operations
+                .entry(record.latest.root.clone())
+                .or_default();
+            let stale = stale_children(&record.latest, &history.operations, handled);
+            if !stale.is_empty() {
+                record.latest = Arc::new(with_stale(&record.latest, &stale));
+                if self
+                    .index_base
+                    .as_ref()
+                    .is_some_and(|base| base.root == record.latest.root)
+                {
+                    self.index_base = Some(Arc::clone(&record.latest));
+                }
+            }
+        }
         let handled = self
             .handled_operations
             .entry(summary.root.clone())
@@ -258,12 +327,24 @@ impl AppModel {
             return;
         };
         let next: Arc<ScanSummary> = Arc::new(with_stale(summary, stale));
-        self.replace_shown(next);
-        // A measurement that runs does not have the new marks: it starts
-        // again with each stale child.
         self.stop_remeasure();
+        self.queue_stale(&next);
+        self.replace_shown(next);
+        self.trash_selection = None;
+        if let Loadable::Ready(snapshot) = &self.cleanup {
+            self.cleanup = Loadable::Stale(Arc::clone(snapshot));
+        }
         self.start_remeasure(cx);
         cx.notify();
+    }
+
+    fn queue_stale(&mut self, summary: &ScanSummary) {
+        self.remeasure_pending = summary
+            .stale
+            .iter()
+            .filter(|path| **path != summary.root)
+            .cloned()
+            .collect();
     }
 
     /// Stops a new measurement that runs.
@@ -272,25 +353,22 @@ impl AppModel {
             cancel.cancel();
         }
         self.remeasure_task = None;
+        self.remeasure_pending.clear();
     }
 
     /// Measures the stale children of the shown scan again on a background
     /// thread, at most [`REMEASURE_MAX_CHILDREN`], each with the bound of
     /// [`DataSource::measure_child`]. Under memory pressure nothing runs, and
     /// the marks stay.
-    fn start_remeasure(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_remeasure(&mut self, cx: &mut Context<Self>) {
         if self.remeasure_task.is_some() || scan_allowed(&self.host) != ScanGate::Start {
             return;
         }
         let ScanState::Done(summary) = &self.scan else {
             return;
         };
-        let targets: Vec<PathBuf> = summary
-            .stale
-            .iter()
-            .take(REMEASURE_MAX_CHILDREN)
-            .cloned()
-            .collect();
+        let end = self.remeasure_pending.len().min(REMEASURE_MAX_CHILDREN);
+        let targets: Vec<PathBuf> = self.remeasure_pending.drain(..end).collect();
         if targets.is_empty() {
             return;
         }
@@ -318,12 +396,8 @@ impl AppModel {
                         && summary.root == root
                     {
                         let next: Arc<ScanSummary> = Arc::new(with_measurements(summary, results));
-                        if let Some(base) = &model.index_base
-                            && base.root == next.root
-                        {
-                            model.index_base = Some(Arc::clone(&next));
-                        }
-                        model.scan = ScanState::Done(next);
+                        model.replace_shown(next);
+                        model.start_remeasure(cx);
                     }
                     cx.notify();
                 })
@@ -445,6 +519,23 @@ mod tests {
         assert!(!handled.contains("op-3"));
         // An operation counts one time.
         assert!(stale_children(&summary(), &operations, &mut handled).is_empty());
+    }
+
+    #[test]
+    fn a_grouped_target_invalidates_the_root_without_an_unbounded_measurement() {
+        let mut saved = summary();
+        saved.saved = true;
+        let changes = [operation(
+            "op-1",
+            OperationPhase::Completed,
+            2_000,
+            &["/r/direct.log"],
+        )];
+        let stale = stale_children(&saved, &changes, &mut HashSet::new());
+        assert_eq!(stale, BTreeSet::from([saved.root.clone()]));
+        let next = super::with_stale(&saved, &stale);
+        assert!(!next.complete);
+        assert!(matches!(next.categories, CategoryState::Unavailable(_)));
     }
 
     #[test]

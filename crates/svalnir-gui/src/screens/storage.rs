@@ -2203,6 +2203,9 @@ impl StorageScreen {
             .child(notes);
         let mut col = v_flex().gap(tokens::SPACE_3).child(head);
         col = col.children(self.breadcrumb(cx));
+        if !summary.stale.is_empty() || !summary.remeasured.is_empty() {
+            col = col.child(caption("storage-rescan-after-operation", "Files changed after the scan. Totals may be incomplete. Rescan to update categories, file types and the largest items.", tokens));
+        }
         if summary.saved {
             col = col.child(caption(
                 "storage-saved-scan",

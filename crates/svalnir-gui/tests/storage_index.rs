@@ -213,6 +213,41 @@ fn an_operation_marks_its_children_and_measures_only_them_again(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn all_batches_finish_and_scan_wide_views_wait_for_rescan(cx: &mut TestAppContext) {
+    let mut scanned = scanned(true, cx);
+    let stale: BTreeSet<PathBuf> = done(&scanned)
+        .children
+        .iter()
+        .map(|row| row.path.clone())
+        .collect();
+    assert!(stale.len() > 16);
+    let model = scanned.model.clone();
+    model.update(&mut scanned.vcx, |model, cx| {
+        model.mark_children_stale(&stale, cx)
+    });
+    scanned.vcx.run_until_parked();
+    assert_eq!(
+        scanned.source.measured_children(),
+        stale.iter().cloned().collect::<Vec<_>>()
+    );
+    let after = done(&scanned);
+    assert!(after.stale.is_empty());
+    assert_eq!(after.remeasured, stale);
+    assert!(after.largest_files.is_empty() && after.largest_directories.is_empty());
+    assert!(after.kinds.is_none());
+    assert!(
+        model
+            .read_with(&scanned.vcx, |model, _| model.storage_categories())
+            .is_none()
+    );
+    assert!(label(&mut scanned, "storage-rescan-after-operation").is_some());
+    let changed = scanned.root.join("Library");
+    model.update(&mut scanned.vcx, |model, cx| {
+        assert!(!model.open_from_index(&changed, cx))
+    });
+}
+
+#[gpui_kit::test]
 fn other_opens_in_the_tiles_layout_and_closes_again(cx: &mut TestAppContext) {
     let mut scanned: Scanned = scanned(true, cx);
     let screen = scanned.screen.clone();

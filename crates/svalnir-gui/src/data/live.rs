@@ -629,8 +629,8 @@ impl DataSource for LiveSource {
         };
         // A measurement that stopped is not the size of the child: the
         // stale mark stays.
-        if result.completion != ScanCompletion::Finished {
-            return Err("the new measurement stopped before its end".to_owned());
+        if result.completion != ScanCompletion::Finished || result.coverage != Coverage::Complete {
+            return Err("the new measurement is incomplete".to_owned());
         }
         Ok(Some(ChildSize {
             name,

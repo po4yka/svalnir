@@ -402,6 +402,7 @@ pub struct AppModel {
     pub(super) checked_history: Option<Arc<HistorySnapshot>>,
     pub(super) remeasure_cancel: Option<CancellationToken>,
     pub(super) remeasure_task: Option<Task<()>>,
+    remeasure_pending: std::collections::VecDeque<PathBuf>,
     /// The categories of the newest saved scan of the default root, read
     /// once after the default root is known. `Ready(None)`: no saved scan of
     /// the root has categories.
@@ -512,6 +513,7 @@ impl AppModel {
             checked_history: None,
             remeasure_cancel: None,
             remeasure_task: None,
+            remeasure_pending: std::collections::VecDeque::new(),
             saved_categories: Loadable::Loading,
             trash: Loadable::Loading,
             trash_read_at: None,
@@ -574,8 +576,10 @@ impl AppModel {
                     // saved result; the categories report the reason.
                     if let (ScanState::Idle, Ok(Some(summary))) = (&model.scan, saved_scan) {
                         let summary: Arc<ScanSummary> = Arc::new(summary);
+                        record_scan(&mut model.scan_records, &summary);
                         model.keep_index(&summary);
                         model.scan = ScanState::Done(summary);
+                        model.check_operations(cx);
                     }
                     cx.notify();
                 })
@@ -598,12 +602,19 @@ impl AppModel {
     #[must_use]
     pub fn storage_categories(&self) -> Option<CategoryView> {
         let root: &Path = self.default_root.as_deref()?;
-        let window: Option<CategoryView> = self
+        let latest = self
             .scan_records
             .iter()
             .rev()
             .find(|record| record.latest.root == root)
-            .and_then(|record| category_view(&record.latest));
+            .map(|record| &record.latest);
+        if latest.is_some_and(|summary| !summary.stale.is_empty() || !summary.remeasured.is_empty())
+        {
+            return None;
+        }
+        let window = latest
+            .filter(|summary| !summary.saved)
+            .and_then(|summary| category_view(summary));
         window.or_else(|| match &self.saved_categories {
             Loadable::Ready(view) | Loadable::Stale(view) => view.as_ref().clone(),
             Loadable::Loading | Loadable::Unavailable(_) => None,
@@ -713,6 +724,7 @@ impl AppModel {
                             reason,
                         },
                     };
+                    model.check_operations(cx);
                     // The model observes its own scan state: a requested
                     // second scan starts when the first one has a result.
                     // A scan that the user cancelled does not start it.
@@ -1795,6 +1807,7 @@ impl AppModel {
                         if let Some(root) = model.pending_scan.take() {
                             model.start_scan(&root, cx);
                         }
+                        model.start_remeasure(cx);
                         if model.inspection == Inspection::Waiting {
                             model.inspection = Inspection::Idle;
                             model.inspect_cleanup(cx);

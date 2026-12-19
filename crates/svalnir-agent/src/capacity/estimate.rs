@@ -22,6 +22,7 @@ use svalnir_core::observation::{Reading, Sample};
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::time::WallTime;
 
+use crate::observe::DiskReading;
 use crate::platform::sleep::{SleepBoundary, sleep_between};
 
 /// The name of the model of the estimate.
@@ -314,6 +315,50 @@ pub fn forecast(
         limits,
         note: ESTIMATE_NOTE,
     }
+}
+
+#[must_use]
+pub fn current_forecast(
+    points: &[SeriesPoint],
+    disk: &DiskReading,
+    threshold: Bytes,
+    limits: EstimateLimits,
+) -> ThresholdForecast {
+    let mut result = forecast(points, threshold, limits);
+    let Some(last) = points.last() else {
+        return result;
+    };
+    let DiskReading::Measured { capacity, .. } = disk else {
+        result.result = TimeToThreshold::NoEstimate {
+            reason: NoEstimateReason::CurrentUnavailable,
+        };
+        return result;
+    };
+    let current = &capacity.available;
+    let sample = &current.sample;
+    let reason = if current.value().is_none()
+        || current.coverage != svalnir_core::observation::Coverage::Complete
+    {
+        Some(NoEstimateReason::CurrentUnavailable)
+    } else if current.value().is_some_and(|value| *value <= threshold) {
+        Some(NoEstimateReason::AtOrBelowThreshold)
+    } else if sample.boot_id != last.sample.boot_id
+        || sample.clock_domain != last.sample.clock_domain
+    {
+        Some(NoEstimateReason::BootChanged)
+    } else if sample
+        .started_monotonic_ns
+        .checked_duration_since(last.sample.started_monotonic_ns)
+        .is_none_or(|age| age > limits.max_gap)
+    {
+        Some(NoEstimateReason::Gap)
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        result.result = TimeToThreshold::NoEstimate { reason };
+    }
+    result
 }
 
 fn estimate(

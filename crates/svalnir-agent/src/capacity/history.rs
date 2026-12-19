@@ -193,6 +193,9 @@ pub fn series_points(
         .samples
         .iter()
         .filter_map(|observation| {
+            if observation.coverage != svalnir_core::observation::Coverage::Complete {
+                return None;
+            }
             let available: Bytes = *observation.value()?;
             let sample: &Sample = &observation.sample;
             let timeline: &[(MonotonicNanos, MonotonicNanos, Nanoseconds)] = timelines

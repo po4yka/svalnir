@@ -40,7 +40,8 @@ pub use backups::{
 };
 pub use estimate::{
     ESTIMATE_MODEL, ESTIMATE_NOTE, EstimateLimits, NoEstimateReason, SeriesPoint,
-    ThresholdEstimate, ThresholdForecast, TimeToThreshold, estimate_time_to_threshold, forecast,
+    ThresholdEstimate, ThresholdForecast, TimeToThreshold, current_forecast,
+    estimate_time_to_threshold, forecast,
 };
 pub use history::{CapacityHistory, DEFAULT_HISTORY_LIMIT, capacity_history, series_points};
 pub use report::{CapacityEntry, CapacityReport, REPORT_NOTE, ScanReference, capacity_report};

@@ -21,7 +21,8 @@ use svalnir_agent::capacity::snapshots::{
 };
 use svalnir_agent::capacity::{
     CapacityEntry, CapacityHistory, CapacityReport, EstimateLimits, NoEstimateReason, SeriesPoint,
-    ThresholdForecast, TimeToThreshold, capacity_history, capacity_report, forecast, series_points,
+    ThresholdForecast, TimeToThreshold, capacity_history, capacity_report, current_forecast,
+    series_points,
 };
 use svalnir_agent::observe::{self, DiskReading};
 use svalnir_agent::platform::memory::CollectionContext;
@@ -224,51 +225,6 @@ fn policy_values(
         },
         EstimateLimits::for_sample_interval(interval),
     )
-}
-
-fn current_forecast(
-    points: &[SeriesPoint],
-    disk: &DiskReading,
-    threshold: Bytes,
-    limits: EstimateLimits,
-) -> ThresholdForecast {
-    let mut result = forecast(points, threshold, limits);
-    let Some(last) = points.last() else {
-        return result;
-    };
-    let (DiskReading::Measured { capacity, .. }, TimeToThreshold::Estimate(_)) =
-        (disk, &result.result)
-    else {
-        if !matches!(disk, DiskReading::Measured { .. }) {
-            result.result = TimeToThreshold::NoEstimate {
-                reason: NoEstimateReason::CurrentUnavailable,
-            };
-        }
-        return result;
-    };
-    let current = &capacity.available;
-    let sample = &current.sample;
-    let reason = if current.value().is_none() {
-        Some(NoEstimateReason::CurrentUnavailable)
-    } else if current.value().is_some_and(|value| *value <= threshold) {
-        Some(NoEstimateReason::AtOrBelowThreshold)
-    } else if sample.boot_id != last.sample.boot_id
-        || sample.clock_domain != last.sample.clock_domain
-    {
-        Some(NoEstimateReason::BootChanged)
-    } else if sample
-        .started_monotonic_ns
-        .checked_duration_since(last.sample.started_monotonic_ns)
-        .is_none_or(|age| age > limits.max_gap)
-    {
-        Some(NoEstimateReason::Gap)
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
-        result.result = TimeToThreshold::NoEstimate { reason };
-    }
-    result
 }
 
 /// The wall-clock time `window` before now.
@@ -883,6 +839,15 @@ pub(crate) mod tests {
         assert_eq!(threshold.get(), 2);
         assert!(matches!(source, ThresholdSource::Argument));
         let context = collection_context();
+        let mut partial = measured();
+        if let DiskReading::Measured { capacity, .. } = &mut partial {
+            capacity.available.coverage = svalnir_core::observation::Coverage::Sampled;
+        }
+        let view = assemble(inputs(&context, &partial, Ok(history(&context))));
+        assert_eq!(
+            serde_json::to_value(view).unwrap()["time_to_threshold"]["result"]["reason"],
+            "current_unavailable"
+        );
         for (minute, free, reason) in [(25, 100, "gap"), (20, 12, "at_or_below_threshold")] {
             let mut disk = measured();
             if let DiskReading::Measured { capacity, .. } = &mut disk {

@@ -316,6 +316,62 @@ fn pressure(observation: &Observation<PressureState>) -> Measured<PressureLevel>
 }
 
 impl DataSource for LiveSource {
+    fn warning_forecast(&self) -> Result<svalnir_agent::capacity::ThresholdForecast, String> {
+        use svalnir_agent::capacity::{
+            DEFAULT_HISTORY_LIMIT, EstimateLimits, capacity_history, current_forecast,
+            series_points,
+        };
+        use svalnir_agent::store::QueryLimit;
+        use svalnir_core::quantity::Nanoseconds;
+
+        let directory = self
+            .state_directory
+            .as_deref()
+            .ok_or("No state directory.")?;
+        let config = match svalnir_agent::client::storage::config_in_effect(directory)? {
+            Some(config) => config,
+            None => svalnir_core::config::parse_and_validate("schema_version = 1")
+                .result
+                .map_err(|_| "No default policy.")?,
+        };
+        let interval = Nanoseconds::try_from(config.agent().sample_interval)
+            .map_err(|_| "Invalid sample interval.")?;
+        let limits = EstimateLimits::for_sample_interval(interval);
+        let host = self.shared_host()?;
+        let disk = observe::collect_disk(&host);
+        let DiskReading::Measured { identity, .. } = &disk else {
+            return Err("No current capacity.".into());
+        };
+        let path = directory.join(CATALOG_FILE);
+        if !path.try_exists().map_err(|error| error.to_string())? {
+            return Err("No saved capacity samples.".into());
+        }
+        let store = Store::open_read_only(&path).map_err(|error| error.to_string())?;
+        let now = WallTime::try_from(SystemTime::now()).map_err(|_| "Clock unavailable.")?;
+        let from = WallTime::from_unix(now.unix_seconds().saturating_sub(86_400), 0)
+            .map_err(|_| "Clock unavailable.")?;
+        let history = capacity_history(
+            &store,
+            &identity.volume_id,
+            &host.context().host_scope(),
+            from,
+            Some(now),
+            QueryLimit::new(DEFAULT_HISTORY_LIMIT).ok_or("Invalid sample limit.")?,
+            limits.max_gap,
+        )
+        .map_err(|error| error.to_string())?;
+        let points = series_points(
+            &history,
+            host.context().sleep_time_observation().ok().as_ref(),
+        );
+        Ok(current_forecast(
+            &points,
+            &disk,
+            config.disk_guard().warn_below,
+            limits,
+        ))
+    }
+
     fn rule_growth(&self, days: u32) -> Result<Vec<svalnir_agent::store::RuleGrowth>, String> {
         let directory = self
             .state_directory

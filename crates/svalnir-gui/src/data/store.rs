@@ -370,6 +370,7 @@ pub struct AppModel {
     /// The inspections of the cleanup rules. `Loading` until the Storage
     /// screen asks for them.
     pub cleanup: Loadable<CleanupSnapshot>,
+    pub warning_forecast: Loadable<svalnir_agent::capacity::ThresholdForecast>,
     pub growth_days: u32,
     pub growth: Loadable<Vec<svalnir_agent::store::RuleGrowth>>,
     growth_run: u64,
@@ -502,6 +503,7 @@ impl AppModel {
             topics: Vec::new(),
             standing: Vec::new(),
             cleanup: Loadable::Loading,
+            warning_forecast: Loadable::Loading,
             growth_days: 7,
             growth: Loadable::Loading,
             growth_run: 0,
@@ -1160,19 +1162,23 @@ impl AppModel {
     }
 
     pub fn read_growth(&mut self, days: u32, cx: &mut Context<Self>) {
+        self.warning_forecast = Loadable::Loading;
         self.growth_days = days;
         self.growth = Loadable::Loading;
         self.growth_run = self.growth_run.wrapping_add(1);
         let run = self.growth_run;
         let source = Arc::clone(&self.source);
         cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_spawn(async move { source.rule_growth(days) })
+            let (result, forecast) = cx
+                .background_spawn(
+                    async move { (source.rule_growth(days), source.warning_forecast()) },
+                )
                 .await;
             let _alive = this
                 .update(cx, |model, cx| {
                     if model.growth_run == run {
                         model.growth = loaded(result);
+                        model.warning_forecast = loaded(forecast);
                         cx.notify();
                     }
                 })

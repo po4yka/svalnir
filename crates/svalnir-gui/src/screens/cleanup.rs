@@ -967,6 +967,41 @@ fn rule_block(
         .into_any_element()
 }
 
+fn warning_text(reading: &Loadable<svalnir_agent::capacity::ThresholdForecast>) -> String {
+    use svalnir_agent::capacity::{NoEstimateReason, TimeToThreshold};
+    let value = match reading {
+        Loadable::Ready(value) => value,
+        Loadable::Loading => return "Checking the free space trend…".into(),
+        Loadable::Unavailable(_) | Loadable::Stale(_) => {
+            return "Free space forecast unavailable. Check agent status and sample history."
+                .into();
+        }
+    };
+    let size = chart_bytes(value.threshold_bytes.get());
+    match &value.result {
+        TimeToThreshold::Estimate(estimate) => {
+            let minutes = estimate.remaining_ns.get().div_ceil(60_000_000_000);
+            let duration = if minutes >= 120 {
+                format!("{} h", minutes / 60)
+            } else {
+                format!("{minutes} min")
+            };
+            format!("At last check, estimated time to {size} available was {duration}.")
+        }
+        TimeToThreshold::NoEstimate {
+            reason: NoEstimateReason::AtOrBelowThreshold,
+        } => format!("At last check, available space was at or below {size}."),
+        TimeToThreshold::NoEstimate {
+            reason: NoEstimateReason::CapacityNotFalling,
+        } => {
+            format!("Available space was stable or rising at last check. Warning level is {size}.")
+        }
+        TimeToThreshold::NoEstimate { .. } => format!(
+            "No reliable forecast for {size} available. Recent continuous samples are required."
+        ),
+    }
+}
+
 fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Tokens) -> AnyElement {
     const DAYS: [u32; 3] = [1, 7, 30];
     let selector = model_entity.clone();
@@ -1032,6 +1067,11 @@ fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Toke
     };
     block
         .child(caption("cleanup-growth-status", status, tokens))
+        .child(caption(
+            "cleanup-warning-forecast",
+            warning_text(&model.warning_forecast),
+            tokens,
+        ))
         .into_any_element()
 }
 
@@ -2768,6 +2808,22 @@ pub fn open_cleanup(
 mod tests {
     use super::*;
     use crate::actions::cleanup::{SizeKind, UnitFacts};
+
+    #[test]
+    fn an_unavailable_or_stale_forecast_gives_no_deadline() {
+        use svalnir_agent::capacity::{EstimateLimits, forecast};
+        use svalnir_core::quantity::{Bytes, Nanoseconds};
+        let value = forecast(
+            &[],
+            Bytes::new(100),
+            EstimateLimits::for_sample_interval(Nanoseconds::new(1_000_000_000)),
+        );
+        assert!(
+            warning_text(&Loadable::Ready(Arc::new(value.clone())))
+                .contains("No reliable forecast")
+        );
+        assert!(warning_text(&Loadable::Stale(Arc::new(value))).contains("unavailable"));
+    }
 
     #[test]
     fn a_size_says_what_it_is_and_an_unmeasured_unit_has_no_zero() {

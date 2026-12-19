@@ -146,6 +146,10 @@ pub trait DataSource: Send + Sync + Debug {
         Err("this source finds no duplicates".to_owned())
     }
 
+    fn warning_forecast(&self) -> Result<svalnir_agent::capacity::ThresholdForecast, String> {
+        Err("No capacity history from this source.".to_owned())
+    }
+
     fn rule_growth(&self, _days: u32) -> Result<Vec<svalnir_agent::store::RuleGrowth>, String> {
         Ok(Vec::new())
     }

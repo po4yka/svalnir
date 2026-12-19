@@ -356,7 +356,7 @@ impl DataSource for LiveSource {
             &host.context().host_scope(),
             from,
             Some(now),
-            QueryLimit::new(DEFAULT_HISTORY_LIMIT).ok_or("Invalid sample limit.")?,
+            QueryLimit::new(DEFAULT_HISTORY_LIMIT).map_err(|error| error.to_string())?,
             limits.max_gap,
         )
         .map_err(|error| error.to_string())?;

@@ -1644,10 +1644,10 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         use super::super::model::GuardState;
         use svalnir_core::grant::GuardStanding;
         let state = authority();
-        let disk = super::live_guard(&state, PolicyId::DiskGuard, GuardStanding::Active);
+        let disk = live_guard(&state, PolicyId::DiskGuard, GuardStanding::Active);
         assert_eq!(disk.standing, GuardState::Blocked);
         assert!(disk.detail.contains("No approved rule"));
-        let memory = super::live_guard(&state, PolicyId::MemoryGuard, GuardStanding::Active);
+        let memory = live_guard(&state, PolicyId::MemoryGuard, GuardStanding::Active);
         assert_eq!(memory.standing, GuardState::Active);
     }
 

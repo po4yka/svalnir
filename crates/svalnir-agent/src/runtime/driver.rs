@@ -1367,6 +1367,10 @@ impl Driver {
         } else {
             RunState::Running
         };
+        if has_new_sample && let Some((level, available)) = self.startup_capacity {
+            self.notifier
+                .disk_pressure(level, available, time.clock.now);
+        }
         let unavailable = self.history.unavailable();
         if !self.over_budget && !self.record_health.unavailable() && !self.stopping {
             self.connect_history(time.clock.now);

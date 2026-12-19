@@ -94,29 +94,30 @@ fn of_kind(kind: NoticeKind, tag: &str) -> Notice {
 }
 
 #[test]
-fn only_the_three_urgent_kinds_reach_the_dialog() {
+fn only_the_five_urgent_kinds_reach_the_dialog() {
     let display = FakeDisplay::default();
     let mut service = service(&display);
     for (index, kind) in NoticeKind::ALL.into_iter().enumerate() {
         service.offer(of_kind(kind, &format!("k{index}")), at(0));
     }
-    eventually(&service, |status| status.counts.posted == 3);
+    eventually(&service, |status| status.counts.posted == 5);
     let status = service.status();
     assert_eq!(status.counts.not_presented, 3, "{status:?}");
     assert_eq!(status.counts.rate_limited, 0, "{status:?}");
     assert_eq!(status.counts.failed, 0, "{status:?}");
     let headers: Vec<String> =
         display.with(|state| state.shown.iter().map(|text| text.header.clone()).collect());
-    // `ALL` order: the kinds 0, 2, and 3 are urgent.
     assert_eq!(
         headers,
         [
             "Svalnir: title k0",
             "Svalnir: title k2",
-            "Svalnir: title k3"
+            "Svalnir: title k3",
+            "Svalnir: title k6",
+            "Svalnir: title k7"
         ],
     );
-    assert_eq!(display.with(|state| state.calls), 3);
+    assert_eq!(display.with(|state| state.calls), 5);
 }
 
 #[test]
@@ -233,7 +234,7 @@ fn the_center_refuses_a_kind_that_is_not_urgent_also_when_called_directly() {
             assert!(matches!(result, Err(PostError::Failed(_))), "{kind:?}");
         }
     }
-    assert_eq!(display.with(|state| state.calls), 3);
+    assert_eq!(display.with(|state| state.calls), 5);
 }
 
 /// The text of each urgent dialog: the product name, a short title, and

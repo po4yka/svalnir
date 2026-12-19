@@ -481,3 +481,61 @@ fn a_notice_has_no_path() {
         }
     }
 }
+
+#[test]
+fn disk_alerts_escalate_repeat_and_recover_with_hysteresis() {
+    use svalnir_core::policy::CapacityLevel;
+    use svalnir_core::quantity::Bytes;
+    let mut watch = super::DiskWatch::default();
+    let mut read = |level, seconds| {
+        watch
+            .observe(level, Bytes::new(900), at(seconds))
+            .map(|n| n.kind)
+    };
+    assert_eq!(read(CapacityLevel::Unknown, 0), None);
+    assert_eq!(
+        read(CapacityLevel::Warning, 1),
+        Some(NoticeKind::DiskSpaceLow)
+    );
+    assert_eq!(read(CapacityLevel::AboveWarning, 2), None);
+    assert_eq!(read(CapacityLevel::Reclaim, 3600), None);
+    assert_eq!(
+        read(CapacityLevel::Warning, 3601),
+        Some(NoticeKind::DiskSpaceLow)
+    );
+    assert_eq!(
+        read(CapacityLevel::Emergency, 3602),
+        Some(NoticeKind::DiskSpaceCritical)
+    );
+    assert_eq!(read(CapacityLevel::Unknown, 3610), None);
+    assert_eq!(read(CapacityLevel::Emergency, 4501), None);
+    assert_eq!(
+        read(CapacityLevel::Emergency, 4502),
+        Some(NoticeKind::DiskSpaceCritical)
+    );
+    assert_eq!(read(CapacityLevel::Reclaim, 4503), None);
+    assert_eq!(read(CapacityLevel::AtRecoveryTarget, 4504), None);
+    assert_eq!(
+        read(CapacityLevel::Warning, 4505),
+        Some(NoticeKind::DiskSpaceLow)
+    );
+}
+
+#[test]
+fn a_queued_disk_alert_does_not_outlive_recovery() {
+    use svalnir_core::policy::CapacityLevel;
+    use svalnir_core::quantity::Bytes;
+    let center = FakeCenter::new(CenterAuthorization::Authorized);
+    center.with(|state| state.hold = true);
+    let mut service = NotificationService::start(Box::new(center.clone()));
+    service.offer(notice("holding"), at(0));
+    eventually(&service, |_| service.waiting() == 0);
+    service.observe_disk(CapacityLevel::Warning, Bytes::new(1024), at(1));
+    assert_eq!(service.waiting(), 1);
+    service.observe_disk(CapacityLevel::Emergency, Bytes::new(100), at(2));
+    assert_eq!(service.waiting(), 1);
+    service.observe_disk(CapacityLevel::AtRecoveryTarget, Bytes::new(30 << 30), at(3));
+    assert_eq!(service.waiting(), 0);
+    center.with(|state| state.hold = false);
+    eventually(&service, |status| status.counts.posted == 1);
+}

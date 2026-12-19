@@ -11,7 +11,7 @@ use std::sync::Arc;
 use svalnir_core::config::ValidatedConfig;
 use svalnir_core::id::VolumeId;
 use svalnir_core::observation::Observation;
-use svalnir_core::policy::ControlPlaneProcess;
+use svalnir_core::policy::{CapacityLevel, ControlPlaneProcess};
 use svalnir_core::quantity::{Bytes, Nanoseconds};
 
 use svalnir_core::state::PressureState;
@@ -164,6 +164,8 @@ pub trait Notifier: Send {
     /// Takes the memory pressure reading of a new sample. `None` is a
     /// reading that is not a value.
     fn pressure(&mut self, _reading: Option<&PressureState>, _at: MonotonicNanos) {}
+
+    fn disk_pressure(&mut self, _level: CapacityLevel, _available: Bytes, _at: MonotonicNanos) {}
 
     /// The notification capability, for the capability summary of the
     /// status record. `None` when the receiver posts no system

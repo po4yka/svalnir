@@ -2429,3 +2429,38 @@ fn an_observation_only_incident_retains_transitions_and_periodic_capacity() {
     assert_eq!(values.len(), 11);
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }
+
+#[test]
+fn the_agent_warns_for_low_disk_space_with_no_automatic_authority() {
+    use crate::notify::{CenterAuthorization, NoticeKind, fake::FakeCenter};
+    let mut bench = Bench::new(TestClock::fixed(), proposed_registry());
+    let center = FakeCenter::new(CenterAuthorization::Authorized);
+    bench.center = Some(center.clone());
+    let mut driver = bench.start();
+    for (gib, count) in [(15_u64, 1), (14, 1), (1, 2), (1, 2)] {
+        driver.tick(Some(bench.sample(
+            gib * GIBIBYTE,
+            PressureState::Normal,
+            Vec::new(),
+        )));
+        bench.clock.advance(SAMPLE);
+        let limit = Instant::now() + Duration::from_secs(5);
+        while center.with(|state| state.posted.len()) < count {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let kinds = center.with(|state| {
+        state
+            .posted
+            .iter()
+            .map(|notice| notice.kind)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        kinds,
+        [NoticeKind::DiskSpaceLow, NoticeKind::DiskSpaceCritical]
+    );
+    assert!(bench.status().controller.unwrap().observation_only);
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+}

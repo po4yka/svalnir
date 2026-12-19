@@ -66,7 +66,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use svalnir_core::action::OperationState;
-use svalnir_core::quantity::Nanoseconds;
+use svalnir_core::policy::CapacityLevel;
+use svalnir_core::quantity::{Bytes, Nanoseconds};
 use svalnir_core::state::{CapabilityState, PressureState};
 use svalnir_core::time::MonotonicNanos;
 
@@ -123,17 +124,21 @@ pub enum NoticeKind {
     StopSettled,
     /// A different requested operation did not complete.
     ManualOperationNotCompleted,
+    DiskSpaceLow,
+    DiskSpaceCritical,
 }
 
 impl NoticeKind {
     /// Each kind, in declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::MemoryPressureCritical,
         Self::GuardActing,
         Self::IncidentBudgetExhausted,
         Self::AutomaticOperationNotCompleted,
         Self::StopSettled,
         Self::ManualOperationNotCompleted,
+        Self::DiskSpaceLow,
+        Self::DiskSpaceCritical,
     ];
 
     /// True for the kinds that a person must know at once: critical memory
@@ -144,6 +149,8 @@ impl NoticeKind {
         matches!(
             self,
             Self::MemoryPressureCritical
+                | Self::DiskSpaceLow
+                | Self::DiskSpaceCritical
                 | Self::IncidentBudgetExhausted
                 | Self::AutomaticOperationNotCompleted
         )
@@ -155,6 +162,8 @@ impl NoticeKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MemoryPressureCritical => "memory_pressure_critical",
+            Self::DiskSpaceLow => "disk_space_low",
+            Self::DiskSpaceCritical => "disk_space_critical",
             Self::GuardActing => "guard_acting",
             Self::IncidentBudgetExhausted => "incident_budget_exhausted",
             Self::AutomaticOperationNotCompleted => "automatic_operation_not_completed",
@@ -329,6 +338,68 @@ impl PressureWatch {
             title: "Memory pressure is critical".to_owned(),
             body: "The system memory pressure state changed to critical. See Memory for the footprint of each application.".to_owned(),
         })
+    }
+}
+
+#[derive(Debug, Default)]
+struct DiskWatch {
+    last_low: Option<MonotonicNanos>,
+    last_critical: Option<MonotonicNanos>,
+}
+
+fn disk_notice(critical: bool, available: Bytes) -> Notice {
+    let (kind, severity) = if critical {
+        (NoticeKind::DiskSpaceCritical, "critically low")
+    } else {
+        (NoticeKind::DiskSpaceLow, "low")
+    };
+    let mib = available.get() / (1024 * 1024);
+    let left = if mib == 0 && available != Bytes::ZERO {
+        "less than 1 MiB".to_owned()
+    } else {
+        format!("{mib} MiB")
+    };
+    Notice {
+        kind,
+        tag: format!("svalnir-{}", kind.as_str()),
+        title: format!("Startup disk space is {severity}"),
+        body: format!("With {left} available, open Storage to review large folders and Trash."),
+    }
+}
+
+impl DiskWatch {
+    fn observe(
+        &mut self,
+        level: CapacityLevel,
+        available: Bytes,
+        now: MonotonicNanos,
+    ) -> Option<Notice> {
+        const HOUR: Nanoseconds = Nanoseconds::new(3_600_000_000_000);
+        match level {
+            CapacityLevel::AtRecoveryTarget => {
+                *self = Self::default();
+                None
+            }
+            CapacityLevel::Emergency => {
+                if self
+                    .last_critical
+                    .is_some_and(|last| within(last, now, TAG_INTERVAL))
+                {
+                    return None;
+                }
+                self.last_critical = Some(now);
+                self.last_low = Some(now);
+                Some(disk_notice(true, available))
+            }
+            CapacityLevel::Warning | CapacityLevel::Reclaim => {
+                if self.last_low.is_some_and(|last| within(last, now, HOUR)) {
+                    return None;
+                }
+                self.last_low = Some(now);
+                Some(disk_notice(false, available))
+            }
+            CapacityLevel::Unknown | CapacityLevel::AboveWarning => None,
+        }
     }
 }
 
@@ -549,6 +620,7 @@ pub struct NotificationService {
     shared: Arc<Shared>,
     gate: NoticeGate,
     pressure: PressureWatch,
+    disk: DiskWatch,
     /// The kinds that the center shows, from [`NotificationCenter::presents`].
     presented: Vec<NoticeKind>,
 }
@@ -590,6 +662,7 @@ impl NotificationService {
             shared,
             gate: NoticeGate::default(),
             pressure: PressureWatch::default(),
+            disk: DiskWatch::default(),
             presented,
         }
     }
@@ -649,6 +722,22 @@ impl NotificationService {
     /// Offers the notice of a pressure reading, when it has one.
     pub fn observe_pressure(&mut self, reading: Option<&PressureState>, now: MonotonicNanos) {
         if let Some(notice) = self.pressure.observe(reading) {
+            self.offer(notice, now);
+        }
+    }
+
+    fn observe_disk(&mut self, level: CapacityLevel, available: Bytes, now: MonotonicNanos) {
+        self.shared
+            .lock()
+            .pending
+            .retain(|notice| match notice.kind {
+                NoticeKind::DiskSpaceCritical => level == CapacityLevel::Emergency,
+                NoticeKind::DiskSpaceLow => {
+                    matches!(level, CapacityLevel::Warning | CapacityLevel::Reclaim)
+                }
+                _ => true,
+            });
+        if let Some(notice) = self.disk.observe(level, available, now) {
             self.offer(notice, now);
         }
     }
@@ -822,6 +911,8 @@ pub fn fixture_notice(kind: NoticeKind) -> Option<Notice> {
             drop(watch.observe(Some(&PressureState::Normal)));
             watch.observe(Some(&PressureState::Critical))
         }
+        NoticeKind::DiskSpaceLow => Some(disk_notice(false, Bytes::new(15 << 30))),
+        NoticeKind::DiskSpaceCritical => Some(disk_notice(true, Bytes::new(1 << 30))),
         NoticeKind::IncidentBudgetExhausted => Some(exhausted(Guard::Disk)),
         NoticeKind::AutomaticOperationNotCompleted => Some(automatic_not_completed(
             Guard::Disk,
@@ -856,6 +947,10 @@ impl Notifier for AgentNotifier {
 
     fn pressure(&mut self, reading: Option<&PressureState>, at: MonotonicNanos) {
         self.service.observe_pressure(reading, at);
+    }
+
+    fn disk_pressure(&mut self, level: CapacityLevel, available: Bytes, at: MonotonicNanos) {
+        self.service.observe_disk(level, available, at);
     }
 
     fn status(&self) -> Option<NotificationStatus> {

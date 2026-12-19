@@ -4,7 +4,7 @@
 //! The User Notifications framework does not deliver for a launchd agent
 //! (Apple Developer Forums threads 804854 and 728836). A launchd agent can
 //! use `CFUserNotification`, which shows a dialog, not a banner. So this
-//! center shows a dialog only for the three urgent kinds
+//! center shows a dialog only for the urgent kinds
 //! ([`NoticeKind::is_urgent`]); it does not show the other kinds, and the
 //! service does not queue them ([`NotificationCenter::presents`]).
 //!
@@ -30,7 +30,7 @@ pub const DIALOG_TIMEOUT_SECONDS: f64 = 60.0;
 
 /// The capability sentence of [`DialogCenter`] for the status record and
 /// `svalnir doctor`.
-pub const DIALOG_DETAIL: &str = "Dialog for urgent notices, no banner: the agent shows a system dialog for critical memory pressure, an exhausted incident budget, and an automatic operation that did not complete, and the dialog closes after 60 s.";
+pub const DIALOG_DETAIL: &str = "Dialog for urgent notices, no banner: the agent shows a system dialog for low or critical startup disk space, critical memory pressure, an exhausted incident budget, and an automatic operation that did not complete, and the dialog closes after 60 s.";
 
 /// The text of one dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +46,7 @@ pub struct DialogText {
 #[must_use]
 pub fn dialog_text(notice: &Notice) -> Option<DialogText> {
     let message: &str = match notice.kind {
+        NoticeKind::DiskSpaceLow | NoticeKind::DiskSpaceCritical => &notice.body,
         NoticeKind::MemoryPressureCritical => {
             "Open Svalnir and see Memory for the footprint of each application."
         }

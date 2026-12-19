@@ -449,6 +449,12 @@ fn a_count_must_fit_the_supported_range() {
 #[test]
 fn the_timing_values_must_agree() {
     assert_one(
+        "schema_version = 1\n[agent]\npressure_sample_interval = \"10s\"\n",
+        FindingCode::TimingOrder,
+        "agent.pressure_sample_interval",
+    );
+    valid("schema_version = 1\n[agent]\npressure_sample_interval = \"9s\"\n");
+    assert_one(
         &spec_with(
             "emergency_sustain_for = \"5s\"",
             "emergency_sustain_for = \"31s\"",

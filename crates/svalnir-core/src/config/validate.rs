@@ -322,15 +322,15 @@ fn read_agent(
     let manual_plan_ttl = table.duration(context, "manual_plan_ttl");
 
     let pressure_path: String = table.key_path("pressure_sample_interval");
-    for (key, limit) in [
-        ("max_qualifying_sample_gap", max_gap),
-        ("decision_sample_max_age", max_age),
+    for (key, limit, relation) in [
+        ("max_qualifying_sample_gap", max_gap, Relation::Less),
+        ("decision_sample_max_age", max_age, Relation::AtMost),
     ] {
         require_order(
             context,
             FindingCode::TimingOrder,
             (&pressure_path, pressure),
-            Relation::AtMost,
+            relation,
             (&table.key_path(key), limit),
         );
     }

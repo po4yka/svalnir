@@ -757,7 +757,6 @@ impl Bench {
                 Arc::clone(&self.footprint),
                 self.footprint_hook.clone(),
             )),
-            store: None,
             capabilities: self.center.as_ref().map(|_| CapabilitySummary {
                 verdict: "ready".to_owned(),
                 required_not_available: Vec::new(),
@@ -2361,4 +2360,72 @@ fn the_collection_time_counts_against_the_interval() {
     assert!(service.join().unwrap().clean);
     first.unwrap();
     second.unwrap();
+}
+
+#[test]
+fn the_catalog_reopens_without_a_restart_and_keeps_the_failure_visible() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    let path = bench.state.join(crate::client::state::CATALOG_FILE_NAME);
+    fs::create_dir(&path).unwrap();
+    let mut driver = bench.start();
+    let failed = || {
+        bench
+            .status()
+            .degraded
+            .iter()
+            .any(|reason| reason == "sample_store")
+    };
+    assert!(failed());
+    fs::remove_dir(&path).unwrap();
+    bench.clock.advance(59 * SECOND);
+    driver.tick(Some(bench.sample(
+        40 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    assert!(failed());
+    assert!(!path.exists());
+    bench.clock.advance(SECOND);
+    driver.tick(Some(bench.sample(
+        40 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    assert!(!failed());
+    assert!(path.is_file());
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+}
+
+#[test]
+fn an_observation_only_incident_retains_transitions_and_periodic_capacity() {
+    use crate::store::{QueryLimit, SampleQuery, Store, StoreOptions};
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    let mut driver = bench.start();
+    let mut sample = |gib: u64| {
+        driver.tick(Some(bench.sample(
+            gib * GIBIBYTE,
+            PressureState::Normal,
+            Vec::new(),
+        )));
+        bench.clock.advance(SAMPLE);
+    };
+    for _ in 0..20 {
+        sample(7);
+    }
+    sample(1);
+    sample(22);
+    sample(26);
+    assert!(bench.status().limits.optional_work_reduced);
+    let path = bench.state.join(crate::client::state::CATALOG_FILE_NAME);
+    let store = Store::open(&path, &StoreOptions::default()).unwrap();
+    let mut query = SampleQuery::newest(QueryLimit::new(100).unwrap());
+    query.metric_id = Some(capacity(None, START).metric_id);
+    let samples = store.samples(&query).unwrap();
+    let values: Vec<u64> = samples
+        .iter()
+        .map(|row| row.sample.decode::<Bytes>().unwrap().value().unwrap().get() / GIBIBYTE)
+        .collect();
+    assert_eq!(&values[..4], &[26, 22, 1, 7]);
+    assert_eq!(values.len(), 11);
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }

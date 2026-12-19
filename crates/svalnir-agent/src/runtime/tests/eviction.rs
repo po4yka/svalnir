@@ -338,7 +338,6 @@ impl Bench {
                 Arc::new(AtomicU64::new(10 * 1024 * 1024)),
                 Hook::default(),
             )),
-            store: None,
             capabilities: None,
         }
     }

@@ -157,7 +157,7 @@
 33 crates/svalnir-agent/src/journal/transition.rs
 109 crates/svalnir-agent/src/journal/volatile.rs
 42 crates/svalnir-agent/src/lib.rs
-133 crates/svalnir-agent/src/main.rs
+129 crates/svalnir-agent/src/main.rs
 227 crates/svalnir-agent/src/notify.rs
 55 crates/svalnir-agent/src/notify/dialog.rs
 13 crates/svalnir-agent/src/notify/dialog/tests.rs
@@ -285,7 +285,7 @@
 338 crates/svalnir-agent/src/rules/xcode.rs
 12 crates/svalnir-agent/src/rules/xcode_orphan_tests.rs
 154 crates/svalnir-agent/src/runtime/candidates.rs
-399 crates/svalnir-agent/src/runtime/driver.rs
+389 crates/svalnir-agent/src/runtime/driver.rs
 93 crates/svalnir-agent/src/runtime/host.rs
 126 crates/svalnir-agent/src/runtime/invalidation.rs
 31 crates/svalnir-agent/src/runtime/invalidation/tests.rs

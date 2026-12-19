@@ -58,7 +58,6 @@ use crate::platform::sleep::SleepContinuity;
 use crate::platform::volume::{MountedVolume, collect_capacity, volume_at};
 use crate::protection::ProtectedLocations;
 use crate::rules::{DiscoveryLimits, ReviewedRules, SharedEnvironment, SourceEnvironment};
-use crate::store::Store;
 
 /// The logical volume selector that this build resolves.
 pub const STARTUP_DATA_SELECTOR: &str = "startup-data";
@@ -631,7 +630,6 @@ pub fn system_parts(
     principal: Uid,
     home_directory: &LosslessPath,
     state_directory: &Path,
-    store: Option<Store>,
 ) -> Result<SystemParts, HostError> {
     let context: Arc<CollectionContext> = Arc::new(
         CollectionContext::for_current_process()
@@ -706,7 +704,6 @@ pub fn system_parts(
             clock.now().map(|reading| reading.clock.now),
         )),
         footprint: Box::new(ProcessFootprint),
-        store,
         capabilities: Some(capability_summary(state_directory)),
     };
     Ok(SystemParts {

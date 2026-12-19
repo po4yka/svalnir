@@ -297,6 +297,10 @@ The user configuration location remains:
 ~/Library/Application Support/Svalnir/config.toml
 ```
 
+The agent opens the sample catalog after it reads the active policy and applies the database size limit of that policy. It uses the proposal when no policy is active. If an open fails, the status reports `sample_store`. The agent tries again after one minute. A change of the limit requires a new connection. The agent does not wait for a catalog lock.
+
+During an incident the agent retains the available capacity and the corresponding sleep reading on entry, at each change of the capacity level, and once a minute while the level stays the same. It resumes ordinary history after recovery. The coordinator and the controller run first. A journal failure or a memory footprint above the agent budget suspends these writes. A failed write leaves the status degraded until the next successful write or connection.
+
 The proposed state layout separates rebuildable catalog/telemetry storage from `operations.sqlite`, which holds action intents, dispatch state, outcomes, and links to the effective policy/grant revisions. Activated revisions needed to interpret actions must be retained with the journal; merely editing the TOML file does not acknowledge activation.
 
 The current build keeps saved scan records in `catalog.sqlite` in the user state directory. That file is rebuildable catalog storage, not the operation journal. The operation journal is `operations.sqlite` in the same directory, and the CLI keeps its plan documents in `plans/` of that directory. [INTERFACES.md](INTERFACES.md) section 4 owns the state-directory override.

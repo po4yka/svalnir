@@ -184,7 +184,6 @@ mod agent {
         AgentClock, Driver, DriverError, DriverSettings, DriverStart, ServiceSettings,
         ShutdownReport, StopHandle, journal_path, run as run_service,
     };
-    use svalnir_agent::store::{Store, StoreOptions};
     use svalnir_core::config::{MAX_DOCUMENT_BYTES, ValidatedConfig, parse_and_validate};
     use svalnir_core::file::LosslessPath;
     use svalnir_core::id::{AdapterId, ExecutorEpochId};
@@ -193,9 +192,6 @@ mod agent {
     use svalnir_core::time::WallTime;
 
     use super::Options;
-
-    /// The file name of the catalog store in the state directory.
-    const CATALOG_FILE_NAME: &str = "catalog.sqlite";
 
     /// The capacity of the channel of memory-pressure events.
     const PRESSURE_EVENT_CAPACITY: usize = 64;
@@ -415,18 +411,9 @@ mod agent {
             }
             Ok(_) => {}
         }
-        // Retained samples are optional: with no store the agent keeps
-        // none.
-        let store: Option<Store> = Store::open(
-            &options.state_directory.join(CATALOG_FILE_NAME),
-            &StoreOptions::default(),
-        )
-        // The text of the error can have the path of the store.
-        .map_err(|_| tracing::warn!("the catalog store is not usable"))
-        .ok();
         let parts: SystemParts =
             // The text of the error can have a path of the user.
-            system_parts(&epoch, principal, &home, &options.state_directory, store)
+            system_parts(&epoch, principal, &home, &options.state_directory)
                 .map_err(|error| StartFailed::Transient(error.cause()))?;
         let service: ServiceSettings = ServiceSettings {
             sample_interval: config.agent().sample_interval,

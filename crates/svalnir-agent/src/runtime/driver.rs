@@ -18,7 +18,7 @@ use svalnir_core::digest::ContentDigest;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::grant::{AuthorityState, ControlClock, InstanceInhibition, MeasurementFloor};
 use svalnir_core::id::{ExecutorEpochId, IncidentId, OperationId, RuleId};
-use svalnir_core::observation::Observation;
+use svalnir_core::policy::CapacityLevel;
 use svalnir_core::process::Uid;
 use svalnir_core::quantity::{ByteDelta, Bytes, Nanoseconds};
 use svalnir_core::rule::RuleRegistry;
@@ -50,7 +50,10 @@ use crate::journal::{
 use crate::protection::ProtectedLocations;
 use crate::rules::projects::PaseoAgents;
 use crate::rules::{SharedEnvironment, automatic_roots};
-use crate::store::{EncodedSample, RetentionPolicy, Store};
+use crate::store::RetentionPolicy;
+
+mod history;
+use history::SampleHistory;
 
 /// The file name of the operation journal in the state directory.
 pub const JOURNAL_FILE_NAME: &str = "operations.sqlite";
@@ -126,9 +129,6 @@ pub struct DriverParts {
     pub notifier: Box<dyn Notifier>,
     /// The measurement of the footprint of the agent.
     pub footprint: Box<dyn SelfFootprint>,
-    /// The catalog store, for retained samples. `None`: the agent retains
-    /// no sample.
-    pub store: Option<Store>,
     /// The capability check of the start.
     pub capabilities: Option<CapabilitySummary>,
 }
@@ -217,7 +217,8 @@ pub struct Driver {
     candidates: Box<dyn CandidateSource>,
     notifier: Box<dyn Notifier>,
     footprint: Box<dyn SelfFootprint>,
-    store: Option<Store>,
+    history: SampleHistory,
+    startup_capacity: Option<(CapacityLevel, Bytes)>,
     capabilities: Option<CapabilitySummary>,
 
     state: ControllerState,
@@ -632,7 +633,8 @@ impl Driver {
             candidates: parts.candidates,
             notifier: parts.notifier,
             footprint: parts.footprint,
-            store: parts.store,
+            history: SampleHistory::new(state_directory),
+            startup_capacity: None,
             capabilities: parts.capabilities,
             state,
             stored,
@@ -662,6 +664,7 @@ impl Driver {
             over_budget: false,
         };
         driver.load_authority();
+        driver.connect_history(time.clock.now);
         driver.write_status(&time, RunState::Starting, None);
         Ok(DriverStart::Running(Box::new(driver)))
     }
@@ -1249,47 +1252,13 @@ impl Driver {
         self.sample_degraded = sample.degraded;
         self.has_sample = true;
         self.authority.records().control_plane = sample.control_plane;
-        self.retain_sample(sample.sleep_time.as_ref());
         woke
     }
 
-    /// Writes the pressure and capacity observations of the sample to the
-    /// catalog store. Retained samples are optional work: they are dropped
-    /// before an action record.
-    fn retain_sample(&mut self, sleep_time: Option<&Observation<Nanoseconds>>) {
-        // The footprint of this tick counts at once, and not only after
-        // the next evaluation.
-        if self.optional_reduced || self.over_budget {
-            return;
-        }
-        let Some(store) = &mut self.store else {
-            return;
-        };
-        let mut encoded: Vec<EncodedSample> = Vec::new();
-        if let Some(pressure) = &self.observations.memory.pressure
-            && let Ok(sample) = EncodedSample::encode(pressure)
-        {
-            encoded.push(sample);
-        }
-        let mut capacity_samples: usize = 0;
-        for volume in &self.observations.volumes {
-            if let Ok(sample) = EncodedSample::encode(&volume.available) {
-                encoded.push(sample);
-                capacity_samples += 1;
-            }
-        }
-        // The sleep time is the evidence of a sleep boundary between two
-        // stored capacity samples, for the estimate of the time to a
-        // threshold. It has a meaning only beside those samples.
-        if capacity_samples > 0
-            && let Some(sleep) = sleep_time
-            && let Ok(sample) = EncodedSample::encode(sleep)
-        {
-            encoded.push(sample);
-        }
-        if !encoded.is_empty() && store.insert_samples(&encoded).is_err() {
-            self.sample_degraded.push("sample_store".to_owned());
-        }
+    fn connect_history(&mut self, now: MonotonicNanos) {
+        let config = self.effective.as_ref().unwrap_or(&self.settings.proposal);
+        self.history
+            .connect(now, config.history().max_database_size);
     }
 
     /// Does one bounded unit of work.
@@ -1328,6 +1297,7 @@ impl Driver {
         self.floor_unseen_states(&time);
         self.measure_self();
         let has_new_sample: bool = sample.is_some();
+        let sleep = sample.as_ref().and_then(|sample| sample.sleep_time.clone());
         if let Some(sample) = sample {
             discontinuity |= self.take_sample(sample, &time);
         }
@@ -1397,6 +1367,23 @@ impl Driver {
         } else {
             RunState::Running
         };
+        let unavailable = self.history.unavailable();
+        if !self.over_budget && !self.record_health.unavailable() && !self.stopping {
+            self.connect_history(time.clock.now);
+            if has_new_sample {
+                self.history.retain(
+                    time.clock.now,
+                    self.startup_capacity
+                        .map_or(CapacityLevel::Unknown, |(level, _)| level),
+                    self.optional_reduced,
+                    &self.observations,
+                    sleep.as_ref(),
+                );
+            }
+        }
+        if unavailable != self.history.unavailable() {
+            self.last_status_at = None;
+        }
         self.write_status(&time, run_state, status);
         self.maintain(&time);
         TickReport {
@@ -1466,6 +1453,7 @@ impl Driver {
             .map(|record| record.incident_id.clone())
             .collect();
         let output = self.evaluate_snapshot(time, &reports);
+        self.startup_capacity = output.startup_capacity;
         self.state = output.state;
         {
             let mut records = self.authority.records();
@@ -1587,6 +1575,9 @@ impl Driver {
         if self.record_health.unavailable() {
             degraded.push("journal_unavailable".to_owned());
         }
+        if self.history.unavailable() {
+            degraded.push("sample_store".to_owned());
+        }
         if let Some(reason) = &self.lifecycle.degraded_reason {
             degraded.push(reason.clone());
         }
@@ -1679,7 +1670,7 @@ impl Driver {
         // A checkpoint that a reader prevented runs again at the next
         // unit.
         let _complete: Result<bool, OperationJournalError> = self.records.checkpoint();
-        if let Some(store) = &mut self.store {
+        if let Some(store) = &mut self.history.store {
             let policy: RetentionPolicy =
                 RetentionPolicy::for_history(history.retention, history.max_database_size);
             if store.apply_retention(time.wall, &policy).is_err() {

@@ -2131,3 +2131,17 @@ fn scheduled_eviction_requires_an_explicit_bounded_subset() {
         "disk_guard.schedule",
     );
 }
+
+#[test]
+fn the_storage_example_observes_without_authorizing_actions() {
+    let config = valid(include_str!("../../../../examples/storage-observe.toml"));
+    assert_eq!(config.agent().profile, Profile::Observe);
+    assert!(!config.disk_guard().enabled && !config.memory_guard().enabled);
+    assert!(config.disk_guard().schedule.is_none());
+    assert_eq!(config.disk_guard().warn_below.get(), 100 * GIBIBYTE);
+    assert_eq!(config.scan().scheduled_interval, Duration::from_hours(24));
+    assert_eq!(
+        config.scan().inspection_interval,
+        Some(Duration::from_hours(24))
+    );
+}

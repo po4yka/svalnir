@@ -1,0 +1,26 @@
+schema_version = 1
+
+[agent]
+profile = "observe"
+sample_interval = "30s"
+pressure_sample_interval = "5s"
+
+[disk_guard]
+enabled = false
+warn_below = "100GiB"
+reclaim_below = "60GiB"
+emergency_below = "25GiB"
+recover_above = "120GiB"
+
+[memory_guard]
+enabled = false
+
+[scan]
+scheduled_root = "~/GitRep"
+scheduled_interval = "1d"
+inspection_interval = "1d"
+guarded_folders = []
+
+[history]
+retention = "30d"
+max_database_size = "256MiB"

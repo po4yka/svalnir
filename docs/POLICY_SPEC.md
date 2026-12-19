@@ -171,6 +171,37 @@ The `[scan]` table (owner decision of 2026-11-30, backlog task `ACC-04`) holds t
 
 The key reads like the other keys of the document, from the configuration revision in effect, and it applies to `svalnir scan` and to the scan of the Storage screen, so the CLI and the window agree. With no revision in effect, or with a revision that has no key, the template value `[]` applies: each guarded folder is left out. A key that is absent from the revision in effect is also "no choice yet": the Storage screen then shows one step that lists the three folders, with a checkbox for each, before the first scan of the home directory. Each write of the choice is a new configuration document that goes through validation and the activation of `config apply`, as the exclusion editor of section 12 does; the window writes no other record. A scan whose root is a guarded folder or a directory in one opens it: the user asked for that folder. The key gives no authority and changes no protection: it decides only what a scan opens, and the consent-gated areas of Full Disk Access stay closed without that access. `config show` gives the table as `scan`, with `guarded_folders` as a list of strings. This build has the key in code; no host run examined it.
 
+### Scheduled storage readings
+
+Only the active revision can start background work. A proposal file cannot start it.
+These optional keys belong to `[scan]`. Each is independent of deletion authority.
+
+| Key | Accepted value | If absent |
+| --- | --- | --- |
+| `scheduled_root` | One path relative to `~/` on the home volume | No background scan |
+| `scheduled_interval` | `1d` or `7d`, with a root | One day when a root is set |
+| `inspection_interval` | From `1h` to `30d` | No background rule totals |
+
+At a fresh normal sample the agent checks for work at most once in ten minutes.
+It compares the wall time with the newest saved finish for that root and the
+newest inspection, including manual readings. A restart keeps both deadlines.
+A backwards clock does not make work due. One worker uses utility disk I/O.
+It scans one volume with one scan worker and the standard entry and index bounds.
+The scan has a five-minute limit. The agent requests cancellation at the next
+tick when the whole job reaches five minutes, during shutdown, on a change of
+authority, or when the host stops meeting the start conditions. These include
+fresh normal memory pressure, capacity at or above the warning threshold, no
+open incident, no pause and no reduction of optional work. Failed background
+work sets `scheduled_storage` in the degraded reasons.
+
+The agent refuses a root that resolves through a symbolic link, reaches another
+volume, or enters a folder that the scan settings or the consent gate exclude.
+An explicit interactive scan remains a separate choice. Background inspection
+uses the active project roots without discovery from mise. It records totals
+only. A cancelled inspection cannot write a partial set. A failed or incomplete
+measurement cannot establish a growth baseline. The active history limits apply
+to the agent, window and command line. No background reading creates a plan.
+
 ### Coding agents
 
 The `[coding_agents]` table (owner decision of 2026-11-30, task `AGT-01` of [BACKLOG.md](BACKLOG.md)) decides if a request of a coding agent can change state. A request of a coding agent is `clean apply --coding-agent`, which the `apply` tool of `svalnir mcp` gives ([INTERFACES.md](INTERFACES.md) section 17).

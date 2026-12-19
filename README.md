@@ -322,6 +322,24 @@ A future `svalnir run` interface would make job ownership and termination predic
 
 The CLI will use **`clap` with its derive API**, plus `clap_complete` for shell completions. Its typed argument model, nested subcommands, validation, and generated help fit Svalnir's operational command surface. Parsing remains separate from policy and execution logic. A terminal dashboard can be added later without making it a dependency of ordinary commands. See [clap][clap] and [clap_complete][clap-complete].
 
+### Monitor a development Mac
+
+[Example observation policy](examples/storage-observe.toml) samples capacity
+every 30 seconds and uses a 5-second interval under pressure. Both action guards
+are off. The 100 GiB warning and 25 GiB emergency levels are examples for a
+development Mac. Choose levels for the working space that your builds need.
+Set `scheduled_root` to an existing project directory. Omit that key and
+`scheduled_interval` to skip saved scans. Omit `inspection_interval` to skip
+background inspection. Review the whole document before activation. Applying
+a document replaces the active revision.
+
+The running agent uses only an active revision for scheduled readings.
+[Schedule and limits](docs/POLICY_SPEC.md#scheduled-storage-readings) describe
+the conditions that defer work. Use `svalnir agent status` to check the agent,
+`svalnir scan list` for saved scans and `svalnir report` for capacity and growth.
+An inspection can explain a proposed rule, but it cannot enable removal.
+A move to Trash can leave available capacity unchanged.
+
 ### Proposed command surface
 
 | Command | Purpose |

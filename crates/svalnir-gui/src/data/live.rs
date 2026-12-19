@@ -781,8 +781,12 @@ impl<'a> ChildObserver<'a> {
             .iter()
             .map(|(key, child)| (key, child.allocated))
             .collect();
-        largest.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-        largest.truncate(PROGRESS_CHILDREN);
+        if largest.len() > PROGRESS_CHILDREN {
+            largest.select_nth_unstable_by(PROGRESS_CHILDREN, |a, b| {
+                b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0))
+            });
+            largest.truncate(PROGRESS_CHILDREN);
+        }
         let keep: HashSet<&OsString> = largest.into_iter().map(|entry| entry.0).collect();
         self.order
             .iter()
@@ -993,11 +997,13 @@ pub(crate) fn attach_index(summary: &mut ScanSummary, index: Option<Arc<FolderIn
         return;
     };
     let from_index: Vec<ChildSize> = index.children_of(0);
+    let by_path: HashMap<&Path, &ChildSize> = from_index
+        .iter()
+        .filter(|indexed| indexed.group.is_none())
+        .map(|indexed| (indexed.path.as_path(), indexed))
+        .collect();
     for child in &mut summary.children {
-        if let Some(indexed) = from_index
-            .iter()
-            .find(|indexed| indexed.group.is_none() && indexed.path == child.path)
-        {
+        if let Some(indexed) = by_path.get(child.path.as_path()) {
             child.entries = indexed.entries;
             child.modified = indexed.modified;
             child.category = indexed.category;
@@ -1325,6 +1331,22 @@ mod tests {
             modified: None,
             changed: None,
         }
+    }
+
+    #[test]
+    fn progress_keeps_the_largest_children_in_observation_order() {
+        let root = Path::new("/r");
+        let mut observer = ChildObserver::new(root, &|_| {});
+        for n in (0..80).rev() {
+            let path = root.join(n.to_string());
+            observer.entry_measured(&record(&path, EntryKind::File, Some(n), Some(n)));
+        }
+        let sizes: Vec<u64> = observer
+            .snapshot_children()
+            .iter()
+            .map(|row| row.allocated)
+            .collect();
+        assert_eq!(sizes, (48..80).rev().collect::<Vec<_>>());
     }
 
     #[test]

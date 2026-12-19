@@ -970,20 +970,94 @@ fn decision_for(candidate: &CleanupCandidate, reasons: Vec<Explanation>) -> Clea
 
 type Pool = (Option<usize>, Option<CapacityDomainKey>);
 
-pub fn plan_cleanup(
-    context: &EvaluationContext<'_>,
-    evaluation: &DiskEvaluation,
-    snapshot: &DiskSnapshot,
-) -> CleanupPlan {
-    let guard: &DiskGuard = context.config.disk_guard();
-    let checks: CleanupChecks<'_> = CleanupChecks {
+fn cleanup_checks<'a>(context: &EvaluationContext<'a>) -> CleanupChecks<'a> {
+    let guard = context.config.disk_guard();
+    CleanupChecks {
         guard,
         global_paths: PathSet::resolve(
             context.config.protections().excluded_paths.iter(),
             context.home_directory,
         ),
         disk_paths: PathSet::resolve(guard.exclusions.paths.iter(), context.home_directory),
-    };
+    }
+}
+
+pub fn plan_scheduled_eviction(
+    context: &EvaluationContext<'_>,
+    evaluation: &DiskEvaluation,
+    snapshot: &DiskSnapshot,
+) -> Option<FirstBatch> {
+    let guard = context.config.disk_guard();
+    let schedule = guard.schedule.as_ref()?;
+    let checks = cleanup_checks(context);
+    if !context
+        .authority_reasons(guard.enabled, context.grants.evict_regenerable_data)
+        .is_empty()
+        || !evaluation.next_state.incidents.is_empty()
+        || evaluation.volumes.iter().any(|trigger| {
+            !trigger.domain_verified
+                || !trigger.evidence.usable
+                || !matches!(trigger.state, TriggerState::Normal | TriggerState::Advisory)
+        })
+    {
+        return None;
+    }
+    let mut allowance = DiskAllowance::of(guard, None, (Bytes::ZERO, EntryCount::ZERO));
+    allowance.batch_limit = allowance.batch_limit.min(schedule.byte_limit);
+    for trigger in &evaluation.volumes {
+        let volume_id = trigger.volume_id.as_ref()?;
+        let mut eligible = Vec::new();
+        for candidate in &snapshot.candidates {
+            let ActivityFact::Inactive { inactive_for } = candidate.facts.activity else {
+                continue;
+            };
+            let Some((bytes, items)) = candidate.work_bytes.zip(candidate.item_count) else {
+                continue;
+            };
+            let within_rule = snapshot.rule_allowances.iter().any(|rule| {
+                rule.rule_id == candidate.rule_id
+                    && bytes <= rule.remaining_bytes
+                    && items <= rule.remaining_items
+            });
+            if candidate.volume_id == *volume_id
+                && schedule.approved_rules.contains(&candidate.rule_id)
+                && inactive_for >= schedule.quiet_period
+                && allowance.exceeded(bytes, items).is_none()
+                && within_rule
+                && checks.reasons(candidate, true).is_empty()
+            {
+                eligible.push(candidate);
+            }
+        }
+        eligible.sort_by_key(|candidate| rank_key(guard, candidate));
+        let Some(first) = eligible.first().copied() else {
+            continue;
+        };
+        eligible.retain(|candidate| candidate.rule_id == first.rule_id);
+        eligible.truncate(usize::try_from(schedule.unit_limit.get()).unwrap_or(usize::MAX));
+        let batch = fill_batch(
+            trigger,
+            BatchSource::Schedule,
+            &[],
+            allowance,
+            &eligible,
+            &mut snapshot.rule_allowances.clone(),
+            &mut Vec::new(),
+        );
+        if batch.admissible_now {
+            return Some(batch);
+        }
+    }
+    None
+}
+
+pub fn plan_cleanup(
+    context: &EvaluationContext<'_>,
+    evaluation: &DiskEvaluation,
+    snapshot: &DiskSnapshot,
+) -> CleanupPlan {
+    let guard: &DiskGuard = context.config.disk_guard();
+    let checks = cleanup_checks(context);
     let authority: Vec<Explanation> =
         context.authority_reasons(guard.enabled, context.grants.evict_regenerable_data);
 
@@ -1022,6 +1096,7 @@ pub fn plan_cleanup(
         eligible.sort_by(|left, right| rank_key(guard, left).cmp(&rank_key(guard, right)));
         let batch: FirstBatch = fill_batch(
             trigger,
+            BatchSource::Pressure,
             &authority,
             allowance,
             &eligible,
@@ -1092,7 +1167,14 @@ fn charge_rule(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchSource {
+    Pressure,
+    Schedule,
+}
+
 fn finish_batch(
+    source: BatchSource,
     batch: &mut FirstBatch,
     trigger: &VolumeTrigger,
     authority: &[Explanation],
@@ -1101,7 +1183,9 @@ fn finish_batch(
     for reason in authority {
         push_reason(&mut batch.blocked_by, *reason);
     }
-    if trigger.state != TriggerState::Ready || !trigger.domain_verified {
+    if (source == BatchSource::Pressure && trigger.state != TriggerState::Ready)
+        || !trigger.domain_verified
+    {
         for reason in &trigger.reasons {
             push_reason(&mut batch.blocked_by, *reason);
         }
@@ -1132,6 +1216,7 @@ fn finish_batch(
 
 fn fill_batch(
     trigger: &VolumeTrigger,
+    source: BatchSource,
     authority: &[Explanation],
     allowance: DiskAllowance,
     ranked: &[&CleanupCandidate],
@@ -1220,6 +1305,12 @@ fn fill_batch(
         decisions.push(decision);
     }
 
-    finish_batch(&mut batch, trigger, authority, budget_block.or(oversized));
+    finish_batch(
+        source,
+        &mut batch,
+        trigger,
+        authority,
+        budget_block.or(oversized),
+    );
     batch
 }

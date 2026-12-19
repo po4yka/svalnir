@@ -27,7 +27,7 @@ pub use disk::{
     CleanupDecision, CleanupFacts, CleanupPlan, DiskAllowance, DiskEvaluation, DiskGuardState,
     DiskIncident, DiskSnapshot, DiskVolumeState, DomainCapacity, FirstBatch, OwnerFact,
     ProtectedDataClass, RebuildCost, RuleAllowance, RuleReadiness, VolumeEvidence, VolumeTrigger,
-    WorkUsage, evaluate_disk_guard, plan_cleanup,
+    WorkUsage, evaluate_disk_guard, plan_cleanup, plan_scheduled_eviction,
 };
 pub use evidence::{
     CORROBORATING_MEMORY_METRICS, CorroboratingEvidence, EvaluationClock, EvidenceProblem,

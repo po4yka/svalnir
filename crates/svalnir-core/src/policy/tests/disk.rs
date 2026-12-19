@@ -1577,3 +1577,38 @@ fn a_real_incident_limit_takes_priority_over_an_oversized_target() {
         ReasonDetail::ExceedsIncidentLimit
     )));
 }
+
+#[test]
+fn scheduled_batches_check_the_quiet_period_rules_units_and_work_without_pressure() {
+    use crate::policy::plan_scheduled_eviction;
+    let mut harness = Harness::with_config(&format!(
+        "{BASE_CONFIG}\n[disk_guard.schedule]\ninterval='1d'\nquiet_period='1h'\nbyte_limit='50B'\nunit_limit=1\napproved_rules=['svalnir.expired-temporary']"
+    ));
+    let mut snapshot = disk_snapshot(40 * GIB, 0);
+    let mut too_new = temporary("a", 3, 1);
+    too_new.facts.activity = ActivityFact::Inactive {
+        inactive_for: Nanoseconds::new(3600 * SECOND - 1),
+    };
+    let mut blocked = temporary("b", 3, 1);
+    blocked.facts.hard_protection = ProtectionFact::Protected;
+    snapshot.candidates = vec![
+        too_new,
+        blocked,
+        temporary("c", 51, 1),
+        temporary("d", 20, 1),
+        temporary("e", 10, 1),
+        candidate("f", "xcode.inactive-derived-data", 3, 1),
+    ];
+    snapshot.rule_allowances = ample_allowances(&snapshot.candidates);
+    let evaluation = harness.disk(0, &snapshot);
+    let clock = harness.clock(0);
+    let batch = plan_scheduled_eviction(&harness.context(&clock), &evaluation, &snapshot).unwrap();
+    assert_eq!(batch.targets, [TargetId::new("d").unwrap()]);
+    assert_eq!(batch.work_bytes, Bytes::new(20));
+    assert_eq!(batch.allowance.batch_limit, Bytes::new(50));
+    snapshot.candidates.drain(3..5);
+    assert!(plan_scheduled_eviction(&harness.context(&clock), &evaluation, &snapshot).is_none());
+    snapshot.candidates.push(temporary("g", 40, 1));
+    harness.grants = AssumedGrants::none(GrantBasis::Recorded);
+    assert!(plan_scheduled_eviction(&harness.context(&clock), &evaluation, &snapshot).is_none());
+}

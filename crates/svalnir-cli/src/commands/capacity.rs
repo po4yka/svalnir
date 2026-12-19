@@ -841,7 +841,7 @@ pub(crate) mod tests {
         let context = collection_context();
         let mut partial = measured();
         if let DiskReading::Measured { capacity, .. } = &mut partial {
-            capacity.available.coverage = svalnir_core::observation::Coverage::Sampled;
+            capacity.available.coverage = svalnir_core::observation::Coverage::Partial;
         }
         let view = assemble(inputs(&context, &partial, Ok(history(&context))));
         assert_eq!(

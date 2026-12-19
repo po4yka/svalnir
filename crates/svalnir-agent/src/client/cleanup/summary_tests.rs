@@ -132,7 +132,7 @@ fn each_registered_rule_has_one_row_and_a_failure_does_not_stop_the_others() {
     for rule in ["xcode.inactive-derived-data", "svalnir.expired-temporary"] {
         assert_eq!(
             row(&summary, rule).status,
-            InspectionStatus::NotAvailable,
+            InspectionStatus::Inspected,
             "{rule}"
         );
     }
@@ -359,4 +359,27 @@ fn the_sums_count_the_eligible_units_and_keep_the_shared_bytes_apart() {
         json["totals"][2]["mode_class"],
         "manual_eviction_with_consent"
     );
+}
+
+#[test]
+fn proposed_xcode_units_can_be_measured_but_cannot_be_evicted() {
+    use crate::rules::fixture::{derived_data_root, write_project, write_workspace};
+    let home = Home::new();
+    let root = derived_data_root(&home.path);
+    fs::create_dir_all(&root).unwrap();
+    let project = write_workspace(&home.path.join("src"), "App").unwrap();
+    write_project(&root, "App-abcdefghijklmnopqrstuvwxyzab", &project).unwrap();
+    let registry = ReviewedRules::new().unwrap();
+    let records = records(&registry, &home, &template());
+    let record = records
+        .iter()
+        .find(|record| record.rule.reference.id.as_str() == "xcode.inactive-derived-data")
+        .unwrap();
+    assert_eq!(record.status, InspectionStatus::Inspected);
+    assert_eq!(record.mode_class, ModeClass::InspectionOnly);
+    assert!(
+        record.units.iter().any(|unit| unit.reclaim.is_some()),
+        "{record:?}"
+    );
+    assert!(root.exists());
 }

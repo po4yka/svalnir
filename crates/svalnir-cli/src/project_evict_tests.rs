@@ -619,15 +619,22 @@ fn clean_inspect_reports_the_units_of_the_rules_that_have_an_inspection() {
         worktrees.stdout
     );
     assert_eq!(worktrees.result()["kind"], "worktree");
-    // A rule with no inspection command, and a rule that does not exist.
-    for (rule, code) in [
-        ("xcode.inactive-derived-data", "inspection_not_available"),
-        ("all.caches", "unknown_rule"),
-    ] {
-        let outcome = json(&world.environment, &["clean", "inspect", "--rule", rule]);
-        assert_eq!(outcome.status, ExitStatus::Usage, "{}", outcome.stdout);
-        assert_eq!(outcome.error_code(), code);
+    for rule in ["xcode.inactive-derived-data", "svalnir.expired-temporary"] {
+        let found = json(&world.environment, &["clean", "inspect", "--rule", rule]);
+        assert_eq!(found.status, ExitStatus::Success, "{}", found.stdout);
+        assert_eq!(found.result()["kind"], "discovery");
+        assert_eq!(
+            found.result()["discovery"]["roots"][0]["problem"],
+            "root_absent"
+        );
+        assert_eq!(found.result()["discovery"]["units"], serde_json::json!([]));
     }
+    let outcome = json(
+        &world.environment,
+        &["clean", "inspect", "--rule", "all.caches"],
+    );
+    assert_eq!(outcome.status, ExitStatus::Usage, "{}", outcome.stdout);
+    assert_eq!(outcome.error_code(), "unknown_rule");
     // The inspection removed nothing.
     assert!(app.join("node_modules/left-pad/index.js").exists());
 }

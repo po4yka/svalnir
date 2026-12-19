@@ -226,6 +226,8 @@ struct InspectView {
     /// The inspection of a clear rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     clear: Option<ClearInspectView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    discovery: Option<GeneratedView>,
     /// The inventory of the local model stores.
     #[serde(skip_serializing_if = "Option::is_none")]
     models: Option<ModelStoreInspection>,
@@ -252,6 +254,96 @@ pub(super) fn paseo_hint(config: &ValidatedConfig, home: Option<&Path>) -> Optio
     PaseoAgents::from_settings(&config.cleanup().projects, home)
         .off_with_trusted_executable()
         .then_some(PASEO_HINT)
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GeneratedView {
+    roots: Vec<GeneratedRoot>,
+    units: Vec<GeneratedUnit>,
+    complete: bool,
+    lifecycle: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GeneratedRoot {
+    path: Option<LosslessPath>,
+    problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GeneratedUnit {
+    path: LosslessPath,
+    layout: Option<String>,
+    reclaim: Option<cleanup::summary::UnitReclaim>,
+    refusals: Vec<String>,
+}
+
+impl GeneratedView {
+    fn of(record: cleanup::summary::RuleRecord) -> Self {
+        let roots = record
+            .roots
+            .into_iter()
+            .map(|root| GeneratedRoot {
+                path: root
+                    .path
+                    .as_deref()
+                    .and_then(|path| LosslessPath::from_path(path).ok()),
+                problem: root.problem,
+            })
+            .collect();
+        let count = record.units.len();
+        let units: Vec<_> = record
+            .units
+            .into_iter()
+            .take(CLEAR_UNIT_LIMIT)
+            .filter_map(|unit| {
+                Some(GeneratedUnit {
+                    path: LosslessPath::from_path(&unit.path).ok()?,
+                    layout: unit.layout,
+                    reclaim: unit.reclaim,
+                    refusals: unit.refusals,
+                })
+            })
+            .collect();
+        Self {
+            roots,
+            complete: record.complete && count == units.len(),
+            units,
+            lifecycle: record.lifecycle,
+        }
+    }
+
+    fn render(&self, out: &mut String) {
+        put_line!(
+            out,
+            "  Rule status: {}   Complete: {}",
+            self.lifecycle,
+            self.complete
+        );
+        for root in &self.roots {
+            let path = root
+                .path
+                .as_ref()
+                .map_or_else(|| "(unresolved)".to_owned(), LosslessPath::display_label);
+            put_line!(
+                out,
+                "  Root: {path}   {}",
+                root.problem.as_deref().unwrap_or("examined")
+            );
+        }
+        for unit in &self.units {
+            let size = unit.reclaim.map_or_else(
+                || "size unknown".to_owned(),
+                |value| format!("{} estimated", human_bytes(value.bytes.get())),
+            );
+            put_line!(
+                out,
+                "    {}   {size}   {}",
+                unit.path.display_label(),
+                unit.refusals.join(", ")
+            );
+        }
+    }
 }
 
 /// The largest number of units that the inspection of a clear rule lists.
@@ -646,6 +738,9 @@ impl InspectView {
             }
             put_line!(out, "  Owner workflow: {}", inspection.owner_workflow);
         }
+        if let Some(inspection) = &self.discovery {
+            inspection.render(&mut out);
+        }
         if let Some(inspection) = &self.clear {
             inspection.render(&mut out);
         }
@@ -1032,6 +1127,7 @@ impl InspectView {
             cache: None,
             worktrees: None,
             clear: None,
+            discovery: None,
             models: None,
             owner: None,
             application_caches: None,
@@ -1447,6 +1543,25 @@ pub(crate) fn inspect(
         no_project_roots(arguments)?;
         view.kind = "owner";
         view.owner = Some(owner);
+    } else if matches!(
+        rule,
+        svalnir_agent::rules::XCODE_DERIVED_DATA_RULE_ID
+            | svalnir_agent::rules::EXPIRED_TEMPORARY_RULE_ID
+    ) {
+        no_project_roots(arguments)?;
+        let inspect = if rule == svalnir_agent::rules::XCODE_DERIVED_DATA_RULE_ID {
+            cleanup::summary::inspect_xcode
+        } else {
+            cleanup::summary::inspect_temporary
+        };
+        view.kind = "discovery";
+        view.discovery = Some(GeneratedView::of(inspect(
+            &registry,
+            &host,
+            evidence.as_ref(),
+            &cancel,
+        )));
+        view.note = "Inspection only. These estimates do not grant permission to remove data.";
     } else if registry.clear_rule(rule).is_some() {
         no_project_roots(arguments)?;
         view.set_clear(context.clear(rule)?);

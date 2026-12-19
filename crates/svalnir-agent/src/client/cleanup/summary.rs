@@ -27,7 +27,10 @@ use crate::rules::clear::ClearRootEntry;
 use crate::rules::models::StoreOutcome;
 use crate::rules::producers::{GuardOutcome, MAX_PRODUCER_EXECUTABLE_BYTES, OwnerInspection};
 use crate::rules::projects::{PROJECT_RULE_ID, ProjectUnitOutcome, SearchRootOutcome};
-use crate::rules::{DiscoveryEnvironment, DiscoveryHost, ReviewedRules, RootResult, SizeMeasure};
+use crate::rules::{
+    DiscoveryEnvironment, DiscoveryHost, EXPIRED_TEMPORARY_RULE_ID, EvictionDiscovery,
+    ReviewedRules, RootResult, SizeMeasure, XCODE_DERIVED_DATA_RULE_ID,
+};
 use crate::scan::CancellationToken;
 
 /// The kind of a rule in the summary.
@@ -611,6 +614,11 @@ fn add_clear(
         });
     };
     record.roots = roots.iter().map(clear_root).collect();
+    discovery_units(record, &discovery);
+    Ok(())
+}
+
+fn discovery_units(record: &mut RuleRecord, discovery: &EvictionDiscovery) {
     record.complete = discovery.complete;
     // The units that the discovery skipped, with their reasons and
     // the evidence of each predicate.
@@ -670,7 +678,79 @@ fn add_clear(
             path,
         });
     }
-    Ok(())
+}
+
+fn generated_record(
+    registry: &ReviewedRules,
+    rule: &Rule,
+    host: &DiscoveryHost,
+    environment: &dyn DiscoveryEnvironment,
+    cancel: &CancellationToken,
+) -> RuleRecord {
+    let discovery = registry.inspect_generated(rule, host, environment, cancel);
+    let roots = discovery
+        .roots
+        .iter()
+        .map(|root| RootRecord {
+            path: root.path.clone(),
+            problem: match &root.result {
+                RootResult::NotBound(problem) => Some(problem.as_str().to_owned()),
+                RootResult::Refused(reason) => Some((*reason).to_owned()),
+                RootResult::Examined { .. } => None,
+                RootResult::OtherVolume | RootResult::NothingKnown => {
+                    Some("not_examined".to_owned())
+                }
+            },
+        })
+        .collect();
+    let mut record = RuleRecord {
+        rule: rule.clone(),
+        kind: RuleKind::Evict,
+        mode_class: if permits_evict(registry, rule) {
+            ModeClass::ManualEviction
+        } else {
+            ModeClass::InspectionOnly
+        },
+        lifecycle: lifecycle_text(rule),
+        status: InspectionStatus::Inspected,
+        roots,
+        units: Vec::new(),
+        complete: false,
+    };
+    discovery_units(&mut record, &discovery);
+    record
+}
+
+#[must_use]
+pub fn inspect_xcode(
+    registry: &ReviewedRules,
+    host: &DiscoveryHost,
+    environment: &dyn DiscoveryEnvironment,
+    cancel: &CancellationToken,
+) -> RuleRecord {
+    generated_record(
+        registry,
+        registry.xcode_derived_data().rule(),
+        host,
+        environment,
+        cancel,
+    )
+}
+
+#[must_use]
+pub fn inspect_temporary(
+    registry: &ReviewedRules,
+    host: &DiscoveryHost,
+    environment: &dyn DiscoveryEnvironment,
+    cancel: &CancellationToken,
+) -> RuleRecord {
+    generated_record(
+        registry,
+        registry.expired_temporary().rule(),
+        host,
+        environment,
+        cancel,
+    )
 }
 
 /// Inspects `models.store-inventory` into `record`: each manifest or
@@ -742,6 +822,12 @@ fn inspect_rule(
 ) -> Result<(), RuleFailure> {
     let registry: &ReviewedRules = inputs.registry;
     let id: &str = rule.reference.id.as_str();
+    if matches!(id, XCODE_DERIVED_DATA_RULE_ID | EXPIRED_TEMPORARY_RULE_ID) {
+        let class = record.mode_class;
+        *record = generated_record(registry, rule, inputs.host, inputs.environment, cancel);
+        record.mode_class = class;
+        return Ok(());
+    }
     if id == PROJECT_RULE_ID {
         let roots: ProjectRoots = inputs.project_roots(true)?;
         let inspection = super::inspect_projects(

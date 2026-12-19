@@ -1285,6 +1285,38 @@ impl ReviewedRules {
         request: &EvictionRequest<'_>,
         environment: &dyn DiscoveryEnvironment,
     ) -> EvictionDiscovery {
+        self.discover_selected(request, environment, false)
+    }
+
+    pub(crate) fn inspect_generated(
+        &self,
+        rule: &Rule,
+        host: &DiscoveryHost,
+        environment: &dyn DiscoveryEnvironment,
+        cancel: &CancellationToken,
+    ) -> EvictionDiscovery {
+        self.discover_selected(
+            &EvictionRequest {
+                host,
+                purpose: &RuleMode::ManualEviction,
+                rules: Some(std::slice::from_ref(&rule.reference.id)),
+                volumes: None,
+                known: None,
+                limits: DiscoveryLimits::default(),
+                cancel,
+                projects: None,
+            },
+            environment,
+            true,
+        )
+    }
+
+    fn discover_selected(
+        &self,
+        request: &EvictionRequest<'_>,
+        environment: &dyn DiscoveryEnvironment,
+        inspection: bool,
+    ) -> EvictionDiscovery {
         let host: &DiscoveryHost = request.host;
         let protected: Vec<PathBuf> = host
             .locations
@@ -1307,10 +1339,16 @@ impl ReviewedRules {
             let selected: bool = request
                 .rules
                 .is_none_or(|rules| rules.contains(&rule.reference.id))
-                && rule
-                    .layouts
-                    .iter()
-                    .any(|layout| layout.permits(request.purpose));
+                && if inspection {
+                    matches!(
+                        rule.reference.id.as_str(),
+                        XCODE_DERIVED_DATA_RULE_ID | EXPIRED_TEMPORARY_RULE_ID
+                    )
+                } else {
+                    rule.layouts
+                        .iter()
+                        .any(|layout| layout.permits(request.purpose))
+                };
             if !selected {
                 continue;
             }

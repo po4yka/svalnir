@@ -444,7 +444,7 @@ fn clean_inspect_all_gives_one_row_for_each_rule() {
     assert_eq!(project["status"]["error"]["code"], "no_search_roots");
     assert_eq!(
         row("xcode.inactive-derived-data")["status"]["state"],
-        "not_available"
+        "inspected"
     );
     let totals = result["totals"].as_array().unwrap();
     let classes: Vec<&str> = totals

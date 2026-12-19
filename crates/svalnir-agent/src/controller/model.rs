@@ -11,11 +11,11 @@ use svalnir_core::id::{
 };
 use svalnir_core::plan::SizeEstimate;
 use svalnir_core::policy::{
-    ApplicationCooldown, CapacityDomainKey, ControlPlaneProcess, Cooldown, CooldownCause,
-    MemorySnapshot, PolicyId, PolicyState, QualificationWindow, VolumeEvidence,
+    ApplicationCooldown, CapacityDomainKey, CapacityLevel, ControlPlaneProcess, Cooldown,
+    CooldownCause, MemorySnapshot, PolicyId, PolicyState, QualificationWindow, VolumeEvidence,
 };
 use svalnir_core::process::Uid;
-use svalnir_core::quantity::ByteDelta;
+use svalnir_core::quantity::{ByteDelta, Bytes};
 use svalnir_core::rule::{RuleCandidate, RuleRegistry};
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
@@ -1164,6 +1164,7 @@ pub struct TriggerRecord {
 /// The result of one step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepOutput {
+    pub startup_capacity: Option<(CapacityLevel, Bytes)>,
     /// The new state.
     pub state: ControllerState,
     /// What the runtime does. Never empty.

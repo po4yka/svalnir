@@ -2206,7 +2206,15 @@ impl<'a> Run<'a> {
                     .map(|record| record.budget.clone()),
             )
             .collect();
+        let startup_capacity = disk.and_then(|view| {
+            let trigger =
+                view.evaluation.volumes.iter().find(|trigger| {
+                    trigger.selector == "startup-data" && trigger.evidence.usable
+                })?;
+            Some((trigger.level, trigger.available?))
+        });
         StepOutput {
+            startup_capacity,
             state: self.state,
             intents: self.intents,
             status,

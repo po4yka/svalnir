@@ -2068,3 +2068,21 @@ fn a_stored_incident_record_with_no_refusal_count_is_not_read() {
     memory_value.as_object_mut().unwrap().remove("refusals");
     assert!(serde_json::from_value::<super::MemoryIncidentRecord>(memory_value).is_err());
 }
+
+#[test]
+fn a_disk_warning_needs_fresh_capacity_but_no_authority() {
+    use svalnir_core::policy::CapacityLevel;
+    use svalnir_core::quantity::Bytes;
+
+    let mut bench = Bench::new();
+    bench.authority = None;
+    let sample = disk(GIBIBYTE, &[])(bench.now);
+    let output = bench.step(&sample, &[]);
+    assert_eq!(
+        output.startup_capacity,
+        Some((CapacityLevel::Emergency, Bytes::new(GIBIBYTE)))
+    );
+    assert!(applies(&output).is_empty());
+    bench.advance(11 * SECOND);
+    assert!(bench.step(&sample, &[]).startup_capacity.is_none());
+}

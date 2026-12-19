@@ -1,0 +1,22 @@
+# Scheduled eviction
+
+A schedule is optional. To request it, add the following table to an enabled disk guard. Use only rules that the guard already lists in `approved_rules`. The example requests an unpromoted rule. It cannot remove data in a release with no validated automatic layout.
+
+```toml
+[disk_guard.schedule]
+interval = "7d"
+byte_limit = "512MiB"
+unit_limit = 8
+quiet_period = "2d"
+approved_rules = ["xcode.inactive-derived-data"]
+```
+
+All five keys are required. The minimum interval is 24 hours. The quiet period is from one hour to 90 days. Both limits must be positive. A unit is one rule target. Its full work charge counts against the byte limit. The normal batch, item, time and rule limits also apply. Remove the table to stop the schedule. A proposal alone does not start a schedule.
+
+Review the values with `svalnir policy show disk-guard`. Apply the configuration and give explicit approval to the disk guard for the new revision. Adding or changing a schedule requires a new approval, even if the rule list does not change. The grant allows permanent eviction under pressure and on the schedule. Disabling the disk guard stops both paths.
+
+The first run waits one full interval. The agent starts at most one batch of one rule on one volume per interval. It does not accumulate missed runs. It uses the monotonic clock on the same boot. A new boot starts a new wait. The agent requires fresh, verified volume data, normal memory pressure, no open incident, an available journal and a current grant. A pause, a stop, a restart delay or an exceeded agent budget defers the run. The schedule does not require low disk space.
+
+The controller selects only inactive units of the scheduled rules. Each layout must permit automatic eviction. A release with no such layout starts no discovery or operation. Manual clear rules, user layouts and owner commands are outside the schedule. A due run can request a bounded refresh. A complete, fresh result with no eligible unit ends that run.
+
+The agent records the time and the run identity before it submits a plan. Each plan has a `scheduled_eviction` trigger and a separate budget. A restart cannot submit the same plan again. Admission and execution use the normal coordinator checks and outcome verification. A later failure does not reset the interval.

@@ -82,6 +82,7 @@ impl Template {
                 no_effect_backoff: Duration::from_mins(15),
                 automatic_mode: AutomaticMode::Permanent,
                 approved_rules: Vec::new(),
+                schedule: None,
                 exclusions: DiskExclusions {
                     paths: Vec::new(),
                     protect_archives: true,

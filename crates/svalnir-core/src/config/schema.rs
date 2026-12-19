@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::path::ConfigPath;
 use crate::id::RuleId;
-use crate::quantity::{Bytes, EntryCount};
+use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -188,6 +188,18 @@ pub struct DiskGuard {
     pub automatic_mode: AutomaticMode,
     pub approved_rules: Vec<RuleId>,
     pub exclusions: DiskExclusions,
+    pub schedule: Option<EvictionSchedule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EvictionSchedule {
+    pub interval: Nanoseconds,
+    pub byte_limit: Bytes,
+    pub unit_limit: EntryCount,
+    pub quiet_period: Nanoseconds,
+    pub approved_rules: Vec<RuleId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

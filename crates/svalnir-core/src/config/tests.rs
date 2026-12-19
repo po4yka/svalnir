@@ -2076,3 +2076,58 @@ fn scheduled_reads_need_explicit_bounded_settings() {
         assert!(parse(invalid).is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn scheduled_eviction_requires_an_explicit_bounded_subset() {
+    let base =
+        "schema_version = 1\n[disk_guard]\nenabled = true\napproved_rules = ['test.cache']\n";
+    assert!(valid(base).disk_guard().schedule.is_none());
+    let text = format!(
+        "{base}[disk_guard.schedule]\ninterval = '1d'\nquiet_period = '1h'\nbyte_limit = '1GiB'\nunit_limit = 1\napproved_rules = ['test.cache']\n"
+    );
+    let config = valid(&text);
+    let schedule = config.disk_guard().schedule.as_ref().unwrap();
+    assert_eq!(schedule.byte_limit, Bytes::new(GIBIBYTE));
+    assert_eq!(schedule.unit_limit, EntryCount::new(1));
+    assert_eq!(Duration::from(schedule.interval), Duration::from_hours(24));
+    assert_eq!(
+        Duration::from(schedule.quiet_period),
+        Duration::from_hours(1)
+    );
+    for (before, after, code, key) in [
+        ("'1d'", "'23h'", FindingCode::OutOfRange, "interval"),
+        ("'1h'", "'91d'", FindingCode::OutOfRange, "quiet_period"),
+        ("'1GiB'", "'0GiB'", FindingCode::NotPositive, "byte_limit"),
+        (
+            "unit_limit = 1",
+            "unit_limit = 0",
+            FindingCode::NotPositive,
+            "unit_limit",
+        ),
+        ("unit_limit = 1", "", FindingCode::MissingKey, "unit_limit"),
+        (
+            "['test.cache']",
+            "[]",
+            FindingCode::EmptySelection,
+            "approved_rules",
+        ),
+        (
+            "['test.cache']",
+            "['other.cache']",
+            FindingCode::InvalidIdentifier,
+            "approved_rules[0]",
+        ),
+    ] {
+        let (head, tail) = text.split_once("[disk_guard.schedule]").unwrap();
+        assert_one(
+            &format!("{head}[disk_guard.schedule]{}", tail.replace(before, after)),
+            code,
+            &format!("disk_guard.schedule.{key}"),
+        );
+    }
+    assert_one(
+        &text.replace("enabled = true", "enabled = false"),
+        FindingCode::EmptySelection,
+        "disk_guard.schedule",
+    );
+}

@@ -10,14 +10,14 @@ use super::path::ConfigPath;
 use super::reader::{Context, Read, TableReader, join_path};
 use super::schema::{
     AgentConfig, AppBudget, AppBudgetId, AutomaticMode, BundleId, CacheCleanup, Cleanup,
-    CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, GlobalTrigger, GuardedFolder, History,
-    IdleSessionEntry, MAX_IDLE_PERIOD, MAX_QUIET_PERIOD, MIN_IDLE_PERIOD, MIN_QUIET_PERIOD,
-    MemoryGuard, Privacy, Profile, ProjectCleanup, Protections, RestartPolicy, SCHEMA_VERSION,
-    ScanSettings, ValidatedConfig, VolumeSelector,
+    CodingAgents, DiskExclusions, DiskGuard, EligibleGroup, EvictionSchedule, GlobalTrigger,
+    GuardedFolder, History, IdleSessionEntry, MAX_IDLE_PERIOD, MAX_QUIET_PERIOD, MIN_IDLE_PERIOD,
+    MIN_QUIET_PERIOD, MemoryGuard, Privacy, Profile, ProjectCleanup, Protections, RestartPolicy,
+    SCHEMA_VERSION, ScanSettings, ValidatedConfig, VolumeSelector,
 };
 use super::template::{TEMPLATE_REVISION, Template};
 use crate::id::RuleId;
-use crate::quantity::{Bytes, EntryCount};
+use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 use crate::session::{AGENT_TABLE, AgentKind};
 
 pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
@@ -548,6 +548,69 @@ fn read_volumes(
     volumes
 }
 
+fn read_schedule(
+    context: &mut Context,
+    mut table: TableReader<'_>,
+    enabled: bool,
+    rules: &[RuleId],
+) -> Option<EvictionSchedule> {
+    if !context.is_explicit(table.path()) {
+        return None;
+    }
+    if !enabled {
+        context.report(
+            FindingCode::EmptySelection,
+            table.path(),
+            "a schedule needs an enabled disk guard",
+        );
+    }
+    let interval = table.duration(context, "interval");
+    let interval = table.require(context, "interval", interval);
+    if interval.is_some_and(|value| value < Duration::from_hours(24)) {
+        context.report(
+            FindingCode::OutOfRange,
+            &table.key_path("interval"),
+            "the minimum interval is one day",
+        );
+    }
+    let quiet = table.duration(context, "quiet_period");
+    let quiet = table.require(context, "quiet_period", quiet);
+    if quiet.is_some_and(|value| !(MIN_QUIET_PERIOD..=MAX_QUIET_PERIOD).contains(&value)) {
+        context.report(
+            FindingCode::OutOfRange,
+            &table.key_path("quiet_period"),
+            "use a quiet period from one hour to 90 days",
+        );
+    }
+    let bytes = table.size(context, "byte_limit");
+    let bytes = table.require(context, "byte_limit", bytes);
+    let units = table.positive_count(context, "unit_limit");
+    let units = table.require(context, "unit_limit", units);
+    let texts = table.text_list(context, "approved_rules");
+    let selected = read_list(context, texts, FindingCode::InvalidIdentifier, |text| {
+        let id = RuleId::new(text).map_err(|_| IDENTIFIER_GRAMMAR.to_owned())?;
+        if !rules.contains(&id) {
+            return Err("the disk guard must also approve the rule".to_owned());
+        }
+        Ok(id)
+    });
+    if selected.as_ref().is_some_and(Vec::is_empty) {
+        context.report(
+            FindingCode::EmptySelection,
+            &table.key_path("approved_rules"),
+            "select one or more rules approved by the disk guard",
+        );
+    }
+    table.finish(context);
+    Some(EvictionSchedule {
+        interval: Nanoseconds::try_from(interval?).ok()?,
+        byte_limit: bytes?,
+        unit_limit: EntryCount::new(units?),
+        quiet_period: Nanoseconds::try_from(quiet?).ok()?,
+        approved_rules: selected?,
+    })
+}
+
 fn read_disk_guard(
     context: &mut Context,
     mut table: TableReader<'_>,
@@ -624,6 +687,8 @@ fn read_disk_guard(
         |text: &str| RuleId::new(text).map_err(|_| IDENTIFIER_GRAMMAR.to_owned()),
     )
     .unwrap_or_default();
+    let schedule_table = table.table(context, "schedule");
+    let schedule = read_schedule(context, schedule_table, enabled, &approved_rules);
     let exclusions_table: TableReader<'_> = table.table(context, "exclusions");
     let exclusions: DiskExclusions = read_exclusions(context, exclusions_table);
     table.finish(context);
@@ -652,6 +717,7 @@ fn read_disk_guard(
         automatic_mode: value_or(automatic_mode, defaults.automatic_mode),
         approved_rules,
         exclusions,
+        schedule,
     }
 }
 

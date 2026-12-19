@@ -1012,8 +1012,7 @@ fn saved_scan(state_directory: Option<&Path>, scan_id: &ScanId) -> Result<ScanRe
         }
         Err(_) => return Err(ActionState::refused("state_store_unavailable")),
     }
-    let (options, _) = svalnir_agent::client::storage::catalog_limits();
-    let store: Store = Store::open(&path, &options)
+    let store: Store = Store::open_read_only(&path)
         .map_err(|_| ActionState::refused("state_store_unavailable"))?;
     match svalnir_agent::client::storage::saved_scan(&store, scan_id) {
         Ok(Some(saved)) => Ok(saved.result),

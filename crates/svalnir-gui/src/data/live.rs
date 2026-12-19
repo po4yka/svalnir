@@ -41,7 +41,7 @@ use svalnir_agent::{
         RegionCause, ScanCompletion, ScanError, ScanLimits, ScanObserver, ScanRequest, ScanResult,
         WallScanClock, default_deferred_folders, run_scan,
     },
-    store::{DirectoryRow, Store, StoreOptions},
+    store::{DirectoryRow, Store},
 };
 use svalnir_core::{
     config::ValidatedConfig, file::LosslessPath, grant::AuthorityState, id::ScanId,
@@ -153,7 +153,8 @@ impl LiveSource {
             .map_err(|error| error.to_string())?;
         svalnir_agent::client::create_state_directory(directory)
             .map_err(|error| error.to_string())?;
-        let (options, retention) = svalnir_agent::client::storage::catalog_limits();
+        let (options, retention) =
+            svalnir_agent::client::storage::effective_catalog_limits(directory)?;
         let mut store: Store = Store::open(&directory.join(CATALOG_FILE), &options)
             .map_err(|error| format!("the catalog store cannot be opened: {error}"))?;
         let now: WallTime = WallTime::try_from(SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH);
@@ -167,7 +168,17 @@ impl LiveSource {
         .map_err(|error| format!("the scan record is not saved: {error}"))?;
         if let Some(retention) = retention {
             // The record is committed; a failed retention does not undo it.
-            let _report = store.apply_retention(now, &retention);
+            let report = store
+                .apply_retention(now, &retention)
+                .map_err(|error| format!("The scan was written but retention failed: {error}"))?;
+            if report.scans_deleted_by_size.get() > 0
+                && store
+                    .scan(&record.scan_id)
+                    .map_err(|error| format!("Cannot verify the saved scan: {error}"))?
+                    .is_none()
+            {
+                return Err("The catalog size limit removed this scan.".to_owned());
+            }
         }
         Ok(())
     }
@@ -189,7 +200,7 @@ impl LiveSource {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("the catalog store cannot be inspected: {error}")),
         }
-        let store: Store = Store::open(&path, &StoreOptions::default())
+        let store: Store = Store::open_read_only(&path)
             .map_err(|error| format!("the catalog store cannot be opened: {error}"))?;
         let root: LosslessPath = LosslessPath::from_path(root)
             .map_err(|error| format!("the root is not valid: {error}"))?;
@@ -210,9 +221,7 @@ impl LiveSource {
         let rows: Vec<DirectoryRow> = self
             .state_directory
             .as_ref()
-            .and_then(|directory| {
-                Store::open(&directory.join(CATALOG_FILE), &StoreOptions::default()).ok()
-            })
+            .and_then(|directory| Store::open_read_only(&directory.join(CATALOG_FILE)).ok())
             .and_then(|store| store.scan_directories(&saved.scan_id).ok())
             .unwrap_or_default();
         Ok(Some((saved, rows)))
@@ -527,7 +536,7 @@ impl DataSource for LiveSource {
             .as_ref()
             .map(|directory| directory.join(CATALOG_FILE))
             .filter(|path| path.exists())
-            .and_then(|path| Store::open(&path, &StoreOptions::default()).ok());
+            .and_then(|path| Store::open_read_only(&path).ok());
         let mut observer = ChildObserver::new(root, progress);
         let result: ScanResult = match incremental_scan(
             store.as_ref(),
@@ -1374,7 +1383,7 @@ mod saved_scan_tests {
     use svalnir_agent::scan::{
         CancellationToken, NoObserver, SCAN_RESULT_SCHEMA_VERSION, ScanLimits, ScanRequest,
     };
-    use svalnir_agent::store::ScanRecord;
+    use svalnir_agent::store::{ScanRecord, StoreOptions};
     use svalnir_core::id::ScanId;
 
     fn save(state: &Path, root: &Path, id: &str, finished: i64, version: u32) {

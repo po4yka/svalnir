@@ -370,6 +370,9 @@ pub struct AppModel {
     /// The inspections of the cleanup rules. `Loading` until the Storage
     /// screen asks for them.
     pub cleanup: Loadable<CleanupSnapshot>,
+    pub growth_days: u32,
+    pub growth: Loadable<Vec<svalnir_agent::store::RuleGrowth>>,
+    growth_run: u64,
     /// The options of each cleanup rule, and the plan dialog that is open.
     pub cleanup_book: CleanupBook,
     /// The path exclusions of the configuration in effect, with their
@@ -499,6 +502,9 @@ impl AppModel {
             topics: Vec::new(),
             standing: Vec::new(),
             cleanup: Loadable::Loading,
+            growth_days: 7,
+            growth: Loadable::Loading,
+            growth_run: 0,
             cleanup_book: CleanupBook::default(),
             exclusions: Loadable::Loading,
             inspection: Inspection::Idle,
@@ -1153,6 +1159,29 @@ impl AppModel {
         self.cancel_inspection(cx);
     }
 
+    pub fn read_growth(&mut self, days: u32, cx: &mut Context<Self>) {
+        self.growth_days = days;
+        self.growth = Loadable::Loading;
+        self.growth_run = self.growth_run.wrapping_add(1);
+        let run = self.growth_run;
+        let source = Arc::clone(&self.source);
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let result = cx
+                .background_spawn(async move { source.rule_growth(days) })
+                .await;
+            let _alive = this
+                .update(cx, |model, cx| {
+                    if model.growth_run == run {
+                        model.growth = loaded(result);
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Inspects the cleanup rules on a background thread, unless an
     /// inspection runs. The inspection is read-only and bounded. It does
     /// not start while memory pressure is not normal, and it waits for the
@@ -1161,6 +1190,7 @@ impl AppModel {
         if self.inspection == Inspection::Running {
             return;
         }
+        self.read_growth(self.growth_days, cx);
         match scan_allowed(&self.host) {
             ScanGate::Start => {}
             ScanGate::Wait => {

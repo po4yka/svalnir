@@ -967,6 +967,74 @@ fn rule_block(
         .into_any_element()
 }
 
+fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Tokens) -> AnyElement {
+    const DAYS: [u32; 3] = [1, 7, 30];
+    let selector = model_entity.clone();
+    let tabs = SegmentedControl::new(
+        "cleanup-growth-window",
+        "Period for growth by rule",
+        browser_segments("cleanup-growth-window", &["1 day", "7 days", "30 days"]),
+        DAYS.iter()
+            .position(|days| *days == model.growth_days)
+            .unwrap_or(1),
+    )
+    .track(to_hsla(tokens.surface_inset))
+    .on_change(move |index, _, cx| {
+        if let Some(&days) = DAYS.get(index) {
+            selector.update(cx, |model, cx| model.read_growth(days, cx));
+        }
+    });
+    let mut block = v_flex().gap(tokens::SPACE_2).child(
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap(tokens::SPACE_2)
+            .child(caption(
+                "cleanup-growth-title",
+                "Growth by rule (estimated)",
+                tokens,
+            ))
+            .child(tabs),
+    );
+    let status = match &model.growth {
+        Loadable::Loading => "Reading past inspections…".to_owned(),
+        Loadable::Unavailable(reason) => format!("Cannot read past inspections. {reason}"),
+        Loadable::Ready(rows) | Loadable::Stale(rows) => {
+            let mut total = 0;
+            let mut shown = 0;
+            for row in rows
+                .iter()
+                .filter(|row| row.complete && row.last_unix_s > row.first_unix_s)
+            {
+                total += 1;
+                if row.growth_bytes <= 0 || shown >= 5 {
+                    continue;
+                }
+                let span = row.last_unix_s.abs_diff(row.first_unix_s) / 3_600;
+                let text = format!(
+                    "{}   +{}   ({} to {} over {span} h)",
+                    row.rule_id,
+                    chart_bytes(row.growth_bytes.unsigned_abs()),
+                    chart_bytes(row.first_bytes),
+                    chart_bytes(row.last_bytes)
+                );
+                block = block.child(caption(format!("cleanup-growth-row-{shown}"), text, tokens));
+                shown += 1;
+            }
+            if total == 0 {
+                "Each rule needs two complete measurements. Use scheduled inspections or run svalnir clean inspect --all.".to_owned()
+            } else if shown == 0 {
+                "No measured rule grew in this period.".to_owned()
+            } else {
+                "Up to five largest increases in estimated size. Actual free space can change independently.".to_owned()
+            }
+        }
+    };
+    block
+        .child(caption("cleanup-growth-status", status, tokens))
+        .into_any_element()
+}
+
 /// The Cleanup card of the Storage screen.
 pub fn cleanup_card(
     model_entity: &Entity<AppModel>,
@@ -1009,6 +1077,7 @@ pub fn cleanup_card(
                 v_flex()
                     .gap(tokens::SPACE_2)
                     .child(caption("cleanup-intro", INTRO, tokens))
+                    .child(growth_block(model_entity, model, tokens))
                     .child(body),
             ),
         )

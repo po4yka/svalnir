@@ -301,6 +301,10 @@ fn the_storage_screen_has_a_cleanup_section(cx: &mut TestAppContext) {
     .unwrap();
     assert!(found, "the card of the Cleanup section");
     assert!(
+        label(handle, "cleanup-growth-status", cx)
+            .is_some_and(|text| text.contains("two complete measurements"))
+    );
+    assert!(
         label(handle, "cleanup-intro", cx).is_some_and(|text| text.contains("changes nothing"))
     );
 }

@@ -316,6 +316,26 @@ fn pressure(observation: &Observation<PressureState>) -> Measured<PressureLevel>
 }
 
 impl DataSource for LiveSource {
+    fn rule_growth(&self, days: u32) -> Result<Vec<svalnir_agent::store::RuleGrowth>, String> {
+        let directory = self
+            .state_directory
+            .as_ref()
+            .ok_or_else(|| "The state directory is unavailable.".to_owned())?;
+        let path = directory.join(CATALOG_FILE);
+        if !path.try_exists().map_err(|error| error.to_string())? {
+            return Ok(Vec::new());
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs();
+        let from = i64::try_from(now.saturating_sub(u64::from(days) * 86_400))
+            .map_err(|error| error.to_string())?;
+        Store::open_read_only(&path)
+            .and_then(|store| store.rule_growth(from))
+            .map_err(|error| error.to_string())
+    }
+
     fn host(&self) -> Result<HostSnapshot, String> {
         let host: Arc<Host> = self.shared_host()?;
         let reading = observe::collect(&host).map_err(|error| error.to_string())?;
@@ -1428,6 +1448,39 @@ mod saved_scan_tests {
         } else {
             store.insert_scan(&record).unwrap();
         }
+    }
+
+    #[test]
+    fn growth_windows_read_the_existing_catalog_and_need_two_measurements() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join(CATALOG_FILE);
+        let source = LiveSource::new(Some(state.path().to_path_buf()));
+        assert!(source.rule_growth(7).unwrap().is_empty());
+        assert!(!path.exists());
+        let mut store = Store::open(&path, &StoreOptions::default()).unwrap();
+        let now = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        for (age, size) in [(15, 10), (3, 20), (0, 30)] {
+            let total = svalnir_agent::store::RuleTotal {
+                rule_id: "a".to_owned(),
+                unit_bytes: size,
+                units: 1,
+                complete: true,
+            };
+            assert!(
+                store
+                    .record_rule_totals(now - age * 86_400, &[total])
+                    .unwrap()
+            );
+        }
+        assert!(source.rule_growth(1).unwrap().is_empty());
+        assert_eq!(source.rule_growth(7).unwrap()[0].growth_bytes, 10);
+        assert_eq!(source.rule_growth(30).unwrap()[0].growth_bytes, 20);
     }
 
     fn tree() -> (tempfile::TempDir, PathBuf) {

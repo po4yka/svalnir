@@ -616,3 +616,7 @@ Use disposable filesystem fixtures and child applications, injected clocks and p
 [kill]: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/kill.2.html
 [force-terminate]: https://developer.apple.com/documentation/appkit/nsrunningapplication/forceterminate()
 [sqlite-wal]: https://www.sqlite.org/wal.html
+
+## Scheduled eviction
+
+The automatic trigger `scheduled_eviction` permits only `EvictRegenerableData`. The disk grant must cover the exact rule revision and a [schedule](SCHEDULED_EVICTION.md) that names the rule. The authority check at each action stage rejects a plan that exceeds the approved bytes or count of targets. Each run has a distinct incident identity for budget accounting. The controller records its clock anchor and plan identity before admission. The run uses one batch, the usual rule and item ceilings and the lower of the batch and scheduled byte limits. It has no volatile journal exception and no rearm. A lost or refused plan consumes the interval. An interrupted plan is never submitted again by the schedule.

@@ -54,7 +54,7 @@ fn evidence_at(seconds: u64) -> EvidenceStamp {
 impl Ask {
     fn new(state: AuthorityState, plan: Plan, step: &'static str) -> Self {
         let guard = match plan.trigger.class {
-            TriggerClass::DiskPressure => Some(DISK),
+            TriggerClass::DiskPressure | TriggerClass::ScheduledEviction => Some(DISK),
             TriggerClass::GlobalCriticalMemory | TriggerClass::ApplicationBudget => Some(MEMORY),
             _ => None,
         };
@@ -1153,5 +1153,50 @@ fn each_step_of_a_plan_of_two_rules_needs_the_validation_of_its_own_rule() {
     assert_eq!(
         ask(mixed(), "s2").reason(),
         RefusalReason::RuleModeNotValidated
+    );
+}
+
+#[test]
+fn a_schedule_needs_a_new_grant_and_binds_the_rule_and_budget() {
+    let scheduled = |rule: &str, bytes: u64| {
+        config(&[(
+            "[disk_guard.exclusions]",
+            &format!(
+                "[disk_guard.schedule]\ninterval = '1d'\nquiet_period = '1h'\nbyte_limit = '{bytes}B'\nunit_limit = 1\napproved_rules = ['{rule}']\n[disk_guard.exclusions]"
+            ),
+        )])
+    };
+    let ask = |state: AuthorityState| {
+        let content = file_content(
+            &state,
+            &ActionClass::EvictRegenerableData,
+            Some(rule_ref(TEMPORARY, "r1")),
+        );
+        let plan = seal(as_automatic(
+            &state,
+            content,
+            TriggerClass::ScheduledEviction,
+            DISK,
+        ));
+        Ask::new(state, plan, "s1")
+    };
+    let approved = |rule, bytes| {
+        enabled(
+            &active_state(&scheduled(rule, bytes)),
+            DISK,
+            &[Acceptance::PermanentEviction],
+        )
+    };
+    assert_eq!(ask(enabled_state()).reason(), RefusalReason::RuleNotGranted);
+    let (changed, _) = activated(&enabled_state(), &scheduled(TEMPORARY, 100), "policy_2");
+    assert_eq!(ask(changed).reason(), RefusalReason::AcceptanceRequired);
+    ask(approved(TEMPORARY, 100)).answer().unwrap();
+    assert_eq!(
+        ask(approved(TEMPORARY, 99)).reason(),
+        RefusalReason::RuleNotGranted
+    );
+    assert_eq!(
+        ask(approved(DERIVED_DATA, 100)).reason(),
+        RefusalReason::RuleNotGranted
     );
 }

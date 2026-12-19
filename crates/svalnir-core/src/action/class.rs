@@ -55,6 +55,7 @@ impl ActionClass {
     pub fn accepts_trigger(&self, trigger: &TriggerClass) -> bool {
         match trigger {
             TriggerClass::Manual => self.is_recognized(),
+            TriggerClass::ScheduledEviction => matches!(self, Self::EvictRegenerableData),
             TriggerClass::DiskPressure => {
                 matches!(self, Self::EvictRegenerableData | Self::RunOwnerOperation)
             }
@@ -70,6 +71,7 @@ wire_enum! {
     TriggerClass {
         Manual => "manual",
         DiskPressure => "disk_pressure",
+        ScheduledEviction => "scheduled_eviction",
         GlobalCriticalMemory => "global_critical_memory",
         ApplicationBudget => "application_budget",
     }
@@ -79,7 +81,10 @@ impl TriggerClass {
     pub fn is_automatic(&self) -> bool {
         matches!(
             self,
-            Self::DiskPressure | Self::GlobalCriticalMemory | Self::ApplicationBudget
+            Self::DiskPressure
+                | Self::ScheduledEviction
+                | Self::GlobalCriticalMemory
+                | Self::ApplicationBudget
         )
     }
 }
@@ -137,6 +142,14 @@ mod tests {
         };
         for class in &ActionClass::ALL {
             assert!(class.accepts_trigger(&TriggerClass::Manual));
+        }
+        let scheduled = TriggerClass::ScheduledEviction;
+        assert!(scheduled.is_automatic());
+        for class in &ActionClass::ALL {
+            assert_eq!(
+                class.accepts_trigger(&scheduled),
+                *class == EvictRegenerableData
+            );
         }
         let disk = TriggerClass::DiskPressure;
         assert!(EvictRegenerableData.accepts_trigger(&disk));

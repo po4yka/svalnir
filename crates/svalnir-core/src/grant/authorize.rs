@@ -413,6 +413,26 @@ impl StepCheck<'_> {
                 if !approved || !grant.covers_rule(&self.step.action_class, rule, now) {
                     return Err(RefusalReason::RuleNotGranted);
                 }
+                let plan = self.request.plan;
+                if plan.trigger.class == TriggerClass::ScheduledEviction {
+                    let schedule = self
+                        .active
+                        .scope
+                        .disk
+                        .schedule
+                        .as_ref()
+                        .ok_or(RefusalReason::RuleNotGranted)?;
+                    if !schedule.approved_rules.contains(&rule.id)
+                        || plan
+                            .limits
+                            .work
+                            .is_none_or(|charge| charge.work_bytes > schedule.byte_limit)
+                        || u64::try_from(plan.targets.len())
+                            .map_or(true, |units| units > schedule.unit_limit.get())
+                    {
+                        return Err(RefusalReason::RuleNotGranted);
+                    }
+                }
                 self.check_rule_mode(rule, &RuleMode::AutomaticEviction)
             }
             TargetBinding::OwnerOperation(owner) => {
@@ -582,7 +602,9 @@ fn decide(
     };
     let basis: AuthorizationBasis = match trigger {
         TriggerClass::Manual => checked.manual()?,
-        TriggerClass::DiskPressure => checked.automatic(PolicyId::DiskGuard)?,
+        TriggerClass::DiskPressure | TriggerClass::ScheduledEviction => {
+            checked.automatic(PolicyId::DiskGuard)?
+        }
         TriggerClass::GlobalCriticalMemory | TriggerClass::ApplicationBudget => {
             checked.automatic(PolicyId::MemoryGuard)?
         }

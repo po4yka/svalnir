@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::action::{ActionClass, Escalation};
-use crate::config::{AppBudget, Profile, ValidatedConfig};
+use crate::config::{AppBudget, EvictionSchedule, Profile, ValidatedConfig};
 use crate::id::RuleId;
 use crate::policy::PolicyId;
 use crate::quantity::{Bytes, Nanoseconds};
@@ -176,6 +176,7 @@ pub struct RuleScope {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskScope {
+    pub schedule: Option<EvictionSchedule>,
     pub requested: bool,
     pub volumes: Vec<String>,
     pub rules: Vec<RuleScope>,
@@ -371,6 +372,7 @@ impl DiskScope {
             time("disk_guard.no_effect_backoff", guard.no_effect_backoff)?,
         ];
         Ok(Self {
+            schedule: guard.schedule.clone(),
             requested: guard.enabled,
             volumes: texts(&guard.volumes),
             rules: rule_scopes(&guard.approved_rules, registry)?,
@@ -463,6 +465,7 @@ impl PolicyScope {
             agent_thresholds: Vec::new(),
             fixed_settings: Vec::new(),
             disk: DiskScope {
+                schedule: None,
                 requested: false,
                 volumes: Vec::new(),
                 rules: Vec::new(),
@@ -1063,6 +1066,44 @@ pub fn difference(old: &PolicyScope, new: &PolicyScope) -> Vec<ScopeDifference> 
         ScopeEffect::Widening,
         |rule| ScopeSubject::ApprovedRule { rule: rule.clone() },
     );
+    if old.disk.schedule != new.disk.schedule {
+        let detail = |schedule: Option<&EvictionSchedule>| {
+            schedule.map_or_else(
+                || "off".to_owned(),
+                |schedule| {
+                    format!(
+                        "interval={}ns quiet={}ns bytes={} units={} rules={}",
+                        schedule.interval,
+                        schedule.quiet_period,
+                        schedule.byte_limit,
+                        schedule.unit_limit,
+                        schedule
+                            .approved_rules
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
+                },
+            )
+        };
+        differences.push(
+            ScopeDifferenceKind::Threshold,
+            AffectedGuards::DiskGuard,
+            ScopeSubject::Threshold {
+                key: "disk_guard.schedule".to_owned(),
+            },
+            ScopeChange::Changed {
+                from: detail(old.disk.schedule.as_ref()),
+                to: detail(new.disk.schedule.as_ref()),
+            },
+            if new.disk.schedule.is_some() {
+                ScopeEffect::Widening
+            } else {
+                ScopeEffect::Narrowing
+            },
+        );
+    }
     differences.classes(old, new);
     differences.protections(old, new);
     differences.thresholds(&old.agent_thresholds, &new.agent_thresholds);

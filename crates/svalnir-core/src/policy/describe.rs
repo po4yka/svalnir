@@ -2,7 +2,9 @@ use serde::Serialize;
 
 use super::control::PolicyId;
 use super::evidence::nanoseconds;
-use crate::config::{AppBudget, DiskGuard, MemoryGuard, Profile, ValidatedConfig};
+use crate::config::{
+    AppBudget, DiskGuard, EvictionSchedule, MemoryGuard, Profile, ValidatedConfig,
+};
 use crate::quantity::{Bytes, EntryCount, Nanoseconds};
 
 pub const DESCRIPTION_NOTE: &str = "These values are a validated configuration. They are not an \
@@ -42,7 +44,11 @@ fn list_entry(config: &ValidatedConfig, policy: PolicyId) -> PolicyListEntry {
         intervention_requested: enabled && config.agent().profile != Profile::Observe,
         action_classes: action_classes(policy),
         trigger_count: match policy {
-            PolicyId::DiskGuard => config.disk_guard().volumes.len(),
+            PolicyId::DiskGuard => config
+                .disk_guard()
+                .volumes
+                .len()
+                .saturating_add(usize::from(config.disk_guard().schedule.is_some())),
             PolicyId::MemoryGuard => config.memory_guard().app_budgets.len().saturating_add(1),
         },
     }
@@ -77,6 +83,8 @@ pub struct ProtectionsView {
     reason = "each field is one key of the configuration schema"
 )]
 pub struct DiskGuardView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<EvictionSchedule>,
     pub volumes: Vec<String>,
     pub warn_below: Bytes,
     pub reclaim_below: Bytes,
@@ -108,6 +116,7 @@ pub struct DiskGuardView {
 impl DiskGuardView {
     fn of(guard: &DiskGuard) -> Self {
         Self {
+            schedule: guard.schedule.clone(),
             volumes: guard.volumes.iter().map(ToString::to_string).collect(),
             warn_below: guard.warn_below,
             reclaim_below: guard.reclaim_below,

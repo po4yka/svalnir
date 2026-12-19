@@ -498,6 +498,11 @@ impl FsExecutor {
                 if let Some(stop) = signal.check() {
                     return Draft::stopped(stop);
                 }
+                if let Some(sealed) = &step.file().tree_digest
+                    && let Err(refusal) = super::remove::verify_leaf(&located, sealed)
+                {
+                    return Draft::refused(refusal);
+                }
                 let outcome: EntryOutcome = remove_file(&located, &self.injection);
                 let mut work = ProcessedWork::none();
                 if matches!(outcome, EntryOutcome::Removed { .. }) {

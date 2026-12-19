@@ -31,7 +31,7 @@ use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
-pub const PLAN_SCHEMA_VERSION: u32 = 16;
+pub const PLAN_SCHEMA_VERSION: u32 = 18;
 
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 
@@ -529,8 +529,7 @@ pub(super) fn check_file_binding(
         }
         HardLinkPolicy::Unrecognized(_) => return Err(PlanError::Unrecognized),
     };
-    let needs_tree = matches!(class, ActionClass::DeleteSelectedFiles)
-        && matches!(file.object_type, FileObjectType::Directory);
+    let needs_tree = matches!(class, ActionClass::DeleteSelectedFiles);
     let class_agrees: bool = class.takes_file_target() && file.tree_digest.is_some() == needs_tree;
     if class_agrees
         && rule_agrees

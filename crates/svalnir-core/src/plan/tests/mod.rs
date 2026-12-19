@@ -213,7 +213,7 @@ fn tree_digest(
     file: &crate::action::FileBinding,
     _: Option<&LosslessPath>,
 ) -> Option<crate::digest::ContentDigest> {
-    (file.object_type == FileObjectType::Directory)
+    (!file.relative_entry.as_bytes().is_empty())
         .then(|| crate::digest::ContentDigest::of_bytes(file.relative_entry.as_bytes()))
 }
 

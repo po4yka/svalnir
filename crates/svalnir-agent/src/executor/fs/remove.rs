@@ -267,6 +267,14 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn leaf(located: &Located) -> Self {
+        Self {
+            name: located.name.clone(),
+            metadata: located.metadata,
+            children: Vec::new(),
+        }
+    }
+
     fn digest(&self) -> ContentDigest {
         let mut hasher = ContentHasher::new();
         self.hash_into(&mut hasher);
@@ -284,6 +292,11 @@ impl Snapshot {
         hasher.update(&self.metadata.inode.to_le_bytes());
         hasher.update(&self.metadata.changed.0.to_le_bytes());
         hasher.update(&self.metadata.changed.1.to_le_bytes());
+        hasher.update(&self.metadata.modified.0.to_le_bytes());
+        hasher.update(&self.metadata.modified.1.to_le_bytes());
+        hasher.update(&self.metadata.owner.to_le_bytes());
+        hasher.update(&self.metadata.mode.to_le_bytes());
+        hasher.update(&self.metadata.link_count.to_le_bytes());
         hasher.update(&self.metadata.size.to_le_bytes());
         hasher.update(&self.children.len().to_le_bytes());
         let mut sorted: Vec<&Self> = self.children.iter().collect();
@@ -535,7 +548,10 @@ impl Measure<'_> {
                 (TreeHardLinks::Confined | TreeHardLinks::Shared, _) => {
                     self.link_names.note(metadata)
                 }
-                (_, Kind::File) => false,
+                (TreeHardLinks::Permit, Kind::File | Kind::Symlink) => {
+                    self.link_names.note(metadata);
+                    metadata.kind == Kind::Symlink
+                }
                 _ => true,
             }
         };
@@ -1001,6 +1017,83 @@ impl Removal<'_> {
         }
     }
 
+    fn same_version(&self, expected: &Metadata, current: &Metadata) -> bool {
+        if expected.owner != current.owner {
+            return false;
+        }
+        if current.kind == Kind::Directory {
+            return true;
+        }
+        let links_left = self
+            .remaining_names
+            .get(&current.inode)
+            .copied()
+            .unwrap_or(expected.link_count);
+        current.size == expected.size
+            && current.modified == expected.modified
+            && current.mode == expected.mode
+            && current.link_count == links_left
+            && (current.changed == expected.changed || links_left < expected.link_count)
+    }
+
+    fn checked_unlink(
+        &mut self,
+        parent: BorrowedFd<'_>,
+        name: &CStr,
+        measured: &Metadata,
+    ) -> Result<io::Result<()>, Cause> {
+        let directory = measured.kind == Kind::Directory;
+        let current = match native::stat_at(parent, name) {
+            Ok(value) => value,
+            Err(error) => return Err(read_cause(error.raw_os_error())),
+        };
+        if current.kind != measured.kind
+            || identity_of(&current) != identity_of(measured)
+            || current.owner != measured.owner
+            || current.dataless
+            || current.locked
+            || (!directory && current != *measured)
+        {
+            return Err(Cause::evidence(code::TREE_CHANGED));
+        }
+        self.called = true;
+        Ok(native::unlink_at(parent, name, directory))
+    }
+
+    fn unlink_entry(
+        &mut self,
+        parent: BorrowedFd<'_>,
+        name: &CStr,
+        measured: &Metadata,
+        path: &[u8],
+    ) -> Result<EntryOutcome, Attempt> {
+        let mut result = self.checked_unlink(parent, name, measured);
+        if matches!(&result, Ok(Err(error)) if error.raw_os_error() == Some(libc::EACCES))
+            && self.grant_owner_access(parent, path)
+        {
+            result = self.checked_unlink(parent, name, measured);
+        }
+        match result {
+            Ok(result) => Ok(settle_unlink(
+                &result,
+                parent,
+                name,
+                identity_of(measured),
+                self.injection,
+                path,
+            )),
+            Err(cause) if self.called && measured.kind == Kind::Directory => {
+                if cause.code == code::ENTRY_ABSENT {
+                    Ok(EntryOutcome::Absent)
+                } else {
+                    Ok(EntryOutcome::NoEffect { errno: None, cause })
+                }
+            }
+            Err(cause) if cause.code == code::ENTRY_ABSENT => Err(Attempt::Vanished),
+            Err(cause) => Err(Attempt::NotAttempted(Refusal::skipped(cause))),
+        }
+    }
+
     /// The result has the measurement of the comparison before the call,
     /// when the comparison was done.
     fn attempt(
@@ -1047,6 +1140,9 @@ impl Removal<'_> {
         if let Some(attempt) = self.changed_since_measurement(&current) {
             return (attempt, None);
         }
+        if !self.same_version(&snapshot.metadata, &current) {
+            return changed();
+        }
         self.injection.reach(Checkpoint::EntryChecked, path);
         let is_directory: bool = snapshot.metadata.kind == Kind::Directory;
         let remaining_before: EntryCount = self.work.remaining_entries;
@@ -1081,18 +1177,10 @@ impl Removal<'_> {
                 return (Attempt::Stopped(stop), None);
             }
         }
-        self.called = true;
-        // `AT_REMOVEDIR` removes an empty directory only. A directory with
-        // an entry that was not removed, or with an entry that appeared
-        // after the measurement, stays, and the call returns `ENOTEMPTY`.
-        let mut result: io::Result<()> = native::unlink_at(parent, name, is_directory);
-        if matches!(&result, Err(error) if error.raw_os_error() == Some(libc::EACCES))
-            && self.grant_owner_access(parent, path)
-        {
-            result = native::unlink_at(parent, name, is_directory);
-        }
-        let mut outcome: EntryOutcome =
-            settle_unlink(&result, parent, name, object, self.injection, path);
+        let mut outcome = match self.unlink_entry(parent, name, &current, path) {
+            Ok(outcome) => outcome,
+            Err(attempt) => return (attempt, None),
+        };
         if !is_directory {
             // A removal that is possible or not known, and a name that is
             // absent at the call, count as one name less: the check of a
@@ -1129,6 +1217,18 @@ impl Removal<'_> {
     }
 }
 
+pub(super) fn verify_leaf(located: &Located, digest: &ContentDigest) -> Result<(), Refusal> {
+    if Snapshot::leaf(located).digest() != *digest {
+        return Err(Refusal::skipped(Cause::evidence(code::TREE_CHANGED)));
+    }
+    let current = native::stat_at(located.parent.as_fd(), &located.name)
+        .map_err(|error| Refusal::read_failure(&error))?;
+    if located.metadata != current {
+        return Err(Refusal::skipped(Cause::evidence(code::TREE_CHANGED)));
+    }
+    Ok(())
+}
+
 #[must_use]
 pub fn tree_digest(
     file: &svalnir_core::action::FileBinding,
@@ -1136,6 +1236,7 @@ pub fn tree_digest(
 ) -> Option<ContentDigest> {
     use super::model::{ApprovedRoot, ApprovedRoots, path_components};
     use super::resolve::{Resolution, locate};
+    let _materialization = crate::scan::MaterializationOff::for_this_thread();
     let home = HomeGuard::anchor(path_components(home?.as_bytes(), true)?).ok()?;
     let roots = ApprovedRoots::new(vec![ApprovedRoot {
         root_id: file.root_id.clone(),
@@ -1149,6 +1250,9 @@ pub fn tree_digest(
     let Resolution::Located(located) = locate(file, &roots, &home, &injection) else {
         return None;
     };
+    if located.metadata.kind != Kind::Directory {
+        return Some(Snapshot::leaf(&located).digest());
+    }
     let tree = TreeBounds {
         charge: file.charge,
         tree_digest: None,

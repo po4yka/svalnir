@@ -167,6 +167,14 @@ fn clock(now: u64) -> EvaluationClock {
 }
 
 fn file_content(class: &ActionClass) -> PlanContent {
+    let mut targets = vec![file_target("a", 60), file_target("b", 40)];
+    if *class == ActionClass::DeleteSelectedFiles {
+        for target in &mut targets {
+            if let TargetBinding::File(file) = &mut target.binding {
+                file.tree_digest = Some(ContentDigest::of_bytes(file.relative_entry.as_bytes()));
+            }
+        }
+    }
     PlanContent {
         schema_version: PLAN_SCHEMA_VERSION,
         plan_id: PlanId::new("plan_1").unwrap(),
@@ -183,7 +191,7 @@ fn file_content(class: &ActionClass) -> PlanContent {
             privilege_grant: None,
         },
         executor: ExecutorRole::User,
-        targets: vec![file_target("a", 60), file_target("b", 40)],
+        targets,
         steps: vec![
             step("s1", class.clone(), "a"),
             step("s2", class.clone(), "b"),
@@ -446,10 +454,7 @@ fn the_digest_covers_the_full_content() {
     other_expiry.validity.expires_at = MonotonicNanos::new(2_001);
     let mut other_policy = content.clone();
     other_policy.authority.policy_revision = PolicyRevisionId::new("policy_2").unwrap();
-    let mut other_mode = content.clone();
-    for step in &mut other_mode.steps {
-        step.action_class = ActionClass::DeleteSelectedFiles;
-    }
+    let other_mode = file_content(&ActionClass::DeleteSelectedFiles);
     let mut other_rule = content;
     other_rule.targets[0] = PlanTarget {
         target_id: target_id("a"),
@@ -503,7 +508,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(16));
+        assert_eq!(value["content"]["schema_version"], json!(18));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -2912,31 +2917,37 @@ fn the_footprint_before_a_stop_sums_the_measured_processes_and_reads_back() {
 }
 
 #[test]
-fn only_a_permanent_directory_requires_the_digest_of_its_tree() {
-    let with_digest = |class: &ActionClass, digest: Option<ContentDigest>| {
-        let mut content = file_content(class);
-        let TargetBinding::File(file) = &mut content.targets[0].binding else {
-            panic!("file target")
+fn every_permanent_target_requires_a_digest() {
+    for kind in [
+        FileObjectType::RegularFile,
+        FileObjectType::Directory,
+        FileObjectType::SymbolicLink,
+    ] {
+        let with_digest = |class: &ActionClass, digest: Option<ContentDigest>| {
+            let mut content = file_content(class);
+            let TargetBinding::File(file) = &mut content.targets[0].binding else {
+                panic!("file target")
+            };
+            file.object_type = kind.clone();
+            file.tree_digest = digest;
+            Plan::seal(content)
         };
-        file.object_type = FileObjectType::Directory;
-        file.tree_digest = digest;
-        Plan::seal(content)
-    };
-    let permanent = ActionClass::DeleteSelectedFiles;
-    let first = Some(ContentDigest::of_bytes(b"first"));
-    let second = Some(ContentDigest::of_bytes(b"second"));
-    assert_eq!(
-        with_digest(&permanent, None).unwrap_err(),
-        PlanError::Binding
-    );
-    assert_eq!(
-        with_digest(&ActionClass::MoveToTrash, first.clone()).unwrap_err(),
-        PlanError::Binding
-    );
-    assert_ne!(
-        with_digest(&permanent, first).unwrap().digest(),
-        with_digest(&permanent, second).unwrap().digest()
-    );
+        let permanent = ActionClass::DeleteSelectedFiles;
+        let first = Some(ContentDigest::of_bytes(b"first"));
+        let second = Some(ContentDigest::of_bytes(b"second"));
+        assert_eq!(
+            with_digest(&permanent, None).unwrap_err(),
+            PlanError::Binding
+        );
+        assert_eq!(
+            with_digest(&ActionClass::MoveToTrash, first.clone()).unwrap_err(),
+            PlanError::Binding
+        );
+        assert_ne!(
+            with_digest(&permanent, first).unwrap().digest(),
+            with_digest(&permanent, second).unwrap().digest()
+        );
+    }
 }
 
 mod review;

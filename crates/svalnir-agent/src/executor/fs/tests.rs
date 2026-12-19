@@ -245,7 +245,7 @@ fn binding_with(
 }
 
 fn envelope_content(class: ActionClass, target: &str, mut file: FileBinding) -> EnvelopeContent {
-    if class == ActionClass::DeleteSelectedFiles && file.object_type == FileObjectType::Directory {
+    if class == ActionClass::DeleteSelectedFiles {
         file.tree_digest = Some(
             super::tree_digest(&file, Some(&file.root_path))
                 .unwrap_or_else(|| ContentDigest::of_bytes(b"unavailable")),
@@ -3267,7 +3267,7 @@ fn a_tree_whose_directory_goes_away_after_its_entries_were_removed_is_not_a_no_o
 }
 
 #[test]
-fn the_removed_bytes_are_those_of_the_comparison_before_the_call() {
+fn an_eviction_preserves_a_file_that_grows_after_measurement() {
     // The file grows between the measurement of the tree and its removal.
     let fixture = Fixture::new();
     let tree: PathBuf = fixture.root.join("tree");
@@ -3287,9 +3287,10 @@ fn the_removed_bytes_are_those_of_the_comparison_before_the_call() {
         &envelope,
     );
 
-    assert_removed(&outcome);
-    assert_eq!(outcome.work.removed_entries, EntryCount::new(2));
-    assert_eq!(outcome.work.removed_logical_bytes, Bytes::new(100));
+    assert_eq!(failure_code(&outcome.result), code::TREE_CHANGED);
+    assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
+    assert_eq!(outcome.work.removed_logical_bytes, Bytes::ZERO);
+    assert_eq!(fs::read(file).unwrap(), [2_u8; 100]);
     fixture.assert_outside_unchanged();
 }
 
@@ -4196,4 +4197,68 @@ fn a_permanent_plan_refuses_a_replacement_even_with_the_same_name_and_size() {
     assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
     assert_eq!(listing(&tree), before);
     assert_eq!(fs::read(child).unwrap(), b"new");
+}
+
+#[test]
+fn permanent_removal_preserves_a_file_rewritten_in_place() {
+    for checkpoint in [None, Some(Checkpoint::Revalidated)] {
+        let fixture = Fixture::new();
+        let file = fixture.root.join("rewrite.bin");
+        fs::write(&file, b"old").unwrap();
+        let envelope = fixture.envelope(ActionClass::DeleteSelectedFiles, "rewrite.bin");
+        let rewrite = |path: &Path| {
+            fs::write(path, b"new").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        };
+        let executor = if let Some(at) = checkpoint {
+            let path = file.clone();
+            fixture.executor_with(checkpoint_injection(once(move |_| rewrite(&path), at)))
+        } else {
+            rewrite(&file);
+            fixture.executor()
+        };
+        let outcome = run(&executor, &fixture.roots(), &envelope);
+        assert_skipped(&outcome, &ErrorFamily::Evidence, code::TREE_CHANGED);
+        assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+}
+
+#[test]
+fn permanent_removal_preserves_a_child_rewritten_after_enumeration() {
+    for at in [Checkpoint::TreeEnumerated, Checkpoint::EntryChecked] {
+        let fixture = Fixture::new();
+        let tree = fixture.root.join("tree");
+        fs::create_dir(&tree).unwrap();
+        let file = tree.join("rewrite.bin");
+        fs::write(&file, b"old").unwrap();
+        let envelope = fixture.envelope(ActionClass::DeleteSelectedFiles, "tree");
+        let path = file.clone();
+        let hook: CheckpointHook = Box::new(move |checkpoint, entry| {
+            if checkpoint == at
+                && (at == Checkpoint::TreeEnumerated || entry.ends_with(b"rewrite.bin"))
+            {
+                fs::write(&path, b"new").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+        });
+        let outcome = run(
+            &fixture.executor_with(checkpoint_injection(hook)),
+            &fixture.roots(),
+            &envelope,
+        );
+        assert_eq!(failure_code(&outcome.result), code::TREE_CHANGED);
+        assert_eq!(outcome.work.removed_entries, EntryCount::ZERO);
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
 }

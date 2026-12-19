@@ -454,9 +454,7 @@ fn build(
             plan_parts(&included, mode, checks.rule.as_ref(), &request.limits)?;
         if let ModeSelection::Permanent(measure) = request.mode {
             for target in &mut parts.targets {
-                if let TargetBinding::File(file) = &mut target.binding
-                    && file.object_type == FileObjectType::Directory
-                {
+                if let TargetBinding::File(file) = &mut target.binding {
                     file.tree_digest = Some(
                         measure(file, context.home_directory)
                             .ok_or(PlanBuildError::Plan(PlanError::Binding))?,

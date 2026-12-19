@@ -1231,6 +1231,8 @@ impl Tree {
             mount_id: MountId::new("mount_1").unwrap(),
             object_type: if file_type.is_dir() {
                 FileObjectType::Directory
+            } else if file_type.is_symlink() {
+                FileObjectType::SymbolicLink
             } else {
                 FileObjectType::RegularFile
             },
@@ -1336,9 +1338,7 @@ pub(super) fn cleanup_content(
     let mut total = WorkCharge::ZERO;
     for name in names {
         let mut binding: FileBinding = tree.binding(name);
-        if *class == ActionClass::DeleteSelectedFiles
-            && binding.object_type == FileObjectType::Directory
-        {
+        if *class == ActionClass::DeleteSelectedFiles {
             let home = LosslessPath::from_path(tree.home()).unwrap();
             binding.tree_digest =
                 Some(crate::executor::fs::tree_digest(&binding, Some(&home)).unwrap());

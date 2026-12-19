@@ -415,6 +415,10 @@ fn bound_revision(state: &AuthorityState) -> PolicyRevisionId {
 }
 
 fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRef>) -> PlanContent {
+    let mut file = file_binding(rule);
+    if *class == ActionClass::DeleteSelectedFiles {
+        file.tree_digest = Some(ContentDigest::of_bytes(file.relative_entry.as_bytes()));
+    }
     PlanContent {
         schema_version: PLAN_SCHEMA_VERSION,
         plan_id: PlanId::new("plan_1").unwrap(),
@@ -433,7 +437,7 @@ fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRe
         executor: ExecutorRole::User,
         targets: vec![PlanTarget {
             target_id: target_id("a"),
-            binding: TargetBinding::File(file_binding(rule)),
+            binding: TargetBinding::File(file),
         }],
         steps: vec![step("s1", class.clone(), "a")],
         limits: PlanLimits {

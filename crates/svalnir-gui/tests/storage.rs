@@ -639,7 +639,7 @@ fn a_second_scan_shows_the_changes_against_the_first(cx: &mut TestAppContext) {
     let (handle, view) = cx.update(|cx| {
         open_main_window(
             Bounds::new(Point::default(), size(px(1120.0), px(720.0))),
-            Arc::new(FixtureSource::new(FixtureScenario::Healthy)),
+            Arc::new(FixtureSource::new(FixtureScenario::Healthy).with_complete_scans()),
             None,
             cx,
         )

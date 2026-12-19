@@ -43,23 +43,23 @@ pub struct ScanDelta {
     pub comparable: bool,
 }
 
-/// The causes of the gaps of a scan.
-fn causes(summary: &ScanSummary) -> BTreeSet<&str> {
-    summary.gaps.iter().map(|g| g.cause_text.as_str()).collect()
-}
-
-/// Whether two scans can be compared: neither was cancelled, and either both
-/// are complete, or both are partial for the same set of causes and ended the
-/// same way.
 #[must_use]
 pub fn comparable(earlier: &ScanSummary, now: &ScanSummary) -> bool {
-    if earlier.ended == ScanEnd::Cancelled || now.ended == ScanEnd::Cancelled {
-        return false;
-    }
-    if earlier.complete && now.complete {
-        return true;
-    }
-    earlier.complete == now.complete && earlier.ended == now.ended && causes(earlier) == causes(now)
+    earlier.root == now.root
+        && earlier.root_identity.is_some()
+        && earlier.root_identity == now.root_identity
+        && [earlier, now].iter().all(|scan| {
+            scan.complete
+                && scan.ended == ScanEnd::Finished
+                && scan.gaps.is_empty()
+                && scan.stale.is_empty()
+                && scan.remeasured.is_empty()
+                && (!scan.saved || scan.index_position == Some(0))
+                && !scan
+                    .children
+                    .iter()
+                    .any(|child| child.group == Some(crate::data::model::ChildGroup::NotIndexed))
+        })
 }
 
 /// Compares `now` with `earlier` in `metric`, matching children by path.
@@ -72,15 +72,18 @@ pub fn scan_delta(earlier: &ScanSummary, now: &ScanSummary, metric: SizeMetric) 
             comparable: false,
         };
     }
+    let folders_only = earlier.saved || now.saved;
     let before: HashMap<&Path, u64> = earlier
         .children
         .iter()
+        .filter(|child| !folders_only || child.is_directory)
         .map(|c| (c.path.as_path(), c.size(metric)))
         .collect();
     let changes: Vec<Change> = now
         .children
         .iter()
         .map(|child| match before.get(child.path.as_path()) {
+            _ if folders_only && !child.is_directory => Change::Same,
             None => Change::New,
             Some(&old) => {
                 let size: u64 = child.size(metric);
@@ -92,11 +95,20 @@ pub fn scan_delta(earlier: &ScanSummary, now: &ScanSummary, metric: SizeMetric) 
             }
         })
         .collect();
-    let present: BTreeSet<&Path> = now.children.iter().map(|c| c.path.as_path()).collect();
+    let present: BTreeSet<&Path> = now
+        .children
+        .iter()
+        .filter(|child| !folders_only || child.is_directory)
+        .map(|c| c.path.as_path())
+        .collect();
     let mut gone: Vec<GoneItem> = earlier
         .children
         .iter()
-        .filter(|c| !present.contains(c.path.as_path()) && c.size(metric) > 0)
+        .filter(|c| {
+            (!folders_only || c.is_directory)
+                && !present.contains(c.path.as_path())
+                && c.size(metric) > 0
+        })
         .map(|c| GoneItem {
             name: c.name.clone(),
             bytes: c.size(metric),
@@ -185,6 +197,13 @@ mod tests {
 
     fn scan(children: Vec<ChildSize>, complete: bool, causes: &[&str]) -> ScanSummary {
         ScanSummary {
+            root_identity: Some((
+                svalnir_core::file::FileObjectEvidence {
+                    device: svalnir_core::file::DeviceNumber::new(1),
+                    inode: svalnir_core::file::InodeNumber::new(2),
+                },
+                None,
+            )),
             root: PathBuf::from("/r"),
             children,
             total_logical: 0,
@@ -280,8 +299,7 @@ mod tests {
         let b = scan(vec![child("a", 2)], false, &["permission denied"]);
         let c = scan(vec![child("a", 2)], false, &["no such file"]);
         let d = scan(vec![child("a", 2)], true, &[]);
-        assert!(scan_delta(&a, &b, SizeMetric::Allocated).comparable);
-        for other in [&c, &d] {
+        for other in [&b, &c, &d] {
             let delta = scan_delta(&a, other, SizeMetric::Allocated);
             assert!(!delta.comparable);
             assert!(delta.changes.is_empty() && delta.gone.is_empty());
@@ -289,6 +307,28 @@ mod tests {
         let mut cancelled = scan(vec![child("a", 2)], true, &[]);
         cancelled.ended = ScanEnd::Cancelled;
         assert!(!scan_delta(&d, &cancelled, SizeMetric::Allocated).comparable);
+    }
+
+    #[test]
+    fn a_replaced_root_or_an_incomplete_index_has_no_comparison() {
+        let original = scan(vec![child("a", 1)], true, &[]);
+        let mut other = original.clone();
+        other.root_identity.as_mut().unwrap().0.inode = svalnir_core::file::InodeNumber::new(3);
+        assert!(!comparable(&original, &other));
+        let mut saved = original.clone();
+        saved.saved = true;
+        assert!(!comparable(&saved, &original));
+        saved.index_position = Some(0);
+        let mut now = original;
+        now.children.push(ChildSize {
+            is_directory: false,
+            ..child("direct", 40)
+        });
+        let delta = scan_delta(&saved, &now, SizeMetric::Allocated);
+        assert!(delta.comparable);
+        assert_eq!(delta.changes, [Change::Same, Change::Same]);
+        saved.children[0].group = Some(crate::data::model::ChildGroup::NotIndexed);
+        assert!(!comparable(&saved, &now));
     }
 
     #[test]

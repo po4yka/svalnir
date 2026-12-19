@@ -432,6 +432,7 @@ mod tests {
 
     fn summary() -> ScanSummary {
         ScanSummary {
+            root_identity: None,
             root: PathBuf::from("/r"),
             children: vec![child("a", 100), child("b", 50), child("c", 20)],
             total_logical: 170,

@@ -2260,8 +2260,13 @@ impl StorageScreen {
             ghost = ghost.child(caption(
                 "storage-ghost-caption",
                 format!(
-                    "Compared with the scan of {}{utc}",
-                    clock_text(earlier.finished_at, offset)
+                    "Compared with the scan of {}{utc}{}",
+                    clock_text(earlier.finished_at, offset),
+                    if earlier.saved {
+                        " (indexed folders only)"
+                    } else {
+                        ""
+                    }
                 ),
                 tokens,
             ));

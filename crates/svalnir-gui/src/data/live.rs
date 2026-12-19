@@ -1172,6 +1172,14 @@ fn summarize(
         }
     };
     ScanSummary {
+        root_identity: Some((
+            result.volume.root_object,
+            result
+                .volume
+                .identity
+                .as_ref()
+                .map(|volume| volume.volume_id.clone()),
+        )),
         root: root.to_path_buf(),
         children,
         total_logical: result.totals.logical_bytes.get(),

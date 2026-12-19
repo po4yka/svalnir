@@ -409,6 +409,7 @@ pub struct FixtureSource {
     folders: Arc<Mutex<FolderChoice>>,
     /// Whether a scan has regions that need Full Disk Access.
     consent_denied: bool,
+    complete_scans: bool,
     /// The age of the newest saved scan of the default root, when the
     /// fixture has one (`SCAN-09`).
     saved_scan_age: Option<Duration>,
@@ -489,9 +490,16 @@ impl FixtureSource {
             )),
             folders: Arc::new(Mutex::new(FolderChoice::Chosen(Vec::new()))),
             consent_denied: false,
+            complete_scans: false,
             saved_scan_age: None,
             measured: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    #[must_use]
+    pub const fn with_complete_scans(mut self) -> Self {
+        self.complete_scans = true;
+        self
     }
 
     /// The regions of a fixture scan that the totals do not cover.
@@ -940,14 +948,25 @@ impl DataSource for FixtureSource {
         let total_logical: u64 = children.iter().map(|child| child.logical).sum();
         let total_allocated: u64 = children.iter().map(|child| child.allocated).sum();
         let mut summary = ScanSummary {
+            root_identity: Some((
+                svalnir_core::file::FileObjectEvidence {
+                    device: svalnir_core::file::DeviceNumber::new(1),
+                    inode: svalnir_core::file::InodeNumber::new(2),
+                },
+                None,
+            )),
             root: root.to_path_buf(),
             children,
             total_logical,
             total_allocated,
             entries_examined: 120_000,
-            complete: false,
+            complete: self.complete_scans,
             ended: ScanEnd::Finished,
-            gaps: self.gaps(),
+            gaps: if self.complete_scans {
+                Vec::new()
+            } else {
+                self.gaps()
+            },
             elapsed: Some(Duration::from_secs(41)),
             finished_at: SystemTime::now(),
             categories: CategoryState::Available(fixture_categories(
@@ -1012,6 +1031,13 @@ impl DataSource for FixtureSource {
         let total_logical: u64 = children.iter().map(|child| child.logical).sum();
         let total_allocated: u64 = children.iter().map(|child| child.allocated).sum();
         let mut summary = ScanSummary {
+            root_identity: Some((
+                svalnir_core::file::FileObjectEvidence {
+                    device: svalnir_core::file::DeviceNumber::new(1),
+                    inode: svalnir_core::file::InodeNumber::new(2),
+                },
+                None,
+            )),
             root: root.to_path_buf(),
             children,
             total_logical,

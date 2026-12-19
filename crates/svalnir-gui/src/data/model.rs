@@ -538,6 +538,10 @@ pub struct GapRow {
 /// The result of one scan, as the views read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanSummary {
+    pub root_identity: Option<(
+        svalnir_core::file::FileObjectEvidence,
+        Option<svalnir_core::id::VolumeId>,
+    )>,
     /// The scan root.
     pub root: PathBuf,
     /// The direct children of the root, unsorted.

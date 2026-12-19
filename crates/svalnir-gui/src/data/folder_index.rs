@@ -252,6 +252,7 @@ impl FolderIndex {
         let folder: PathBuf = self.path_of(position)?;
         let below = |path: &Path| path.starts_with(&folder) && path != folder;
         Some(ScanSummary {
+            root_identity: None,
             root: folder.clone(),
             children: self.children_of(position),
             total_logical: row.logical,
@@ -369,6 +370,7 @@ mod tests {
     fn a_folder_summary_comes_from_the_index_with_no_scan() {
         let index = index();
         let base = ScanSummary {
+            root_identity: None,
             root: PathBuf::from("/r"),
             children: Vec::new(),
             total_logical: 50_000,

@@ -1918,6 +1918,7 @@ mod tests {
 
     fn summary(root: &str, ended: ScanEnd) -> Arc<ScanSummary> {
         Arc::new(ScanSummary {
+            root_identity: None,
             root: PathBuf::from(root),
             children: Vec::new(),
             total_logical: 0,

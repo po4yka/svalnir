@@ -784,6 +784,8 @@ The application must:
 
 A disabled button is explanatory UI, not an authorization boundary. Server-side validation remains mandatory when an action is invoked through another client.
 
+Storage compares only complete scans of the same root object and volume. After a restart, a saved scan with an index for all direct folders can supply the comparison. The window compares folders only in this case because the saved index groups direct files. A partial or changed scan has no comparison.
+
 Storage shows growth by rule over 1, 7 or 30 days. The default is 7 days. It reads the catalog on a background thread. Each rule must have two complete measurements in the selected period. The window lists up to five positive changes with the measured duration and both estimates. It distinguishes an unreadable catalog, insufficient history and no measured increase.
 
 The Storage folder legend counts only fully measured, eligible units of a rule with a permitted cleanup plan and no inspection problem. Nested units count once. A dim tile shows potential savings only. At 15 minutes, or if the clock moves before the inspection time, the window marks the inspection stale and removes its estimates until the next inspection.

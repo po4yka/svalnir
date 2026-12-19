@@ -150,16 +150,17 @@ fn a_slow_scheduled_discovery_needs_fresh_target_evidence_and_no_second_scan() {
 
 #[test]
 fn a_schedule_with_no_target_within_budget_waits_for_the_next_interval() {
-    let mut bench = bench();
-    let oversized = [super::CandidateSpec::synthetic("oversized", 11, 1_048_577)];
+    let table = SCHEDULE.replace("1MiB", "512KiB");
+    let mut bench = Bench::with(validated_registry(), &[("[memory_guard]", &table)]);
+    let oversized = [super::CandidateSpec::synthetic("oversized", 11, 524_289)];
     let sample = disk(50 * GIBIBYTE, &oversized);
     bench.step(&sample(bench.now), &[]);
     bench.advance(DAY);
     let due = bench.step(&sample(bench.now), &[]);
     assert!(applies(&due).is_empty());
     assert!(preparations(&due).is_empty());
-    let specs = specs();
-    let smaller = disk(50 * GIBIBYTE, &specs);
+    let exact = [super::CandidateSpec::synthetic("at_limit", 12, 524_288)];
+    let smaller = disk(50 * GIBIBYTE, &exact);
     bench.advance(DAY - SECOND);
     assert!(applies(&bench.step(&smaller(bench.now), &[])).is_empty());
     bench.advance(SECOND);

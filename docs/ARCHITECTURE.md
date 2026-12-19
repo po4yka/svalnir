@@ -67,6 +67,8 @@ The agent separates:
 - **Executors:** bounded filesystem or application operations.
 - **Persistence and delivery:** journal transactions, retained observations, and client subscriptions.
 
+The agent measures the sample interval from the start of the collection. If a collection runs past the deadline, the agent starts one new collection and does not replay missed samples. The pressure interval must be shorter than the maximum qualification gap. An actual gap that exceeds the limit still resets the qualification window.
+
 The initial implementation permits one intervention action at a time per user agent. Observation and control messages remain concurrent. Short scheduling locks must never be held while waiting for an application, native callback, or storage operation.
 
 Conflicts are keyed by resource identity, including process generation, cleanup root, and APFS capacity domain. The helper brokers host-wide leases for shared domains. Multiuser automatic shared-volume cleanup requires that broker; without it, deployment must explicitly restrict automation to a single-user mode or remain observational for affected domains. The first release has no helper and so no broker: it restricts automatic shared-volume cleanup to a single-user mode, or it only observes the affected domains.

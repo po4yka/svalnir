@@ -2318,3 +2318,47 @@ fn an_active_revision_shortens_a_collection_wait_that_already_started() {
     stop.request_stop();
     assert!(service.join().unwrap().clean);
 }
+
+#[test]
+fn the_collection_time_counts_against_the_interval() {
+    struct SlowCollector(TestClock, std::sync::mpsc::SyncSender<()>, StopHandle, bool);
+    impl Collector for SlowCollector {
+        fn collect(&mut self) -> Sample {
+            self.0.advance(60 * SECOND);
+            let _sent = self.1.try_send(());
+            if self.3 {
+                self.2.request_stop();
+            }
+            self.3 = true;
+            Sample::default()
+        }
+    }
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    let driver = bench.start();
+    let stop = StopHandle::new();
+    let _stop_at_end = StopAtEnd(stop.clone());
+    let (sender, samples) = std::sync::mpsc::sync_channel(2);
+    let collector = Box::new(SlowCollector(
+        bench.clock.clone(),
+        sender,
+        stop.clone(),
+        false,
+    ));
+    let (_events, receiver) = std::sync::mpsc::sync_channel::<()>(1);
+    let settings = ServiceSettings {
+        sample_interval: Duration::from_secs(60),
+        pressure_sample_interval: Duration::from_secs(60),
+        idle_interval: Duration::from_millis(20),
+    };
+    let service_stop = stop.clone();
+    let clock: Arc<dyn AgentClock> = Arc::new(bench.clock.clone());
+    let service = std::thread::spawn(move || {
+        run(driver, collector, receiver, settings, &service_stop, clock)
+    });
+    let first = samples.recv_timeout(Duration::from_secs(5));
+    let second = samples.recv_timeout(Duration::from_secs(5));
+    stop.request_stop();
+    assert!(service.join().unwrap().clean);
+    first.unwrap();
+    second.unwrap();
+}

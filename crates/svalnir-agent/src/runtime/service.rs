@@ -156,13 +156,9 @@ fn collect_loop<E>(
     let agent_now = || clock.now().map(|time| time.clock.now);
     let mut connected: bool = true;
     while !shared.stop.load(Ordering::SeqCst) {
+        let started_at = Instant::now();
+        let started_on_clock = agent_now();
         let sample: Sample = collector.collect();
-        let collected_at: Instant = Instant::now();
-        // `Instant` does not count the time of a sleep of the host, and
-        // the clock of the agent does. The larger of the two is the time
-        // after the collection, so the first collection after a wake is
-        // not later than one check of the stop request.
-        let collected_on_clock: Option<MonotonicNanos> = agent_now();
         {
             // A sample that the driver did not take is replaced. Its wake
             // and its degraded collectors are not lost with it.
@@ -183,10 +179,10 @@ fn collect_loop<E>(
         // Wait in bounded parts, so that a stop request is read soon.
         while !shared.stop.load(Ordering::SeqCst) {
             let on_clock: Duration = agent_now()
-                .zip(collected_on_clock)
+                .zip(started_on_clock)
                 .and_then(|(now, then)| now.checked_duration_since(then))
                 .map_or(Duration::ZERO, Duration::from);
-            let elapsed: Duration = collected_at.elapsed().max(on_clock);
+            let elapsed: Duration = started_at.elapsed().max(on_clock);
             let interval = *shared.interval();
             if elapsed >= interval {
                 break;
@@ -201,7 +197,7 @@ fn collect_loop<E>(
                     // A pressure event starts a fresh assessment. The
                     // other events of a burst, also the ones that arrive
                     // in the gap, start no further one.
-                    let gap: Duration = MIN_EVENT_GAP.saturating_sub(collected_at.elapsed());
+                    let gap: Duration = MIN_EVENT_GAP.saturating_sub(started_at.elapsed());
                     std::thread::sleep(gap);
                     while events.try_recv().is_ok() {}
                     break;

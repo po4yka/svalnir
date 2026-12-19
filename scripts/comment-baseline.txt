@@ -294,7 +294,7 @@
 125 crates/svalnir-agent/src/runtime/mod.rs
 90 crates/svalnir-agent/src/runtime/ports.rs
 107 crates/svalnir-agent/src/runtime/record.rs
-71 crates/svalnir-agent/src/runtime/service.rs
+67 crates/svalnir-agent/src/runtime/service.rs
 103 crates/svalnir-agent/src/runtime/start_failure.rs
 12 crates/svalnir-agent/src/runtime/tests/busy.rs
 127 crates/svalnir-agent/src/runtime/tests/eviction.rs

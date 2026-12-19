@@ -212,6 +212,8 @@ Verify local/offline operation and absence of default telemetry using the built 
 
 Terminal escaping must not alter machine-readable identity data or allow names to inject output controls. Partial coverage, stale evidence, force escalation, and unknown outcomes must remain visible rather than disappearing behind a success label.
 
+For the current notification implementation, verify `disk_space_low` and `disk_space_critical` in addition to the three original urgent kinds. Use an isolated debug fixture with `SVALNIR_TEST_DIALOG_KIND` for each kind. Check the available space, the Storage instruction, the absence of private paths, explicit dismissal, the 60 s timeout and the failure count after early system cancellation. Exercise the warning and emergency bands with both guards disabled. Check duplicate suppression and recovery without a cleanup. Runs 4 and 5 covered only the previous notification implementation. These new host cases have no result.
+
 ### VAL-14 — Parsing, concurrency, and native boundaries
 
 Fuzz bounded IPC/configuration/state decoders, candidate metadata, path-display encoding, and arithmetic conversions. Combine malformed and oversized fields with partial records, unknown enums, version mismatches, duplicate identities, and adversarial collection counts.
@@ -227,6 +229,23 @@ Measure the agent, helper, and GUI separately and together. Cover idle, ordinary
 Assert configured caps on queues, work units, retained samples, database/WAL growth, and exports. Measure latency while an application waits to exit. Confirm that emergencies do not launch a full scan, hashing job, or compaction.
 
 Numeric release budgets and measurement conditions must be approved before evaluating release results. Section 10 defines the required record; this document asserts no benchmark outcome.
+
+#### Observe-only endurance on macOS
+
+Use a development build of `svalnir-bench` with an existing agent on the test Mac. The [Observe example](../examples/storage-observe.toml) describes a suitable active policy. The command starts no agent, changes no policy and performs no cleanup. Use an absolute path to the private state directory. Run the probe first. For the long run, choose 7 through 14 days and a new private output file outside the state directory.
+
+```sh
+svalnir-bench endurance --state-dir "$SVALNIR_STATE_DIR" --probe
+svalnir-bench endurance --state-dir "$SVALNIR_STATE_DIR" --days 7 > "$RUN_DIR/endurance.ndjson"
+```
+
+A probe requires a current running agent that holds the coordinator lock, no enabled guards, an Observe profile, no unsettled operations and matching authority. Without an active revision the agent can only observe. In that case use the default proposal because the command takes its sample interval and history limit from the template. A missing, incomplete or stale initial capacity sample or an exceeded memory or catalog budget stops the run. A probe alone gives no endurance result.
+
+The command reads the journal and catalog in read-only mode. Every five minutes it writes one JSON line to standard output. It uses the process counters of `svalnir-bench sample` for CPU, RSS, physical footprint, wakes and bytes written. It reports used catalog bytes, the size of the database pages, the journal file size, both WAL sizes, growth since the probe and the largest observed gap between complete startup-volume capacity readings. Each query reads at most 10,000 samples. A full page after the probe stops the run because the interval can have missing evidence. No reader stays open between polls.
+
+Require the final `summary` and 288 intervals per requested day. A change of agent identity, volume, authority revision or operation count, a read error or a clock regression stops observation with exit 3. Exit 2 means invalid arguments. Exit 1 means a failed probe or a discontinuity. A poll gap over 600 s, a capacity gap over three configured sample intervals, an unavailable or partial reading, a self-reported memory budget violation or used catalog bytes over the configured limit prevents a continuous result. Annotate sleep and wake separately. Keep interrupted runs as incomplete and begin a new run after investigation. Do not merge them into one continuous result.
+
+Exit 0 on a long run records continuous observation under these checks. Inspect the daily rate of change and high-water marks of the database and WAL files, the CPU distribution, RSS and physical footprint under the recorded workload. The command sets no release budget for those measurements. The final record always has `release_validated` false. No 7–14 day run is claimed here.
 
 ### VAL-16 — Packaging, upgrades, and artifact integrity
 
@@ -515,7 +534,7 @@ The host procedure below makes the cases of the three stages of [CLEANUP_RULES.m
 
 The build of the run (step 3) gives the layout the state `automatic_eviction_validated`, because each stage needs a state that permits its mode ([CLEANUP_RULES.md](CLEANUP_RULES.md) section 2):
 
-- The `evict` mode of `clean plan` needs a state that permits manual eviction. `clean inspect` has no inspection of `xcode.inactive-derived-data`, so the steps of the inspection stage also use the `evict` mode, and they apply no plan.
+- The `evict` mode of `clean plan` needs a state that permits manual eviction. Run `svalnir clean inspect --rule xcode.inactive-derived-data --format json` during the inspection stage. This works with a proposed layout. Check the discovery roots, units, completeness and refusal reasons. Steps 9 through 12 also check the `evict` plan in the validation build. They apply no plan.
 - The disk guard needs `automatic_eviction_validated`. With an earlier state, the activation of step 20 lists the rule as not validated for automatic eviction, and the authorization refuses its automatic use.
 
 The `lifecycle_target` of the record is the last stage whose cases passed, when the cases of each earlier stage also passed. A failed case of a stage removes that stage and each later stage from the record. When the `lifecycle_target` is earlier than the state of the build of the run, the change that merges the record sets the state of the record, not the state of the build of the run, and the `limitations` of the record say that the build of the run had a later state. No branch is merged with a state that is later than the `lifecycle_target` of its approved record.

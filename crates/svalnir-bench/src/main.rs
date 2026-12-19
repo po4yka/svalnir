@@ -34,6 +34,8 @@
 //! is not within its budget, 2 for a usage error, and 3 when the fixture, a
 //! scan, or a suite failed.
 
+mod endurance;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -45,7 +47,7 @@ use svalnir_bench::fixture::{Fixture, FixtureSpec, FixtureSummary};
 use svalnir_bench::measure::{Measurement, Parity, ScanMethod, measure, parity};
 use svalnir_bench::suites::{MEASURES, SlowPath, Suite, SuiteConfig, SuiteReport, run_suites};
 
-const USAGE: &str = "usage: svalnir-bench scan|parity|methods|suites|sample|compare [--base FILE] [--head FILE] [--pid PID] [--interval SECONDS] [--samples N] [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
+const USAGE: &str = "usage: svalnir-bench endurance --state-dir DIR (--probe | --days 7..14)\n       svalnir-bench scan|parity|methods|suites|sample|compare [--base FILE] [--head FILE] [--pid PID] [--interval SECONDS] [--samples N] [--seed N] [--files N] [--files-per-folder N] [--fan-out N] [--hard-links PER_MILLE] [--symlinks N] [--clones N] [--max-file-bytes N] [--no-unreadable] [--parent DIR] [--root DIR] [--method NAME] [--runs N] [--first NAME] [--second NAME] [--suite NAME] [--budgets FILE] [--removal-entries N] [--slow MEASURE:MILLISECONDS]";
 
 /// The largest number of entries of the tree of the removal suite.
 const MAX_REMOVAL_ENTRIES: u32 = 1_000_000;
@@ -70,6 +72,7 @@ enum Command {
         second: ScanMethod,
     },
     Methods,
+    Endurance(endurance::Request),
     Compare {
         base: PathBuf,
         head: PathBuf,
@@ -165,6 +168,14 @@ fn path_argument(flag: &str, value: Option<String>) -> Result<PathBuf, String> {
 
 fn parse(mut words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let verb: String = words.next().ok_or("a command is necessary")?;
+    if verb == "endurance" {
+        return Ok(Arguments {
+            command: Command::Endurance(endurance::Request::parse(words)?),
+            spec: FixtureSpec::default(),
+            parent: std::env::temp_dir(),
+            root: None,
+        });
+    }
     let mut spec = FixtureSpec::default();
     let mut parent: PathBuf = std::env::temp_dir();
     let mut root: Option<PathBuf> = None;
@@ -289,6 +300,12 @@ fn print<T: Serialize>(value: &T) -> Result<(), ExitCode> {
 }
 
 fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
+    if let Command::Endurance(request) = &arguments.command {
+        return request.run().map_err(|error| {
+            eprintln!("svalnir-bench: {error}");
+            ExitCode::from(3)
+        });
+    }
     if matches!(arguments.command, Command::Suites { .. }) {
         return run_suite_command(arguments);
     }
@@ -375,6 +392,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
         }
         // Each of the three commands returned above.
         Command::Methods
+        | Command::Endurance(_)
         | Command::Sample { .. }
         | Command::Suites { .. }
         | Command::Compare { .. } => Ok(ExitCode::SUCCESS),

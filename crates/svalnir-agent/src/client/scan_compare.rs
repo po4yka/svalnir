@@ -184,6 +184,8 @@ pub enum NotComparableReason {
     ScanNotFound,
     UnreadableRecord,
     DifferentRoots,
+    DifferentRootIdentity,
+    IncompleteCoverage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -321,6 +323,37 @@ pub fn compare_saved_scans(
             Vec::new(),
         ));
     }
+    if first.result.volume.root_object != second.result.volume.root_object
+        || first
+            .result
+            .volume
+            .identity
+            .as_ref()
+            .map(|volume| &volume.volume_id)
+            != second
+                .result
+                .volume
+                .identity
+                .as_ref()
+                .map(|volume| &volume.volume_id)
+    {
+        return Ok(not_comparable(
+            NotComparableReason::DifferentRootIdentity,
+            Vec::new(),
+        ));
+    }
+    let incomplete = sides(
+        first.result.coverage != Coverage::Complete
+            || first.result.completion != ScanCompletion::Finished,
+        second.result.coverage != Coverage::Complete
+            || second.result.completion != ScanCompletion::Finished,
+    );
+    if !incomplete.is_empty() {
+        return Ok(not_comparable(
+            NotComparableReason::IncompleteCoverage,
+            incomplete,
+        ));
+    }
     Ok(ScanComparison {
         before: before_entry.clone(),
         after: after_entry.clone(),
@@ -404,8 +437,8 @@ fn root_children(store: &Store, scan_id: &ScanId) -> Result<Option<RootChildren>
     };
     let rows: Vec<DirectoryRow> =
         store.scan_directory_children(scan_id, 0, QueryLimit::new(QueryLimit::MAX)?)?;
-    let complete: bool =
-        u64::try_from(rows.len()).is_ok_and(|read| read == root.subdirectories.get());
+    let complete: bool = !root.partial
+        && u64::try_from(rows.len()).is_ok_and(|read| read == root.subdirectories.get());
     Ok(Some(RootChildren {
         children: rows
             .into_iter()

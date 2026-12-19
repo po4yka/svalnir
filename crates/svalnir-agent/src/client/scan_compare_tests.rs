@@ -22,13 +22,22 @@ fn store(state: &Path) -> Store {
 }
 
 fn scan(root: &Path, id: &str, index: usize, categories: bool) -> ScanResult {
-    let request = ScanRequest {
-        scan_id: ScanId::new(id).unwrap(),
-        root: LosslessPath::from_path(root).unwrap(),
-        limits: ScanLimits {
+    scan_with_limits(
+        root,
+        id,
+        ScanLimits {
             max_indexed_directories: index,
             ..ScanLimits::default()
         },
+        categories,
+    )
+}
+
+fn scan_with_limits(root: &Path, id: &str, limits: ScanLimits, categories: bool) -> ScanResult {
+    let request = ScanRequest {
+        scan_id: ScanId::new(id).unwrap(),
+        root: LosslessPath::from_path(root).unwrap(),
+        limits,
         volume: None,
         categories: categories.then(|| classifier_context(None, Uid::new(501), None)),
         consent: None,
@@ -270,4 +279,59 @@ fn scans_of_different_roots_an_unreadable_record_and_a_missing_scan_are_not_comp
     assert_eq!(all[2].scan_id.as_str(), "scan_old");
     assert!(matches!(all[2].content, EntryContent::Unavailable { .. }));
     assert!(matches!(all[0].content, EntryContent::Available { .. }));
+}
+
+#[test]
+fn a_limit_cannot_turn_unvisited_children_into_removals_or_additions() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    write(root.join("one/a"), 42);
+    write(root.join("two/b"), 57);
+    let mut store = store(directory.path());
+    save(&mut store, &scan(&root, "scan_full", 100, true));
+    let partial = scan_with_limits(
+        &root,
+        "scan_partial",
+        ScanLimits {
+            max_entries: svalnir_core::quantity::EntryCount::new(1),
+            max_indexed_directories: 100,
+            ..ScanLimits::default()
+        },
+        true,
+    );
+    assert!(partial.index[0].partial);
+    save(&mut store, &partial);
+    for (a, b, side) in [
+        ("scan_partial", "scan_full", Side::Before),
+        ("scan_full", "scan_partial", Side::After),
+    ] {
+        let diff = compare_saved_scans(&store, &id(a), &id(b)).unwrap();
+        assert_eq!(
+            diff.outcome,
+            ComparisonOutcome::NotComparable {
+                reason: NotComparableReason::IncompleteCoverage,
+                scans: vec![side],
+            }
+        );
+    }
+}
+
+#[test]
+fn replacing_a_directory_at_the_same_path_breaks_the_series() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    write(root.join("one/a"), 42);
+    let mut store = store(directory.path());
+    save(&mut store, &scan(&root, "scan_before", 100, true));
+    std::fs::rename(&root, directory.path().join("old")).unwrap();
+    write(root.join("two/b"), 57);
+    save(&mut store, &scan(&root, "scan_after", 100, true));
+    let diff = compare_saved_scans(&store, &id("scan_before"), &id("scan_after")).unwrap();
+    assert_eq!(
+        diff.outcome,
+        ComparisonOutcome::NotComparable {
+            reason: NotComparableReason::DifferentRootIdentity,
+            scans: vec![],
+        }
+    );
 }

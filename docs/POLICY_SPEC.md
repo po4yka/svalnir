@@ -175,6 +175,8 @@ The key reads like the other keys of the document, from the configuration revisi
 
 A size limit preserves the newest scan and the newest complete scan for each root, and the latest 64 metric rows. Age limits still apply. When a new scan does not fit, the store can replace up to 64 superseded scans. It removes them and writes the new record and directory index in one transaction. If the index does not fit, a new transaction tries the record alone. A failed replacement keeps the previous records and indexes.
 
+When the catalog is full, a batch with a capacity reading can rotate the oldest metric rows even during a disk incident. At most once a minute, the agent replaces up to 64 rows and at most half the row count in the same transaction as the new batch. A failed attempt keeps the old rows.
+
 ### Scheduled storage readings
 
 Only the active revision can start background work. A proposal file cannot start it.

@@ -178,6 +178,14 @@ impl Store {
     /// [`StoreError::Full`] or [`StoreError::Busy`], when the transaction
     /// did not commit; the store then has no row of the batch.
     pub fn insert_samples(&mut self, samples: &[EncodedSample]) -> Result<(), StoreError> {
+        self.write_samples(samples, false)
+    }
+
+    pub(crate) fn rotate_samples(&mut self, samples: &[EncodedSample]) -> Result<(), StoreError> {
+        self.write_samples(samples, true)
+    }
+
+    fn write_samples(&mut self, samples: &[EncodedSample], rotate: bool) -> Result<(), StoreError> {
         if samples.len() > MAX_SAMPLE_BATCH {
             return Err(StoreError::BatchTooLarge {
                 size: samples.len(),
@@ -187,6 +195,15 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if rotate && !samples.is_empty() {
+            transaction.execute(
+                "DELETE FROM metric_sample WHERE id IN (
+                     SELECT id FROM metric_sample
+                     ORDER BY captured_unix_s, captured_subsec_ns, id
+                     LIMIT (SELECT count(*) / 2 FROM (SELECT 1 FROM metric_sample LIMIT 128)))",
+                [],
+            )?;
+        }
         {
             let mut statement = transaction.prepare_cached(
                 "INSERT INTO metric_sample (metric_id, scope_kind, scope_identity, \

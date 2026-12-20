@@ -554,6 +554,6 @@ fn an_unreadable_effect_does_not_mask_a_recovered_result_or_claim_exact_work() {
     assert!(recovered.degraded_recording);
     assert_eq!(recovered.operation.state(), &OperationState::Completed);
     assert!(!recovered.work.exact);
-    assert!(recovered.resource_effects.is_empty());
+    assert_eq!(recovered.resource_effects.len(), 0);
     assert_eq!(bench.intents(), 2);
 }

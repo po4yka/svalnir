@@ -529,7 +529,13 @@ pub(super) fn check_file_binding(
         }
         HardLinkPolicy::Unrecognized(_) => return Err(PlanError::Unrecognized),
     };
-    let needs_tree = matches!(class, ActionClass::DeleteSelectedFiles);
+    let needs_tree = matches!(class, ActionClass::DeleteSelectedFiles)
+        || (matches!(class, ActionClass::EvictRegenerableData)
+            && file
+                .rule
+                .as_ref()
+                .is_some_and(|rule| rule.id.as_str() == "xcode.inactive-derived-data")
+            && file.layout.as_deref() == Some("derived-data-project-v1"));
     let class_agrees: bool = class.takes_file_target() && file.tree_digest.is_some() == needs_tree;
     if class_agrees
         && rule_agrees

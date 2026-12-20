@@ -485,10 +485,7 @@ impl FsExecutor {
             return Draft::refused(Refusal::skipped(Cause::eligibility(code::LOCKED_OBJECT)));
         }
         if is_trash {
-            if let Some(stop) = signal.check() {
-                return Draft::stopped(stop);
-            }
-            return self.move_to_trash(&located);
+            return self.move_to_trash(&located, step, signal);
         }
         if let Err(refusal) = check_removal(&located, step.file().charge, class) {
             return Draft::refused(refusal);
@@ -643,7 +640,27 @@ impl FsExecutor {
 
     /// Moves a revalidated target to Trash. A failure is reported; it is
     /// never replaced with a permanent removal.
-    fn move_to_trash(&self, located: &Located) -> Draft {
+    fn move_to_trash(
+        &self,
+        located: &Located,
+        step: &AdmittedStep<'_>,
+        signal: &dyn StopSignal,
+    ) -> Draft {
+        if let Some(sealed) = &step.file().tree_digest
+            && let Err(refusal) = super::remove::verify_trash(
+                located,
+                step.file().charge,
+                sealed,
+                &self.home,
+                &self.limits,
+                &self.injection,
+            )
+        {
+            return Draft::refused(refusal);
+        }
+        if let Some(stop) = signal.check() {
+            return Draft::stopped(stop);
+        }
         let Ok(path) = LosslessPath::from_bytes(located.path.clone()) else {
             return Draft::refused(Refusal::skipped(Cause::request(
                 code::RELATIVE_ENTRY_INVALID,

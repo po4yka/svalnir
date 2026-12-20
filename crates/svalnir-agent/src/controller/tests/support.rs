@@ -681,6 +681,7 @@ pub(crate) fn prepared(rule: &Rule, spec: &CandidateSpec) -> PreparedCandidate {
         eligibility: satisfied(),
     };
     PreparedCandidate {
+        tree_digest: None,
         candidate: RuleCandidate::new(rule, record).unwrap(),
         root_id: RootId::new(ROOT_ID).unwrap(),
         root_path: spec.root_path.clone(),

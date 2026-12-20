@@ -555,6 +555,7 @@ pub struct UnitMeasurement {
 /// and the executor need.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredCandidate {
+    pub tree_digest: Option<svalnir_core::digest::ContentDigest>,
     /// The candidate in the foundation type. The predicates that a rule
     /// cannot establish (3, 9, and 10) are `unknown`.
     pub candidate: RuleCandidate,
@@ -608,7 +609,7 @@ impl DiscoveredCandidate {
             rule: Some(self.candidate.rule.clone()),
             layout: Some(self.candidate.layout.clone()),
             charge: self.measurement.charge,
-            tree_digest: None,
+            tree_digest: self.tree_digest.clone(),
             repositories: self.repositories.clone(),
             hard_links: self.hard_links.clone(),
         }

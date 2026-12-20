@@ -52,14 +52,16 @@ impl ModeSelection<'_> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleEvidence {
+    pub tree_digest: Option<ContentDigest>,
     pub rule: RuleRef,
     pub layout: String,
     pub eligibility: CandidateEligibility,
 }
 
 impl RuleEvidence {
-    pub fn of(candidate: &RuleCandidate) -> Self {
+    pub fn of(candidate: &RuleCandidate, tree_digest: Option<ContentDigest>) -> Self {
         Self {
+            tree_digest,
             rule: candidate.rule.clone(),
             layout: candidate.layout.clone(),
             eligibility: candidate.eligibility.clone(),
@@ -580,7 +582,9 @@ fn plan_parts(
                 } else {
                     Vec::new()
                 },
-                tree_digest: None,
+                tree_digest: rule
+                    .and(entry.rule.as_ref())
+                    .and_then(|evidence| evidence.tree_digest.clone()),
                 hard_links: rule
                     .zip(layout)
                     .map_or(HardLinkPolicy::Refuse, |(rule, layout)| {

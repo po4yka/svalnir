@@ -135,6 +135,7 @@ fn prepared(candidate: EvictionCandidate) -> PreparedCandidate {
         candidate,
     } = candidate;
     PreparedCandidate {
+        tree_digest: discovered.tree_digest,
         candidate,
         root_id: discovered.root.root_id,
         root_path: discovered.root.path,

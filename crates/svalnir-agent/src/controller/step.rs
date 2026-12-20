@@ -1725,7 +1725,10 @@ impl<'a> Run<'a> {
                 // The rule roots of the agent are canonical paths of its
                 // own resolution; the agent gives no other form.
                 resolved_paths: Vec::new(),
-                rule: Some(RuleEvidence::of(&prepared.candidate)),
+                rule: Some(RuleEvidence::of(
+                    &prepared.candidate,
+                    prepared.tree_digest.clone(),
+                )),
                 // An automatic plan never admits a repository.
                 repositories: Vec::new(),
             });

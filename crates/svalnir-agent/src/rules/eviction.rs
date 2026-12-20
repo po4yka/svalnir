@@ -1077,7 +1077,10 @@ impl EvictionCandidate {
             // The root of a rule has no symbolic link in its path, and the
             // rule follows none below it, so the path has no other form.
             resolved_paths: Vec::new(),
-            rule: Some(RuleEvidence::of(&self.candidate)),
+            rule: Some(RuleEvidence::of(
+                &self.candidate,
+                discovered.tree_digest.clone(),
+            )),
             repositories: discovered.repositories.clone(),
         }
     }
@@ -1772,6 +1775,7 @@ impl ReviewedRules {
             cancel: request.cancel,
             clock: environment,
         };
+        let started = std::time::Instant::now();
         match self.discover_one(rule, &scope, mode, &control, environment) {
             Ok(mut discovery) => {
                 // The layout of an orphan project directory is for a manual
@@ -1786,6 +1790,14 @@ impl ReviewedRules {
                             .as_deref()
                             .is_none_or(|layout| !manual_only(layout))
                     });
+                }
+                if rule.reference.id.as_str() == XCODE_DERIVED_DATA_RULE_ID
+                    && rule
+                        .permits(super::XCODE_DERIVED_DATA_LAYOUT, request.purpose)
+                        .is_ok()
+                    && let Err(reason) = seal_xcode_units(&mut discovery, request, started)
+                {
+                    return (RootResult::Refused(reason), Vec::new());
                 }
                 (
                     RootResult::Examined {
@@ -1831,4 +1843,39 @@ impl ReviewedRules {
             _ => Err(DiscoveryError::Unsupported),
         }
     }
+}
+
+fn seal_xcode_units(
+    discovery: &mut Discovery,
+    request: &EvictionRequest<'_>,
+    started: std::time::Instant,
+) -> Result<(), &'static str> {
+    let home = request
+        .host
+        .locations
+        .home_directory()
+        .and_then(|path| LosslessPath::from_path(path).ok());
+    for unit in &mut discovery.candidates {
+        if unit.candidate.layout != super::XCODE_DERIVED_DATA_LAYOUT {
+            continue;
+        }
+        if request.cancel.is_cancelled() || started.elapsed() >= request.limits.max_duration {
+            return Err("tree_digest_incomplete");
+        }
+        if request.known.is_none() {
+            let observed = discovery.observed_at.ok_or("tree_digest_unavailable")?;
+            unit.tree_digest = crate::executor::fs::scanned_tree_digest(
+                &unit.file_binding(),
+                home.as_ref(),
+                observed,
+            );
+        }
+        if unit.tree_digest.is_none() {
+            return Err("tree_digest_unavailable");
+        }
+    }
+    if request.cancel.is_cancelled() || started.elapsed() >= request.limits.max_duration {
+        return Err("tree_digest_incomplete");
+    }
+    Ok(())
 }

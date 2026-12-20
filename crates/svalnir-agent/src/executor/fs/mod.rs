@@ -103,5 +103,6 @@ pub use model::{
     MAX_TREE_ENTRIES_LIMIT, MIN_OPEN_DESCRIPTORS, NeverStop, ProcessedWork, RootError, StepOutcome,
     Stop, StopSignal,
 };
+pub(crate) use remove::scanned_tree_digest;
 pub use remove::tree_digest;
 pub use trash::{SystemTrash, TrashBackend, TrashFailure, TrashReply, TrashRequest};

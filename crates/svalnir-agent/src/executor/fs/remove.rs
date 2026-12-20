@@ -275,6 +275,14 @@ impl Snapshot {
         }
     }
 
+    fn unchanged_since(&self, cutoff: (i64, i64)) -> bool {
+        self.metadata.changed <= cutoff
+            && self
+                .children
+                .iter()
+                .all(|child| child.unchanged_since(cutoff))
+    }
+
     fn digest(&self) -> ContentDigest {
         let mut hasher = ContentHasher::new();
         self.hash_into(&mut hasher);
@@ -1234,6 +1242,27 @@ pub fn tree_digest(
     file: &svalnir_core::action::FileBinding,
     home: Option<&LosslessPath>,
 ) -> Option<ContentDigest> {
+    Some(tree_snapshot(file, home)?.digest())
+}
+
+pub(crate) fn scanned_tree_digest(
+    file: &svalnir_core::action::FileBinding,
+    home: Option<&LosslessPath>,
+    started: svalnir_core::time::WallTime,
+) -> Option<ContentDigest> {
+    let snapshot = tree_snapshot(file, home)?;
+    let cutoff = (
+        started.unix_seconds(),
+        i64::from(started.subsecond_nanoseconds()),
+    );
+    (snapshot.entries() == file.charge.items.get() && snapshot.unchanged_since(cutoff))
+        .then(|| snapshot.digest())
+}
+
+fn tree_snapshot(
+    file: &svalnir_core::action::FileBinding,
+    home: Option<&LosslessPath>,
+) -> Option<Snapshot> {
     use super::model::{ApprovedRoot, ApprovedRoots, path_components};
     use super::resolve::{Resolution, locate};
     let _materialization = crate::scan::MaterializationOff::for_this_thread();
@@ -1250,25 +1279,52 @@ pub fn tree_digest(
     let Resolution::Located(located) = locate(file, &roots, &home, &injection) else {
         return None;
     };
+    snapshot_at(
+        &located,
+        file.charge,
+        &home,
+        &ExecutorLimits::default(),
+        &injection,
+    )
+    .ok()
+}
+
+pub(super) fn verify_trash(
+    located: &Located,
+    charge: WorkCharge,
+    digest: &ContentDigest,
+    home: &HomeGuard,
+    limits: &ExecutorLimits,
+    injection: &Injection,
+) -> Result<(), Refusal> {
     if located.metadata.kind != Kind::Directory {
-        return Some(Snapshot::leaf(&located).digest());
+        return verify_leaf(located, digest);
+    }
+    if snapshot_at(located, charge, home, limits, injection)?.digest() != *digest {
+        return Err(Refusal::skipped(Cause::evidence(code::TREE_CHANGED)));
+    }
+    Ok(())
+}
+
+fn snapshot_at(
+    located: &Located,
+    charge: WorkCharge,
+    home: &HomeGuard,
+    limits: &ExecutorLimits,
+    injection: &Injection,
+) -> Result<Snapshot, Refusal> {
+    if located.metadata.kind != Kind::Directory {
+        return Ok(Snapshot::leaf(located));
     }
     let tree = TreeBounds {
-        charge: file.charge,
+        charge,
         tree_digest: None,
         hard_links: TreeHardLinks::Permit,
         refuse_repositories: false,
         admitted: &[],
     };
-    let (snapshot, _) = measure_tree(
-        &located,
-        tree,
-        &home,
-        &ExecutorLimits::default(),
-        &injection,
-    )
-    .ok()?;
-    Some(snapshot.digest())
+    let (snapshot, _) = measure_tree(located, tree, home, limits, injection)?;
+    Ok(snapshot)
 }
 
 fn measure_tree(

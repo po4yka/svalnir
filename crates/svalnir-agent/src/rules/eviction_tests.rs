@@ -1445,3 +1445,61 @@ mod planned_xcode {
         );
     }
 }
+
+#[test]
+fn xcode_tree_digest_is_carried_from_discovery_even_after_a_nested_rewrite() {
+    use svalnir_core::id::{StepId, TargetId};
+    for mode in [RuleMode::AutomaticEviction, RuleMode::ManualEviction] {
+        let home = UserTree::with_project();
+        let registry = automatic_registry();
+        let environment = month_later();
+        let full = discover(&registry, &home.host(), &mode, None, &environment);
+        assert!(full.complete);
+        let known = known_of(&full);
+        let products = known
+            .iter()
+            .find(|unit| {
+                unit.evidence
+                    .relative_entry
+                    .to_path_buf()
+                    .ends_with("Build/Products")
+            })
+            .unwrap();
+        let original = products.tree_digest.as_ref().unwrap();
+        let entry = full
+            .candidates
+            .iter()
+            .find(|unit| &unit.discovered == products)
+            .unwrap()
+            .cleanup_entry(
+                TargetId::new("product").unwrap(),
+                StepId::new("step").unwrap(),
+            );
+        assert_eq!(entry.rule.unwrap().tree_digest.as_ref(), Some(original));
+        let app = home
+            .root
+            .join(PROJECT)
+            .join("Build/Products/Debug/App.app/App");
+        fs::write(&app, [9_u8; 5_000]).unwrap();
+        let modified = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        fs::File::open(&app)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let again = discover(&registry, &home.host(), &mode, Some(&known), &environment);
+        assert!(again.complete);
+        let unit = again
+            .candidates
+            .iter()
+            .find(|unit| unit.discovered.evidence == products.evidence)
+            .unwrap();
+        let file = unit.discovered.file_binding();
+        assert_eq!(file.tree_digest.as_ref(), Some(original));
+        let current = crate::executor::fs::tree_digest(
+            &file,
+            Some(&LosslessPath::from_path(&home.home).unwrap()),
+        )
+        .unwrap();
+        assert_ne!(&current, original);
+    }
+}

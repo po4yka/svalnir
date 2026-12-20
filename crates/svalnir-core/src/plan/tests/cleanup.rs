@@ -1168,6 +1168,7 @@ fn mode_and_clock_digests() -> Vec<(&'static str, ContentDigest)> {
             |entries| {
                 for entry in entries {
                     entry.rule = Some(RuleEvidence {
+                        tree_digest: None,
                         rule: rule_reference("r2"),
                         layout: LAYOUT.to_owned(),
                         eligibility: satisfied(),

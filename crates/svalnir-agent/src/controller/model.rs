@@ -723,6 +723,7 @@ fn charge_reservation(usage: &mut svalnir_core::policy::WorkUsage) {
 /// its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedCandidate {
+    pub tree_digest: Option<svalnir_core::digest::ContentDigest>,
     /// The candidate of the rule, with the ten eligibility facts.
     pub candidate: RuleCandidate,
     /// The approved root of the target.

@@ -4262,3 +4262,37 @@ fn permanent_removal_preserves_a_child_rewritten_after_enumeration() {
         assert_eq!(fs::read(file).unwrap(), b"new");
     }
 }
+
+#[test]
+fn xcode_tree_digest_refuses_equal_size_rewrites_before_unlink() {
+    let fixture = Fixture::new();
+    let relative = "App-abcdefghijklmnopqrstuvwxyzab/Build/Products";
+    let tree = fixture.root.join(relative);
+    let binary = tree.join("Debug/App.app/App");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, b"old").unwrap();
+    let mut file = fixture.binding(relative);
+    file.rule = Some(
+        crate::rules::XcodeDerivedDataRule::new()
+            .unwrap()
+            .rule()
+            .reference
+            .clone(),
+    );
+    file.layout = Some(crate::rules::XCODE_DERIVED_DATA_LAYOUT.to_owned());
+    file.tree_digest =
+        Some(super::tree_digest(&file, Some(&fixture.config().home_directory)).unwrap());
+    let envelope = envelope_of(ActionClass::EvictRegenerableData, relative, file);
+    fs::write(&binary, b"new").unwrap();
+    let modified = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::open(&binary)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let before = listing(&tree);
+    let outcome = run(&fixture.executor(), &fixture.roots(), &envelope);
+    assert_skipped(&outcome, &ErrorFamily::Evidence, code::TREE_CHANGED);
+    assert_eq!(listing(&tree), before);
+    assert_eq!(fs::read(binary).unwrap(), b"new");
+    fixture.assert_outside_unchanged();
+}

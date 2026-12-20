@@ -1189,6 +1189,7 @@ fn admit_repositories(
 /// What a rule found about one unit.
 #[derive(Debug)]
 pub(super) struct Assessment {
+    pub(super) tree_digest: Option<svalnir_core::digest::ContentDigest>,
     /// The unit, relative to the root.
     pub(super) relative: PathBuf,
     /// The layout, when the rule recognized one.
@@ -1220,6 +1221,7 @@ impl Assessment {
     /// predicate is `unknown`.
     pub(super) fn new(relative: PathBuf) -> Self {
         Self {
+            tree_digest: None,
             relative,
             layout: None,
             eligibility: CandidateEligibility::unknown(),
@@ -1249,6 +1251,15 @@ pub(super) enum Concluded {
     Skipped(Box<SkippedUnit>),
 }
 
+fn classified(eligibility: &CandidateEligibility) -> bool {
+    eligibility.rule_supports_layout.is_satisfied()
+        && eligibility.identity_matches.is_satisfied()
+        && eligibility.regenerable.is_satisfied()
+        && eligibility.protocols_valid.is_satisfied()
+        && eligibility.no_exclusion_overlap.is_satisfied()
+        && eligibility.unit_and_charge_known.is_satisfied()
+}
+
 /// Makes the candidate or the skip of one assessment.
 ///
 /// A unit is a candidate only when the rule supports its layout (predicate
@@ -1268,6 +1279,7 @@ pub(super) fn conclude(
     assessment: Assessment,
 ) -> Result<Concluded, DiscoveryError> {
     let Assessment {
+        tree_digest,
         relative,
         layout,
         eligibility,
@@ -1282,13 +1294,7 @@ pub(super) fn conclude(
     } = assessment;
     let relative_entry: LosslessPath = LosslessPath::from_path(&relative)
         .map_err(|_| DiscoveryError::Internal("the unit name"))?;
-    let is_classified: bool = eligibility.rule_supports_layout.is_satisfied()
-        && eligibility.identity_matches.is_satisfied()
-        && eligibility.regenerable.is_satisfied()
-        && eligibility.protocols_valid.is_satisfied()
-        && eligibility.no_exclusion_overlap.is_satisfied()
-        && eligibility.unit_and_charge_known.is_satisfied();
-    let parts = (is_classified, layout, evidence, measurement);
+    let parts = (classified(&eligibility), layout, evidence, measurement);
     let (true, Some(layout), Some(evidence), Some(measurement)) = parts else {
         let (_, layout, evidence, _) = parts;
         if reasons.is_empty() {
@@ -1358,6 +1364,7 @@ pub(super) fn conclude(
     let candidate: RuleCandidate = RuleCandidate::new(rule, record)
         .map_err(|_| DiscoveryError::Internal("the candidate record"))?;
     Ok(Concluded::Candidate(Box::new(DiscoveredCandidate {
+        tree_digest,
         candidate,
         lifecycle: support.lifecycle.clone(),
         root: root.evidence.clone(),
@@ -1778,6 +1785,7 @@ pub(super) fn establish_charge(
     match measured {
         Measured::Complete(measurement) => {
             assessment.eligibility.unit_and_charge_known = Fact::Satisfied;
+            assessment.tree_digest = known.and_then(|candidate| candidate.tree_digest.clone());
             assessment.measurement = Some(measurement);
         }
         Measured::Rejected(reasons) => {

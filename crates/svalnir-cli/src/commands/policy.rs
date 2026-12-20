@@ -338,6 +338,22 @@ fn collect_disk(
     Ok((disk, scheduled))
 }
 
+fn memory_evidence(host: memory::MemorySnapshot) -> MemorySnapshot {
+    let vm = &host.vm;
+    MemorySnapshot {
+        pressure: Some(host.pressure),
+        corroborating: vec![
+            CorroboratingEvidence::from_observation(&vm.free),
+            CorroboratingEvidence::from_observation(&vm.active),
+            CorroboratingEvidence::from_observation(&vm.inactive),
+            CorroboratingEvidence::from_observation(&vm.wired),
+            CorroboratingEvidence::from_observation(&vm.compressor_physical),
+            CorroboratingEvidence::from_observation(&host.swap.used),
+        ],
+        ..MemorySnapshot::default()
+    }
+}
+
 /// Reads one snapshot of the host for a simulation of `policy`.
 fn collect_inputs(
     host: &Host,
@@ -355,23 +371,13 @@ fn collect_inputs(
         PolicyId::DiskGuard => {
             (disk, scheduled) = collect_disk(host, config, environment, principal, &mut summary)?;
             if config.disk_guard().schedule.is_some() {
-                memory_snapshot.pressure = Some(memory::collect_pressure(context)?);
+                memory_snapshot = memory_evidence(memory::collect_memory_snapshot(context)?);
                 let selection = scheduled.get_or_insert_with(cleanup::Selection::unresolved);
                 selection.snapshot.volumes.clone_from(&disk.volumes);
             }
         }
         PolicyId::MemoryGuard => {
-            let host_memory = memory::collect_memory_snapshot(context)?;
-            let vm = &host_memory.vm;
-            memory_snapshot.corroborating = vec![
-                CorroboratingEvidence::from_observation(&vm.free),
-                CorroboratingEvidence::from_observation(&vm.active),
-                CorroboratingEvidence::from_observation(&vm.inactive),
-                CorroboratingEvidence::from_observation(&vm.wired),
-                CorroboratingEvidence::from_observation(&vm.compressor_physical),
-                CorroboratingEvidence::from_observation(&host_memory.swap.used),
-            ];
-            memory_snapshot.pressure = Some(host_memory.pressure);
+            memory_snapshot = memory_evidence(memory::collect_memory_snapshot(context)?);
             match collect_processes(host) {
                 Ok(processes) => add_applications(
                     &processes,
@@ -769,7 +775,7 @@ mod tests {
         });
         scheduled.snapshot.volumes.clone_from(&sample.disk.volumes);
         sample.scheduled = Some(scheduled);
-        sample.memory.pressure = Some(memory_snapshot().pressure);
+        sample.memory = super::memory_evidence(memory_snapshot());
         let report = |sample| {
             serde_json::to_value(
                 simulate_with(source(), config, PolicyId::DiskGuard, sample).unwrap(),
@@ -789,6 +795,12 @@ mod tests {
         assert_eq!(due["assumed_grants"]["basis"], "hypothetical");
         assert_eq!(due["blocked_by"], serde_json::Value::Null, "{due}");
         assert_eq!(due["first_batch"]["targets"].as_array().unwrap().len(), 1);
+        let mut uncertain = sample.clone();
+        uncertain.memory.corroborating.clear();
+        assert_eq!(
+            report(uncertain)["scheduled_eviction"]["blocked_by"],
+            "memory_pressure_not_normal_or_unknown"
+        );
         sample.memory.pressure.as_mut().unwrap().reading =
             Reading::Available(PressureState::Critical);
         let blocked = report(sample);

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 use svalnir_core::file::LosslessPath;
-use svalnir_core::plan::{PlanExplanation, TargetExplanation};
+use svalnir_core::plan::{CleanupMode, PlanExplanation, PlanMode, TargetExplanation};
 
 use crate::text::{escape, human_bytes, human_duration, put_line};
 
@@ -204,11 +204,15 @@ fn render_with(
 ) {
     render_summary(explanation, out);
     for root in roots {
-        put_line!(
-            out,
-            "  Cleanup root: {}   (no entry outside it is changed)",
-            root.display_label()
-        );
+        if explanation.mode == PlanMode::Cleanup(CleanupMode::Restore) {
+            put_line!(out, "  Source Trash: {}", root.display_label());
+        } else {
+            put_line!(
+                out,
+                "  Cleanup root: {}   (no entry outside it is changed)",
+                root.display_label()
+            );
+        }
     }
     if !explanation.targets.is_empty() {
         out.push_str("\nTargets\n");

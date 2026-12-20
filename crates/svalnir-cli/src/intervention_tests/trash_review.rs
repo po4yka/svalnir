@@ -283,3 +283,20 @@ fn restore_refuses_changes_below_a_reviewed_directory() {
     assert!(!original.exists());
     assert_eq!(fs::read(item).unwrap(), b"changed after approval");
 }
+
+#[test]
+fn restore_approval_distinguishes_the_trash_from_the_destination() {
+    let (mut world, op, original) = transfer();
+    let plan = restore(&world, &op).result();
+    let id = plan["explanation"]["plan"]["plan_id"].as_str().unwrap();
+    world.environment.seams.test.answers = Some(Arc::new(std::sync::Mutex::new(
+        std::collections::VecDeque::from(["no".to_owned()]),
+    )));
+    let declined = json(&world.environment, &["clean", "apply", "--plan", id]);
+    assert_eq!(declined.error_code(), "approval_declined");
+    assert!(declined.stderr.contains("Source Trash:"));
+    assert!(declined.stderr.contains("Restore to"));
+    assert!(declined.stderr.contains(original.to_str().unwrap()));
+    assert!(!declined.stderr.contains("no entry outside it is changed"));
+    assert!(!original.exists());
+}

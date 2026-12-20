@@ -199,6 +199,8 @@ Volatile intent and dispatch consumption must be recorded together before submis
 
 **Residual risk:** Ordinary user-owned history is not tamper-proof against that same user. It is operational evidence, not a forensic guarantee against root or a compromised session. The role of the holder of the coordinator lock is text of the lock file, and the records of consumed plans are rows of the journal; a process of the same user can write both, so it can make a client refuse or wait (a denial of service to that user) or remove the record of a consumed manual plan, which that user could apply again from a shell in any case.
 
+A restore depends on the integrity of the original Trash record. The journal supplies a destination only for a verified transfer by this user. A separate approval shows each destination. The coordinator checks current protections and the source operation again. An exclusive rename through open parent directories prevents replacement. The local client must have its own access to Trash. A busy coordinator prevents delegation. These checks cannot authenticate history against an attacker who controls this same account.
+
 ### T-12 — Disclosure and misleading presentation
 
 **Scenario:** Diagnostics, exports, IPC responses, terminal escapes, or misleading filenames expose secrets or trick the user into approving a different target.

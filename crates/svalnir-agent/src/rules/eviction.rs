@@ -43,7 +43,7 @@ use svalnir_core::rule::{
     ApprovedRoot as DeclaredRoot, CandidateEligibility, Fact, RootBase, Rule, RuleCandidate,
     RuleCandidateRecord, RuleMode, RuleRef, RuleRegistry,
 };
-use svalnir_core::time::MonotonicNanos;
+use svalnir_core::time::{MonotonicNanos, WallTime};
 use svalnir_core::volume::VolumeIdentity;
 
 use super::caches::{CacheLocationEntry, cache_locations};
@@ -1695,6 +1695,8 @@ impl ReviewedRules {
             });
             return Vec::new();
         };
+        let started = std::time::Instant::now();
+        let observed_at = environment.now().wall;
         let (reports, roots) = self.projects().discover_roots(&ProjectDiscoveryInput {
             host: request.host,
             request: projects,
@@ -1706,7 +1708,14 @@ impl ReviewedRules {
         });
         result.project_roots = reports;
         let mut found: Vec<DiscoveredCandidate> = Vec::new();
-        for root in roots {
+        for mut root in roots {
+            if !root.candidates.is_empty()
+                && let Err(reason) = seal_units(&mut root.candidates, observed_at, request, started)
+            {
+                root.result = RootResult::Refused(reason);
+                root.candidates.clear();
+                root.bound = None;
+            }
             match &root.result {
                 RootResult::Examined { completion, .. } => {
                     if *completion != DiscoveryCompletion::Finished {
@@ -1791,12 +1800,12 @@ impl ReviewedRules {
                             .is_none_or(|layout| !manual_only(layout))
                     });
                 }
-                if rule.reference.id.as_str() == XCODE_DERIVED_DATA_RULE_ID
-                    && rule
-                        .permits(super::XCODE_DERIVED_DATA_LAYOUT, request.purpose)
-                        .is_ok()
-                    && let Err(reason) = seal_xcode_units(&mut discovery, request, started)
-                {
+                if let Err(reason) = seal_units(
+                    &mut discovery.candidates,
+                    discovery.observed_at,
+                    request,
+                    started,
+                ) {
                     return (RootResult::Refused(reason), Vec::new());
                 }
                 (
@@ -1845,8 +1854,9 @@ impl ReviewedRules {
     }
 }
 
-fn seal_xcode_units(
-    discovery: &mut Discovery,
+fn seal_units(
+    units: &mut [DiscoveredCandidate],
+    observed_at: Option<WallTime>,
     request: &EvictionRequest<'_>,
     started: std::time::Instant,
 ) -> Result<(), &'static str> {
@@ -1855,15 +1865,20 @@ fn seal_xcode_units(
         .locations
         .home_directory()
         .and_then(|path| LosslessPath::from_path(path).ok());
-    for unit in &mut discovery.candidates {
-        if unit.candidate.layout != super::XCODE_DERIVED_DATA_LAYOUT {
+    for unit in units {
+        if !unit.permits(request.purpose)
+            || !unit
+                .candidate
+                .rule
+                .requires_eviction_digest(&unit.candidate.layout)
+        {
             continue;
         }
         if request.cancel.is_cancelled() || started.elapsed() >= request.limits.max_duration {
             return Err("tree_digest_incomplete");
         }
         if request.known.is_none() {
-            let observed = discovery.observed_at.ok_or("tree_digest_unavailable")?;
+            let observed = observed_at.ok_or("tree_digest_unavailable")?;
             unit.tree_digest = crate::executor::fs::scanned_tree_digest(
                 &unit.file_binding(),
                 home.as_ref(),

@@ -27,6 +27,7 @@ fn other_entry(name: &str, bytes: u64) -> CleanupEntry {
     let mut entry = entry(name, bytes);
     if let Some(evidence) = entry.rule.as_mut() {
         evidence.rule = other_reference();
+        evidence.tree_digest = None;
     }
     entry
 }

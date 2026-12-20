@@ -900,6 +900,8 @@ The families of Milestone 4 (owner decision of 2026-11-20) are in the registry: 
 
 **Admission:** No live operation holds a use lease. The producer has sealed the unit against further writes under Svalnir's internal protocol, required retention has elapsed, and the complete target set is bounded. An orphan requires reconciliation with operation state before eligibility; a filename alone cannot establish that it is abandoned.
 
+A full discovery for a permitted eviction must bind the metadata digest of each `temporary-v1` tree. A check of a known item keeps the original digest. The executor checks the current tree before it removes the first entry. The digest does not replace the lease check.
+
 This build has no producer of temporary items and no record of their use leases. The discovery for an eviction thus gives the rule a lease state that is not known, which blocks each item, and the fresh check before a step gives an unknown activity. The rule has no candidate that can be evicted until a build has the producer and the lease record.
 
 Sealing coordinates Svalnir's writers; it does not prevent another same-user process from modifying user-writable storage. The adapter still needs a tested confinement protocol and fresh identity checks within the specifically disposable namespace. A lifecycle marker or cooperative lease is not proof against an adversarial writer.
@@ -974,6 +976,8 @@ The layout is for a manual eviction only. The discovery for an automatic evictio
 ## 12. Additional developer integrations
 
 ### `project.dependency-directory`
+
+For an eviction, the discovery binds the metadata digest of each permitted layout to the plan. This check includes configured layouts. An incomplete measurement or an entry that changed during measurement prevents a plan for that root. Before removal, the executor compares the complete tree with the sealed digest. A nested rewrite can change this digest even when the size and entry count stay the same. The check of the project markers, Git state, active processes and protected content still applies.
 
 **Purpose:** Show the generated dependency, build, and cache directories of the projects of the user, which a package manager or a build tool makes again from the files of the project, with the evidence that a later manual removal needs.
 
@@ -1896,7 +1900,7 @@ A rule with a content allow-list, such as the children of a unit of `xcode.inact
 
 Use disposable fixtures and controlled writers on the supported macOS matrix. Do not validate rules by deleting real developer caches. The one exception is the owner host procedure of [VALIDATION.md](VALIDATION.md) section 13: it removes the output that a real producer made for disposable fixture projects, in the account of the owner, with a path exclusion for each other project of the root, and only the project owner starts it. Fixtures must exercise what can go wrong, not merely demonstrate that a directory disappears.
 
-[VALIDATION.md](VALIDATION.md) section 13 has the content of a promotion record and the host procedure for `xcode.inactive-derived-data`. The fixture tests of the repository run the path from the discovery to the removal with a fixture lifecycle state; they are not a promotion record, because no test of the repository runs a real producer.
+[VALIDATION.md](VALIDATION.md) section 13 has the content of a promotion record and the host procedure for `xcode.inactive-derived-data`. The fixture tests use a test lifecycle state. The Python test runs a real producer in an isolated project. It checks removal and regeneration but gives no release approval or support matrix.
 
 Automatic promotion requires all applicable gates plus compatible policy and action contracts. A regression disables the affected rule revision or supported combination while preserving history. Never respond to a failed gate by loosening exclusions or quietly switching to a broader deletion command.
 

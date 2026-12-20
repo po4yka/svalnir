@@ -485,7 +485,7 @@ Release approval names the artifact and supported scope, summarizes passed/faile
 
 The fixture tests of the repository run the path from the discovery of a rule to the removal, with a lifecycle state that only a test build can give: `crates/svalnir-agent/src/rules/eviction_tests.rs` (the discovery, the roots, and the process evidence), `crates/svalnir-agent/src/runtime/tests/eviction.rs` (the disk guard, the coordinator, and the filesystem executor), `crates/svalnir-agent/src/coordinator/tests/protection.rs` (the catalog at admission), and `crates/svalnir-cli/src/evict_tests.rs` (the `evict` mode and its apply). Each test writes its own files in a temporary directory, and its process evidence is a fixture.
 
-A case record of section 12 can name these tests for cases of `VAL-04` and `VAL-05`. No such record exists, so the tests are not recorded evidence for a family. They are also not a promotion record: no test runs a real producer, so no test shows the layout that a producer version makes, the lock behavior of its build system, or that the producer makes the data again.
+A case record of section 12 can name these tests for cases of `VAL-04` and `VAL-05`. No such record exists, so the tests are not recorded evidence for a family. The Python test in `crates/svalnir-cli/src/project_evict_tests.rs` runs the system Python in a temporary project. It checks that Python can rebuild its bytecode and virtual environment after an eviction. The test uses a fixture lifecycle, clock and process inventory. It cannot validate the producer activity checks or establish a supported version range. See the [validation commands](validation/README.md#python-project-outputs).
 
 ### Promotion record
 

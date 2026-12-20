@@ -534,8 +534,8 @@ pub(super) fn check_file_binding(
             && file
                 .rule
                 .as_ref()
-                .is_some_and(|rule| rule.id.as_str() == "xcode.inactive-derived-data")
-            && file.layout.as_deref() == Some("derived-data-project-v1"));
+                .zip(file.layout.as_deref())
+                .is_some_and(|(rule, layout)| rule.requires_eviction_digest(layout)));
     let class_agrees: bool = class.takes_file_target()
         && (file.tree_digest.is_some() == needs_tree
             || (matches!(class, ActionClass::MoveToTrash) && file.rule.is_none()));

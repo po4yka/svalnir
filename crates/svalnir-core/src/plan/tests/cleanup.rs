@@ -1164,7 +1164,7 @@ fn mode_and_clock_digests() -> Vec<(&'static str, ContentDigest)> {
             |entries| {
                 for entry in entries {
                     entry.rule = Some(RuleEvidence {
-                        tree_digest: None,
+                        tree_digest: Some(ContentDigest::of_bytes(entry.relative_entry.as_bytes())),
                         rule: rule_reference("r2"),
                         layout: LAYOUT.to_owned(),
                         eligibility: satisfied(),
@@ -1381,4 +1381,19 @@ fn the_outcome_has_one_json_encoding_and_reads_back() {
     assert_eq!(serde_json::to_string(&decoded).unwrap(), json);
     assert!(json.contains(r#""mode":{"kind":"cleanup","mode":"trash"}"#));
     assert!(json.contains(r#""reasons":[{"reason":"hard_protected"}]"#));
+}
+
+#[test]
+fn temporary_items_without_a_tree_version_cannot_be_sealed() {
+    let rule = rule();
+    let mut temp = entry("temp", 100);
+    temp.rule.as_mut().unwrap().tree_digest = None;
+    let outcome = build_cleanup_plan(
+        &Fixture::new().context(),
+        &request(ModeSelection::Evict { rule: Ok(&rule) }, &[temp]),
+    );
+    assert_eq!(
+        outcome.unwrap_err(),
+        PlanBuildError::Plan(PlanError::Binding)
+    );
 }

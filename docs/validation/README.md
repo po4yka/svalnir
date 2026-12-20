@@ -4,6 +4,18 @@ This directory has the promotion records of [VALIDATION.md](../VALIDATION.md#13-
 
 **Status:** No promotion record exists. [xcode.inactive-derived-data-r4.md](xcode.inactive-derived-data-r4.md) is an empty template, and each layout of each rule is `proposed`. [val-15-budget-proposal.md](val-15-budget-proposal.md) is a draft of the VAL-15 limits, with the measurements of 2026-12-02, that the owner has not approved.
 
+## Python project outputs
+
+On macOS with the developer tools, run this check from the workspace root.
+
+```sh
+build-gate -- cargo test --locked -p svalnir-cli --lib project_evict_tests
+```
+
+The test `python_outputs_are_removed_measured_and_rebuilt_from_the_same_sources` invokes `/usr/bin/python3` with isolated settings. It uses a temporary home and Git project. It compiles a module and creates a virtual environment without pip. It plans and applies the manual eviction of `__pycache__` and `.venv` through the coordinator, checks the original source and the recorded volume measurements, and runs Python again to rebuild both directories. The volume can gain or lose space during the operation. Only the signed difference of the two samples is an observed change.
+
+This test does not grant the `pycache` or `python-venv` layout a production mode. For each layout, record the tested versions, complete the applicable cases in [CLEANUP_RULES.md](../CLEANUP_RULES.md#15-verification-and-promotion) with real process evidence and obtain the owner approval required by section 13. Review the record with the declaration change. The Xcode procedure below applies only to Xcode.
+
 ## Owner checklist: promotion run of `xcode.inactive-derived-data`
 
 **Only the project owner runs this checklist**, on a host that the owner selects. The run removes files on that host. No contributor, automated agent, or test runner runs it, and no agent session runs a step of it for the owner.

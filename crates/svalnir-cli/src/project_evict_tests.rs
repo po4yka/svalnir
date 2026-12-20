@@ -1593,3 +1593,91 @@ fn projects_view_gives_one_row_for_each_repository() {
     }
     assert_eq!(result["truncated"], false);
 }
+
+#[test]
+fn python_outputs_are_removed_measured_and_rebuilt_from_the_same_sources() {
+    let world = World::manual();
+    let project = world.home.join("Code/python");
+    let source = b"def answer():\n    return 42\n";
+    world.write("Code/python/example.py", source);
+    world.write("Code/python/pyproject.toml", b"[project]\nname = 'trial'\n");
+    world.write("Code/python/.gitignore", b"/__pycache__/\n/.venv/\n");
+    world.repository("Code/python");
+    let bytecode = project.join("__pycache__");
+    let venv = project.join(".venv");
+    let regenerate = || {
+        for args in [
+            &["-I", "-S", "-m", "py_compile", "example.py"][..],
+            &["-I", "-S", "-m", "venv", "--without-pip", ".venv"][..],
+        ] {
+            let output = Command::new("/usr/bin/python3")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &world.home)
+                .env("TMPDIR", &world.home)
+                .current_dir(&project)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        assert!(venv.join("pyvenv.cfg").is_file());
+        assert!(venv.join("bin/python3").is_file());
+        assert!(bytecode.read_dir().unwrap().any(|entry| {
+            let path = entry.unwrap().path();
+            path.extension().is_some_and(|ext| ext == "pyc") && path.metadata().unwrap().len() > 0
+        }));
+    };
+    regenerate();
+    let (plan, result) = world.planned();
+    assert_eq!(
+        target_paths(&result),
+        [text(&venv), text(&bytecode)],
+        "{result}"
+    );
+    let applied = world.apply(&plan);
+    assert_eq!(applied.status, ExitStatus::Success, "{}", applied.stdout);
+    let operation = &applied.result()["operation"];
+    assert_eq!(operation["state"], "Completed", "{operation}");
+    assert_eq!(operation["effects"]["permanently_removed"], 2);
+    assert_eq!(operation["effects"]["moved_to_trash"], 0);
+    let effects = operation["resource_effects"].as_array().unwrap();
+    let [capacity] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(capacity["resource"], "capacity");
+    let before = &capacity["before"];
+    let after = &capacity["after"];
+    assert_eq!(before["scope"], after["scope"]);
+    let bytes = |sample: &Value| sample["value"].as_str().unwrap().parse::<i128>().unwrap();
+    let delta = bytes(after) - bytes(before);
+    assert_eq!(capacity["delta"], delta.to_string());
+    let history = json(&world.environment, &["history"]);
+    assert_eq!(
+        history.result()["records"][0]["resource_effects"],
+        operation["resource_effects"]
+    );
+    assert!(!bytecode.exists() && !venv.exists());
+    assert_eq!(std::fs::read(project.join("example.py")).unwrap(), source);
+    regenerate();
+}
+
+#[test]
+fn the_project_tree_rejects_a_same_length_rewrite_after_approval() {
+    let world = World::manual();
+    let app = world.node_project("changed");
+    let file = app.join("node_modules/left-pad/index.js");
+    let (plan, _) = world.planned();
+    let replacement = b"module.exports = 2;\n";
+    assert_eq!(std::fs::read(&file).unwrap().len(), replacement.len());
+    std::fs::write(&file, replacement).unwrap();
+    let applied = world.apply(&plan);
+    let operation = &applied.result()["operation"];
+    assert_eq!(operation["state"], "NoAction", "{operation}");
+    assert_eq!(operation["target_results"][0]["dispatch"], "not_submitted");
+    assert_eq!(
+        operation["target_results"][0]["failure"]["code"],
+        "tree_changed"
+    );
+    assert_eq!(std::fs::read(file).unwrap(), replacement);
+}

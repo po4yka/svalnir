@@ -256,7 +256,7 @@ fn entry(name: &str, bytes: u64) -> CleanupEntry {
         hard_protection: ProtectionFact::NotProtected,
         resolved_paths: Vec::new(),
         rule: Some(RuleEvidence {
-            tree_digest: None,
+            tree_digest: Some(crate::digest::ContentDigest::of_bytes(name.as_bytes())),
             rule: rule_reference("r1"),
             layout: LAYOUT.to_owned(),
             eligibility: satisfied(),

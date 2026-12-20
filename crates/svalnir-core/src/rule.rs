@@ -33,6 +33,18 @@ pub struct RuleRef {
     pub revision: RuleRevisionId,
 }
 
+impl RuleRef {
+    #[must_use]
+    pub fn requires_eviction_digest(&self, layout: &str) -> bool {
+        matches!(
+            (self.id.as_str(), layout),
+            ("xcode.inactive-derived-data", "derived-data-project-v1")
+                | ("svalnir.expired-temporary", "temporary-v1")
+                | ("project.dependency-directory", _)
+        )
+    }
+}
+
 wire_enum! {
     RuleMode {
         Inspection => "inspection",

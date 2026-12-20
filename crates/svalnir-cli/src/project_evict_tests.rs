@@ -1654,18 +1654,38 @@ fn python_outputs_are_removed_measured_and_rebuilt_from_the_same_sources() {
         work["removed_entries"],
         operation["work"]["removed_entries"]
     );
-    assert_eq!(capacity["resource"], "capacity");
-    let before = &capacity["before"];
-    let after = &capacity["after"];
-    assert_eq!(before["scope"], after["scope"]);
-    let bytes = |sample: &Value| sample["value"].as_str().unwrap().parse::<i128>().unwrap();
-    let delta = bytes(after) - bytes(before);
-    assert_eq!(capacity["delta"], delta.to_string());
-    let history = json(&world.environment, &["history"]);
-    assert_eq!(
-        history.result()["records"][0]["resource_effects"],
-        operation["resource_effects"]
+    let check_delta = |observation: &Value| {
+        assert_eq!(observation["resource"], "capacity");
+        let before = &observation["before"];
+        let after = &observation["after"];
+        assert_eq!(before["scope"], after["scope"]);
+        let bytes = |sample: &Value| sample["value"].as_str().unwrap().parse::<i128>().unwrap();
+        assert_eq!(
+            observation["delta"],
+            (bytes(after) - bytes(before)).to_string()
+        );
+    };
+    check_delta(capacity);
+    assert_eq!(capacity["after_sample"]["state"], "pending");
+    let id = operation["operation_id"].as_str().unwrap();
+    let shown = json(
+        &world.environment,
+        &["operations", "show", "--operation", id],
     );
+    let measured = &shown.result()["operation"]["resource_effects"];
+    let history = json(&world.environment, &["history"]);
+    let record = &history.result()["records"][0];
+    assert_eq!(record["operation_id"], id);
+    assert_eq!(record["resource_effects"], *measured);
+    assert_eq!(measured[1], *work);
+    let final_capacity = &measured[0];
+    check_delta(final_capacity);
+    assert_eq!(final_capacity["before"], capacity["before"]);
+    assert!(matches!(
+        final_capacity["after_sample"]["state"].as_str(),
+        Some("settled" | "not_settled")
+    ));
+    assert!(final_capacity["after_sample"]["samples"].as_u64().unwrap() >= 2);
     assert!(!bytecode.exists() && !venv.exists());
     assert_eq!(std::fs::read(project.join("example.py")).unwrap(), source);
     regenerate();

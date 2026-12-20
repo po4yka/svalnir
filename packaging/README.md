@@ -106,6 +106,10 @@ The `developer-id` and notarization steps were not run: the project has no Devel
 
 `SVALNIR_NOTARY_KEYCHAIN` names the keychain that has the profile, for example a temporary keychain of a CI job; with no value, `notarytool` uses the search list.
 
+### Signed upgrade check
+
+Set `SVALNIR_TEAM_ID` from the release configuration. Run `scripts/check-upgrade.sh INSTALLED.app CANDIDATE.app` on two unpacked, signed applications. The check requires the same Svalnir identity and team, valid bundle signatures and stapled tickets, the expected four code identities, and a higher numeric release version. It starts neither application. It cannot verify the state directory or the installed service. Use the candidate command `svalnir state check-upgrade` for the state check before replacement. See [the upgrade procedure](../docs/ARCHITECTURE.md).
+
 ### Signing of existing artifacts
 
 Owner decisions of 2026-12-02: the binaries archive keeps the four executables, and a second job of the release workflow, in a protected environment that holds the certificate, signs and notarizes the artifacts of the build job.

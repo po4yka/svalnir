@@ -121,6 +121,7 @@ run_step() {
         require shellcheck
         repo_files '*.sh' | xargs -0 -r shellcheck --
         scripts/package.sh --self-test
+        scripts/check-upgrade.sh --self-test
         ;;
     design)
         require perl

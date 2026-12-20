@@ -42,7 +42,7 @@
 70 crates/svalnir-agent/src/client/setup.rs
 134 crates/svalnir-agent/src/client/state.rs
 12 crates/svalnir-agent/src/client/state_tests.rs
-94 crates/svalnir-agent/src/client/storage.rs
+92 crates/svalnir-agent/src/client/storage.rs
 99 crates/svalnir-agent/src/controller/authority.rs
 61 crates/svalnir-agent/src/controller/mod.rs
 422 crates/svalnir-agent/src/controller/model.rs
@@ -324,7 +324,7 @@
 73 crates/svalnir-agent/src/store/migration.rs
 170 crates/svalnir-agent/src/store/mod.rs
 23 crates/svalnir-agent/src/store/query.rs
-88 crates/svalnir-agent/src/store/retention.rs
+71 crates/svalnir-agent/src/store/retention.rs
 83 crates/svalnir-agent/src/store/sample.rs
 69 crates/svalnir-agent/src/store/scan.rs
 33 crates/svalnir-agent/src/store/tests.rs

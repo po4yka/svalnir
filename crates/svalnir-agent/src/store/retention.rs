@@ -6,13 +6,13 @@
 
 use std::time::Duration;
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::time::WallTime;
 
-use super::Store;
 use super::error::StoreError;
 use super::query::wall_parts;
+use super::{ScanRecord, Store};
 
 /// The number of samples that one retention transaction deletes.
 const SAMPLE_BATCH: u32 = 500;
@@ -73,7 +73,7 @@ pub struct RetentionReport {
     /// The samples that the size rule deleted.
     pub samples_deleted_by_size: EntryCount,
     /// The scan records that the size rule deleted. The size rule deletes a
-    /// scan record only when no sample remains.
+    /// scan record only when a newer one covers the same root.
     pub scans_deleted_by_size: EntryCount,
     /// The used size of the database after the run.
     pub used_size: Bytes,
@@ -89,9 +89,9 @@ pub struct RetentionReport {
 impl Store {
     /// Applies the retention policy at the wall-clock time `now`.
     ///
-    /// The age rule runs first. The size rule then deletes the saved scans
-    /// other than the newest one, oldest first, then the oldest metric
-    /// samples, and the newest saved scan only when no sample remains. Retention is best effort: the hard limit of
+    /// The age rule runs first. The size rule keeps the newest scan and the
+    /// newest complete scan of each root. It deletes older scans first, then
+    /// the oldest metric samples except for the newest 64. The hard limit of
     /// `StoreOptions::max_database_size` stays in effect when retention
     /// does not run or cannot reach its target.
     ///
@@ -146,52 +146,38 @@ impl Store {
         let mut used_size: Bytes = self.size()?.used;
         let mut size_target_met: bool = true;
         if let Some(target) = policy.max_used_size {
-            // The order of deletion: the older saved scans, then the metric
-            // samples, then the newest saved scan. One saved scan with its
-            // directory index can be tens of MiB, so a scan record goes
-            // before the metric history, which the capacity history and the
-            // estimate of the time to a threshold need as a series. The
-            // newest scan stays while samples remain: it is the scan that a
-            // client shows.
-            let mut phase: SizePhase = SizePhase::OlderScans;
+            let mut scans = true;
             while used_size > target {
                 if budget == 0 {
                     work_remaining = true;
                     break;
                 }
-                let deleted: usize = match phase {
-                    SizePhase::OlderScans => {
-                        if self.scan_count()?.get() <= 1 {
-                            phase = SizePhase::Samples;
-                            continue;
-                        }
-                        self.delete_oldest_scan()?
+                if scans {
+                    let deleted = discard_superseded(&self.connection, None, 1)?;
+                    if deleted == 0 {
+                        scans = false;
+                        continue;
                     }
-                    SizePhase::Samples => self
+                    scans_by_size = add(scans_by_size, deleted);
+                } else {
+                    let deleted = self
                         .connection
                         .prepare_cached(
-                            "DELETE FROM metric_sample WHERE id IN (\
-                     SELECT id FROM metric_sample \
-                     ORDER BY captured_unix_s, captured_subsec_ns, id LIMIT ?1)",
+                            "DELETE FROM metric_sample WHERE id IN (
+                             SELECT id FROM metric_sample
+                             WHERE (captured_unix_s, captured_subsec_ns, id) < (
+                                 SELECT captured_unix_s, captured_subsec_ns, id FROM metric_sample
+                                 ORDER BY captured_unix_s DESC, captured_subsec_ns DESC, id DESC
+                                 LIMIT 1 OFFSET 63)
+                             ORDER BY captured_unix_s, captured_subsec_ns, id LIMIT ?1)",
                         )?
-                        .execute(params![SAMPLE_BATCH])?,
-                    SizePhase::LastScan => self.delete_oldest_scan()?,
-                };
+                        .execute(params![SAMPLE_BATCH])?;
+                    if deleted == 0 {
+                        break;
+                    }
+                    samples_by_size = add(samples_by_size, deleted);
+                }
                 budget -= 1;
-                if deleted == 0 {
-                    match phase {
-                        SizePhase::OlderScans => phase = SizePhase::Samples,
-                        SizePhase::Samples => phase = SizePhase::LastScan,
-                        SizePhase::LastScan => break,
-                    }
-                    continue;
-                }
-                match phase {
-                    SizePhase::Samples => samples_by_size = add(samples_by_size, deleted),
-                    SizePhase::OlderScans | SizePhase::LastScan => {
-                        scans_by_size = add(scans_by_size, deleted);
-                    }
-                }
                 used_size = self.size()?.used;
             }
             size_target_met = used_size <= target;
@@ -208,35 +194,41 @@ impl Store {
     }
 }
 
-/// The step of the size rule of the retention.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SizePhase {
-    /// The saved scans other than the newest one, oldest first.
-    OlderScans,
-    /// The metric samples, oldest first.
-    Samples,
-    /// The newest saved scan.
-    LastScan,
+pub(super) fn discard_superseded(
+    connection: &Connection,
+    replacement: Option<&ScanRecord>,
+    limit: u32,
+) -> Result<usize, StoreError> {
+    let started = replacement.map(|scan| wall_parts(scan.started_at));
+    let query = "WITH scans AS (
+        SELECT scan_id, root, started_unix_s, started_subsec_ns,
+               json_extract(result, '$.coverage') IS 'complete' AS complete
+        FROM scan_record
+        UNION ALL
+        SELECT ?1, ?2, ?3, ?4, json_extract(?5, '$.coverage') IS 'complete' WHERE ?1 IS NOT NULL
+    ), ranked AS (
+        SELECT scan_id, started_unix_s, started_subsec_ns,
+               row_number() OVER (PARTITION BY root ORDER BY started_unix_s DESC,
+                   started_subsec_ns DESC, scan_id DESC) AS recency,
+               row_number() OVER (PARTITION BY root ORDER BY complete DESC, started_unix_s DESC,
+                   started_subsec_ns DESC, scan_id DESC) AS best
+        FROM scans
+    )
+    DELETE FROM scan_record WHERE scan_id IN (
+        SELECT scan_id FROM ranked WHERE recency > 1 AND best > 1 AND scan_id IS NOT ?1
+        ORDER BY started_unix_s, started_subsec_ns, scan_id LIMIT ?6
+    )";
+    Ok(connection.prepare_cached(query)?.execute(params![
+        replacement.map(|scan| scan.scan_id.as_str()),
+        replacement.map(|scan| scan.root.as_bytes()),
+        started.map(|time| time.0),
+        started.map(|time| time.1),
+        replacement.map(|scan| scan.result_json.as_str()),
+        limit,
+    ])?)
 }
 
 impl Store {
-    /// Deletes the oldest saved scan record with its directory index, and
-    /// returns the number of deleted records: 0 or 1.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error.
-    pub fn delete_oldest_scan(&mut self) -> Result<usize, StoreError> {
-        Ok(self
-            .connection
-            .prepare_cached(
-                "DELETE FROM scan_record WHERE scan_id IN (\
-             SELECT scan_id FROM scan_record \
-             ORDER BY started_unix_s, started_subsec_ns, scan_id LIMIT 1)",
-            )?
-            .execute([])?)
-    }
-
     /// The number of metric samples taken before `before`.
     ///
     /// # Errors

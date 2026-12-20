@@ -155,6 +155,15 @@ impl Store {
         record: &ScanRecord,
         rows: &[DirectoryRow],
     ) -> Result<(), StoreError> {
+        self.save_indexed(record, rows, 0)
+    }
+
+    pub(crate) fn save_indexed(
+        &mut self,
+        record: &ScanRecord,
+        rows: &[DirectoryRow],
+        reclaim_limit: u32,
+    ) -> Result<(), StoreError> {
         check_rows(rows)?;
         if record.result_json.len() > MAX_SCAN_RESULT_BYTES {
             return Err(StoreError::ScanResultTooLarge {
@@ -162,9 +171,31 @@ impl Store {
                 limit: MAX_SCAN_RESULT_BYTES,
             });
         }
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut reclaim = 0;
+        loop {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut more = reclaim < reclaim_limit;
+            if reclaim > 0 {
+                let deleted =
+                    super::retention::discard_superseded(&transaction, Some(record), reclaim)?;
+                more &= u32::try_from(deleted) == Ok(reclaim);
+            }
+            match Self::write_indexed(transaction, record, rows) {
+                Err(StoreError::Full(_)) if more => {
+                    reclaim = (reclaim * 2).max(1).min(reclaim_limit);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn write_indexed(
+        transaction: rusqlite::Transaction<'_>,
+        record: &ScanRecord,
+        rows: &[DirectoryRow],
+    ) -> Result<(), StoreError> {
         super::scan::insert_record(&transaction, record)?;
         {
             let mut insert = transaction.prepare_cached(

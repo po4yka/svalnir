@@ -378,16 +378,14 @@ pub fn save_scan(
 
 /// The largest number of older saved scans that one save deletes to make
 /// room for a new scan.
-const MAX_SCANS_DELETED_FOR_ROOM: usize = 64;
+const MAX_SCANS_DELETED_FOR_ROOM: u32 = 64;
 
 /// Saves `record` with the rows of its directory index in one transaction.
 ///
-/// When the size limit of the store refuses the save, the oldest saved
-/// scans are deleted one at a time, at most
-/// `MAX_SCANS_DELETED_FOR_ROOM`, and the save is tried again: a new scan
-/// replaces an older one, and the metric samples stay. With no older scan
-/// left, the record is saved with no index, and a reader of the record
-/// finds no row of its index. Returns whether the index was saved.
+/// On a full store, each retry replaces up to 64 superseded scans in the
+/// same transaction as the new scan. If the index does not fit, a separate
+/// attempt saves only the record. Returns whether the index was saved.
+///
 ///
 /// # Errors
 ///
@@ -398,25 +396,13 @@ pub fn insert_with_index(
     record: &ScanRecord,
     rows: &[DirectoryRow],
 ) -> Result<bool, StoreError> {
-    let mut deleted: usize = 0;
-    loop {
-        let saved: Result<bool, StoreError> = if rows.is_empty() {
-            store.insert_scan(record).map(|()| false)
-        } else {
-            store.insert_scan_with_index(record, rows).map(|()| true)
-        };
-        match saved {
-            Err(StoreError::Full(_))
-                if deleted < MAX_SCANS_DELETED_FOR_ROOM && store.delete_oldest_scan()? > 0 =>
-            {
-                deleted += 1;
-            }
-            Err(StoreError::Full(_)) if !rows.is_empty() => {
-                store.insert_scan(record)?;
-                return Ok(false);
-            }
-            other => return other,
+    match store.save_indexed(record, rows, MAX_SCANS_DELETED_FOR_ROOM) {
+        Ok(()) => Ok(!rows.is_empty()),
+        Err(StoreError::Full(_)) if !rows.is_empty() => {
+            store.save_indexed(record, &[], MAX_SCANS_DELETED_FOR_ROOM)?;
+            Ok(false)
         }
+        Err(error) => Err(error),
     }
 }
 

@@ -171,6 +171,10 @@ The `[scan]` table (owner decision of 2026-11-30, backlog task `ACC-04`) holds t
 
 The key reads like the other keys of the document, from the configuration revision in effect, and it applies to `svalnir scan` and to the scan of the Storage screen, so the CLI and the window agree. With no revision in effect, or with a revision that has no key, the template value `[]` applies: each guarded folder is left out. A key that is absent from the revision in effect is also "no choice yet": the Storage screen then shows one step that lists the three folders, with a checkbox for each, before the first scan of the home directory. Each write of the choice is a new configuration document that goes through validation and the activation of `config apply`, as the exclusion editor of section 12 does; the window writes no other record. A scan whose root is a guarded folder or a directory in one opens it: the user asked for that folder. The key gives no authority and changes no protection: it decides only what a scan opens, and the consent-gated areas of Full Disk Access stay closed without that access. `config show` gives the table as `scan`, with `guarded_folders` as a list of strings. This build has the key in code; no host run examined it.
 
+### Scan retention
+
+A size limit preserves the newest scan and the newest complete scan for each root, and the latest 64 metric rows. Age limits still apply. When a new scan does not fit, the store can replace up to 64 superseded scans. It removes them and writes the new record and directory index in one transaction. If the index does not fit, a new transaction tries the record alone. A failed replacement keeps the previous records and indexes.
+
 ### Scheduled storage readings
 
 Only the active revision can start background work. A proposal file cannot start it.

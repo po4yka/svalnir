@@ -839,7 +839,7 @@ fn retention_by_size_deletes_the_older_scans_then_the_oldest_samples() {
     assert_eq!(after.file, before.file);
     assert!(after.free > Bytes::ZERO);
 
-    // A target that the store cannot reach deletes all history and tells so.
+    // An unreachable target keeps each baseline and the newest samples.
     let policy = RetentionPolicy {
         max_age: None,
         max_used_size: Some(before.page_size),
@@ -847,9 +847,9 @@ fn retention_by_size_deletes_the_older_scans_then_the_oldest_samples() {
     };
     let report = store.apply_retention(at(5000), &policy).unwrap();
     assert!(!report.size_target_met);
-    assert_eq!(report.scans_deleted_by_size, EntryCount::new(1));
-    assert_eq!(store.sample_count().unwrap(), EntryCount::ZERO);
-    assert_eq!(store.scan_count().unwrap(), EntryCount::ZERO);
+    assert_eq!(report.scans_deleted_by_size, EntryCount::ZERO);
+    assert_eq!(store.sample_count().unwrap(), EntryCount::new(64));
+    assert_eq!(store.scan_count().unwrap(), EntryCount::new(1));
 }
 
 #[test]
@@ -962,6 +962,107 @@ fn a_scan_that_does_not_fit_replaces_older_scans_and_keeps_the_samples() {
         StoreError::Full(_)
     ));
     assert_eq!(store.sample_count().unwrap(), EntryCount::new(1));
+}
+
+#[test]
+fn a_failed_scan_replacement_preserves_every_snapshot_and_index() {
+    let directory = TempDir::new();
+    let limited = StoreOptions {
+        max_database_size: Some(Bytes::new(48 * 4096)),
+        ..options()
+    };
+    let mut store = Store::open(&directory.database(), &limited).unwrap();
+    let previous = scan_record("first", 1);
+    let latest = scan_record("second", 2);
+    let index = [directory_row(0, None, b"", 4096)];
+    store.insert_scan_with_index(&previous, &index).unwrap();
+    store.insert_scan_with_index(&latest, &index).unwrap();
+    let mut incoming = scan_record("too-large", 3);
+    incoming.result_json = format!(r#""{}""#, "x".repeat(256 * 1024));
+    assert!(matches!(
+        crate::client::storage::insert_with_index(&mut store, &incoming, &index),
+        Err(StoreError::Full(_))
+    ));
+    drop(store);
+    let store = Store::open_read_only(&directory.database()).unwrap();
+    assert_eq!(store.scan_count().unwrap(), EntryCount::new(2));
+    for record in [previous, latest] {
+        assert_eq!(store.scan_directories(&record.scan_id).unwrap(), index);
+        assert_eq!(store.scan(&record.scan_id).unwrap().as_ref(), Some(&record));
+    }
+}
+
+#[test]
+fn a_saved_scan_does_not_displace_the_only_scan_of_another_root() {
+    let mut store = Store::open_in_memory(&StoreOptions {
+        max_database_size: Some(Bytes::new(48 * 4096)),
+        ..options()
+    })
+    .unwrap();
+    let mut previous = scan_record("other-root", 1);
+    previous.root = LosslessPath::from_path(Path::new("/Users/example/Projects")).unwrap();
+    previous.result_json = format!(r#""{}""#, "x".repeat(60 * 1024));
+    store.insert_scan(&previous).unwrap();
+    let mut older = scan_record("older", 2);
+    older.result_json.clone_from(&previous.result_json);
+    store.insert_scan(&older).unwrap();
+    let mut incoming = scan_record("replacement", 3);
+    incoming.result_json.clone_from(&previous.result_json);
+    crate::client::storage::insert_with_index(&mut store, &incoming, &[]).unwrap();
+    assert_eq!(
+        store.scan(&previous.scan_id).unwrap().as_ref(),
+        Some(&previous)
+    );
+    assert_eq!(
+        store.scan(&incoming.scan_id).unwrap().as_ref(),
+        Some(&incoming)
+    );
+    assert!(store.scan(&older.scan_id).unwrap().is_none());
+}
+
+#[test]
+fn retention_keeps_the_latest_complete_baseline_when_a_newer_scan_is_partial() {
+    let mut store = memory();
+    let mut complete = scan_record("complete", 1);
+    complete.result_json = r#"{"coverage":"complete"}"#.to_owned();
+    let mut partial = scan_record("partial", 2);
+    partial.result_json = r#"{"coverage":"partial"}"#.to_owned();
+    let mut other = scan_record("other-root", 3);
+    other.root = LosslessPath::from_path(Path::new("/Users/example/Projects")).unwrap();
+    for record in [&complete, &partial, &other] {
+        store.insert_scan(record).unwrap();
+    }
+    let policy = RetentionPolicy {
+        max_used_size: Some(Bytes::new(4096)),
+        ..RetentionPolicy::default()
+    };
+    let report = store.apply_retention(at(100), &policy).unwrap();
+    assert!(!report.size_target_met);
+    assert!(!report.work_remaining);
+    assert_eq!(report.scans_deleted_by_size, EntryCount::ZERO);
+    assert_eq!(store.scan_count().unwrap(), EntryCount::new(3));
+}
+
+#[test]
+fn dropping_an_oversize_index_does_not_commit_failed_evictions() {
+    let mut store = Store::open_in_memory(&StoreOptions {
+        max_database_size: Some(Bytes::new(48 * 4096)),
+        ..options()
+    })
+    .unwrap();
+    let previous = scan_record("previous", 1);
+    let incoming = scan_record("latest", 2);
+    let index = [directory_row(0, None, b"", 4096)];
+    store.insert_scan_with_index(&previous, &index).unwrap();
+    let mut huge = index.clone();
+    huge[0].sums = Some(format!(r#""{}""#, "x".repeat(256 * 1024)));
+    assert!(!crate::client::storage::insert_with_index(&mut store, &incoming, &huge).unwrap());
+    assert_eq!(store.scan_count().unwrap(), EntryCount::new(2));
+    assert_eq!(store.scan_directories(&previous.scan_id).unwrap(), index);
+    assert_eq!(
+        store.scan_directory_count(&incoming.scan_id).unwrap(),
+        EntryCount::ZERO
+    );
 }
 
 #[test]

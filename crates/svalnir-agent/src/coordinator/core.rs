@@ -789,6 +789,41 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         self.admit(plan, request, &time)
     }
 
+    fn executable_mode(plan: &Plan, request: &ApplyRequest) -> Result<PlanMode, Box<ActionError>> {
+        let plan_id = &plan.plan_id;
+        let Some(mode) = mode_of(plan) else {
+            return Err(Box::new(admission_error(
+                code::PLAN_NOT_EXECUTABLE,
+                ErrorFamily::Request,
+                plan_id,
+            )));
+        };
+        if request.principal.role == svalnir_core::action::ClientRole::CodingAgent
+            && matches!(
+                mode,
+                PlanMode::Cleanup(
+                    svalnir_core::plan::CleanupMode::Permanent
+                        | svalnir_core::plan::CleanupMode::Restore
+                )
+            )
+        {
+            return Err(Box::new(admission_error(
+                "coding_agent_not_permitted",
+                ErrorFamily::Authority,
+                plan_id,
+            )));
+        }
+        // Milestone 2 calls no helper.
+        if !matches!(plan.executor, ExecutorRole::User) {
+            return Err(Box::new(admission_error(
+                code::HELPER_NOT_AVAILABLE,
+                ErrorFamily::Request,
+                plan_id,
+            )));
+        }
+        Ok(mode)
+    }
+
     /// The checks of an apply request that reserve nothing. `Ok(Some)` is
     /// the operation of an earlier apply of the plan in this lifetime.
     fn check_request(
@@ -867,36 +902,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 }
             }
         }
-        let Some(mode) = mode_of(plan) else {
-            return Err(Box::new(admission_error(
-                code::PLAN_NOT_EXECUTABLE,
-                ErrorFamily::Request,
-                plan_id,
-            )));
-        };
-        if request.principal.role == svalnir_core::action::ClientRole::CodingAgent
-            && matches!(
-                mode,
-                PlanMode::Cleanup(
-                    svalnir_core::plan::CleanupMode::Permanent
-                        | svalnir_core::plan::CleanupMode::Restore
-                )
-            )
-        {
-            return Err(Box::new(admission_error(
-                "coding_agent_not_permitted",
-                ErrorFamily::Authority,
-                plan_id,
-            )));
-        }
-        // Milestone 2 calls no helper.
-        if !matches!(plan.executor, ExecutorRole::User) {
-            return Err(Box::new(admission_error(
-                code::HELPER_NOT_AVAILABLE,
-                ErrorFamily::Request,
-                plan_id,
-            )));
-        }
+        let mode = Self::executable_mode(plan, request)?;
         self.check_revisions(plan, &request.approval, mode, time)?;
         self.authorize_each(
             plan,

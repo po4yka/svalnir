@@ -653,7 +653,12 @@ impl MainWindow {
 pub const fn topics_of(screen: Screen) -> &'static [Topic] {
     match screen {
         Screen::Overview => &[Topic::Controller, Topic::Trash],
-        Screen::Storage => &[Topic::Controller, Topic::Trash, Topic::History],
+        Screen::Storage => &[
+            Topic::Controller,
+            Topic::Trash,
+            Topic::History,
+            Topic::Storage,
+        ],
         Screen::Memory => &[Topic::Memory, Topic::Processes, Topic::Controller],
         Screen::Applications => &[Topic::Processes, Topic::Sessions, Topic::Controller],
         Screen::Automation => &[Topic::Automation, Topic::Controller],

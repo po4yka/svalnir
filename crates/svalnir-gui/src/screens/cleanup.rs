@@ -1067,6 +1067,17 @@ fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Toke
     };
     block
         .child(caption("cleanup-growth-status", status, tokens))
+        .children(model.growth_checked_at.map(|at| {
+            caption(
+                "cleanup-checked-at",
+                format!(
+                    "Growth and forecast last checked {} {}",
+                    crate::ui::data_state::date_text(at, None),
+                    crate::viz::session::clock_seconds_text(at, None)
+                ),
+                tokens,
+            )
+        }))
         .child(caption(
             "cleanup-warning-forecast",
             warning_text(&model.warning_forecast),

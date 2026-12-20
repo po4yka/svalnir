@@ -152,6 +152,7 @@ pub enum Topic {
     /// The Trash reading. It scans the Trash with a bound, so the model
     /// reads it at most once in [`TRASH_INTERVAL`], not at each poll.
     Trash,
+    Storage,
 }
 
 /// The count in the confirmation of a deletion of the history
@@ -177,6 +178,22 @@ pub fn trash_read_due(last: Option<SystemTime>, now: SystemTime) -> bool {
         now.duration_since(last)
             .map_or(true, |age| age >= TRASH_INTERVAL)
     })
+}
+
+fn monitoring_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|at| {
+        now.duration_since(at)
+            .map_or(true, |age| age >= Duration::from_secs(60))
+    })
+}
+
+#[test]
+fn monitoring_rechecks_on_a_clock_change_and_at_one_minute() {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(20);
+    assert!(monitoring_due(None, at));
+    assert!(!monitoring_due(Some(at), at + Duration::from_secs(59)));
+    assert!(monitoring_due(Some(at), at + Duration::from_secs(60)));
+    assert!(monitoring_due(Some(at), SystemTime::UNIX_EPOCH));
 }
 
 /// The value of a read that can fail as a whole.
@@ -374,6 +391,8 @@ pub struct AppModel {
     pub growth_days: u32,
     pub growth: Loadable<Vec<svalnir_agent::store::RuleGrowth>>,
     growth_run: u64,
+    growth_pending: bool,
+    pub growth_checked_at: Option<SystemTime>,
     /// The options of each cleanup rule, and the plan dialog that is open.
     pub cleanup_book: CleanupBook,
     /// The path exclusions of the configuration in effect, with their
@@ -507,6 +526,8 @@ impl AppModel {
             growth_days: 7,
             growth: Loadable::Loading,
             growth_run: 0,
+            growth_pending: false,
+            growth_checked_at: None,
             cleanup_book: CleanupBook::default(),
             exclusions: Loadable::Loading,
             inspection: Inspection::Idle,
@@ -1166,9 +1187,13 @@ impl AppModel {
     }
 
     pub fn read_growth(&mut self, days: u32, cx: &mut Context<Self>) {
-        self.warning_forecast = Loadable::Loading;
-        self.growth_days = days;
-        self.growth = Loadable::Loading;
+        if self.growth_days != days {
+            self.growth = Loadable::Loading;
+            self.growth_days = days;
+        } else if self.growth_pending {
+            return;
+        }
+        self.growth_pending = true;
         self.growth_run = self.growth_run.wrapping_add(1);
         let run = self.growth_run;
         let source = Arc::clone(&self.source);
@@ -1181,6 +1206,8 @@ impl AppModel {
             let _alive = this
                 .update(cx, |model, cx| {
                     if model.growth_run == run {
+                        model.growth_pending = false;
+                        model.growth_checked_at = Some(SystemTime::now());
                         model.growth = loaded(result);
                         model.warning_forecast = loaded(forecast);
                         cx.notify();
@@ -1784,6 +1811,11 @@ impl AppModel {
                         model.history_records = Loadable::Ready(Arc::new(result));
                     }
                 ),
+                Topic::Storage => {
+                    if probes || monitoring_due(self.growth_checked_at, SystemTime::now()) {
+                        self.read_growth(self.growth_days, cx);
+                    }
+                }
                 Topic::Trash => {
                     let now: SystemTime = SystemTime::now();
                     if !self.in_flight.trash && trash_read_due(self.trash_read_at, now) {

@@ -21,6 +21,7 @@ use svalnir_core::time::MonotonicNanos;
 
 use super::core::{Active, Coordinator};
 use super::ports::CoordinatorJournal;
+use crate::journal::OperationJournalError;
 
 /// The bounds of the repeated after-sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,8 @@ impl Default for AfterSampleLimits {
 /// takes again at one time. An operation above it is not settled.
 pub const MAX_SETTLING_OPERATIONS: usize = 16;
 
+const MAX_SAMPLE_WRITE_RETRIES: u8 = 2;
+
 /// One settled operation whose after-sample is not settled yet.
 #[derive(Debug)]
 pub(super) struct Settling {
@@ -59,6 +62,8 @@ pub(super) struct Settling {
     baseline: Vec<(VolumeId, Observation<Bytes>)>,
     effects: Vec<ResourceEffect>,
     samples: u32,
+    write_failures: u8,
+    already_degraded: bool,
     due: MonotonicNanos,
 }
 
@@ -132,6 +137,8 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             baseline: active.baseline.capacity.clone(),
             effects: active.effects.clone(),
             samples: 1,
+            write_failures: 0,
+            already_degraded: active.degraded,
             due: later(now, self.after_sample_limits.interval),
         });
     }
@@ -162,6 +169,10 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             }
             worked = true;
             let mut entry: Settling = self.settling.swap_remove(index);
+            if entry.write_failures != 0 {
+                self.write_after_sample(entry, Some(now));
+                continue;
+            }
             let mut stable: bool = true;
             for (position, (volume, before)) in entry.baseline.iter().enumerate() {
                 let Some(ResourceEffect::Capacity(earlier)) = entry.effects.get(position) else {
@@ -200,7 +211,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 // only after the entries before it, and it is not due.
                 continue;
             }
-            self.write_after_sample(&entry);
+            self.write_after_sample(entry, Some(now));
         }
         let next: Option<MonotonicNanos> = self.settling.iter().map(|entry| entry.due).min();
         (worked, next)
@@ -212,14 +223,16 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// coordinator; [`Coordinator::shutdown`] calls it first.
     pub fn end_after_samples(&mut self) {
         for mut entry in std::mem::take(&mut self.settling) {
-            mark(
-                &mut entry.effects,
-                AfterSample {
-                    state: AfterSampleState::NotSettled,
-                    samples: entry.samples,
-                },
-            );
-            self.write_after_sample(&entry);
+            if entry.write_failures == 0 {
+                mark(
+                    &mut entry.effects,
+                    AfterSample {
+                        state: AfterSampleState::NotSettled,
+                        samples: entry.samples,
+                    },
+                );
+            }
+            self.write_after_sample(entry, None);
         }
     }
 
@@ -227,23 +240,39 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// the board. A failed write leaves the earlier record, whose state is
     /// `pending`: a reader takes a `pending` record of a stopped coordinator
     /// as not settled.
-    fn write_after_sample(&mut self, entry: &Settling) {
-        if self
+    fn write_after_sample(&mut self, mut entry: Settling, now: Option<MonotonicNanos>) {
+        let saved = self
             .journal
-            .record_resource_effects(&entry.operation_id, &entry.effects)
-            .is_err()
-        {
+            .record_resource_effects(&entry.operation_id, &entry.effects);
+        if let Err(error) = &saved {
+            if matches!(
+                error,
+                OperationJournalError::Busy(_)
+                    | OperationJournalError::Full(_)
+                    | OperationJournalError::Io(_)
+            ) && entry.write_failures < MAX_SAMPLE_WRITE_RETRIES
+                && let Some(next) =
+                    now.and_then(|time| time.checked_add(self.after_sample_limits.interval))
+            {
+                entry.write_failures += 1;
+                entry.due = next;
+                self.board.replace_effects(&entry.operation_id, None, true);
+                self.settling.push(entry);
+                return;
+            }
             tracing::warn!(
                 operation = entry.operation_id.as_str(),
                 "the journal did not take the settled after-sample"
             );
         }
+        let degraded = entry.already_degraded || saved.is_err();
         self.board
-            .replace_effects(&entry.operation_id, &entry.effects);
+            .replace_effects(&entry.operation_id, Some(&entry.effects), degraded);
         // A parked operation, for example an `UnknownOutcome` one, keeps
         // its view; a later view of it has the final effects.
         if let Some(parked) = self.parked.get_mut(&entry.operation_id) {
             parked.effects.clone_from(&entry.effects);
+            parked.degraded = degraded;
         }
     }
 }

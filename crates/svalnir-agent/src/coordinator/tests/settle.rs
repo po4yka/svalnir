@@ -349,3 +349,88 @@ fn an_interval_of_zero_takes_one_sample_in_each_step() {
         calls + 1
     );
 }
+
+#[test]
+fn sqlite_busy_preserves_the_frozen_sample_and_retries_only_its_write() {
+    let (bench, mut coordinator, id, first) =
+        removal(&[Some(1_000), Some(1_400), Some(1_450), Some(9_999)]);
+    let mut blocker = rusqlite::Connection::open(&bench.tree.database).unwrap();
+    let lock = blocker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    bench.clock.advance(2 * SECOND);
+    let (_, next) = coordinator.sample_after(bench.clock.reading().clock.now);
+    assert_eq!(next.unwrap().get(), bench.clock.now() + 2 * SECOND);
+    let pending = coordinator.operation(&id).unwrap().unwrap();
+    assert!(pending.degraded_recording);
+    assert_eq!(pending.operation, first.operation);
+    assert_eq!(
+        coordinator.journal().inner.resource_effects(&id).unwrap(),
+        first.resource_effects
+    );
+    lock.rollback().unwrap();
+    let final_view = settle_samples(&mut coordinator, &bench.clock, &id);
+    assert!(!final_view.degraded_recording);
+    assert_eq!(final_view.operation, first.operation);
+    assert_eq!(
+        capacity(&final_view.resource_effects),
+        (
+            Some(1_450),
+            ByteDelta::new(450).ok(),
+            AfterSample {
+                state: AfterSampleState::Settled,
+                samples: 2
+            }
+        )
+    );
+    assert_eq!(
+        open_journal(&bench.tree.database)
+            .resource_effects(&id)
+            .unwrap(),
+        final_view.resource_effects
+    );
+    assert_eq!(bench.measurements.0.lock().unwrap().capacity_calls, 3);
+    assert_eq!(bench.intents(), 1);
+    assert_eq!(coordinator.step().wake_at, None);
+}
+
+#[test]
+fn persistent_full_journal_bounds_writes_without_resampling_or_replaying() {
+    let (bench, mut coordinator, id, first) = removal(&[Some(1_000), Some(1_400), Some(1_450)]);
+    bench.fail(super::support::FailPoint::EffectsFull);
+    let started = bench.clock.now();
+    let view = settle_samples(&mut coordinator, &bench.clock, &id);
+    assert_eq!(bench.clock.now(), started + 6 * SECOND);
+    assert!(view.degraded_recording);
+    assert_eq!(view.operation, first.operation);
+    assert_eq!(bench.measurements.0.lock().unwrap().capacity_calls, 3);
+    assert_eq!(bench.intents(), 1);
+    assert_eq!(coordinator.step().wake_at, None);
+    assert_eq!(
+        open_journal(&bench.tree.database)
+            .resource_effects(&id)
+            .unwrap(),
+        first.resource_effects
+    );
+}
+
+#[test]
+fn shutdown_flushes_the_final_sample_without_changing_its_state() {
+    let (bench, mut coordinator, id, _) = removal(&[Some(1_000), Some(1_400), Some(1_450)]);
+    bench.fail(super::support::FailPoint::EffectsFull);
+    bench.clock.advance(2 * SECOND);
+    assert!(coordinator.step().wake_at.is_some());
+    bench.heal();
+    drop(coordinator.shutdown().unwrap());
+    let effects = open_journal(&bench.tree.database)
+        .resource_effects(&id)
+        .unwrap();
+    assert_eq!(
+        capacity(&effects).2,
+        AfterSample {
+            state: AfterSampleState::Settled,
+            samples: 2
+        }
+    );
+    assert_eq!(bench.measurements.0.lock().unwrap().capacity_calls, 3);
+}

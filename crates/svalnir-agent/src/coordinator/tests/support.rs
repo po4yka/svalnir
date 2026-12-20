@@ -1500,6 +1500,7 @@ pub(super) enum FailPoint {
     CompleteRequest,
     PersistVolatile,
     RecordEffects,
+    EffectsFull,
     /// `recovery_records` gives each consumed dispatch with no outcome
     /// the position `Submitted`, so that the result of the evidence does
     /// not agree with the step: the state machine refuses it.
@@ -1782,6 +1783,17 @@ impl CoordinatorJournal for FailingJournal {
         operation_id: &OperationId,
         effects: &[svalnir_core::action::ResourceEffect],
     ) -> Result<(), OperationJournalError> {
+        if self
+            .failing
+            .lock()
+            .unwrap()
+            .contains(&FailPoint::EffectsFull)
+        {
+            return Err(OperationJournalError::Full(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                None,
+            )));
+        }
         if self
             .failing
             .lock()

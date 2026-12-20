@@ -167,10 +167,18 @@ impl Board {
     /// Replaces the resource observations of a published operation, for
     /// a later after-sample (`docs/ACTION_CONTRACTS.md` section 9). An
     /// operation that the board no longer has is left out.
-    pub(super) fn replace_effects(&self, operation_id: &OperationId, effects: &[ResourceEffect]) {
+    pub(super) fn replace_effects(
+        &self,
+        operation_id: &OperationId,
+        effects: Option<&[ResourceEffect]>,
+        degraded: bool,
+    ) {
         let mut state = self.lock();
         if let Some(view) = state.operations.get_mut(operation_id) {
-            view.resource_effects = effects.to_vec();
+            if let Some(effects) = effects {
+                view.resource_effects = effects.to_vec();
+            }
+            view.degraded_recording = degraded;
         }
         drop(state);
         self.changed.notify_all();

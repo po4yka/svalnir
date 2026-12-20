@@ -1025,9 +1025,7 @@ pub struct PolicyRef {
 }
 
 #[derive(Debug, Args)]
-pub struct PolicyEnableArgs {
-    #[command(flatten)]
-    pub policy: PolicyRef,
+pub struct DiskAcceptances {
     /// Accept permanent eviction of approved regenerable data.
     #[arg(long)]
     pub accept_permanent_eviction: bool,
@@ -1036,6 +1034,14 @@ pub struct PolicyEnableArgs {
         help = "Also accept permanent eviction on the approved schedule without disk pressure."
     )]
     pub accept_scheduled_eviction: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PolicyEnableArgs {
+    #[command(flatten)]
+    pub policy: PolicyRef,
+    #[command(flatten)]
+    pub disk: DiskAcceptances,
     /// Accept the request for an exit of eligible applications, with no
     /// force quit.
     #[arg(long)]

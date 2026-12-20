@@ -379,7 +379,7 @@ fn class_names(classes: &[ActionClass]) -> String {
 /// classes are those of `--accept-force-quit`.
 fn accepted_classes(arguments: &PolicyEnableArgs) -> Vec<ActionClass> {
     let mut acceptances: Vec<Acceptance> = Vec::new();
-    if arguments.accept_permanent_eviction {
+    if arguments.disk.accept_permanent_eviction {
         acceptances.push(Acceptance::PermanentEviction);
     }
     if arguments.accept_application_exit {
@@ -468,7 +468,7 @@ fn reviewed_schedule(
         .as_ref()
         .filter(|_| arguments.policy.policy == PolicyName::DiskGuard)
         .and_then(|active| active.scope.disk.schedule.clone());
-    if arguments.accept_scheduled_eviction != schedule.is_some() {
+    if arguments.disk.accept_scheduled_eviction != schedule.is_some() {
         let message = if schedule.is_some() {
             "this revision permits permanent removal with no disk pressure. Review disk_guard.schedule and add --accept-scheduled-eviction to approve it"
         } else {

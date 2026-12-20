@@ -1456,6 +1456,110 @@ fn inspect_without_rule(
     super::summary::inspect_all(registry, config, invocation)
 }
 
+fn inspect_rule(
+    context: &InspectContext<'_>,
+    arguments: &CleanInspectArgs,
+    rule: &str,
+    principal: Uid,
+) -> Result<InspectView, ErrorBody> {
+    let InspectContext {
+        environment,
+        registry,
+        config,
+        locations,
+        host,
+        evidence,
+        cancel,
+    } = *context;
+    let mut view: InspectView = InspectView::new(rule);
+    let owner_host: InspectionHost<'_> = InspectionHost {
+        principal,
+        locations,
+        user_exclusions: &host.user_exclusions,
+        cache_locations: &host.cache_locations,
+        full_disk_access: host.full_disk_access,
+    };
+    let owner: Option<OwnerInspection> = registry.producer(rule).map(|producer| {
+        producer.inspect(
+            &owner_host,
+            MAX_PRODUCER_EXECUTABLE_BYTES,
+            cancel,
+            evidence.as_ref(),
+        )
+    });
+    if rule == PROJECT_RULE_ID {
+        let (inspection, mise) = context.projects(&arguments.projects, arguments.allow_unmarked)?;
+        if arguments.unexplained {
+            let git = svalnir_agent::rules::git::GitTool::locate();
+            view.unexplained = Some(unexplained::unexplained(
+                &unexplained::UnexplainedRequest {
+                    inspection: &inspection,
+                    git: git.as_ref().map_err(|problem| *problem),
+                    principal,
+                    min_size: arguments.min_size.unwrap_or(unexplained::DEFAULT_MIN_SIZE),
+                },
+                cancel,
+            ));
+        }
+        view.projects = Some(inspection);
+        view.mise = Some(mise);
+        view.paseo_agents = paseo_hint(config, environment.home.as_deref());
+    } else if rule == WORKTREE_RULE_ID {
+        if arguments.unexplained {
+            return Err(option_not_accepted());
+        }
+        view.kind = "worktree";
+        view.worktrees = Some(context.worktrees(arguments)?);
+    } else if let Some(cache) = registry.cache(rule) {
+        no_project_roots(arguments)?;
+        view.kind = "cache";
+        view.cache = Some(cache.inspect(
+            owner_host,
+            InspectionLimits::default(),
+            cancel,
+            evidence.as_ref(),
+        ));
+        view.owner = owner;
+    } else if let Some(owner) = owner {
+        no_project_roots(arguments)?;
+        view.kind = "owner";
+        view.owner = Some(owner);
+    } else if matches!(
+        rule,
+        svalnir_agent::rules::XCODE_DERIVED_DATA_RULE_ID
+            | svalnir_agent::rules::EXPIRED_TEMPORARY_RULE_ID
+    ) {
+        no_project_roots(arguments)?;
+        let inspect = if rule == svalnir_agent::rules::XCODE_DERIVED_DATA_RULE_ID {
+            cleanup::summary::inspect_xcode
+        } else {
+            cleanup::summary::inspect_temporary
+        };
+        view.kind = "discovery";
+        view.discovery = Some(GeneratedView::of(inspect(
+            registry,
+            host,
+            evidence.as_ref(),
+            cancel,
+        )));
+        view.note = "Inspection only. These estimates do not grant permission to remove data.";
+    } else if registry.clear_rule(rule).is_some() {
+        no_project_roots(arguments)?;
+        view.set_clear(context.clear(rule)?);
+    } else if rule == MODEL_STORE_RULE_ID {
+        no_project_roots(arguments)?;
+        view.kind = "models";
+        view.models = Some(context.models());
+    } else if rule == APP_CACHE_RULE_ID {
+        no_project_roots(arguments)?;
+        view.kind = "application_caches";
+        view.application_caches = Some(application_caches(context, principal));
+    } else {
+        return Err(rule_not_inspected(registry, rule));
+    }
+    Ok(view)
+}
+
 pub(crate) fn inspect(
     arguments: &CleanInspectArgs,
     invocation: &mut Invocation<'_>,
@@ -1490,92 +1594,7 @@ pub(crate) fn inspect(
         evidence: &evidence,
         cancel: &cancel,
     };
-    let mut view: InspectView = InspectView::new(rule);
-    let owner_host: InspectionHost<'_> = InspectionHost {
-        principal,
-        locations: &locations,
-        user_exclusions: &host.user_exclusions,
-        cache_locations: &host.cache_locations,
-        full_disk_access: host.full_disk_access,
-    };
-    let owner: Option<OwnerInspection> = registry.producer(rule).map(|producer| {
-        producer.inspect(
-            &owner_host,
-            MAX_PRODUCER_EXECUTABLE_BYTES,
-            &cancel,
-            evidence.as_ref(),
-        )
-    });
-    if rule == PROJECT_RULE_ID {
-        let (inspection, mise) = context.projects(&arguments.projects, arguments.allow_unmarked)?;
-        if arguments.unexplained {
-            let git = svalnir_agent::rules::git::GitTool::locate();
-            view.unexplained = Some(unexplained::unexplained(
-                &unexplained::UnexplainedRequest {
-                    inspection: &inspection,
-                    git: git.as_ref().map_err(|problem| *problem),
-                    principal,
-                    min_size: arguments.min_size.unwrap_or(unexplained::DEFAULT_MIN_SIZE),
-                },
-                &cancel,
-            ));
-        }
-        view.projects = Some(inspection);
-        view.mise = Some(mise);
-        view.paseo_agents = paseo_hint(&config, environment.home.as_deref());
-    } else if rule == WORKTREE_RULE_ID {
-        if arguments.unexplained {
-            return Err(option_not_accepted().into());
-        }
-        view.kind = "worktree";
-        view.worktrees = Some(context.worktrees(arguments)?);
-    } else if let Some(cache) = registry.cache(rule) {
-        no_project_roots(arguments)?;
-        view.kind = "cache";
-        view.cache = Some(cache.inspect(
-            owner_host,
-            InspectionLimits::default(),
-            &cancel,
-            evidence.as_ref(),
-        ));
-        view.owner = owner;
-    } else if let Some(owner) = owner {
-        no_project_roots(arguments)?;
-        view.kind = "owner";
-        view.owner = Some(owner);
-    } else if matches!(
-        rule,
-        svalnir_agent::rules::XCODE_DERIVED_DATA_RULE_ID
-            | svalnir_agent::rules::EXPIRED_TEMPORARY_RULE_ID
-    ) {
-        no_project_roots(arguments)?;
-        let inspect = if rule == svalnir_agent::rules::XCODE_DERIVED_DATA_RULE_ID {
-            cleanup::summary::inspect_xcode
-        } else {
-            cleanup::summary::inspect_temporary
-        };
-        view.kind = "discovery";
-        view.discovery = Some(GeneratedView::of(inspect(
-            &registry,
-            &host,
-            evidence.as_ref(),
-            &cancel,
-        )));
-        view.note = "Inspection only. These estimates do not grant permission to remove data.";
-    } else if registry.clear_rule(rule).is_some() {
-        no_project_roots(arguments)?;
-        view.set_clear(context.clear(rule)?);
-    } else if rule == MODEL_STORE_RULE_ID {
-        no_project_roots(arguments)?;
-        view.kind = "models";
-        view.models = Some(context.models());
-    } else if rule == APP_CACHE_RULE_ID {
-        no_project_roots(arguments)?;
-        view.kind = "application_caches";
-        view.application_caches = Some(application_caches(&context, principal));
-    } else {
-        return Err(rule_not_inspected(&registry, rule).into());
-    }
+    let mut view = inspect_rule(&context, arguments, rule, principal)?;
     view.environment_note = variable_note(rule, &environment.cache_variables);
     invocation.emit(Kind::Report, &view, InspectView::render)?;
     Ok(ExitStatus::Success)

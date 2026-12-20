@@ -13,9 +13,9 @@ mod validate;
 
 pub use check::{CheckId, CheckOutcome, CheckReport, CheckStatus};
 pub use exclusions::{
-    Exclusion, ExclusionEditError, ExclusionScope, add_exclusion, add_protected_executable,
-    exclusions, is_default_protection, remove_exclusion, remove_protected_executable,
-    set_guarded_folders,
+    Exclusion, ExclusionEditError, ExclusionScope, MonitoringSchedule, add_exclusion,
+    add_protected_executable, exclusions, is_default_protection, remove_exclusion,
+    remove_protected_executable, set_guarded_folders,
 };
 pub use finding::{Finding, FindingCode, Location};
 pub use layout::glob_matches;

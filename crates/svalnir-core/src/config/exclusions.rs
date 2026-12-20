@@ -1,3 +1,4 @@
+use std::time::Duration;
 use thiserror::Error;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
@@ -146,6 +147,72 @@ fn validated(text: String) -> Result<String, ExclusionEditError> {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MonitoringSchedule {
+    pub scan: Option<(String, Duration)>,
+    pub inspection: Option<Duration>,
+}
+
+impl MonitoringSchedule {
+    #[must_use]
+    pub fn from_config(config: &ValidatedConfig) -> Self {
+        let scan = config.scan();
+        Self {
+            scan: scan
+                .scheduled_root
+                .as_ref()
+                .map(|root| (root.to_string(), scan.scheduled_interval)),
+            inspection: scan.inspection_interval,
+        }
+    }
+
+    pub fn apply_to(&self, base: &str) -> Result<String, ExclusionEditError> {
+        let invalid = || ExclusionEditError::Invalid("Invalid monitoring schedule".to_owned());
+        let parsed = parse_and_validate(base);
+        let original = Self::from_config(parsed.config().ok_or_else(invalid)?);
+        if &original == self {
+            return Ok(base.to_owned());
+        }
+        let mut document = base
+            .parse::<DocumentMut>()
+            .map_err(|error| ExclusionEditError::Document(error.to_string()))?;
+        let scan = document
+            .entry("scan")
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(invalid)?;
+        if self.scan != original.scan {
+            if let Some((root, interval)) = &self.scan {
+                let text = match *interval {
+                    day if day == Duration::from_hours(24) => "1d",
+                    week if week == Duration::from_hours(168) => "7d",
+                    _ => return Err(invalid()),
+                };
+                scan.insert("scheduled_root", toml_edit::value(root.clone()));
+                scan.insert("scheduled_interval", toml_edit::value(text.to_owned()));
+            } else {
+                scan.remove("scheduled_root");
+                scan.remove("scheduled_interval");
+            }
+        }
+        if self.inspection != original.inspection {
+            if let Some(interval) = self.inspection {
+                scan.insert(
+                    "inspection_interval",
+                    toml_edit::value(format!("{}ms", interval.as_millis())),
+                );
+            } else {
+                scan.remove("inspection_interval");
+            }
+        }
+        let text = document.to_string();
+        let validated = parse_and_validate(&text);
+        if Self::from_config(validated.config().ok_or_else(invalid)?) != *self {
+            return Err(invalid());
+        }
+        Ok(text)
+    }
+}
 pub fn set_guarded_folders(
     document: &str,
     folders: &[GuardedFolder],

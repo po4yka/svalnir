@@ -233,6 +233,57 @@ pub fn activate_revision(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use svalnir_core::config::MonitoringSchedule;
+
+    #[test]
+    fn monitoring_schedule_preserves_other_configuration_and_untouched_intervals() {
+        let base = "schema_version=1 # active settings\n[cleanup.projects]\nsearch_roots=['Code']\n[scan]\nguarded_folders=['desktop']\ninspection_interval='91m'\n";
+        let mut next = MonitoringSchedule {
+            scan: Some(("~/Documents/Work".into(), Duration::from_hours(168))),
+            inspection: Some(Duration::from_mins(91)),
+        };
+        let text = next.apply_to(base).unwrap();
+        assert!(text.contains("# active settings"));
+        let parsed: toml::Table = text.parse().unwrap();
+        assert_eq!(parsed["scan"]["inspection_interval"].as_str(), Some("91m"));
+        assert_eq!(parsed["scan"]["scheduled_interval"].as_str(), Some("7d"));
+        assert_eq!(
+            parsed["scan"]["guarded_folders"][0].as_str(),
+            Some("desktop")
+        );
+        assert_eq!(
+            parsed["cleanup"]["projects"]["search_roots"][0].as_str(),
+            Some("Code")
+        );
+        next.scan = None;
+        next.inspection = Some(Duration::from_hours(1));
+        let only_inspection = next.apply_to(&text).unwrap();
+        assert!(!only_inspection.contains("scheduled_"));
+        let off = MonitoringSchedule::default()
+            .apply_to(&only_inspection)
+            .unwrap();
+        assert!(!off.contains("inspection_interval"));
+        assert!(off.contains("desktop"));
+        assert_eq!(MonitoringSchedule::default().apply_to(&off).unwrap(), off);
+    }
+
+    #[test]
+    fn monitoring_schedule_rejects_invalid_roots_intervals_and_bases() {
+        for (root, hours) in [("/tmp", 24), ("~/../outside", 24), ("~/Code", 1)] {
+            let schedule = MonitoringSchedule {
+                scan: Some((root.to_owned(), Duration::from_hours(hours))),
+                inspection: None,
+            };
+            assert!(schedule.apply_to("schema_version=1").is_err());
+        }
+        let short = MonitoringSchedule {
+            scan: None,
+            inspection: Some(Duration::from_mins(59)),
+        };
+        assert!(short.apply_to("schema_version=1").is_err());
+        assert!(MonitoringSchedule::default().apply_to("invalid").is_err());
+    }
 
     #[test]
     fn only_existing_plain_folders_of_the_list_are_candidates() {

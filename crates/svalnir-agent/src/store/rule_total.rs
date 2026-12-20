@@ -46,6 +46,41 @@ pub struct RuleGrowth {
     pub complete: bool,
 }
 
+struct GrowthSeries {
+    key: String,
+    empty_since: Option<i64>,
+    growth: RuleGrowth,
+}
+
+impl GrowthSeries {
+    fn extend(&mut self, key: &str, captured: i64, bytes: u64) -> bool {
+        let empty = key.ends_with("|empty");
+        if self.key != key {
+            let (Some((prior, _)), Some((scope, _))) =
+                (self.key.split_once('|'), key.split_once('|'))
+            else {
+                return false;
+            };
+            if prior != scope {
+                return false;
+            }
+            if !empty {
+                let Some(start) = self.empty_since else {
+                    return false;
+                };
+                self.growth.first_unix_s = start;
+                self.growth.first_bytes = 0;
+                key.clone_into(&mut self.key);
+            }
+        }
+        self.empty_since = empty.then_some(self.empty_since.unwrap_or(captured));
+        self.growth.last_unix_s = captured;
+        self.growth.last_bytes = bytes;
+        self.growth.growth_bytes = stored(bytes) - stored(self.growth.first_bytes);
+        true
+    }
+}
+
 fn stored(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -133,12 +168,12 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut statement = self.connection.prepare(
-            "SELECT rule_id, source, comparison_key, captured_unix_s, unit_bytes, complete
+            "SELECT rule_id, source, comparison_key, captured_unix_s, unit_bytes, complete, units
              FROM rule_total WHERE source IN ('manual','scheduled')
              AND captured_unix_s BETWEEN ?1 AND ?2 ORDER BY source, captured_unix_s, rule_id",
         )?;
         let mut rows = statement.query(params![from_unix_s, through_unix_s])?;
-        let mut series = BTreeMap::<(String, InspectionSource), (String, RuleGrowth)>::new();
+        let mut series = BTreeMap::<(String, InspectionSource), GrowthSeries>::new();
         while let Some(row) = rows.next()? {
             let rule_id: String = row.get(0)?;
             let source = match row.get::<_, String>(1)?.as_str() {
@@ -160,33 +195,36 @@ impl Store {
             };
             let captured: i64 = row.get(3)?;
             let bytes = counter(row.get(4)?);
-            if let Some((prior, growth)) = series.get_mut(&id)
-                && *prior == key
-            {
-                growth.last_unix_s = captured;
-                growth.last_bytes = bytes;
-                growth.growth_bytes = stored(bytes) - stored(growth.first_bytes);
-            } else {
-                series.insert(
-                    id,
-                    (
-                        key,
-                        RuleGrowth {
-                            rule_id,
-                            source,
-                            first_unix_s: captured,
-                            last_unix_s: captured,
-                            first_bytes: bytes,
-                            last_bytes: bytes,
-                            growth_bytes: 0,
-                            complete: true,
-                        },
-                    ),
-                );
+            let empty = key.ends_with("|empty");
+            if empty && (bytes != 0 || row.get::<_, i64>(6)? != 0) {
+                series.remove(&id);
+                continue;
             }
+            if let Some(prior) = series.get_mut(&id)
+                && prior.extend(&key, captured, bytes)
+            {
+                continue;
+            }
+            series.insert(
+                id,
+                GrowthSeries {
+                    key,
+                    empty_since: empty.then_some(captured),
+                    growth: RuleGrowth {
+                        rule_id,
+                        source,
+                        first_unix_s: captured,
+                        last_unix_s: captured,
+                        first_bytes: bytes,
+                        last_bytes: bytes,
+                        growth_bytes: 0,
+                        complete: true,
+                    },
+                },
+            );
         }
         let mut latest = BTreeMap::<String, RuleGrowth>::new();
-        for (_, growth) in series.into_values() {
+        for GrowthSeries { growth, .. } in series.into_values() {
             if growth.first_unix_s < growth.last_unix_s
                 && latest
                     .get(&growth.rule_id)
@@ -348,6 +386,24 @@ mod tests {
         assert_eq!(manual.len(), 1);
         assert_eq!(manual[0].source, InspectionSource::Manual);
         assert_eq!(manual[0].growth_bytes, 3);
+    }
+
+    #[test]
+    fn an_empty_measurement_cannot_bridge_different_root_sets() {
+        let mut store = Store::open_in_memory(&StoreOptions::default()).unwrap();
+        for (at, key, bytes) in [
+            (0, "a|private", 80),
+            (3600, "b|empty", 0),
+            (7200, "a|allocated", 120),
+        ] {
+            let mut reading = total("example", bytes);
+            reading.units = u64::from(bytes != 0);
+            reading.comparison_key = Some(key.to_owned());
+            store
+                .record_rule_totals(at, InspectionSource::Manual, &[reading])
+                .unwrap();
+            assert_eq!(store.rule_growth(0, at).unwrap(), []);
+        }
     }
 
     #[test]

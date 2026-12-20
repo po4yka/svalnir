@@ -462,10 +462,10 @@ fn a_bounded_or_unreadable_walk_is_not_a_complete_measurement() {
         Some(Path::new("/home")),
         SearchRootOutcome::Examined(SearchCompletion::Complete),
     );
-    assert!(search_root_problem(&root).is_none());
+    assert!(search_root_record(&root).unwrap().problem.is_none());
     root.unreadable_directories = 1;
     assert_eq!(
-        search_root_problem(&root).as_deref(),
+        search_root_record(&root).unwrap().problem.as_deref(),
         Some("incomplete_search")
     );
     root.unreadable_directories = 0;
@@ -478,8 +478,73 @@ fn a_bounded_or_unreadable_walk_is_not_a_complete_measurement() {
     ] {
         root.outcome = SearchRootOutcome::Examined(end);
         assert_eq!(
-            search_root_problem(&root).as_deref(),
+            search_root_record(&root).unwrap().problem.as_deref(),
             Some("incomplete_search")
+        );
+    }
+}
+
+#[test]
+fn a_nested_search_root_is_measured_once_and_keeps_the_growth_baseline() {
+    let home = Home::new();
+    let registry = ReviewedRules::new().unwrap();
+    let options = config("schema_version=1\n[cleanup.projects]\nsearch_roots=['Code/app','Code']");
+    fs::create_dir_all(home.path.join("Code/app")).unwrap();
+    let inspections = records(&registry, &home, &options);
+    let project = inspections
+        .iter()
+        .find(|row| row.rule.reference.id.as_str() == PROJECT_RULE_ID)
+        .unwrap();
+    assert_eq!(project.roots.len(), 1);
+    assert_eq!(project.roots[0].path, Some(home.path.join("Code")));
+    let total = &rule_totals(std::slice::from_ref(project), &options)[0];
+    assert!(total.complete, "{project:?}");
+    assert_eq!(total.units, 0);
+    assert_eq!(total.unit_bytes, 0);
+}
+
+#[test]
+fn empty_measurements_compare_with_either_basis_without_joining_different_estimates() {
+    use crate::store::{InspectionSource, Store, StoreOptions};
+    let home = Home::new();
+    let registry = ReviewedRules::new().unwrap();
+    let options = config("schema_version=1\n[cleanup.projects]\nsearch_roots=['Code']");
+    fs::create_dir(home.path.join("Code")).unwrap();
+    let mut project = records(&registry, &home, &options)
+        .into_iter()
+        .find(|row| row.rule.reference.id.as_str() == PROJECT_RULE_ID)
+        .unwrap();
+    let mut store = Store::open_in_memory(&StoreOptions::default()).unwrap();
+    let private = ReclaimBasis::PrivateAllocated;
+    let allocated = ReclaimBasis::AllocatedUpperBound;
+    for (at, estimate, expected) in [
+        (0, None, None),
+        (3600, Some((10, private)), Some((0, 10))),
+        (7200, None, Some((0, 0))),
+        (10800, Some((50, allocated)), Some((7200, 50))),
+        (14400, None, Some((7200, 0))),
+        (18000, Some((80, allocated)), Some((7200, 80))),
+        (21600, Some((0, private)), None),
+        (25200, Some((100, allocated)), None),
+        (28800, None, Some((25200, -100))),
+    ] {
+        project.units = estimate
+            .into_iter()
+            .map(|value| unit("cache", Some(value), false))
+            .collect();
+        let totals = rule_totals(std::slice::from_ref(&project), &options);
+        assert!(
+            store
+                .record_rule_totals(at, InspectionSource::Scheduled, &totals)
+                .unwrap()
+        );
+        let growth = store.rule_growth(0, at).unwrap();
+        assert_eq!(
+            growth
+                .first()
+                .map(|row| (row.first_unix_s, row.growth_bytes)),
+            expected,
+            "at {at}"
         );
     }
 }

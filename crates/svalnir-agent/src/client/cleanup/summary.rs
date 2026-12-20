@@ -121,18 +121,22 @@ fn comparison_key(record: &RuleRecord, config: &ValidatedConfig) -> Option<Strin
         }
         basis = Some(current);
     }
-    ContentDigest::of_json(&(
-        "rule-total-v1",
+    let scope = ContentDigest::of_json(&(
+        "rule-total-v2",
         &*record.rule,
         roots,
         exclusions,
         project,
         limits.max_entries_per_unit,
         limits.max_depth,
-        basis,
     ))
-    .ok()
-    .map(String::from)
+    .ok()?;
+    let measure = match basis {
+        Some(ReclaimBasis::PrivateAllocated) => "private",
+        Some(ReclaimBasis::AllocatedUpperBound) => "allocated",
+        None => "empty",
+    };
+    Some(format!("{scope}|{measure}"))
 }
 
 #[must_use]
@@ -562,8 +566,8 @@ fn root_outcome_problem(outcome: RootOutcome) -> Option<String> {
     }
 }
 
-fn search_root_problem(root: &SearchRootReport) -> Option<String> {
-    match &root.outcome {
+fn search_root_record(root: &SearchRootReport) -> Option<RootRecord> {
+    let problem = match &root.outcome {
         SearchRootOutcome::Examined(SearchCompletion::Complete)
             if root.unreadable_directories == 0 =>
         {
@@ -571,10 +575,13 @@ fn search_root_problem(root: &SearchRootReport) -> Option<String> {
         }
         SearchRootOutcome::Examined(_) => Some("incomplete_search".to_owned()),
         SearchRootOutcome::Absent => Some("root_absent".to_owned()),
-        SearchRootOutcome::Refused(reason) | SearchRootOutcome::Covered(reason) => {
-            Some((*reason).to_owned())
-        }
-    }
+        SearchRootOutcome::Refused(reason) => Some((*reason).to_owned()),
+        SearchRootOutcome::Covered(_) => return None,
+    };
+    Some(RootRecord {
+        path: root.path.clone(),
+        problem,
+    })
 }
 
 fn add_cache(record: &mut RuleRecord, cache: &CacheInspection) {
@@ -926,10 +933,7 @@ fn add_worktrees(
     record.roots = inspection
         .roots
         .iter()
-        .map(|root| RootRecord {
-            path: root.path.clone(),
-            problem: search_root_problem(root),
-        })
+        .filter_map(search_root_record)
         .collect();
     for repository in &inspection.repositories {
         if repository.truncated {
@@ -980,10 +984,7 @@ fn inspect_rule(
         record.roots = inspection
             .roots
             .iter()
-            .map(|root| RootRecord {
-                path: root.path.clone(),
-                problem: search_root_problem(root),
-            })
+            .filter_map(search_root_record)
             .collect();
         for unit in &inspection.units {
             let mut row: UnitRecord = match &unit.outcome {

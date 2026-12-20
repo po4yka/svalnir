@@ -837,6 +837,17 @@ pub struct TargetDetail {
     /// `None` for a process or an application target, for an owner
     /// command, and when the journal has no readable plan.
     pub path: Option<PathBuf>,
+    pub restore_destination: Option<PathBuf>,
+}
+
+impl TargetDetail {
+    pub fn reveal_path(&self) -> Option<&PathBuf> {
+        if self.effect == "Restored" {
+            self.restore_destination.as_ref()
+        } else {
+            self.path.as_ref()
+        }
+    }
 }
 
 /// One operation of the journal.

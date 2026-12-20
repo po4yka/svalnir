@@ -182,8 +182,9 @@ pub fn session_stop_line(operation: &OperationDetail) -> Option<String> {
             .map(|(_, count)| count)
             .sum()
     };
-    let known: [&str; 9] = [
+    let known: [&str; 10] = [
         "Trashed",
+        "Restored",
         "Removed",
         "ExitVerified",
         "OperationCompleted",
@@ -1319,6 +1320,10 @@ fn target_rows(
                     text.push_str(" · ");
                     text.push_str(&path.display().to_string());
                 }
+                if let Some(path) = &target.restore_destination {
+                    text.push_str(" · restore destination ");
+                    text.push_str(&path.display().to_string());
+                }
                 let row = div()
                     .id(SharedString::from(format!("history-detail-target-{index}")))
                     .test_support()
@@ -1332,7 +1337,7 @@ fn target_rows(
                         ),
                     ));
                 // A file target has the row actions (§4, "Row menu").
-                match &target.path {
+                match target.reveal_path() {
                     Some(path) => {
                         path_row(format!("history-detail-target-{index}"), row, path.clone())
                             .into_any_element()

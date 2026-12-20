@@ -839,7 +839,7 @@ fn with_detail(mut operation: OperationDetail) -> OperationDetail {
     let file_class: bool = operation.action_classes.iter().any(|name| {
         matches!(
             name.as_str(),
-            "EvictRegenerableData" | "MoveToTrash" | "DeleteSelectedFiles"
+            "EvictRegenerableData" | "MoveToTrash" | "DeleteSelectedFiles" | "RestoreFromTrash"
         )
     });
     operation.step_details = operation
@@ -888,6 +888,7 @@ fn with_detail(mut operation: OperationDetail) -> OperationDetail {
         .map(|effect| {
             number += 1;
             TargetDetail {
+                restore_destination: None,
                 path: file_class.then(|| {
                     PathBuf::from(format!(
                         "/Users/fixture/Downloads/{suffix}/entry-{number}.zip"

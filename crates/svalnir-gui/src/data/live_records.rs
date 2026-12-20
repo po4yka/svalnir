@@ -1027,6 +1027,14 @@ fn operation_detail(
         .iter()
         .map(|result| TargetDetail {
             path: target_path(plan, &result.target_id),
+            restore_destination: plan.and_then(|plan| {
+                let TargetBinding::File(file) = &plan.target(&result.target_id)?.binding else {
+                    return None;
+                };
+                file.restore
+                    .as_ref()
+                    .map(|restore| restore.destination.to_path_buf())
+            }),
             target_id: result.target_id.to_string(),
             member: result.member.as_ref().map(ToString::to_string),
             effect: result.effect.as_str().to_owned(),

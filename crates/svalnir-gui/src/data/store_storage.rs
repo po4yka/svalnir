@@ -64,16 +64,20 @@ pub fn stale_children<S: std::hash::BuildHasher>(
             continue;
         }
         handled.insert(operation.operation_id.clone());
-        for target in &operation.targets {
-            let Some(path) = target.path.as_deref() else {
-                continue;
-            };
+        for (path, destination) in operation.targets.iter().flat_map(|target| {
+            target
+                .path
+                .iter()
+                .map(|path| (path, false))
+                .chain(target.restore_destination.iter().map(|path| (path, true)))
+        }) {
             if summary.root.starts_with(path) {
                 stale.insert(summary.root.clone());
             } else if let Some(child) = child_containing(&summary.root, path) {
                 if rows.contains(child.as_path()) {
                     stale.insert(child);
-                } else if summary.saved
+                } else if destination
+                    || summary.saved
                     || summary.from_index()
                     || rows.len() < summary.children.len()
                 {
@@ -524,9 +528,36 @@ mod tests {
                     attribution: "caused".to_owned(),
                     error: None,
                     path: Some(PathBuf::from(path)),
+                    restore_destination: None,
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_restore_updates_both_locations_and_reveals_only_the_verified_destination() {
+        let mut restored = operation("restored", OperationPhase::Completed, 2000, &["/r/a/item"]);
+        let target = &mut restored.targets[0];
+        target.restore_destination = Some(PathBuf::from("/r/b/item"));
+        target.effect = "Refused".into();
+        assert_eq!(target.reveal_path(), target.path.as_ref());
+        target.effect = "Restored".into();
+        assert_eq!(target.reveal_path(), target.restore_destination.as_ref());
+        let stale = stale_children(
+            &summary(),
+            std::slice::from_ref(&restored),
+            &mut HashSet::new(),
+        );
+        assert_eq!(
+            stale,
+            BTreeSet::from([PathBuf::from("/r/a"), PathBuf::from("/r/b")])
+        );
+        restored.targets[0].path = Some(PathBuf::from("/trash/file"));
+        restored.targets[0].restore_destination = Some(PathBuf::from("/r/restored-file"));
+        assert_eq!(
+            stale_children(&summary(), &[restored], &mut HashSet::new()),
+            BTreeSet::from([PathBuf::from("/r")])
+        );
     }
 
     #[test]

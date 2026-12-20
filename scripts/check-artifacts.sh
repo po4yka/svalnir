@@ -71,6 +71,10 @@ step() {
     echo "--> $*" >&2
 }
 
+case "$SIGNING:$NOTARIZE" in
+adhoc:0 | developer-id:0 | developer-id:1) ;;
+*) fail "invalid signature or notarization mode" ;;
+esac
 run=1
 if [ "${1:-}" = "--no-run" ]; then
     run=0
@@ -133,7 +137,7 @@ check_hygiene() {
 
 # Check one executable: check_code FILE NAME.
 check_code() {
-    local file="$1" bin="$2" mode archs minos description entitlements
+    local file="$1" bin="$2" mode archs minos
     [ -f "$file" ] && [ ! -L "$file" ] || fail "$file is not a regular file"
     mode="$(stat -f %Lp "$file")"
     [ "$mode" = "755" ] || fail "$file has mode $mode, not 755"
@@ -142,30 +146,7 @@ check_code() {
     minos="$(otool -l "$file" | awk '$1 == "cmd" { build = ($2 == "LC_BUILD_VERSION") } build && !found && $1 == "minos" { print $2; found = 1 }')"
     [ "$minos" = "$MIN_MACOS" ] || fail "$file has the deployment target '$minos', not '$MIN_MACOS'"
 
-    codesign --verify --strict "$file" || fail "$file has no valid signature"
-    description="$(codesign --display --verbose=4 "$file" 2>&1)"
-    grep -Fxq "Identifier=$(code_identifier "$bin")" <<<"$description" ||
-        fail "$file does not have the identifier '$(code_identifier "$bin")'"
-    grep -Eq '^CodeDirectory .*flags=[^ ]*runtime' <<<"$description" ||
-        fail "$file does not have the hardened runtime"
-    case "$SIGNING" in
-    adhoc)
-        grep -Fxq "Signature=adhoc" <<<"$description" || fail "$file does not have an ad-hoc signature"
-        ;;
-    developer-id)
-        grep -Eq '^Authority=Developer ID Application: ' <<<"$description" ||
-            fail "$file is not signed with a Developer ID Application identity"
-        grep -Eq '^Timestamp=' <<<"$description" || fail "$file has no secure timestamp"
-        ;;
-    *)
-        fail "SVALNIR_SIGNING is '$SIGNING'; use 'adhoc' or 'developer-id'"
-        ;;
-    esac
-    entitlements="$(codesign --display --entitlements - --xml "$file" 2>/dev/null)" ||
-        fail "cannot read the entitlements of $file"
-    if grep -Fq '<key>' <<<"$entitlements"; then
-        fail "$file has an entitlement; the contract permits none"
-    fi
+    verify_code_signature "$file" "$bin" "$SIGNING"
     check_hygiene "$file"
 }
 

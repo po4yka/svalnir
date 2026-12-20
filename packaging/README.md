@@ -98,6 +98,8 @@ Each signature has the hardened runtime (`--options runtime`) and the entitlemen
 | `adhoc`, the default | Ad hoc, with no timestamp. Gatekeeper blocks the application after a download. |
 | `developer-id` | The identity that `SVALNIR_SIGN_IDENTITY` names, with a secure timestamp. The script stops before the build when the variable is empty, or when it does not match exactly one valid `Developer ID Application` identity of the keychain search list. |
 
+For Developer ID builds set `SVALNIR_TEAM_ID` to the expected ten-character team identifier and use the complete certificate name or its full uppercase hash. The signing script rejects a partial match and a duplicate match. The artifact check reads the team, leaf identity, code identifier, hardened runtime, timestamp and entitlements of each executable. Configure `DEVELOPER_ID_TEAM_ID` as a variable in the protected `developer-id` environment. CI checks the ad-hoc artifacts before it imports the certificate. The verification job receives only the expected public team identifier.
+
 `SVALNIR_NOTARIZE=1` sends the application and the executables to the Apple notary service with the keychain profile that `SVALNIR_NOTARY_PROFILE` names, staples the ticket to `Svalnir.app`, and validates it. It needs `developer-id` signing. Before the build, the script asks the notary service for the history of the profile, which needs the network, and stops when the profile is not usable. A ticket cannot be stapled to a single executable, so Gatekeeper gets the ticket of the binaries archive online.
 
 The `developer-id` and notarization steps were not run: the project has no Developer ID. The mode `--sign-artifacts` was not run to its end: only its refusals before a change were run.

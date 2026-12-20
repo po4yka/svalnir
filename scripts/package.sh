@@ -92,16 +92,11 @@ check_signing_configuration() {
             fail "SVALNIR_SIGNING=developer-id needs SVALNIR_SIGN_IDENTITY; no signing identity is configured"
         # Exactly one valid identity must match, so that codesign cannot use
         # a different certificate. The signature then uses its SHA-1 hash.
-        local identities matches
+        local identities
         identities="$(security find-identity -v -p codesigning)" ||
             fail "cannot read the signing identities of the keychain search list"
-        matches="$(grep -F -- "$SVALNIR_SIGN_IDENTITY" <<<"$identities" | grep -F '"Developer ID Application: ' || true)"
-        [ -n "$matches" ] ||
-            fail "no valid 'Developer ID Application' identity '$SVALNIR_SIGN_IDENTITY' is in the keychain search list"
-        [ "$(wc -l <<<"$matches" | tr -d ' ')" = "1" ] ||
-            fail "SVALNIR_SIGN_IDENTITY '$SVALNIR_SIGN_IDENTITY' matches more than one identity; give the SHA-1 hash"
-        SIGN_HASH="$(awk '{ print $2 }' <<<"$matches")"
-        [[ "$SIGN_HASH" =~ ^[0-9A-F]{40}$ ]] || fail "cannot read the SHA-1 hash of the signing identity"
+        SIGN_HASH="$(signing_hash "$SVALNIR_SIGN_IDENTITY" "${SVALNIR_TEAM_ID:-}" <<<"$identities")" ||
+            fail "give one exact Developer ID Application name or hash and its SVALNIR_TEAM_ID"
         ;;
     *)
         fail "SVALNIR_SIGNING is '$SIGNING'; use 'adhoc' or 'developer-id'"

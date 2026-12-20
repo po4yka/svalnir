@@ -113,3 +113,57 @@ check_extracted_entries() {
         return 1
     fi
 }
+
+valid_team() {
+    [[ "$1" =~ ^[A-Z0-9]{10}$ ]]
+}
+
+signing_hash() {
+    local wanted="$1" team="$2" line hash label found=""
+    valid_team "$team" || return 1
+    while IFS= read -r line; do
+        [[ "$line" =~ ^[[:space:]]*[0-9]+\)[[:space:]]+([A-F0-9]{40})[[:space:]]+\"([^\"]+)\"[[:space:]]*$ ]] || continue
+        hash="${BASH_REMATCH[1]}"
+        label="${BASH_REMATCH[2]}"
+        [[ "$label" = "Developer ID Application: "*" ($team)" ]] || continue
+        [[ "$wanted" = "$hash" || "$wanted" = "$label" ]] || continue
+        [ -z "$found" ] || return 1
+        found="$hash"
+    done
+    [ -n "$found" ] || return 1
+    printf '%s\n' "$found"
+}
+
+developer_signature() {
+    local team="$1" summary="$2" leaf
+    valid_team "$team" || return 1
+    leaf="$(awk '/^Authority=/{ print; exit }' <<<"$summary")"
+    [[ "$leaf" = "Authority=Developer ID Application: "*" ($team)" ]] &&
+        grep -Fxq "TeamIdentifier=$team" <<<"$summary" &&
+        grep -Eq '^Timestamp=.+' <<<"$summary"
+}
+
+verify_code_signature() {
+    local file="$1" bin="$2" signing="$3" description entitlements
+    codesign --verify --strict "$file" || fail "$file has no valid signature"
+    description="$(codesign --display --verbose=4 "$file" 2>&1)" || fail "cannot read the signature of $file"
+    grep -Fxq "Identifier=$(code_identifier "$bin")" <<<"$description" ||
+        fail "$file has an unexpected code identifier"
+    grep -Eq '^CodeDirectory .*flags=[^ ]*runtime' <<<"$description" ||
+        fail "$file does not have the hardened runtime"
+    case "$signing" in
+    adhoc)
+        grep -Fxq "Signature=adhoc" <<<"$description" || fail "$file does not have an ad-hoc signature"
+        ;;
+    developer-id)
+        developer_signature "${SVALNIR_TEAM_ID:-}" "$description" ||
+            fail "$file needs a timestamped Developer ID Application signature from the configured team"
+        ;;
+    *) fail "unknown signature type" ;;
+    esac
+    entitlements="$(codesign --display --entitlements - --xml "$file" 2>/dev/null)" ||
+        fail "cannot read the entitlements of $file"
+    if grep -Fq '<key>' <<<"$entitlements"; then
+        fail "$file has an entitlement"
+    fi
+}

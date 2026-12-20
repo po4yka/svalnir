@@ -138,11 +138,13 @@ jobs:
       contents: read
     outputs:
       signed: ${{ steps.certificate.outputs.present }}
+      team: ${{ steps.certificate.outputs.team }}
     steps:
       - name: Look for the certificate
         id: certificate
         env:
           CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          TEAM: ${{ vars.DEVELOPER_ID_TEAM_ID }}
         run: |
           if [ -z "$CERTIFICATE" ]; then
             echo "present=false" >>"$GITHUB_OUTPUT"
@@ -150,6 +152,8 @@ jobs:
             echo "::notice title=No Developer ID::$message"
             echo "$message" >>"$GITHUB_STEP_SUMMARY"
           else
+            [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::Configure DEVELOPER_ID_TEAM_ID"; exit 1; }
+            echo "team=$TEAM" >>"$GITHUB_OUTPUT"
             echo "present=true" >>"$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,6 +165,9 @@ jobs:
         with:
           name: release-dist
           path: adhoc
+      - name: Verify the input layout and ad-hoc signatures before import
+        if: steps.certificate.outputs.present == 'true'
+        run: scripts/check-artifacts.sh --no-run adhoc
       - name: Import the certificate into a temporary keychain
         if: steps.certificate.outputs.present == 'true'
         env:
@@ -198,6 +205,7 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
           SVALNIR_SIGNING: developer-id
+          SVALNIR_TEAM_ID: ${{ steps.certificate.outputs.team }}
           SVALNIR_SIGN_IDENTITY: ${{ secrets.DEVELOPER_ID_IDENTITY }}
           SVALNIR_NOTARIZE: "1"
           SVALNIR_NOTARY_PROFILE: svalnir-notary
@@ -205,7 +213,11 @@ jobs:
       # Before any later step: no step after the signature has the identity.
       - name: Delete the temporary keychain
         if: always() && steps.certificate.outputs.present == 'true'
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
+          if [ -e "$RUNNER_TEMP/signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.certificate.outputs.present == 'true'
         with:
@@ -245,6 +257,7 @@ jobs:
         if: needs.sign.outputs.signed == 'true'
         env:
           SVALNIR_SIGNING: developer-id
+          SVALNIR_TEAM_ID: ${{ needs.sign.outputs.team }}
           SVALNIR_NOTARIZE: "1"
         run: scripts/check-artifacts.sh dist
 

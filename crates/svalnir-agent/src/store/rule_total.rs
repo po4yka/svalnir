@@ -178,7 +178,7 @@ mod tests {
         partial.complete = false;
         store.record_rule_totals(0, &[partial]).unwrap();
         store.record_rule_totals(3600, &[total("a", 100)]).unwrap();
-        assert!(store.rule_growth(0).unwrap().is_empty());
+        assert_eq!(store.rule_growth(0).unwrap().len(), 0);
         store.record_rule_totals(7200, &[total("a", 108)]).unwrap();
         assert_eq!(store.rule_growth(0).unwrap()[0].growth_bytes, 8);
     }

@@ -1519,7 +1519,7 @@ mod saved_scan_tests {
         let state = tempfile::tempdir().unwrap();
         let path = state.path().join(CATALOG_FILE);
         let source = LiveSource::new(Some(state.path().to_path_buf()));
-        assert!(source.rule_growth(7).unwrap().is_empty());
+        assert_eq!(source.rule_growth(7).unwrap().len(), 0);
         assert!(!path.exists());
         let mut store = Store::open(&path, &StoreOptions::default()).unwrap();
         let now = i64::try_from(
@@ -1542,7 +1542,7 @@ mod saved_scan_tests {
                     .unwrap()
             );
         }
-        assert!(source.rule_growth(1).unwrap().is_empty());
+        assert_eq!(source.rule_growth(1).unwrap().len(), 0);
         assert_eq!(source.rule_growth(7).unwrap()[0].growth_bytes, 10);
         assert_eq!(source.rule_growth(30).unwrap()[0].growth_bytes, 20);
     }

@@ -2083,7 +2083,7 @@ fn a_disk_warning_needs_fresh_capacity_but_no_authority() {
         output.startup_capacity,
         Some((CapacityLevel::Emergency, Bytes::new(GIBIBYTE)))
     );
-    assert!(applies(&output).is_empty());
+    assert_eq!(applies(&output).len(), 0);
     bench.advance(11 * SECOND);
     assert!(bench.step(&sample, &[]).startup_capacity.is_none());
 }

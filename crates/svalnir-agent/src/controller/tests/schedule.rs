@@ -18,18 +18,21 @@ fn scheduled_eviction_records_one_batch_before_dispatch_and_never_replays_it() {
     let mut bench = bench();
     let specs = specs();
     let sample = disk(50 * GIBIBYTE, &specs);
-    assert!(applies(&bench.step(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 0);
     bench.advance(DAY - 1);
-    assert!(applies(&bench.step(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 0);
     bench.advance(1);
     let output = bench.step(&sample(bench.now), &[]);
     let apply = the_apply(&output);
     assert_eq!(apply.plan.trigger.class, TriggerClass::ScheduledEviction);
     assert_eq!(apply.plan.targets.len(), 1);
-    assert_eq!(output.incidents, [apply.budget.clone()]);
     assert_eq!(
-        output.state.open_incident_ids(),
-        [apply.budget.incident_id.clone()]
+        output.incidents.as_slice(),
+        std::slice::from_ref(&apply.budget)
+    );
+    assert_eq!(
+        output.state.open_incident_ids().as_slice(),
+        std::slice::from_ref(&apply.budget.incident_id)
     );
     assert!(
         output
@@ -54,7 +57,7 @@ fn scheduled_eviction_records_one_batch_before_dispatch_and_never_replays_it() {
     bench.state = ControllerState::restore(PriorState::Recorded(saved));
     bench.epoch = epoch("epoch_2");
     bench.advance(SAMPLE);
-    assert!(applies(&bench.step(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 0);
     bench.advance(DAY - SAMPLE);
     let next = bench.step(&sample(bench.now), &[]);
     assert_ne!(apply.plan.plan_id, the_apply(&next).plan.plan_id);
@@ -72,16 +75,16 @@ fn a_schedule_defers_during_pressure_pause_or_storage_failure() {
         Some(PressureState::Critical),
         bench.now,
     );
-    assert!(preparations(&bench.peek(&critical, &[])).is_empty());
+    assert_eq!(preparations(&bench.peek(&critical, &[])).len(), 0);
     bench.health.journal_unavailable = true;
-    assert!(applies(&bench.peek(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.peek(&sample(bench.now), &[])).len(), 0);
     bench.health.journal_unavailable = false;
     bench.health.self_over_budget = true;
-    assert!(applies(&bench.peek(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.peek(&sample(bench.now), &[])).len(), 0);
     bench.health.self_over_budget = false;
     let active = bench.authority.clone().unwrap();
     bench.authority = Some(paused(&active, bench.now));
-    assert!(applies(&bench.peek(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.peek(&sample(bench.now), &[])).len(), 0);
     bench.authority = Some(active);
     assert_eq!(applies(&bench.peek(&sample(bench.now), &[])).len(), 1);
 }
@@ -93,12 +96,12 @@ fn an_unpromoted_rule_starts_no_scheduled_discovery() {
     bench.step(&sample(bench.now), &[]);
     bench.advance(DAY);
     let due = bench.step(&sample(bench.now), &[]);
-    assert!(preparations(&due).is_empty());
-    assert!(applies(&due).is_empty());
+    assert_eq!(preparations(&due).len(), 0);
+    assert_eq!(applies(&due).len(), 0);
     bench.registry = validated_registry();
     let prepared = bench.step(&sample(bench.now), &[]);
     assert_eq!(preparations(&prepared), [PreparationMode::Refresh]);
-    assert!(preparations(&bench.step(&sample(bench.now), &[])).is_empty());
+    assert_eq!(preparations(&bench.step(&sample(bench.now), &[])).len(), 0);
 }
 
 #[test]
@@ -117,7 +120,7 @@ fn a_schedule_starts_a_full_interval_after_a_clock_or_boot_change() {
         } else {
             run.anchor.clock_domain = ClockDomainId::new("previous").unwrap();
         }
-        assert!(applies(&bench.step(&sample(bench.now), &[])).is_empty());
+        assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 0);
         bench.advance(DAY);
         assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 1);
     }
@@ -139,13 +142,13 @@ fn a_slow_scheduled_discovery_needs_fresh_target_evidence_and_no_second_scan() {
     fresh.candidates = previous.candidates;
     let recheck = bench.step(&fresh, &[]);
     assert_eq!(preparations(&recheck), [PreparationMode::KnownOnly]);
-    assert!(applies(&recheck).is_empty());
+    assert_eq!(applies(&recheck).len(), 0);
     assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 1);
     bench.state =
         ControllerState::restore(PriorState::Recorded(Box::new(request.state.durable_view())));
     let restarted = bench.step(&sample(bench.now), &[]);
-    assert!(applies(&restarted).is_empty());
-    assert!(preparations(&restarted).is_empty());
+    assert_eq!(applies(&restarted).len(), 0);
+    assert_eq!(preparations(&restarted).len(), 0);
 }
 
 #[test]
@@ -157,12 +160,12 @@ fn a_schedule_with_no_target_within_budget_waits_for_the_next_interval() {
     bench.step(&sample(bench.now), &[]);
     bench.advance(DAY);
     let due = bench.step(&sample(bench.now), &[]);
-    assert!(applies(&due).is_empty());
-    assert!(preparations(&due).is_empty());
+    assert_eq!(applies(&due).len(), 0);
+    assert_eq!(preparations(&due).len(), 0);
     let exact = [super::CandidateSpec::synthetic("at_limit", 12, 524_288)];
     let smaller = disk(50 * GIBIBYTE, &exact);
     bench.advance(DAY - SECOND);
-    assert!(applies(&bench.step(&smaller(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.step(&smaller(bench.now), &[])).len(), 0);
     bench.advance(SECOND);
     assert_eq!(applies(&bench.step(&smaller(bench.now), &[])).len(), 1);
 }

@@ -2552,7 +2552,7 @@ fn a_scheduled_eviction_reaches_the_coordinator_once_with_spare_capacity() {
         "{:?}",
         driver.controller_status()
     );
-    assert!(driver.controller_state().disk_incidents.is_empty());
+    assert_eq!(driver.controller_state().disk_incidents.len(), 0);
     assert_eq!(bench.notes.1.lock().unwrap().len(), 1);
     assert_eq!(
         bench.notes.1.lock().unwrap()[0].state,

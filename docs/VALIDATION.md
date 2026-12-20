@@ -154,6 +154,8 @@ Inject pressure or pause changes during graceful wait. Check that later force di
 
 ### VAL-07 — Persistence, crashes, and volatile recovery
 
+For the isolated disk-full case, cap the SQLite pages of a temporary journal. Consume one dispatch, then exhaust the available pages during the next incident charge. Require `SQLITE_FULL`, unchanged usage after reopen, and exactly one new charge after capacity returns. For a blocked final capacity write, change the measurement source during the failure. Check that the retry records the original reading with no repeat of the action. After restart verify the work totals and degraded flag against the durable effects.
+
 Validate intent, consumption, budget, and outcome records in each executor's own journal. The agent's durable record cannot stand in for the helper's.
 
 Inject failure before/after every persistence and dispatch boundary described in section 7. Cover database-full, temporary-storage-full, sync errors, corrupt/incompatible state, bounded WAL growth, checkpoint contention, and result-write failure.
@@ -193,6 +195,8 @@ GPUI checks include keyboard operation, accessible labels, focus, selection stab
 Test clean start, agent-only operation with both clients closed, wake, logout/login, collector restart, helper interruption, disabled background items, and explicit uninstall. Verify backoff and that a user-disabled service is not silently re-enabled.
 
 Grant and revoke permissions for the actual installed agent/helper identities. Terminal access is not a substitute. Exercise available, denied, unsupported, and unknown resource capabilities, including changes between a successful probe and action.
+
+For wake, test a clock discontinuity both with and without a new sample. An earlier observation or a completed discovery that the agent has not read must never complete a guard window. Interrupt scheduled scans and inspections without losing the next deadline. After logout, stop or restart, verify that the previous agent's access result is unavailable even if the previous status is less than 90 seconds old. Check both Diagnostics and `doctor` with access granted, revoked and unknown. The installed check must use the registered identity in each case.
 
 Record which OS/hardware combinations support each capability. Missing a particular optional metric must not crash unrelated observation; missing evidence required by an action must inhibit that action.
 
@@ -250,6 +254,8 @@ Exit 0 on a long run records continuous observation under these checks. Inspect 
 ### VAL-16 — Packaging, upgrades, and artifact integrity
 
 Validate the installed signed artifacts, privileged paths, service registration, entitlements, protocol compatibility, and removal using release-like packaging. An unsigned developer run does not satisfy this family.
+
+Before replacement, run [the signed upgrade check](../packaging/README.md#signed-upgrade-check) and the candidate `svalnir state check-upgrade --format json` as described in [the upgrade procedure](ARCHITECTURE.md#14-lifecycle-packaging-and-upgrades). Verify refusal for another team, an earlier or equal version, a missing ticket, an active coordinator, a temporary pause and unprocessed requests. Confirm that a refusal changes no record. After installation verify that the new agent is still paused and that its registration, capabilities and history match the intended installation. The script self-tests use local archives and signature text. They cannot verify an Apple signature or the behavior of an installed update.
 
 Exercise upgrades with pending plans, incomplete operations, reduced storage, revoked grants, and older binaries reading newer state. Preserve exclusions and consumed usage; reject incompatible state instead of discarding it or assuming rollback undid prior actions.
 

@@ -751,16 +751,34 @@ impl ControllerSnapshot {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapacityReading {
+    pub volume: String,
+    pub before: Measured<u64>,
+    pub after: Measured<u64>,
+    pub delta: Option<i128>,
+    pub sample: svalnir_core::action::AfterSample,
+}
+
+impl CapacityReading {
+    pub fn sample_label(&self) -> String {
+        use svalnir_core::action::AfterSampleState;
+        let state = match self.sample.state {
+            AfterSampleState::Settled => "settled",
+            AfterSampleState::NotSettled => "not settled",
+            AfterSampleState::Pending => "pending, not settled",
+        };
+        let count = self.sample.samples;
+        let noun = if count == 1 { "sample" } else { "samples" };
+        format!("{} ({state}, {count} {noun})", self.volume)
+    }
+}
+
 /// The observed change of a resource that the journal has for an operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectRow {
     /// The available capacity of a volume before and after, in bytes.
-    Capacity {
-        /// The value before the operation.
-        before: Measured<u64>,
-        /// The value after the operation.
-        after: Measured<u64>,
-    },
+    Capacity(CapacityReading),
     /// The memory pressure before and after, as state names.
     Pressure {
         /// The state before the operation.

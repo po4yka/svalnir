@@ -103,23 +103,20 @@ pub fn effects_text(effects: &[(String, usize)]) -> String {
 #[must_use]
 pub fn resource_text(effect: &EffectRow) -> String {
     match effect {
-        EffectRow::Capacity { before, after } => {
-            let change: String = match (before, after) {
-                (Measured::Value(before), Measured::Value(after)) => {
-                    let (sign, bytes) = if after >= before {
-                        ("+", after - before)
-                    } else {
-                        ("\u{2212}", before - after)
-                    };
-                    let (value, unit) = format_bytes(bytes);
-                    format!(", change {sign}{value} {unit}")
-                }
-                _ => ", change not known".to_owned(),
-            };
+        EffectRow::Capacity(reading) => {
+            let change = reading
+                .delta
+                .and_then(|delta| {
+                    let sign = if delta >= 0 { "+" } else { "−" };
+                    let (value, unit) = format_bytes(u64::try_from(delta.unsigned_abs()).ok()?);
+                    Some(format!("{sign}{value} {unit}"))
+                })
+                .unwrap_or_else(|| "not known".to_owned());
             format!(
-                "Available capacity {} before, {} after{change}",
-                bytes_text(before),
-                bytes_text(after)
+                "Available capacity {} before, {} after, change {change} on {}",
+                bytes_text(&reading.before),
+                bytes_text(&reading.after),
+                reading.sample_label()
             )
         }
         EffectRow::Pressure { before, after } => {
@@ -1813,26 +1810,38 @@ mod tests {
 
     #[test]
     fn a_capacity_change_needs_two_values() {
-        let effect = EffectRow::Capacity {
+        use crate::data::records::CapacityReading;
+        use svalnir_core::action::{AfterSample, AfterSampleState};
+        let mut reading = CapacityReading {
+            volume: "startup-data".into(),
             before: Measured::Value(22_000_000_000),
             after: Measured::Value(31_400_000_000),
+            delta: Some(9_400_000_000),
+            sample: AfterSample {
+                state: AfterSampleState::Settled,
+                samples: 2,
+            },
         };
+        let text = |reading: &CapacityReading| resource_text(&EffectRow::Capacity(reading.clone()));
         assert_eq!(
-            resource_text(&effect),
-            "Available capacity 22.0 GB before, 31.4 GB after, change +9.4 GB"
+            text(&reading),
+            "Available capacity 22.0 GB before, 31.4 GB after, change +9.4 GB on startup-data (settled, 2 samples)"
         );
-        let smaller = EffectRow::Capacity {
-            before: Measured::Value(5_000_000_000),
-            after: Measured::Value(4_000_000_000),
-        };
-        assert!(resource_text(&smaller).ends_with("change \u{2212}1.0 GB"));
-        let unknown = EffectRow::Capacity {
-            before: Measured::Value(22_000_000_000),
-            after: Measured::Unavailable("failed".into()),
-        };
+        reading.before = Measured::Value(5_000_000_000);
+        reading.after = Measured::Value(4_000_000_000);
+        reading.delta = Some(-1_000_000_000);
+        reading.sample.state = AfterSampleState::NotSettled;
+        assert!(
+            text(&reading).ends_with("change −1.0 GB on startup-data (not settled, 2 samples)")
+        );
+        reading.delta = None;
+        assert!(text(&reading).contains("change not known"));
+        reading.before = Measured::Value(22_000_000_000);
+        reading.after = Measured::Unavailable("failed".into());
+        reading.sample = AfterSample::FIRST;
         assert_eq!(
-            resource_text(&unknown),
-            "Available capacity 22.0 GB before, \u{2014} after, change not known"
+            text(&reading),
+            "Available capacity 22.0 GB before, — after, change not known on startup-data (pending, not settled, 1 sample)"
         );
     }
 

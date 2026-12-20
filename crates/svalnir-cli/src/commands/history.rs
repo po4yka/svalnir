@@ -202,15 +202,8 @@ impl HistoryRecord {
             None => out.push_str("    Observed capacity change: not in this view (no record, or a record that could not be read)\n"),
             Some(effects) => {
                 for effect in effects {
-                    if let ResourceEffect::Capacity(capacity) = effect {
-                        put_line!(
-                            out,
-                            "    Observed capacity change: {}",
-                            capacity.delta().map_or_else(
-                                || "no value".to_owned(),
-                                |delta| human_byte_delta(delta.get())
-                            )
-                        );
+                    if matches!(effect, ResourceEffect::Capacity(_)) {
+                        super::operation_view::render_effect(effect, out);
                     }
                 }
             }

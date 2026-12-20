@@ -675,7 +675,7 @@ fn observation_note(effects: Option<&[ResourceEffect]>) -> Option<&'static str> 
     }
 }
 
-fn render_effect(effect: &ResourceEffect, out: &mut String) {
+pub(super) fn render_effect(effect: &ResourceEffect, out: &mut String) {
     match effect {
         ResourceEffect::Capacity(capacity) => {
             let scope: String = escape(capacity.before().scope.identity_id.as_str());
@@ -933,6 +933,19 @@ mod tests {
             session_stop: None,
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn capacity_text_identifies_the_volume_and_pending_samples() {
+        let mut out = String::new();
+        let capacity = svalnir_core::action::CapacityEffect::new(observed(100), observed(95));
+        super::render_effect(&ResourceEffect::Capacity(capacity), &mut out);
+        assert!(
+            out.contains("Observed capacity change of volume_1:"),
+            "{out}"
+        );
+        assert!(out.contains("After-sample of volume_1: pending"), "{out}");
+        assert!(out.contains("1 sample"), "{out}");
     }
 
     fn session_stop(settled: bool) -> super::OperationReport {

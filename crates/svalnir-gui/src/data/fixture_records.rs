@@ -651,9 +651,17 @@ fn names(items: &[&str]) -> Vec<String> {
     reason = "one literal list of the fixture operations"
 )]
 fn operations(now: SystemTime, scenario: FixtureScenario) -> Vec<OperationDetail> {
-    let capacity = |before: u64, after: u64| EffectRow::Capacity {
-        before: Measured::Value(before),
-        after: Measured::Value(after),
+    let capacity = |before: u64, after: u64| {
+        EffectRow::Capacity(super::records::CapacityReading {
+            volume: "startup-data".to_owned(),
+            before: Measured::Value(before),
+            after: Measured::Value(after),
+            delta: Some(i128::from(after) - i128::from(before)),
+            sample: svalnir_core::action::AfterSample {
+                state: svalnir_core::action::AfterSampleState::Settled,
+                samples: 2,
+            },
+        })
     };
     let mut list: Vec<OperationDetail> = vec![
         OperationDetail {

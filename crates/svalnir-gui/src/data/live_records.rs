@@ -913,12 +913,25 @@ fn pressure_text(observation: &Observation<PressureState>) -> Measured<String> {
     }
 }
 
+pub(crate) fn capacity_reading(
+    capacity: &svalnir_core::action::CapacityEffect,
+) -> super::records::CapacityReading {
+    super::records::CapacityReading {
+        volume: capacity.before().scope.identity_id.to_string(),
+        before: observed_bytes(capacity.before()),
+        after: if capacity.before().scope == capacity.after().scope {
+            observed_bytes(capacity.after())
+        } else {
+            Measured::Unavailable("different capacity scope".to_owned())
+        },
+        delta: capacity.delta().map(svalnir_core::quantity::ByteDelta::get),
+        sample: capacity.after_sample(),
+    }
+}
+
 fn effect_row(effect: &ResourceEffect) -> EffectRow {
     match effect {
-        ResourceEffect::Capacity(capacity) => EffectRow::Capacity {
-            before: observed_bytes(capacity.before()),
-            after: observed_bytes(capacity.after()),
-        },
+        ResourceEffect::Capacity(capacity) => EffectRow::Capacity(capacity_reading(capacity)),
         ResourceEffect::MemoryPressure { before, after } => EffectRow::Pressure {
             before: pressure_text(before),
             after: pressure_text(after),

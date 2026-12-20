@@ -420,7 +420,9 @@ fn history_shows_each_outcome_with_its_own_state(cx: &mut TestAppContext) {
     assert_eq!(state("op_fixture_00xx", cx).as_deref(), Some("No action"));
     assert_eq!(
         label(handle, "history-observed-op_fixture_0001", cx).as_deref(),
-        Some("Available capacity 22.0 GB before, 31.4 GB after, change +9.4 GB")
+        Some(
+            "Available capacity 22.0 GB before, 31.4 GB after, change +9.4 GB on startup-data (settled, 2 samples)"
+        )
     );
     // A move to the Trash has no capacity observation, which is not a zero.
     assert_eq!(

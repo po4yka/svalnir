@@ -28,7 +28,8 @@ use crate::{
     },
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
+    Styled, Window,
     component::{ActiveTheme as _, IconName, h_flex, v_flex},
 };
 use std::time::{Duration, SystemTime};
@@ -221,6 +222,7 @@ const fn yes_no(value: Option<bool>) -> &'static str {
 /// The Automation screen entity.
 #[derive(Debug)]
 pub struct AutomationScreen {
+    monitoring: Entity<super::first_run::monitoring::MonitoringCard>,
     model: Entity<AppModel>,
     activation: u64,
 }
@@ -229,7 +231,9 @@ impl AutomationScreen {
     /// Creates the screen and observes the model.
     pub fn new(model: Entity<AppModel>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let port = model.read(cx).first_run_port();
         Self {
+            monitoring: cx.new(|_| super::first_run::monitoring::MonitoringCard::new(port)),
             model,
             activation: 1,
         }
@@ -237,6 +241,8 @@ impl AutomationScreen {
 
     /// Marks a new activation of the screen: the cards enter again.
     pub fn activate(&mut self, cx: &mut Context<Self>) {
+        self.monitoring
+            .update(cx, super::first_run::monitoring::MonitoringCard::refresh);
         self.activation += 1;
         cx.notify();
     }
@@ -941,6 +947,7 @@ impl Render for AutomationScreen {
                 ));
             }
         }
+        cards.push((CardWidth::Full, self.monitoring.clone().into_any_element()));
         screen("Automation", cards, self.activation, cx.reduce_motion())
     }
 }

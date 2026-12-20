@@ -1039,7 +1039,7 @@ fn capabilities(blocked: bool) -> Vec<CapabilityRow> {
                 "The registration file of the agent exists."
             },
             "Protection while no window is open.",
-            blocked.then_some("Install the agent with the command `svalnir agent install`."),
+            blocked.then_some("Open Automation to install or repair the agent."),
         ),
         capability(
             "system.integrity_protection",

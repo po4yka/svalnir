@@ -426,7 +426,7 @@
 417 crates/svalnir-gui/src/actions/mod.rs
 54 crates/svalnir-gui/src/actions/queue.rs
 178 crates/svalnir-gui/src/app.rs
-67 crates/svalnir-gui/src/data/first_run.rs
+53 crates/svalnir-gui/src/data/first_run.rs
 112 crates/svalnir-gui/src/data/fixture.rs
 47 crates/svalnir-gui/src/data/fixture_records.rs
 47 crates/svalnir-gui/src/data/folder_index.rs

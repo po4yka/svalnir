@@ -125,7 +125,7 @@ impl MainWindow {
             cx.new(|cx| DiagnosticsScreen::new(model.clone(), cx));
         let port = model.read(cx).first_run_port();
         let first_run: Entity<FirstRunGate> =
-            cx.new(|cx| FirstRunGate::new(overview.clone(), model.clone(), port, cx));
+            cx.new(|cx| FirstRunGate::new(overview.clone(), &model, port, cx));
         let screens: Vec<AnyView> = Screen::ALL
             .iter()
             .map(|&screen| match screen {

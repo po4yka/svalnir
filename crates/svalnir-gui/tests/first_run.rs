@@ -162,3 +162,52 @@ fn the_writes_use_the_port_and_the_user_can_leave(cx: &mut TestAppContext) {
     assert_eq!(label(handle, "first-run-reason", cx), None);
     assert!(label(handle, "pressure-pill", cx).is_some());
 }
+
+#[gpui_kit::test]
+fn monitoring_requires_confirmation_and_remains_available_after_setup(cx: &mut TestAppContext) {
+    let (handle, _view) = open(
+        FixtureSource::new(FixtureScenario::AgentAbsent).with_first_run(FixtureFirstRun::NoAgent),
+        cx,
+    );
+    click(handle, "monitoring-start", cx);
+    assert!(
+        label(handle, "monitoring-confirmation", cx)
+            .unwrap()
+            .contains("at login")
+    );
+    click(handle, "monitoring-cancel", cx);
+    assert_eq!(
+        label(handle, "first-run-agent-installed", cx).as_deref(),
+        Some("Not installed")
+    );
+    click(handle, "monitoring-start", cx);
+    click(handle, "monitoring-confirm", cx);
+    assert_eq!(
+        label(handle, "first-run-agent-installed", cx).as_deref(),
+        Some("Registered · running")
+    );
+    assert_eq!(label(handle, "monitoring-start", cx), None);
+    click(handle, "monitoring-inspect-Hourly", cx);
+    click(handle, "monitoring-save", cx);
+    assert!(
+        label(handle, "monitoring-result", cx)
+            .unwrap()
+            .starts_with("Accepted:")
+    );
+    click(handle, "first-run-leave", cx);
+    let key = format!("cmd-{}", nav::Screen::Automation.index() + 1);
+    cx.update_window(handle, |_, window, cx| window.press(&key, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        label(handle, "monitoring-inspections", cx).as_deref(),
+        Some("Cleanup inspections · Hourly")
+    );
+    click(handle, "monitoring-inspect-Off", cx);
+    click(handle, "monitoring-save", cx);
+    click(handle, "monitoring-refresh", cx);
+    assert_eq!(
+        label(handle, "monitoring-inspections", cx).as_deref(),
+        Some("Cleanup inspections · Off")
+    );
+}

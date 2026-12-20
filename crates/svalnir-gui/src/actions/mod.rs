@@ -408,7 +408,7 @@ impl Unavailable {
     #[must_use]
     pub fn sentence(&self) -> String {
         match self {
-            Self::NoAgent => "No agent holds the coordinator lock, so no process can decide the request (agent_not_running). This window does not act in place of the agent. Start the agent with `svalnir agent install`.".to_owned(),
+            Self::NoAgent => "No agent holds the coordinator lock, so no process can decide the request (agent_not_running). This window does not act in place of the agent. Open Automation to install or repair the agent.".to_owned(),
             Self::OtherCoordinator => "A command-line client holds the coordinator lock, not the agent. Wait for the command to end, then try again.".to_owned(),
             Self::AgentUnknown => "The coordinator lock cannot be read, so it is not known whether the agent runs.".to_owned(),
             Self::NoJournal => "The state directory has no operation journal, so no agent runs on it. The window does not make one.".to_owned(),

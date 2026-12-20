@@ -1,21 +1,14 @@
-//! The data and the writes of the first-run view (`SETUP-02`).
-//!
-//! The view replaces an empty Overview when no state directory exists or no
-//! agent is installed. Its port reads the steps of `svalnir setup` and makes
-//! the two writes of the view through the functions that the CLI uses: a
-//! configuration revision with new search roots (`client::setup`, the path
-//! of `config apply`) and the link of the CLI (`client::link`). The port
-//! never takes the coordinator lock, registers no service, enables no guard
-//! and no rule, and signals no process.
-
+pub mod monitoring;
 use super::records::{CapabilityLevel, CapabilityRow, Need};
 use crate::actions::ActionState;
+use monitoring::Monitoring;
 use std::{
     fmt::Debug,
     path::{Path, PathBuf},
     sync::Mutex,
     time::SystemTime,
 };
+use svalnir_core::config::MonitoringSchedule;
 
 /// The state of the link of the CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +30,7 @@ pub struct FirstRunSnapshot {
     pub captured_at: SystemTime,
     /// The state directory exists.
     pub state_directory: bool,
-    /// The `LaunchAgent` definition of the agent exists.
-    pub agent_installed: bool,
+    pub monitoring: Monitoring,
     /// The capabilities of the window that are not available, with their
     /// fix. Informational rows are left out.
     pub capabilities: Vec<CapabilityRow>,
@@ -57,8 +49,8 @@ impl FirstRunSnapshot {
     /// Whether the view replaces Overview: no state directory, or no
     /// installed agent.
     #[must_use]
-    pub const fn needed(&self) -> bool {
-        !self.state_directory || !self.agent_installed
+    pub fn needed(&self) -> bool {
+        !self.state_directory || !self.monitoring.healthy()
     }
 
     /// The folders that the view proposes: the candidates that the revision
@@ -80,6 +72,15 @@ impl FirstRunSnapshot {
 pub trait FirstRunPort: Send + Sync + Debug {
     /// Reads the steps.
     fn read(&self) -> FirstRunSnapshot;
+    fn monitoring(&self) -> Monitoring {
+        self.read().monitoring
+    }
+    fn start(&self, _expected: &Monitoring) -> ActionState {
+        ActionState::refused("not_available")
+    }
+    fn set_schedule(&self, _revision: u64, _schedule: &MonitoringSchedule) -> ActionState {
+        ActionState::refused("not_available")
+    }
     /// Activates a revision with `roots` added to
     /// `[cleanup.projects].search_roots`, as `svalnir setup` does after an
     /// approval. Returns the state of the control.
@@ -116,7 +117,7 @@ impl FirstRunPort for DonePort {
         FirstRunSnapshot {
             captured_at: SystemTime::now(),
             state_directory: true,
-            agent_installed: true,
+            monitoring: Monitoring::fixture(true),
             capabilities: Vec::new(),
             project_folders: Vec::new(),
             search_roots: Vec::new(),
@@ -169,7 +170,7 @@ impl FixtureFirstRunPort {
             state: Mutex::new(FirstRunSnapshot {
                 captured_at: SystemTime::UNIX_EPOCH,
                 state_directory: state != FixtureFirstRun::NoStateDirectory,
-                agent_installed: state == FixtureFirstRun::Complete,
+                monitoring: Monitoring::fixture(state == FixtureFirstRun::Complete),
                 capabilities: rows,
                 project_folders: vec!["Developer".to_owned(), "Projects".to_owned()],
                 search_roots: Vec::new(),
@@ -189,6 +190,32 @@ impl FixtureFirstRunPort {
 }
 
 impl FirstRunPort for FixtureFirstRunPort {
+    fn start(&self, expected: &Monitoring) -> ActionState {
+        self.with_state(|state| {
+            if !expected.can_start() || expected != &state.monitoring {
+                return ActionState::refused("authority_record_changed");
+            }
+            state.monitoring.service = Monitoring::fixture(true).service;
+            state.state_directory = true;
+            ActionState::Accepted {
+                detail: "The fixture service started.".into(),
+            }
+        })
+    }
+    fn set_schedule(&self, revision: u64, schedule: &MonitoringSchedule) -> ActionState {
+        self.with_state(|state| {
+            if Some(revision) != state.monitoring.revision {
+                return ActionState::refused("authority_record_changed");
+            }
+            state.monitoring.revision = Some(revision + 1);
+            state.monitoring.schedule = schedule.clone();
+            state.state_directory = true;
+            ActionState::Accepted {
+                detail: "The fixture schedule was saved.".into(),
+            }
+        })
+    }
+
     fn read(&self) -> FirstRunSnapshot {
         self.with_state(|state| state.clone())
     }
@@ -296,18 +323,27 @@ fn home_gate() -> Result<(), ActionState> {
 }
 
 impl FirstRunPort for LiveFirstRunPort {
+    fn monitoring(&self) -> Monitoring {
+        self.service_snapshot()
+    }
+    fn start(&self, expected: &Monitoring) -> ActionState {
+        self.start_service(expected)
+    }
+    fn set_schedule(&self, revision: u64, schedule: &MonitoringSchedule) -> ActionState {
+        match edit_config(
+            self.state_directory.as_deref(),
+            Edit::Schedule(revision, schedule),
+        ) {
+            Ok(state) | Err(state) => state,
+        }
+    }
+
     fn read(&self) -> FirstRunSnapshot {
         let home: Option<PathBuf> = process_home();
         let state_directory: bool = self
             .state_directory
             .as_deref()
             .is_some_and(|directory| directory.symlink_metadata().is_ok());
-        let agent_installed: bool = home.as_ref().is_some_and(|home| {
-            home.join("Library/LaunchAgents")
-                .join(svalnir_agent::runtime::launch_agent::LAUNCH_AGENT_FILE_NAME)
-                .symlink_metadata()
-                .is_ok()
-        });
         let capabilities: Vec<CapabilityRow> =
             super::live_records::diagnostics(self.state_directory.as_deref())
                 .capabilities
@@ -336,7 +372,7 @@ impl FirstRunPort for LiveFirstRunPort {
         FirstRunSnapshot {
             captured_at: SystemTime::now(),
             state_directory,
-            agent_installed,
+            monitoring: self.monitoring(),
             capabilities,
             project_folders: home.as_deref().map_or_else(
                 Vec::new,
@@ -352,7 +388,7 @@ impl FirstRunPort for LiveFirstRunPort {
     }
 
     fn add_search_roots(&self, roots: &[String]) -> ActionState {
-        match add_roots(self.state_directory.as_deref(), roots) {
+        match edit_config(self.state_directory.as_deref(), Edit::Roots(roots)) {
             Ok(state) | Err(state) => state,
         }
     }
@@ -399,11 +435,13 @@ impl FirstRunPort for LiveFirstRunPort {
     }
 }
 
-/// The write of the search roots: the `HOME` check, the private state
-/// directory and the journal, the document of the revision in effect (or
-/// the template) with the new roots, the validation, and the activation
-/// with the revision in effect as the expected revision.
-fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionState, ActionState> {
+#[derive(Clone, Copy)]
+enum Edit<'a> {
+    Roots(&'a [String]),
+    Schedule(u64, &'a MonitoringSchedule),
+}
+
+fn edit_config(state_directory: Option<&Path>, edit: Edit<'_>) -> Result<ActionState, ActionState> {
     use svalnir_agent::client::{self, StateDirectoryError, setup};
     use svalnir_agent::journal::{JournalOptions, OperationJournal};
     use svalnir_agent::observe;
@@ -421,31 +459,44 @@ fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionS
         .map_err(|_| ActionState::refused("journal_unavailable"))?;
     let stored = observe::read_authority(&journal, observe::current_uid())
         .map_err(|_| ActionState::refused("authority_record_not_readable"))?;
-    let (base, expected) = match stored.state.active.as_ref() {
-        None => ("schema_version = 1\n".to_owned(), None),
-        Some(active) => {
-            let id = active.revision.revision_id.clone();
-            let text: String = journal
-                .policy_revision_source(&id)
-                .ok()
-                .flatten()
-                .filter(|text| {
-                    svalnir_core::digest::ContentDigest::of_bytes(text.as_bytes())
-                        == active.revision.content
-                })
-                .ok_or_else(|| ActionState::refused("revision_text_unavailable"))?;
-            (text, Some(id))
+    let (base, expected) = if stored.state.active.is_some() {
+        let active = client::active_config(&journal, &stored.state)
+            .map_err(|_| ActionState::refused("revision_text_unavailable"))?;
+        (active.text, Some(active.active.revision.revision_id))
+    } else {
+        ("schema_version = 1\n".to_owned(), None)
+    };
+    let (text, detail) = match edit {
+        Edit::Roots(roots) => {
+            let document = setup::with_search_roots(&base, roots)
+                .map_err(|_| ActionState::refused("invalid_configuration"))?;
+            if document.added.is_empty() {
+                return Ok(ActionState::Accepted {
+                    detail: "The revision already has these search roots. Nothing was written."
+                        .into(),
+                });
+            }
+            (
+                document.text,
+                format!("the search roots {}", document.added.join(", ")),
+            )
+        }
+        Edit::Schedule(revision, schedule) => {
+            if revision != stored.revision {
+                return Err(ActionState::refused("authority_record_changed"));
+            }
+            let text = schedule
+                .apply_to(&base)
+                .map_err(|_| ActionState::refused("invalid_configuration"))?;
+            if text == base {
+                return Ok(ActionState::Accepted {
+                    detail: "The schedule is unchanged.".to_owned(),
+                });
+            }
+            (text, "the new monitoring schedule".to_owned())
         }
     };
-    let document = setup::with_search_roots(&base, roots)
-        .map_err(|_| ActionState::refused("invalid_configuration"))?;
-    if document.added.is_empty() {
-        return Ok(ActionState::Accepted {
-            detail: "The revision in effect already has these search roots. Nothing was written."
-                .to_owned(),
-        });
-    }
-    let validation = svalnir_core::config::parse_and_validate(&document.text);
+    let validation = svalnir_core::config::parse_and_validate(&text);
     let config = validation
         .config()
         .cloned()
@@ -459,7 +510,7 @@ fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionS
     let revision_id = svalnir_core::id::PolicyRevisionId::new(client::new_id("rev"))
         .map_err(|_| ActionState::refused("identity_unavailable"))?;
     let proposal = setup::RevisionProposal {
-        text: &document.text,
+        text: &text,
         config: &config,
         expected,
         revision_id,
@@ -487,9 +538,8 @@ fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionS
     })?;
     Ok(ActionState::Accepted {
         detail: format!(
-            "Revision {} is in effect with the search roots {}. No guard or rule is enabled.",
-            acknowledged.report.revision.revision_id,
-            document.added.join(", ")
+            "Revision {} is in effect with {detail}. No new guard or rule was enabled.",
+            acknowledged.report.revision.revision_id
         ),
     })
 }
@@ -497,6 +547,55 @@ fn add_roots(state_directory: Option<&Path>, roots: &[String]) -> Result<ActionS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitoring_edits_use_the_active_revision_and_preserve_search_roots() {
+        use std::time::Duration;
+        use svalnir_agent::{client, observe, runtime};
+        let temporary = tempfile::tempdir().unwrap();
+        let state = temporary.path().join("private");
+        let port = LiveFirstRunPort::new(Some(state.clone()));
+        let schedule = MonitoringSchedule {
+            scan: Some(("~/Code".to_owned(), Duration::from_hours(24))),
+            inspection: Some(Duration::from_hours(1)),
+        };
+        let added = port.add_search_roots(&["Code".to_owned()]);
+        assert!(matches!(added, ActionState::Accepted { .. }), "{added:?}");
+        let read = || {
+            let journal = observe::open_existing_journal_read_only(&runtime::journal_path(&state))
+                .unwrap()
+                .unwrap();
+            let authority = observe::read_authority(&journal, observe::current_uid()).unwrap();
+            assert!(
+                authority
+                    .state
+                    .guards
+                    .iter()
+                    .all(|guard| !guard.enabled && guard.grant.is_none())
+            );
+            let active = client::active_config(&journal, &authority.state).unwrap();
+            assert_eq!(active.config.cleanup().projects.search_roots, ["Code"]);
+            (
+                authority.revision,
+                MonitoringSchedule::from_config(&active.config),
+            )
+        };
+        let (revision, original) = read();
+        assert_eq!(original, MonitoringSchedule::default());
+        let result = port.set_schedule(revision, &schedule);
+        assert!(matches!(result, ActionState::Accepted { .. }), "{result:?}");
+        let (next, saved) = read();
+        assert_eq!(saved, schedule);
+        assert!(
+            matches!(port.set_schedule(revision,&original),ActionState::Refused{ref code,..} if code=="authority_record_changed")
+        );
+        assert_eq!(read(), (next, schedule));
+        assert!(matches!(
+            port.set_schedule(next, &original),
+            ActionState::Accepted { .. }
+        ));
+        assert_eq!(read().1, original);
+    }
 
     #[test]
     fn the_roots_in_effect_are_read_with_no_write_to_the_journal() {

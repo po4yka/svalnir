@@ -8,6 +8,7 @@
 //! functions of the CLI. The user can leave the view at each step with
 //! "Show Overview"; the window then shows Overview until it closes.
 
+pub(crate) mod monitoring;
 use super::common::{CardWidth, body_line, caption, card, inset, screen, skeleton_rows};
 use super::diagnostics::{level_pill, settings_pane};
 use super::overview::OverviewScreen;
@@ -23,7 +24,7 @@ use crate::{
     ui::{
         action_button::{ActionButton, ButtonVariant},
         action_status::action_status,
-        pill::{MonoTag, StatusPill, Tone},
+        pill::{StatusPill, Tone},
         surface::ShellHeader,
     },
 };
@@ -34,13 +35,14 @@ use gpui_kit::{
     div,
     prelude::*,
 };
+use monitoring::MonitoringCard;
 use std::{path::PathBuf, sync::Arc};
 
 /// The state of the first-run view.
 #[derive(Debug)]
 pub struct FirstRunGate {
     overview: Entity<OverviewScreen>,
-    model: Entity<AppModel>,
+    monitoring: Entity<MonitoringCard>,
     port: Arc<dyn FirstRunPort>,
     /// The latest read of the steps. `None` until the first read ends.
     snapshot: Option<FirstRunSnapshot>,
@@ -67,14 +69,14 @@ impl FirstRunGate {
     /// Creates the gate in front of `overview` and reads the steps.
     pub fn new(
         overview: Entity<OverviewScreen>,
-        model: Entity<AppModel>,
+        model: &Entity<AppModel>,
         port: Arc<dyn FirstRunPort>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe(model, |_, _, cx| cx.notify()).detach();
         let mut gate = Self {
             overview,
-            model,
+            monitoring: cx.new(|_| MonitoringCard::new(port.clone())),
             port,
             snapshot: None,
             reading: false,
@@ -86,6 +88,8 @@ impl FirstRunGate {
             link_state: None,
             settings_problem: None,
         };
+        cx.observe(&gate.monitoring, |_, _, cx| cx.notify())
+            .detach();
         gate.read(cx);
         gate
     }
@@ -108,6 +112,8 @@ impl FirstRunGate {
             if this
                 .update(cx, |gate, cx| {
                     gate.reading = false;
+                    gate.monitoring
+                        .update(cx, |card, cx| card.accept(snapshot.monitoring.clone(), cx));
                     gate.snapshot = Some(snapshot);
                     cx.notify();
                 })
@@ -261,13 +267,20 @@ fn intro_card(
     snapshot: &FirstRunSnapshot,
     tokens: &Tokens,
 ) -> AnyElement {
-    let reason: &str = match (snapshot.state_directory, snapshot.agent_installed) {
-        (false, false) => "Svalnir has no state directory and no installed agent yet.",
-        (false, true) => "Svalnir has no state directory yet.",
-        (true, false) => {
-            "No agent is installed, so nothing watches the disk or the memory while no window is open."
+    let reason: &str = match (snapshot.state_directory, snapshot.monitoring.healthy()) {
+        (false, _) => "Svalnir has no state directory yet.",
+        (true, false)
+            if snapshot.monitoring.service.as_ref().is_some_and(|s| {
+                s.definition == svalnir_agent::client::service::DefinitionState::Missing
+                    && s.run == Some(svalnir_agent::client::service::ServiceRun::Absent)
+            }) =>
+        {
+            "No agent is installed. Set up background monitoring here or later in Automation."
         }
-        (true, true) => "Each step is done.",
+        (true, false) => "Check background monitoring below. The service is not fully operational.",
+        (true, true) => {
+            "Background monitoring is running. You can still change the schedule below."
+        }
     };
     let check = entity.clone();
     let leave = entity.clone();
@@ -276,7 +289,7 @@ fn intro_card(
         .child(body_line("first-run-reason", reason, false, tokens))
         .child(caption(
             "first-run-scope",
-            "Each step is optional. The view enables no guard and no rule, registers no service, and makes no grant.",
+            "Each step is optional. Starting the agent requires confirmation. You can change monitoring later in Automation.",
             tokens,
         ))
         .child(
@@ -485,52 +498,6 @@ fn folders_card(gate: &FirstRunGate, entity: &Entity<FirstRunGate>, tokens: &Tok
     )
 }
 
-fn agent_card(
-    model: &AppModel,
-    snapshot: &FirstRunSnapshot,
-    mono: &SharedString,
-    tokens: &Tokens,
-) -> AnyElement {
-    let state: String = model.agent.value().map_or_else(
-        || "The state of the agent is not read yet.".to_owned(),
-        |agent| format!("Agent {}.", agent.state.predicate()),
-    );
-    let (pill, tone): (&str, Tone) = if snapshot.agent_installed {
-        ("Installed", Tone::Positive)
-    } else {
-        ("Not installed", Tone::Warning)
-    };
-    let body = v_flex()
-        .gap(tokens::SPACE_2)
-        .child(
-            h_flex()
-                .gap(tokens::SPACE_2)
-                .items_center()
-                .child(StatusPill::new(pill, tone).id("first-run-agent-installed"))
-                .child(body_line("first-run-agent-state", state, false, tokens)),
-        )
-        .child(body_line(
-            "first-run-agent-command",
-            "To install the agent, run this command in Terminal. The window does not register the service.",
-            false,
-            tokens,
-        ))
-        .child(
-            div()
-                .font_family(mono.clone())
-                .child(MonoTag::new("first-run-agent-install", "svalnir agent install")),
-        )
-        .child(caption(
-            "first-run-agent-scope",
-            "The agent starts in observation mode: it measures and makes no automatic intervention until you enable a guard on Automation.",
-            tokens,
-        ));
-    card(
-        ShellHeader::new(IconName::Cpu, "Agent").subtitle("Step 3"),
-        body,
-    )
-}
-
 fn link_card(
     gate: &FirstRunGate,
     snapshot: &FirstRunSnapshot,
@@ -592,13 +559,16 @@ impl Render for FirstRunGate {
         if !self.shows_first_run() {
             return div().child(self.overview.clone()).into_any_element();
         }
-        let Some(snapshot) = self.snapshot.clone() else {
+        let Some(mut snapshot) = self.snapshot.clone() else {
             return div().child(self.overview.clone()).into_any_element();
         };
         let tokens: &Tokens = Tokens::for_dark(cx.theme().is_dark());
-        let mono: SharedString = cx.theme().mono_font_family.clone();
+        if let Some(current) = &self.monitoring.read(cx).snapshot {
+            snapshot.monitoring = current.clone();
+            snapshot.state_directory |=
+                current.healthy() || current.revision.is_some_and(|revision| revision > 0);
+        }
         let entity: Entity<Self> = cx.entity();
-        let model: &AppModel = self.model.read(cx);
         let cards: Vec<(CardWidth, AnyElement)> = vec![
             (CardWidth::Full, intro_card(&entity, &snapshot, tokens)),
             (
@@ -606,10 +576,7 @@ impl Render for FirstRunGate {
                 capabilities_card(&entity, &snapshot, self.settings_problem.as_deref(), tokens),
             ),
             (CardWidth::Share, folders_card(self, &entity, tokens)),
-            (
-                CardWidth::Share,
-                agent_card(model, &snapshot, &mono, tokens),
-            ),
+            (CardWidth::Full, self.monitoring.clone().into_any_element()),
             (
                 CardWidth::Share,
                 link_card(self, &snapshot, &entity, tokens),

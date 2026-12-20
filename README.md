@@ -333,6 +333,12 @@ The example inspects rules every eight hours so that a one-day view can compare 
 background inspection. Review the whole document before activation. Applying
 a document replaces the active revision.
 
+To configure monitoring in the window, open **Automation** or use the
+first-run view. Check the service status and confirm **Install agent** or
+**Repair service**. Review any enabled guards before you start the agent.
+Choose a folder below your home directory, set the two intervals and select
+**Save schedule**. You can turn either reading off independently.
+
 The running agent uses only an active revision for scheduled readings.
 [Schedule and limits](docs/POLICY_SPEC.md#scheduled-storage-readings) describe
 the conditions that defer work. Use `svalnir agent status` to check the agent,

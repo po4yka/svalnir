@@ -534,13 +534,22 @@ pub struct CleanExplainArgs {
 
 #[derive(Debug, Args)]
 pub struct CleanPlanArgs {
-    #[arg(long, value_name="OPERATION_ID", help="Restore items from this recorded transfer to Trash.",required_if_eq("mode","restore"),conflicts_with_all=["scan","trash","profile","rule","duplicates"])]
+    #[arg(
+        long,
+        value_name = "OPERATION_ID",
+        help = "Restore items from this recorded transfer to Trash.",
+        required_if_eq("mode", "restore"),
+        conflicts_with_all = ["scan", "trash", "profile", "rule", "duplicates", "include_clear"]
+    )]
     pub operation: Option<String>,
-    #[arg(long, help="Review the local Trash for permanent removal. Select listed names with --entry NAME.", conflicts_with_all=["scan","profile","rule","duplicates"])]
+    #[arg(
+        long,
+        help = "Review the local Trash for permanent removal. Select listed names with --entry NAME.",
+        conflicts_with_all = ["scan", "profile", "rule", "duplicates", "include_clear"]
+    )]
     pub trash: bool,
-    /// Identifier of the scan that supplies the candidates. The `trash` and
-    /// `permanent` modes require it. The `evict` and `owner` modes read no
-    /// scan: their candidates come from the rule.
+    /// Saved scan for a manual Trash or permanent selection. Omit it
+    /// for local Trash review, restore, duplicate results, and rule plans.
     #[arg(long, value_name = "SCAN_ID")]
     pub scan: Option<String>,
     /// Selection preset that filters candidates: `developer`,
@@ -564,11 +573,10 @@ pub struct CleanPlanArgs {
     /// it.
     #[arg(long)]
     pub include_clear: bool,
-    /// An entry of the saved scan to select, by its exact path. Repeat it
-    /// for each entry. With none, the `trash` and `permanent` modes list the
-    /// candidates of the scan and make no plan. The `evict` mode takes no
-    /// entry.
-    #[arg(long = "entry", value_name = "PATH")]
+    /// Repeat for each exact scan path or top-level Trash name. Without
+    /// entries a scan or local Trash review lists candidates. Restore
+    /// selects all supported items of the recorded transfer by default.
+    #[arg(long = "entry", value_name = "PATH_OR_NAME")]
     pub entries: Vec<PathBuf>,
     #[command(flatten)]
     pub projects: ProjectRootArgs,

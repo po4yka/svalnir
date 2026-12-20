@@ -300,3 +300,30 @@ fn restore_approval_distinguishes_the_trash_from_the_destination() {
     assert!(!declined.stderr.contains("no entry outside it is changed"));
     assert!(!original.exists());
 }
+
+#[test]
+fn trash_commands_refuse_unrelated_clear_authorization() {
+    let world = fixture();
+    for args in [
+        &[
+            "clean",
+            "plan",
+            "--mode",
+            "restore",
+            "--operation",
+            "op",
+            "--include-clear",
+        ][..],
+        &[
+            "clean",
+            "plan",
+            "--mode",
+            "permanent",
+            "--trash",
+            "--include-clear",
+        ],
+    ] {
+        assert_eq!(json(&world.environment, args).status, ExitStatus::Usage);
+    }
+    assert!(world.path("home/.Trash/one").exists());
+}

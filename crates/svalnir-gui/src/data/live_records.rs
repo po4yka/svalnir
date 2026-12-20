@@ -1164,7 +1164,7 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
     snapshot
 }
 
-fn agent_row(status: &AgentStatus, now: SystemTime) -> AgentStatusRow {
+fn agent_row(status: &AgentStatus, now: SystemTime, journal: &OperationJournal) -> AgentStatusRow {
     AgentStatusRow {
         agent_version: status.agent_version.clone(),
         process_id: status.process_id,
@@ -1183,7 +1183,11 @@ fn agent_row(status: &AgentStatus, now: SystemTime) -> AgentStatusRow {
             .as_ref()
             .map(|summary| summary.verdict.clone()),
         full_disk_access: status.capabilities.as_ref().and_then(|summary| {
-            let (state, checked) = summary.full_disk_access(WallTime::try_from(now).ok()?)?;
+            let now = WallTime::try_from(now).ok()?;
+            if !status.is_current_agent(journal, now) {
+                return None;
+            }
+            let (state, checked) = summary.full_disk_access(now)?;
             Some(format!("{state} (checked {checked})"))
         }),
         required_not_available: status
@@ -1300,7 +1304,7 @@ pub(super) fn diagnostics(state_directory: Option<&Path>) -> DiagnosticsSnapshot
             }
             snapshot.agent = match journal.agent_record::<AgentStatus>(AgentRecord::Status) {
                 Ok(Some(stored)) => {
-                    Measured::Value(agent_row(&stored.record, snapshot.captured_at))
+                    Measured::Value(agent_row(&stored.record, snapshot.captured_at, &journal))
                 }
                 Ok(None) => Measured::Unavailable(
                     "The journal has no status record of an agent.".to_owned(),

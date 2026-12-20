@@ -242,6 +242,28 @@ pub struct AgentStatus {
     pub restart_backoff: bool,
 }
 
+impl AgentStatus {
+    #[must_use]
+    pub fn is_current_agent(
+        &self,
+        journal: &crate::journal::OperationJournal,
+        now: WallTime,
+    ) -> bool {
+        self.schema_version == AGENT_STATUS_VERSION
+            && self.state == RunState::Running
+            && matches!(
+                crate::observe::freshness(self.written_at, self.state, now),
+                crate::observe::Freshness::Current { .. }
+            )
+            && crate::client::agent_presence(journal.path()) == crate::client::AgentPresence::Agent
+            && matches!(
+                journal.coordination(),
+                Ok(Some(holder)) if !holder.released && holder.executor_epoch == self.executor_epoch
+                    && holder.process_id == self.process_id
+            )
+    }
+}
+
 /// The lifecycle record of the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -144,19 +144,30 @@ enum AgentNotificationsView {
 
 /// The capability summary of the agent from its status record. The read
 /// makes no state directory and no journal.
-fn read_agent_capabilities(invocation: &Invocation<'_>) -> AgentCapabilityReading {
+fn read_agent_capabilities(
+    invocation: &Invocation<'_>,
+) -> (AgentCapabilityReading, Option<AgentAccessView>) {
     let journal = match super::session::open_existing_journal(invocation.environment) {
         Ok(Some(journal)) => journal,
-        Ok(None) => return AgentCapabilityReading::NoStatus,
+        Ok(None) => return (AgentCapabilityReading::NoStatus, None),
         Err(error) => {
-            return AgentCapabilityReading::Unreadable {
-                reason: error.message,
-            };
+            return (
+                AgentCapabilityReading::Unreadable {
+                    reason: error.message,
+                },
+                None,
+            );
         }
     };
     let now: WallTime =
         WallTime::try_from(std::time::SystemTime::now()).unwrap_or(WallTime::UNIX_EPOCH);
-    observe::agent_capabilities(&observe::read_status(&journal, now))
+    let status = observe::read_status(&journal, now);
+    let reading = observe::agent_capabilities(&status);
+    let access = status
+        .recorded()
+        .filter(|record| record.status.is_current_agent(&journal, now))
+        .and_then(|_| AgentAccessView::current(&reading, now));
+    (reading, access)
 }
 
 impl AgentNotificationsView {
@@ -513,12 +524,10 @@ pub(crate) fn run(
             capability::diagnose(WorkerRole::Cli)
         }
     };
-    let agent: AgentCapabilityReading = read_agent_capabilities(invocation);
+    let (agent, agent_full_disk_access) = read_agent_capabilities(invocation);
     let view = DoctorView {
         report,
-        agent_full_disk_access: WallTime::try_from(std::time::SystemTime::now())
-            .ok()
-            .and_then(|now| AgentAccessView::current(&agent, now)),
+        agent_full_disk_access,
         agent_notifications: AgentNotificationsView::of(&agent),
         agent_catalog_watch: AgentCatalogWatchView::of(&agent),
         agent_start_failure: StartFailureView::read(invocation.environment),

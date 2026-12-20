@@ -944,8 +944,44 @@ fn with_no_authority_record_the_agent_only_observes_and_reports_it() {
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }
 
-/// A notification center that denies is a capability in the status
-/// record, not an error: the agent runs and observes, and posts nothing.
+#[test]
+fn a_session_change_disqualifies_a_recent_status_until_the_new_agent_reports() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    let journal = bench.journal();
+    let mut first = bench.start();
+    first.tick(Some(bench.sample(
+        100 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    let now = bench.clock.reading().wall;
+    let old = bench.status();
+    assert!(old.is_current_agent(&journal, now));
+    let mut wrong_process = old.clone();
+    wrong_process.process_id = wrong_process.process_id.wrapping_add(1);
+    assert!(!wrong_process.is_current_agent(&journal, now));
+    assert!(!old.is_current_agent(&journal, wall(bench.clock.now() + 91 * SECOND)));
+    assert!(!old.is_current_agent(&journal, WallTime::UNIX_EPOCH));
+    drop(first);
+    assert!(!old.is_current_agent(&journal, now));
+    let client = CoordinatorLock::try_acquire(journal.path(), CoordinatorRole::Client).unwrap();
+    assert!(!old.is_current_agent(&journal, now));
+    drop(client);
+    let mut next = bench.start();
+    next.tick(Some(bench.sample(
+        100 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    let current = bench.status();
+    assert_ne!(current.executor_epoch, old.executor_epoch);
+    assert!(!old.is_current_agent(&journal, now));
+    assert!(current.is_current_agent(&journal, now));
+    assert!(next.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+    assert!(!current.is_current_agent(&journal, now));
+    assert!(!bench.status().is_current_agent(&journal, now));
+}
+
 #[test]
 fn the_agent_replaces_access_evidence_after_revocation_wake_and_recovery() {
     use crate::capability::WorkerRole;
@@ -1013,6 +1049,8 @@ fn the_agent_replaces_access_evidence_after_revocation_wake_and_recovery() {
     assert_eq!(summary.full_disk_access(bench.clock.reading().wall), None);
 }
 
+/// A notification center that denies is a capability in the status
+/// record, not an error: the agent runs and observes, and posts nothing.
 #[test]
 fn a_denied_notification_center_is_reported_in_the_status_record() {
     use crate::notify::CenterAuthorization;

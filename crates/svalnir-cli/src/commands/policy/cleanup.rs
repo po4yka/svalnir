@@ -285,7 +285,7 @@ pub(super) fn preview(
         assume_due: true,
         assumed_grants: context.grants,
         schedule: schedule.clone(),
-        pressure: global.pressure,
+        pressure: global.pressure.clone(),
         blocked_by: discovery.blocked_by,
         discovery,
         first_batch: None,

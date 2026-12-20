@@ -385,7 +385,9 @@ impl Driver {
             if !self.authority_unread {
                 kind.configure(
                     &mut self.scheduled.status,
-                    self.effective.as_ref().map(|config| config.scan()),
+                    self.effective
+                        .as_ref()
+                        .map(svalnir_core::config::ValidatedConfig::scan),
                     now,
                 );
             }

@@ -388,10 +388,10 @@ P3 · M · M4 · merges 1
 P3 · M · Later · merges 1
 
 - **Decision (2026-11-30)**: Accepted. The agent can run a read-only scan on a schedule; the table is off by default.
-- **Behavior**: A configuration table (off by default) lets the agent run a saved scan of one root each day or each week when the newest saved scan is older than the interval. The scan runs with one worker, at low I/O priority, and not in a resource emergency.
+- **Behavior**: A configuration table (off by default) lets the agent run a saved scan of one root each day or each week when the background scan is due. The scan runs with one worker, at low I/O priority, and not in a resource emergency.
 - **Changes**: `svalnir-agent` (`runtime`), `svalnir-core` (`config`). Specification first: `docs/POLICY_SPEC.md`, `docs/INTERFACES.md`.
 - **Accept**: With a controlled clock, the scan starts only when due, and never in the warning band or in an incident.
-- **State**: The agent checks due times in the catalog. The background worker uses the active scan settings and stops on pressure. A controlled-clock test covers the interval, and a temporary project test covers a warning, a saved result and a restart. Long-term host validation remains open.
+- **State**: The agent reserves independent scan and inspection intervals in its private schedule record. Each worker uses the active settings and stops on pressure. The CLI and Storage show attempts, successes, due times and reasons for deferral. A controlled-clock test covers the interval, and a temporary project test covers a warning, a saved result and a restart. Long-term host validation remains open.
 - **Depends**: `SCAN-09`.
 
 ### SCAN-12 — Parallel measurement of the units of an inspection

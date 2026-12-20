@@ -28,6 +28,8 @@ pub mod link;
 pub mod location;
 pub mod report;
 pub mod scan_compare;
+#[cfg(unix)]
+pub mod service;
 pub mod session_end;
 pub mod setup;
 #[cfg(unix)]

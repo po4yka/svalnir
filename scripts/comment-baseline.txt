@@ -343,7 +343,7 @@
 33 crates/svalnir-cli/src/clear_evict_tests.rs
 351 crates/svalnir-cli/src/cli.rs
 69 crates/svalnir-cli/src/commands.rs
-95 crates/svalnir-cli/src/commands/agent.rs
+79 crates/svalnir-cli/src/commands/agent.rs
 92 crates/svalnir-cli/src/commands/apply.rs
 23 crates/svalnir-cli/src/commands/apps.rs
 77 crates/svalnir-cli/src/commands/authority.rs
@@ -402,7 +402,7 @@
 37 crates/svalnir-cli/src/owner_tests.rs
 85 crates/svalnir-cli/src/parity_tests.rs
 97 crates/svalnir-cli/src/project_evict_tests.rs
-289 crates/svalnir-cli/src/seams.rs
+140 crates/svalnir-cli/src/seams.rs
 30 crates/svalnir-cli/src/session_end_tests.rs
 33 crates/svalnir-cli/src/setup_tests.rs
 30 crates/svalnir-cli/src/state_tests.rs

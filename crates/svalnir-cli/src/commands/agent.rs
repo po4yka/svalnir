@@ -14,13 +14,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
+use svalnir_agent::client::service;
 use svalnir_agent::journal::{AgentRecord, CoordinatorRecord};
-use svalnir_agent::runtime::launch_agent::{
-    LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_LABEL, LaunchAgentDefinition, render,
-};
+use svalnir_agent::runtime::launch_agent::{LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_LABEL};
 use svalnir_agent::runtime::{AgentStatus, LifecycleRecord, storage_schedule};
 use svalnir_core::file::LosslessPath;
-use svalnir_core::policy::CONTROL_PLANE_BUNDLE_IDENTIFIER;
 use svalnir_core::time::WallTime;
 
 use super::authority::AuthorityView;
@@ -440,72 +438,12 @@ fn failure(failure: &ServiceFailure, effect: &str) -> ErrorBody {
     )
 }
 
-/// The time between two queries of the service manager after an unload.
-const UNLOAD_QUERY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// The largest number of queries after an unload. With the interval, the
-/// command waits for no more than 5 s.
-const UNLOAD_QUERY_LIMIT: u32 = 50;
-
-/// Waits until the service manager no longer has the service.
-///
-/// The unload request returns before the service manager has removed the
-/// service, and a load in that time is refused. The wait has a bound: the
-/// command does not wait for a service that the service manager keeps.
-fn wait_until_unloaded(host: &dyn ServiceHost, uid: u32) -> Result<(), ErrorBody> {
-    for query in 0..UNLOAD_QUERY_LIMIT {
-        if query > 0 {
-            host.pause(UNLOAD_QUERY_INTERVAL);
-        }
-        let loaded: bool = host.is_loaded(uid, LAUNCH_AGENT_LABEL).map_err(|error| {
-            failure(
-                &error,
-                "the definition file is written, and the service manager got the request to unload an earlier registration; the command did not load the new definition; it loads at the next login, or run `svalnir agent install` again",
-            )
-        })?;
-        if !loaded {
-            return Ok(());
-        }
-    }
-    Err(service_error(
-        "service_unload_timeout",
-        format!(
-            "the service manager got the request to unload the earlier registration and did not remove it in {} s; the definition file is written, and the command did not load it; the earlier agent possibly runs until the service manager removes it; the new definition loads at the next login, or run `svalnir agent install` again",
-            (UNLOAD_QUERY_INTERVAL * UNLOAD_QUERY_LIMIT).as_secs()
-        ),
-    ))
-}
-
-/// The largest number of run-state queries after a load. With the interval,
-/// the command waits for no more than 2 s.
-const RUN_QUERY_LIMIT: u32 = 20;
-
-/// Waits until a process of the loaded service runs, for a bounded time.
-/// The service manager starts the agent after the load returns, and an
-/// agent that the system refuses to start, or that exits at its start, is
-/// loaded with no process. `None` when the run state is not known.
-fn wait_until_running(host: &dyn ServiceHost, uid: u32) -> Option<ServiceRun> {
-    let mut state: Option<ServiceRun> = None;
-    for query in 0..RUN_QUERY_LIMIT {
-        if query > 0 {
-            host.pause(UNLOAD_QUERY_INTERVAL);
-        }
-        state = host.run_state(uid, LAUNCH_AGENT_LABEL);
-        match state {
-            Some(ServiceRun::NotRunning) => {}
-            _ => return state,
-        }
-    }
-    state
-}
-
 /// The value of `service_manager` and the warning of `agent install` after
 /// a load that the service manager accepted.
 fn run_state_after_load(
-    host: &dyn ServiceHost,
-    uid: u32,
+    state: Option<ServiceRun>,
 ) -> Result<(&'static str, Option<&'static str>), ErrorBody> {
-    match wait_until_running(host, uid) {
+    match state {
         None => Ok(("loaded", None)),
         Some(ServiceRun::Running) => Ok(("running", None)),
         Some(ServiceRun::NotRunning) => Ok(("loaded_not_running", Some(NOT_RUNNING_WARNING))),
@@ -688,14 +626,7 @@ pub(crate) fn install(
     let program: PathBuf = installable_program(host.as_ref(), uid)?;
     let state_directory: PathBuf = environment.state_directory()?;
     let (log, log_directory): (PathBuf, PathBuf) = agent_log(environment)?;
-    let text: String = render(&LaunchAgentDefinition {
-        program: program.clone(),
-        state_directory: state_directory.clone(),
-        config: None,
-        log: log.clone(),
-        associated_bundle_identifier: svalnir_agent::client::link::in_application_bundle(&program)
-            .then(|| CONTROL_PLANE_BUNDLE_IDENTIFIER.to_owned()),
-    })
+    let text: String = service::definition_text(&program, &state_directory,&log)
     .map_err(|_| {
         service_error(
             "service_definition_not_renderable",
@@ -740,24 +671,13 @@ pub(crate) fn install(
         )
     })?;
     environment.create_state_directory()?;
-    // The new definition is in place before an earlier registration is
-    // unloaded, so a failed write leaves the earlier service as it was.
-    host.write_definition(&definition, &text)
-        .map_err(|error| failure(&error, "the command changed no registration"))?;
-    host.unload(uid, LAUNCH_AGENT_LABEL).map_err(|error| {
-        failure(
-            &error,
-            "the definition file is written, and an earlier registration was possibly not unloaded; the new definition loads at the next login",
-        )
+    let state = service::register(host.as_ref(), uid, &definition, &text).map_err(|error| match error.step {
+        "service_unload_timeout" => service_error(error.step, error.detail),
+        "write_definition" => failure(&error, "the command changed no registration"),
+        "unload" | "query" => failure(&error, "the definition file is written, and an earlier registration was possibly not unloaded; the new definition loads at the next login"),
+        _ => failure(&error, "the definition file is written, and the service manager did not load it; the agent does not run now, and while the service is disabled it does not start at login either; run `svalnir agent install` again when the cause is removed, or remove the definition with `svalnir agent uninstall`"),
     })?;
-    wait_until_unloaded(host.as_ref(), uid)?;
-    host.load(uid, &definition).map_err(|error| {
-        failure(
-            &error,
-            "the definition file is written, and the service manager did not load it; the agent does not run now, and while the service is disabled it does not start at login either; run `svalnir agent install` again when the cause is removed, or remove the definition with `svalnir agent uninstall`",
-        )
-    })?;
-    let (service_manager, warning) = run_state_after_load(host.as_ref(), uid)?;
+    let (service_manager, warning) = run_state_after_load(state)?;
     let view = ServiceChangeView {
         command: "agent install",
         label: LAUNCH_AGENT_LABEL,
@@ -846,8 +766,7 @@ pub(crate) fn summary_or_problem(environment: &Environment) -> AgentSummary {
 fn agent_status_shows_schedule_dates_and_reasons_in_text_and_json() {
     use crate::intervention_tests::{World, json, run};
     let world = World::new();
-    let directory = world.environment.state_directory().unwrap();
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = world.environment.create_state_directory().unwrap();
     let path = directory.join(storage_schedule::FILE_NAME);
     let state = serde_json::json!({
         "version": 1,

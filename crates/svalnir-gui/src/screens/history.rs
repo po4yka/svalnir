@@ -119,6 +119,14 @@ pub fn resource_text(effect: &EffectRow) -> String {
                 reading.sample_label()
             )
         }
+        EffectRow::FileWork(work) => {
+            let (value, unit) = format_bytes(work.removed_allocated_bytes.get());
+            let bound = if work.exact { "" } else { "at least " };
+            format!(
+                "Removed {bound}{} entries, {value} {unit} allocated (estimate)",
+                work.removed_entries.get()
+            )
+        }
         EffectRow::Pressure { before, after } => {
             let text = |state: &Measured<String>| -> String {
                 match state {

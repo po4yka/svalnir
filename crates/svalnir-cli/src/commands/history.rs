@@ -113,7 +113,11 @@ impl HistoryRecord {
             settled: operation.state().is_settled(),
             effects: EffectCounts::of(&operation.target_results()),
             estimate: document.map(EstimateView::of),
-            work: measurements.map(|measurements| measurements.work),
+            work: recorded
+                .as_deref()
+                .and_then(svalnir_core::action::WorkTotals::recorded)
+                .map(Into::into)
+                .or_else(|| measurements.map(|measurements| measurements.work)),
             resource_effects: recorded
                 .or_else(|| measurements.map(|measurements| measurements.resource_effects.clone())),
             acknowledged_at: None,

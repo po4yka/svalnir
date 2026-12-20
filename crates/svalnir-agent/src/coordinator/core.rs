@@ -1651,6 +1651,10 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             .map_err(CoordinatorError::Record)?;
         Ok(Some({
             let finished: bool = operation.state().is_settled();
+            let resource_effects = self
+                .journal
+                .resource_effects(operation_id)
+                .map_err(|error| CoordinatorError::Record(error.to_journal_error()))?;
             OperationView {
                 stop: fenced.then_some(StopView {
                     reason: StopReason::Canceled,
@@ -1665,11 +1669,8 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 // The observations that the coordinator of the operation
                 // recorded. A record that cannot be read is not reported
                 // as no observation.
-                resource_effects: self
-                    .journal
-                    .resource_effects(operation_id)
-                    .map_err(|error| CoordinatorError::Record(error.to_journal_error()))?,
-                work: WorkTotals::default(),
+                work: WorkTotals::recorded(&resource_effects).unwrap_or_default(),
+                resource_effects,
                 degraded_recording: false,
             }
         }))

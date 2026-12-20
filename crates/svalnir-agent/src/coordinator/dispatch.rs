@@ -2336,6 +2336,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 processes: processes.clone(),
             });
         }
+        if active.work.removed_entries.get() > 0 {
+            effects.push(ResourceEffect::FileWork(active.work));
+        }
         // The measurements of a scope belong to their step and stay.
         effects.extend(active.scope_effects.iter().cloned());
         active.effects = effects;
@@ -2367,6 +2370,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 }
             }
             ResourceEffect::ScopeAllocation(_)
+            | ResourceEffect::FileWork(_)
             | ResourceEffect::ToolEstimate(_)
             | ResourceEffect::FootprintBeforeStop { .. }
             | ResourceEffect::Unrecognized => false,

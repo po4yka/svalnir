@@ -2968,8 +2968,12 @@ fn a_client_with_no_plan_document_reads_the_observations_from_the_journal() {
     assert_eq!(printed[0]["after_sample"]["state"], "pending");
     let state = stored[0]["after_sample"]["state"].as_str().unwrap();
     assert!(state == "settled" || state == "not_settled", "{state}");
-    // The journal has the observations and not the work totals.
-    assert_eq!(shown["work"], Value::Null);
+    assert_eq!(shown["work"], executed["work"]);
+    assert_eq!(stored[1]["resource"], "file_work");
+    assert_eq!(
+        stored[1]["removed_allocated_bytes"],
+        executed["work"]["removed_allocated_bytes"]
+    );
     let notes: String = shown["notes"].to_string();
     assert!(notes.contains("observed capacity change"), "{notes}");
     assert!(!notes.contains("no resource observation"), "{notes}");
@@ -2980,6 +2984,7 @@ fn a_client_with_no_plan_document_reads_the_observations_from_the_journal() {
     assert_eq!(record["operation_id"], operation_id.as_str());
     // `history` reads the same final record as `operations show`.
     assert_eq!(record["resource_effects"], shown["resource_effects"]);
+    assert_eq!(record["work"], shown["work"]);
     let text = run(&world.environment, &["history"]);
     assert!(
         !text

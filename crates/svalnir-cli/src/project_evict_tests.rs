@@ -1642,9 +1642,18 @@ fn python_outputs_are_removed_measured_and_rebuilt_from_the_same_sources() {
     assert_eq!(operation["effects"]["permanently_removed"], 2);
     assert_eq!(operation["effects"]["moved_to_trash"], 0);
     let effects = operation["resource_effects"].as_array().unwrap();
-    let [capacity] = effects.as_slice() else {
+    let [capacity, work] = effects.as_slice() else {
         panic!("{effects:?}")
     };
+    assert_eq!(work["resource"], "file_work");
+    assert_eq!(
+        work["removed_allocated_bytes"],
+        operation["work"]["removed_allocated_bytes"]
+    );
+    assert_eq!(
+        work["removed_entries"],
+        operation["work"]["removed_entries"]
+    );
     assert_eq!(capacity["resource"], "capacity");
     let before = &capacity["before"];
     let after = &capacity["after"];

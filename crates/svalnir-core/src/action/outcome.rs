@@ -11,7 +11,7 @@ use crate::encoding::wire_enum;
 use crate::file::LosslessPath;
 use crate::id::{AdapterId, ProcessGenerationId, TargetId};
 use crate::observation::Observation;
-use crate::quantity::{ByteDelta, Bytes};
+use crate::quantity::{ByteDelta, Bytes, EntryCount};
 use crate::state::PressureState;
 use crate::time::WallTime;
 
@@ -362,6 +362,7 @@ pub fn aggregate_step(results: &[TargetResult]) -> Result<StepState, OutcomeErro
 #[serde(tag = "resource", rename_all = "snake_case")]
 pub enum ResourceEffect {
     Capacity(CapacityEffect),
+    FileWork(WorkTotals),
     MemoryPressure {
         before: Observation<PressureState>,
         after: Observation<PressureState>,
@@ -374,6 +375,25 @@ pub enum ResourceEffect {
     },
     #[serde(other)]
     Unrecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkTotals {
+    pub removed_entries: EntryCount,
+    pub removed_logical_bytes: Bytes,
+    pub removed_allocated_bytes: Bytes,
+    pub trashed_entries: EntryCount,
+    pub exact: bool,
+}
+
+impl WorkTotals {
+    pub fn recorded(effects: &[ResourceEffect]) -> Option<Self> {
+        effects.iter().find_map(|effect| match effect {
+            ResourceEffect::FileWork(work) => Some(*work),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

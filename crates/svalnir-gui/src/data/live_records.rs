@@ -932,6 +932,7 @@ pub(crate) fn capacity_reading(
 fn effect_row(effect: &ResourceEffect) -> EffectRow {
     match effect {
         ResourceEffect::Capacity(capacity) => EffectRow::Capacity(capacity_reading(capacity)),
+        ResourceEffect::FileWork(work) => EffectRow::FileWork(*work),
         ResourceEffect::MemoryPressure { before, after } => EffectRow::Pressure {
             before: pressure_text(before),
             after: pressure_text(after),

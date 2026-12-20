@@ -779,6 +779,7 @@ impl CapacityReading {
 pub enum EffectRow {
     /// The available capacity of a volume before and after, in bytes.
     Capacity(CapacityReading),
+    FileWork(svalnir_core::action::WorkTotals),
     /// The memory pressure before and after, as state names.
     Pressure {
         /// The state before the operation.

@@ -201,9 +201,6 @@ impl From<WorkTotals> for WorkView {
     }
 }
 
-/// The measurements of an operation that its executor has. The client
-/// that executed the operation keeps them in the plan document. The journal
-/// has the resource observations for each client, and not the work totals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Measurements {
     pub(crate) operation_id: OperationId,
@@ -407,6 +404,13 @@ impl OperationReport {
     pub(crate) fn with_recorded_effects(mut self, journal: &OperationJournal) -> Self {
         if self.resource_effects.is_none() {
             self.resource_effects = recorded_effects(journal, &self.operation_id);
+        }
+        if self.work.is_none() {
+            self.work = self
+                .resource_effects
+                .as_deref()
+                .and_then(WorkTotals::recorded)
+                .map(Into::into);
         }
         self.acknowledged_at = acknowledged_at(journal, &self.operation_id);
         self.origin = recorded_origin(journal, &self.operation_id);
@@ -751,7 +755,7 @@ pub(super) fn render_effect(effect: &ResourceEffect, out: &mut String) {
                 estimate.estimate.bytes.get()
             );
         }
-        ResourceEffect::FootprintBeforeStop { .. } => {}
+        ResourceEffect::FileWork(_) | ResourceEffect::FootprintBeforeStop { .. } => {}
         ResourceEffect::Unrecognized => {
             out.push_str("  A resource observation of a kind that this build does not recognize\n");
         }

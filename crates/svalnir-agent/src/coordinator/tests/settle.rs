@@ -25,7 +25,11 @@ fn limits() -> AfterSampleLimits {
 /// its after-sample state.
 fn capacity(effects: &[ResourceEffect]) -> (Option<u64>, Option<ByteDelta>, AfterSample) {
     match effects {
-        [ResourceEffect::Capacity(effect)] => (
+        [
+            ResourceEffect::Capacity(effect),
+            ResourceEffect::FileWork(_),
+        ]
+        | [ResourceEffect::Capacity(effect)] => (
             effect.after().value().map(|bytes| bytes.get()),
             effect.delta(),
             effect.after_sample(),
@@ -82,8 +86,16 @@ fn two_close_samples_settle_the_after_value() {
             }
         )
     );
+    assert_eq!(
+        svalnir_core::action::WorkTotals::recorded(&first.resource_effects),
+        Some(first.work)
+    );
     let settled_at = bench.clock.now();
     let view = settle_samples(&mut coordinator, &bench.clock, &operation_id);
+    assert_eq!(
+        svalnir_core::action::WorkTotals::recorded(&view.resource_effects),
+        Some(first.work)
+    );
     // The second sample is within the bound of the first one.
     assert_eq!(
         capacity(&view.resource_effects),

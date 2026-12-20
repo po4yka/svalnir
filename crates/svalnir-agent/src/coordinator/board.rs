@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+pub use svalnir_core::action::WorkTotals;
 use svalnir_core::action::{Operation, ResourceEffect, StopReason};
 use svalnir_core::id::OperationId;
-use svalnir_core::quantity::{Bytes, EntryCount};
 use svalnir_core::time::MonotonicNanos;
 
 /// The largest number of settled operations that the board keeps. The
@@ -55,22 +55,6 @@ pub enum Phase {
     },
     /// Settled, or `UnknownOutcome` that needs reconciliation.
     Finished,
-}
-
-/// The work that the calls of a filesystem operation did. This is not
-/// reclaimed capacity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct WorkTotals {
-    /// The entries that the executor removed.
-    pub removed_entries: EntryCount,
-    /// The sum of the logical sizes of the removed entries.
-    pub removed_logical_bytes: Bytes,
-    /// The sum of the allocated sizes of the removed entries.
-    pub removed_allocated_bytes: Bytes,
-    /// The entries that the executor moved to Trash.
-    pub trashed_entries: EntryCount,
-    /// Whether each sum is exact. `false` also when a sum did not fit.
-    pub exact: bool,
 }
 
 /// The stop request of an operation.

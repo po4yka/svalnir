@@ -13,7 +13,17 @@ use super::support::{
 
 fn capacity_delta(view: &OperationView) -> Option<ByteDelta> {
     match view.resource_effects.as_slice() {
-        [ResourceEffect::Capacity(effect)] => effect.delta(),
+        [
+            ResourceEffect::Capacity(effect),
+            ResourceEffect::FileWork(work),
+        ] => {
+            assert_eq!(*work, view.work);
+            assert!(work.removed_entries.get() > 0);
+            effect.delta()
+        }
+        [ResourceEffect::Capacity(effect)] if view.work.removed_entries == EntryCount::ZERO => {
+            effect.delta()
+        }
         other => panic!("the operation has no single capacity effect: {other:?}"),
     }
 }
@@ -473,6 +483,7 @@ fn the_capacity_observations_of_an_operation_are_in_the_journal_for_each_client(
     let later = bench.start();
     let stored = later.operation(&operation_id).unwrap().unwrap();
     assert_eq!(stored.resource_effects, view.resource_effects);
+    assert_eq!(stored.work, view.work);
 }
 
 /// A client that waits for a queued request reads the journal. It must not

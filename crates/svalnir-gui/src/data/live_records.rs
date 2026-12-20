@@ -1802,10 +1802,6 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         // the clock of the window, and the usage of each generation.
         let records: ControllerSnapshot = controller(Some(directory), Ok(clock(100, 95)));
         assert_eq!(records.status_age, StatusAge::Current);
-        assert_eq!(
-            records.latest_scheduled_eviction,
-            Some(format!("{} — Automation was paused", wall(90)))
-        );
         let rows: &ControllerRows = records
             .rows
             .value()
@@ -1896,6 +1892,18 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
             }
         );
         assert!(stale.rows.value().is_some());
+    }
+
+    #[test]
+    fn scheduled_cleanup_keeps_the_latest_decision_with_its_original_time() {
+        let world = world();
+        let directory = world.directory.path();
+        let records = controller(Some(directory), Ok(clock(100, 95)));
+        assert_eq!(
+            records.latest_scheduled_eviction,
+            Some(format!("{} — Automation was paused", wall(90)))
+        );
+        let stale = controller(Some(directory), Ok(clock(100, 290)));
         assert_eq!(
             stale.latest_scheduled_eviction,
             records.latest_scheduled_eviction

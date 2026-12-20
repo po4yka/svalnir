@@ -90,6 +90,7 @@ pub trait Collector: Send {
 /// One request for the cleanup candidates.
 #[derive(Debug, Clone, Copy)]
 pub struct Preparation<'a> {
+    pub scheduled: bool,
     /// The volumes whose candidates the disk guard needs.
     pub volumes: &'a [VolumeId],
     /// How much work the source does.
@@ -114,6 +115,10 @@ pub trait CandidateSource: Send {
     /// different thread and give the set that it has now. `None` means
     /// that the source has no set: the disk guard then makes no plan.
     fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet>;
+
+    fn reserve_schedule(&mut self) -> bool {
+        true
+    }
 
     fn take_ready(&mut self, _config: &ValidatedConfig) -> Option<CandidateSet> {
         None

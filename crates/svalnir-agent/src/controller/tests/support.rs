@@ -700,6 +700,7 @@ pub(crate) fn prepared(rule: &Rule, spec: &CandidateSpec) -> PreparedCandidate {
 /// A complete candidate set that was prepared at `at`.
 pub(crate) fn candidate_set(rule: &Rule, specs: &[CandidateSpec], at: u64) -> CandidateSet {
     CandidateSet {
+        rules: vec![rule.reference.id.clone()],
         prepared_at: MonotonicNanos::new(at),
         complete: true,
         candidates: specs.iter().map(|spec| prepared(rule, spec)).collect(),

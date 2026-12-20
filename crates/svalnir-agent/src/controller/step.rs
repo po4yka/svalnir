@@ -1421,8 +1421,11 @@ impl<'a> Run<'a> {
     /// one. With pressure, only the known candidates are examined.
     fn prepare(&mut self, volumes: Vec<VolumeId>, mode: PreparationMode) {
         if !volumes.is_empty() {
-            self.intents
-                .push(Intent::PrepareCandidates { volumes, mode });
+            self.intents.push(Intent::PrepareCandidates {
+                volumes,
+                mode,
+                scheduled: false,
+            });
         }
     }
 
@@ -1445,6 +1448,7 @@ impl<'a> Run<'a> {
             .as_ref()
             .is_none_or(|set| {
                 set.invalidated
+                    || set.rules != self.input.config.disk_guard().approved_rules
                     || self
                         .now()
                         .checked_duration_since(set.prepared_at)
@@ -1466,7 +1470,14 @@ impl<'a> Run<'a> {
             && !self.input.health.self_over_budget
             && self.standing(Guard::Disk) == Some(GuardStanding::Active)
             && self.state.outstanding.is_none();
-        if old && permitted {
+        if old
+            && permitted
+            && self
+                .state
+                .schedule
+                .as_ref()
+                .is_none_or(|run| run.preparing.is_none())
+        {
             self.prepare(warned, PreparationMode::Refresh);
         }
     }

@@ -263,3 +263,36 @@ fn a_failed_discovery_records_the_cause_and_does_not_loop() {
     bench.advance(SAMPLE);
     assert!(preparations(&bench.step(&quiet(bench.now), &[])).is_empty());
 }
+
+#[test]
+fn a_due_schedule_replaces_the_warning_request_and_ignores_a_different_scope() {
+    use crate::controller::Intent;
+    use svalnir_core::id::RuleId;
+    let mut bench = bench();
+    let quiet = disk(50 * GIBIBYTE, &[]);
+    bench.step(&quiet(bench.now), &[]);
+    bench.advance(DAY);
+    let specs = specs();
+    let mut advisory = disk(15 * GIBIBYTE, &specs)(bench.now);
+    advisory
+        .candidates
+        .as_mut()
+        .unwrap()
+        .rules
+        .push(RuleId::new("other.cache").unwrap());
+    let request = bench.step(&advisory, &[]);
+    assert!(applies(&request).is_empty());
+    assert_eq!(preparations(&request), [PreparationMode::Refresh]);
+    assert!(request.intents.iter().any(|intent| matches!(
+        intent,
+        Intent::PrepareCandidates {
+            scheduled: true,
+            ..
+        }
+    )));
+    assert!(preparations(&bench.step(&advisory, &[])).is_empty());
+    assert_eq!(
+        applies(&bench.step(&disk(15 * GIBIBYTE, &specs)(bench.now), &[])).len(),
+        1
+    );
+}

@@ -67,6 +67,7 @@ const KNOWN_ONLY_DURATION: Duration = Duration::from_secs(2);
 
 /// A discovery that runs on a worker thread.
 struct Worker {
+    scheduled: bool,
     cancel: CancellationToken,
     handle: JoinHandle<EvictionDiscovery>,
     /// The time of the request that started the discovery. The candidates
@@ -220,6 +221,11 @@ impl RuleCandidateSource {
         let complete: bool =
             discovery.complete && discovery.candidates.len() <= MAX_PREPARED_CANDIDATES;
         self.latest = Some(CandidateSet {
+            rules: self
+                .scope
+                .as_ref()
+                .map(|(rules, _)| rules.clone())
+                .unwrap_or_default(),
             prepared_at: at,
             complete,
             candidates: discovery
@@ -312,6 +318,7 @@ impl RuleCandidateSource {
         // when its set is old.
         if let Ok(handle) = spawned {
             self.worker = Some(Worker {
+                scheduled: request.scheduled,
                 cancel,
                 handle,
                 started_at: request.time.clock.now,
@@ -323,7 +330,30 @@ impl RuleCandidateSource {
     }
 }
 
+fn discovery_rules(config: &ValidatedConfig, scheduled: bool) -> Option<Vec<RuleId>> {
+    let guard = config.disk_guard();
+    Some(if scheduled {
+        guard.schedule.as_ref()?.approved_rules.clone()
+    } else {
+        guard.approved_rules.clone()
+    })
+}
+
 impl CandidateSource for RuleCandidateSource {
+    fn reserve_schedule(&mut self) -> bool {
+        if let Some(worker) = &self.worker {
+            if !worker.handle.is_finished() {
+                self.cancel_optional();
+                return false;
+            }
+            if let Some(finished) = self.worker.take() {
+                drop(finished.handle.join());
+            }
+        }
+        self.pending_incident = None;
+        true
+    }
+
     fn take_ready(&mut self, config: &ValidatedConfig) -> Option<CandidateSet> {
         let worker = self
             .worker
@@ -331,7 +361,7 @@ impl CandidateSource for RuleCandidateSource {
             .filter(|worker| worker.handle.is_finished())?;
         let host = DiscoveryHost::automatic(self.principal, self.locations.clone(), config);
         let scope = (
-            config.disk_guard().approved_rules.clone(),
+            discovery_rules(config, worker.scheduled)?,
             host.user_exclusions,
         );
         let applicable = worker.scope == scope;
@@ -344,7 +374,7 @@ impl CandidateSource for RuleCandidateSource {
     }
 
     fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet> {
-        let rules: Vec<RuleId> = request.config.disk_guard().approved_rules.clone();
+        let rules = discovery_rules(request.config, request.scheduled)?;
         let host: DiscoveryHost =
             DiscoveryHost::automatic(self.principal, self.locations.clone(), request.config);
         let scope: Scope = (rules.clone(), host.user_exclusions.clone());
@@ -412,7 +442,11 @@ impl CandidateSource for RuleCandidateSource {
                 self.record(discovery, request.time.clock.now, false);
             }
         }
-        self.latest.clone()
+        if request.scheduled && request.mode == PreparationMode::Refresh {
+            None
+        } else {
+            self.latest.clone()
+        }
     }
 
     fn cancel(&mut self) {
@@ -530,6 +564,7 @@ mod tests {
         let time = time(now);
         source
             .prepare(&Preparation {
+                scheduled: false,
                 volumes: std::slice::from_ref(volume),
                 mode,
                 time: &time,
@@ -556,6 +591,60 @@ mod tests {
         assert_eq!(found.candidates.len(), 3);
         assert!(source.take_ready(&config).is_none());
         assert!(source.worker.is_none());
+    }
+
+    #[test]
+    fn scheduled_discovery_and_recheck_only_use_the_granted_subset() {
+        use std::time::{Duration, Instant};
+        let (_directory, mut source, volume) = source();
+        let config = config(&[
+            (
+                RULE_LINE,
+                "approved_rules = ['xcode.inactive-derived-data', 'svalnir.expired-temporary']",
+            ),
+            (
+                "[memory_guard]",
+                "[disk_guard.schedule]\ninterval='1d'\nquiet_period='1d'\nbyte_limit='1MiB'\nunit_limit=1\napproved_rules=['xcode.inactive-derived-data']\n[memory_guard]",
+            ),
+        ]);
+        let schedule = config.disk_guard().schedule.as_ref().unwrap();
+        let reading = time(5);
+        let mut request = Preparation {
+            scheduled: true,
+            volumes: std::slice::from_ref(&volume),
+            mode: PreparationMode::Refresh,
+            time: &reading,
+            config: &config,
+        };
+        count(&mut source, PreparationMode::Refresh, &volume, &config, 1);
+        let start = Instant::now();
+        while !source.reserve_schedule() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(source.prepare(&request).is_none());
+        assert_eq!(
+            source.worker.as_ref().unwrap().scope.0,
+            schedule.approved_rules
+        );
+        let start = Instant::now();
+        let found = loop {
+            if let Some(set) = source.take_ready(&config) {
+                break set;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(found.complete);
+        assert_eq!(found.rules, schedule.approved_rules);
+        assert_eq!(found.candidates.len(), 3);
+        request.mode = PreparationMode::KnownOnly;
+        let checked = source.prepare(&request).unwrap();
+        assert_eq!(checked.rules, schedule.approved_rules);
+        assert_eq!(checked.candidates.len(), 3);
+        request.scheduled = false;
+        let pressure = source.prepare(&request).unwrap();
+        assert_eq!(pressure.rules, config.disk_guard().approved_rules);
     }
 
     #[test]

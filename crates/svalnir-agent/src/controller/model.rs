@@ -822,6 +822,7 @@ pub struct PreparedCandidate {
 /// The candidates that the runtime prepared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateSet {
+    pub rules: Vec<RuleId>,
     /// The time of the examination of the candidates.
     pub prepared_at: MonotonicNanos,
     /// True when the examination was complete. A set that is not complete
@@ -1049,6 +1050,7 @@ pub enum Notification {
 pub enum Intent {
     /// Prepare the cleanup candidates of the volumes.
     PrepareCandidates {
+        scheduled: bool,
         /// The volumes with a trigger.
         volumes: Vec<VolumeId>,
         /// How to prepare them.

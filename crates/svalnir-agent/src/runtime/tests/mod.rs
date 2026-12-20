@@ -472,6 +472,7 @@ impl CandidateSource for TempCandidates {
             .collect();
         names.sort();
         Some(CandidateSet {
+            rules: vec![rule.reference.id.clone()],
             prepared_at: time.clock.now,
             complete: true,
             candidates: names

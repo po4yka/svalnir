@@ -163,6 +163,9 @@ impl<'a> Run<'a> {
         let at = match sample {
             Ok(at) if self.grant(Guard::Disk).is_some() => at,
             result => {
+                if let Some(run) = &mut self.state.schedule {
+                    run.preparing = None;
+                }
                 self.schedule_event(result.err().unwrap_or(ScheduleReason::GuardUnavailable));
                 return;
             }
@@ -222,7 +225,16 @@ impl<'a> Run<'a> {
         view: &DiskView,
     ) -> Option<&'a crate::controller::CandidateSet> {
         let now = self.now();
-        let fresh = self.usable_candidates().filter(|set| !set.invalidated);
+        let approved = &self
+            .input
+            .config
+            .disk_guard()
+            .schedule
+            .as_ref()?
+            .approved_rules;
+        let fresh = self
+            .usable_candidates()
+            .filter(|set| !set.invalidated && &set.rules == approved);
         let pending = self.state.schedule.as_ref()?.preparing;
         if let Some((mode, started)) = pending {
             let agent = self.input.config.agent();
@@ -240,7 +252,7 @@ impl<'a> Run<'a> {
                 return None;
             }
             let available = self.input.observations.candidates.as_ref()?;
-            if available.prepared_at < started {
+            if available.prepared_at < started || &available.rules != approved {
                 return None;
             }
             if !available.complete {
@@ -267,20 +279,25 @@ impl<'a> Run<'a> {
         };
         self.state.schedule.as_mut()?.preparing = Some((mode, now));
         self.schedule_event(reason);
-        if !self
-            .intents
-            .iter()
-            .any(|intent| matches!(intent, Intent::PrepareCandidates { .. }))
-        {
-            self.prepare(
-                view.evaluation
-                    .volumes
-                    .iter()
-                    .filter_map(|trigger| trigger.volume_id.clone())
-                    .collect(),
-                mode,
-            );
-        }
+        self.intents.retain(|intent| {
+            !matches!(
+                intent,
+                Intent::PrepareCandidates {
+                    mode: PreparationMode::Refresh,
+                    ..
+                }
+            )
+        });
+        self.intents.push(Intent::PrepareCandidates {
+            volumes: view
+                .evaluation
+                .volumes
+                .iter()
+                .filter_map(|trigger| trigger.volume_id.clone())
+                .collect(),
+            mode,
+            scheduled: true,
+        });
         None
     }
 

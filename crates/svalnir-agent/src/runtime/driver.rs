@@ -1529,7 +1529,11 @@ impl Driver {
                     self.apply(*apply, persisted);
                     acted = true;
                 }
-                Intent::PrepareCandidates { volumes, mode } => {
+                Intent::PrepareCandidates {
+                    volumes,
+                    mode,
+                    scheduled,
+                } => {
                     let permitted: bool = match mode {
                         // The known candidates are examined in each case.
                         PreparationMode::KnownOnly => true,
@@ -1545,8 +1549,19 @@ impl Driver {
                                 && persisted == Persisted::Written
                         }
                     };
+                    if scheduled
+                        && (!permitted
+                            || (mode == PreparationMode::Refresh
+                                && !self.candidates.reserve_schedule()))
+                    {
+                        if let Some(run) = &mut self.state.schedule {
+                            run.preparing = None;
+                        }
+                        continue;
+                    }
                     if permitted {
                         let request: Preparation<'_> = Preparation {
+                            scheduled,
                             volumes: &volumes,
                             mode,
                             time,

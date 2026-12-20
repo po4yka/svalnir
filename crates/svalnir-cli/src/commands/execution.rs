@@ -440,7 +440,7 @@ fn start_coordinator(
     Ok(start)
 }
 
-pub(crate) fn uses_local_trash(plan: &Plan, environment: &crate::environment::Environment) -> bool {
+pub(crate) fn uses_local_trash(plan: &Plan, environment: &Environment) -> bool {
     environment.home.as_ref().is_some_and(|home| {
         let root = home.join(".Trash");
         plan.targets.iter().any(|target| {

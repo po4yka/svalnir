@@ -31,7 +31,7 @@ pub(crate) fn wire_reason(reason: svalnir_core::plan::OmissionReason) -> String 
 }
 
 /// The text of a plan mode, for example `cleanup: permanent`.
-pub(crate) fn mode_text(mode: svalnir_core::plan::PlanMode) -> String {
+pub(crate) fn mode_text(mode: PlanMode) -> String {
     match serde_json::to_value(mode) {
         Ok(value) => format!(
             "{}: {}",

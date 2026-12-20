@@ -192,6 +192,10 @@ pub trait DataSource: Send + Sync + Debug {
         Ok(None)
     }
 
+    fn monitoring_directory(&self) -> Option<&Path> {
+        None
+    }
+
     fn application_storage(&self) -> Result<app_storage::AppStorageSnapshot, String> {
         Err("not read".to_owned())
     }

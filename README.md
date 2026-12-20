@@ -337,6 +337,12 @@ The running agent uses only an active revision for scheduled readings.
 [Schedule and limits](docs/POLICY_SPEC.md#scheduled-storage-readings) describe
 the conditions that defer work. Use `svalnir agent status` to check the agent,
 `svalnir scan list` for saved scans and `svalnir report` for capacity and growth.
+In Storage, expand **Saved scans and comparison**. Select **This folder** to
+see its history, even when another folder has more recent scans. **Open**
+uses the saved data. To see where space changed, select **Compare** on one
+scan and **Compare with selection** on another. Incomplete scans remain
+available to open. The window explains why it cannot compare them.
+
 An inspection can explain a proposed rule, but it cannot enable removal.
 A move to Trash can leave available capacity unchanged.
 

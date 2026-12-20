@@ -400,6 +400,8 @@ pub struct FixtureSource {
     base: Arc<OnceLock<SystemTime>>,
     /// The number of scans that started, for the changed sizes of a later scan.
     scans: Arc<AtomicUsize>,
+    #[cfg(test)]
+    pub(crate) monitoring: Option<PathBuf>,
     /// The answer of each state-changing action.
     actions: ActionScript,
     /// The first-run state, which keeps the writes of the view in memory.
@@ -483,6 +485,8 @@ impl FixtureSource {
             step: Arc::new(AtomicUsize::new(0)),
             base: Arc::new(OnceLock::new()),
             scans: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            monitoring: None,
             actions: ActionScript::of(scenario),
             first_run: Arc::new(super::first_run::FixtureFirstRunPort::new(
                 super::first_run::FixtureFirstRun::Complete,
@@ -609,6 +613,11 @@ impl FixtureSource {
 }
 
 impl DataSource for FixtureSource {
+    #[cfg(test)]
+    fn monitoring_directory(&self) -> Option<&Path> {
+        self.monitoring.as_deref()
+    }
+
     fn host(&self) -> Result<HostSnapshot, String> {
         let mut now: SystemTime = SystemTime::now();
         let drift: Option<DriftReading> = (self.scenario == FixtureScenario::Drift).then(|| {

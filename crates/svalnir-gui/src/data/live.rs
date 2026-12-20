@@ -128,7 +128,7 @@ pub(crate) fn consent_gate(state_directory: Option<&Path>) -> Option<ConsentGate
 
 /// The name of the catalog store in the state directory; the same as the
 /// CLI uses.
-const CATALOG_FILE: &str = "catalog.sqlite";
+pub(super) const CATALOG_FILE: &str = "catalog.sqlite";
 
 /// The home directory of the account record, or `HOME` when the record
 /// cannot be read.
@@ -750,17 +750,11 @@ impl DataSource for LiveSource {
 
     fn newest_saved_scan(&self, root: &Path) -> Result<Option<ScanSummary>, String> {
         let newest = self.newest_saved_with_index(root)?;
-        Ok(newest.map(|(saved, rows)| {
-            let mut summary: ScanSummary = saved_summary(root, &saved);
-            if let Some(index) = saved_folder_index(root, &saved, rows) {
-                // The index has each direct child of the root, which the
-                // lists of the largest items do not.
-                summary.children = index.children_of(0);
-                summary.index = Some(index);
-                summary.index_position = Some(0);
-            }
-            summary
-        }))
+        Ok(newest.map(|(saved, rows)| indexed_summary(&saved, rows)))
+    }
+
+    fn monitoring_directory(&self) -> Option<&Path> {
+        self.state_directory.as_deref()
     }
 
     fn duplicates(
@@ -1124,6 +1118,17 @@ const fn cause_text(cause: RegionCause) -> &'static str {
 /// folder chart, for a record with no index rows: the children are the
 /// directories and the files of its lists of the largest items whose parent
 /// is the root.
+pub(super) fn indexed_summary(saved: &SavedScan, rows: Vec<DirectoryRow>) -> ScanSummary {
+    let root = saved.root.to_path_buf();
+    let mut summary = saved_summary(&root, saved);
+    if let Some(index) = saved_folder_index(&root, saved, rows) {
+        summary.children = index.children_of(0);
+        summary.index = Some(index);
+        summary.index_position = Some(0);
+    }
+    summary
+}
+
 fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
     let child_of_root = |path: &LosslessPath| -> Option<PathBuf> {
         let path: PathBuf = path.to_path_buf();
@@ -1567,6 +1572,131 @@ mod saved_scan_tests {
         std::fs::write(root.join("file.bin"), vec![2_u8; 200_000]).unwrap();
         std::fs::write(root.join("tiny.txt"), b"tiny").unwrap();
         (tree, root)
+    }
+
+    #[gpui_kit::test]
+    fn storage_compares_and_opens_two_real_saved_scans(cx: &mut gpui_kit::TestAppContext) {
+        use crate::{
+            app::open_main_window,
+            data::fixture::{FixtureScenario, FixtureSource},
+            shell::nav,
+        };
+        use gpui_kit::{AppContext as _, Bounds, Point, px, size, test::TestWindowExt as _};
+        let state = tempfile::tempdir().unwrap();
+        let (folder, root) = tree();
+        save_scan(
+            state.path(),
+            &root,
+            "early",
+            1000,
+            SCAN_RESULT_SCHEMA_VERSION,
+            true,
+        );
+        std::fs::write(root.join("big/extra"), vec![7_u8; 600_000]).unwrap();
+        save_scan(
+            state.path(),
+            &root,
+            "later",
+            2000,
+            SCAN_RESULT_SCHEMA_VERSION,
+            true,
+        );
+        drop(folder);
+        let mut source = FixtureSource::new(FixtureScenario::Healthy);
+        source.monitoring = Some(state.path().to_owned());
+        cx.update(gpui_kit::init);
+        cx.update(nav::bind_keys);
+        let (handle, _view) = cx.update(|cx| {
+            open_main_window(
+                Bounds::new(Point::default(), size(px(1120.0), px(1800.0))),
+                Arc::new(source),
+                None,
+                cx,
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.press("cmd-2", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let click = |id: &str, cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(id.to_owned(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        click("snapshot-toggle", cx);
+        click("snapshot-compare-0", cx);
+        click("snapshot-compare-1", cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let change = window.try_find("snapshot-change-1".to_owned()).unwrap();
+            assert!(change.label().unwrap().contains("Allocated space"));
+            assert!(change.label().unwrap().contains('+'));
+        })
+        .unwrap();
+        click("snapshot-open-1", cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let label = window.try_find("storage-saved-scan".to_owned()).unwrap();
+            assert!(label.label().unwrap().contains("Saved scan early"));
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn history_opens_and_compares_indexed_scans_after_the_folder_is_gone() {
+        use crate::data::store::archive;
+        use svalnir_agent::client::scan_compare::{ChildChanges, ComparisonOutcome};
+        let state = tempfile::tempdir().unwrap();
+        let (folder, root) = tree();
+        let key = LosslessPath::from_path(&root).unwrap();
+        assert_eq!(archive::page(state.path(), None, 0).unwrap(), []);
+        assert!(!state.path().join(CATALOG_FILE).exists());
+        save_scan(
+            state.path(),
+            &root,
+            "first",
+            1000,
+            SCAN_RESULT_SCHEMA_VERSION,
+            true,
+        );
+        std::fs::write(root.join("big/new"), vec![3_u8; 120_000]).unwrap();
+        save_scan(
+            state.path(),
+            &root,
+            "last",
+            2000,
+            SCAN_RESULT_SCHEMA_VERSION,
+            true,
+        );
+        drop(folder);
+        let rows = archive::page(state.path(), Some(&key), 0).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            archive::page(state.path(), Some(&key), 1).unwrap(),
+            rows[1..]
+        );
+        let shown = archive::open(state.path(), &rows[1].scan_id).unwrap();
+        assert_eq!(shown.scan_id.as_deref(), Some("first"));
+        assert!(shown.saved && shown.index.is_some());
+        let result = archive::compare(state.path(), &rows[0], &rows[1]).unwrap();
+        assert_eq!(result.before.unwrap().scan_id, rows[1].scan_id);
+        let ComparisonOutcome::Comparable {
+            totals, children, ..
+        } = result.outcome
+        else {
+            panic!("scans must compare")
+        };
+        assert_eq!(totals.change.logical_bytes.get(), 120_000);
+        let ChildChanges::Available { rows, .. } = *children else {
+            panic!("missing child changes")
+        };
+        assert!(rows.iter().any(|row| row.name.as_bytes() == b"big"
+            && row.change.as_ref().unwrap().logical_bytes.get() == 120_000));
+        assert!(archive::open(state.path(), &ScanId::new("missing").unwrap()).is_err());
     }
 
     #[test]

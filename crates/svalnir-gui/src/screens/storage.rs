@@ -80,10 +80,14 @@ use std::{
 use svalnir_agent::client::storage::FolderChoice;
 use svalnir_core::config::{ExclusionScope, GuardedFolder};
 
+#[path = "storage_archive.rs"]
+mod archive;
 #[path = "storage_duplicates.rs"]
 pub mod duplicates;
 #[path = "storage_kinds.rs"]
 pub mod kinds;
+#[path = "storage_schedule.rs"]
+mod storage_schedule;
 #[path = "storage_table.rs"]
 pub mod table;
 use table::TableState;
@@ -491,9 +495,26 @@ impl StorageScreen {
         expected: Option<u64>,
         cx: &mut Context<Self>,
     ) {
+        if self.model.read(cx).archive.historical
+            && !self
+                .model
+                .update(cx, |model, cx| model.open_from_index(&path, cx))
+        {
+            self.choice_problem =
+                Some("This snapshot has no index for that folder. Rescan to open it.".into());
+            cx.notify();
+            return;
+        }
         self.path_stack.push(path);
         self.scale = expected;
-        self.navigate(cx);
+        if self.model.read(cx).archive.historical {
+            self.table.reset();
+            self.other_open = false;
+            self.focused = None;
+            cx.notify();
+        } else {
+            self.navigate(cx);
+        }
     }
 
     /// Whether the segment "Other" is open in the tiles layout (`STOR-15`).
@@ -2371,7 +2392,9 @@ impl StorageScreen {
         tokens: &Tokens,
     ) -> AnyElement {
         let count: usize = self.selected.1.len();
-        let off: Option<String> = if count == 0 {
+        let off: Option<String> = if self.model.read(cx).archive.historical {
+            Some("Rescan this folder before you prepare a Trash plan.".to_owned())
+        } else if count == 0 {
             Some("Select one or more items with a click or with Space.".to_owned())
         } else if summary.scan_id.is_none() {
             Some(format!(
@@ -2877,6 +2900,7 @@ impl Render for StorageScreen {
                             header,
                             v_flex()
                                 .gap(tokens::SPACE_3)
+                                .children(self.saved_scans(cx, tokens))
                                 .children(notice.map(|text| caption("scan-notice", text, tokens)))
                                 .children(folder_state.map(|state| {
                                     action_status("folder-choice-state", &state, tokens)

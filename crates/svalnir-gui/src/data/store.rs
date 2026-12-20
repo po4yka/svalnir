@@ -21,6 +21,8 @@ use crate::actions::{
 };
 use crate::ui::data_state::capture_age;
 
+#[path = "store_archive.rs"]
+pub(crate) mod archive;
 #[path = "store_storage.rs"]
 pub mod storage;
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task};
@@ -388,6 +390,7 @@ pub struct AppModel {
     /// screen asks for them.
     pub cleanup: Loadable<CleanupSnapshot>,
     pub warning_forecast: Loadable<svalnir_agent::capacity::ThresholdForecast>,
+    pub(crate) archive: archive::Archive,
     pub growth_days: u32,
     pub growth: Loadable<Vec<svalnir_agent::store::RuleGrowth>>,
     growth_run: u64,
@@ -523,6 +526,7 @@ impl AppModel {
             standing: Vec::new(),
             cleanup: Loadable::Loading,
             warning_forecast: Loadable::Loading,
+            archive: archive::Archive::default(),
             growth_days: 7,
             growth: Loadable::Loading,
             growth_run: 0,
@@ -693,6 +697,18 @@ impl AppModel {
         self.rescan_once = on;
     }
 
+    fn prepare_scan(&mut self, cancel: &CancellationToken) {
+        self.pending_scan = None;
+        self.scan_notice = None;
+        self.stop_remeasure();
+        self.scan_cancel = Some(cancel.clone());
+        self.archive.pending.opening = false;
+        self.archive.historical = false;
+        self.archive.open_request = self.archive.open_request.wrapping_add(1);
+        self.index_base = None;
+        self.folder_views.clear();
+    }
+
     /// Starts a scan of `root`. A request while a scan runs is ignored. A
     /// scan under memory pressure is refused.
     pub fn start_scan(&mut self, root: &Path, cx: &mut Context<Self>) {
@@ -718,11 +734,8 @@ impl AppModel {
                 return;
             }
         }
-        self.pending_scan = None;
-        self.scan_notice = None;
-        self.stop_remeasure();
-        let cancel: CancellationToken = CancellationToken::new();
-        self.scan_cancel = Some(cancel.clone());
+        let cancel = CancellationToken::new();
+        self.prepare_scan(&cancel);
         self.scan = ScanState::Running {
             root: root.to_path_buf(),
             progress: ScanProgress::default(),
@@ -757,6 +770,7 @@ impl AppModel {
                             reason,
                         },
                     };
+                    model.refresh_archive(true, cx);
                     model.check_operations(cx);
                     // The model observes its own scan state: a requested
                     // second scan starts when the first one has a result.
@@ -1812,6 +1826,7 @@ impl AppModel {
                     }
                 ),
                 Topic::Storage => {
+                    self.refresh_archive(probes, cx);
                     if probes || monitoring_due(self.growth_checked_at, SystemTime::now()) {
                         self.read_growth(self.growth_days, cx);
                     }

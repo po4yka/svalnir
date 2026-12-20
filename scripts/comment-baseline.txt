@@ -430,7 +430,7 @@
 112 crates/svalnir-gui/src/data/fixture.rs
 47 crates/svalnir-gui/src/data/fixture_records.rs
 47 crates/svalnir-gui/src/data/folder_index.rs
-99 crates/svalnir-gui/src/data/live.rs
+97 crates/svalnir-gui/src/data/live.rs
 105 crates/svalnir-gui/src/data/live_records.rs
 90 crates/svalnir-gui/src/data/mod.rs
 236 crates/svalnir-gui/src/data/model.rs

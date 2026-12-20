@@ -294,7 +294,7 @@ impl AppModel {
             return;
         };
         for record in &mut self.scan_records {
-            if record.latest.root == summary.root {
+            if !self.archive.historical && record.latest.root == summary.root {
                 continue;
             }
             let handled = self
@@ -304,14 +304,18 @@ impl AppModel {
             let stale = stale_children(&record.latest, &history.operations, handled);
             if !stale.is_empty() {
                 record.latest = Arc::new(with_stale(&record.latest, &stale));
-                if self
-                    .index_base
-                    .as_ref()
-                    .is_some_and(|base| base.root == record.latest.root)
+                if !self.archive.historical
+                    && self
+                        .index_base
+                        .as_ref()
+                        .is_some_and(|base| base.root == record.latest.root)
                 {
                     self.index_base = Some(Arc::clone(&record.latest));
                 }
             }
+        }
+        if self.archive.historical {
+            return;
         }
         let handled = self
             .handled_operations

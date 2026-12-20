@@ -236,6 +236,8 @@ Ordinary user-cache mutation runs as its owner. Initial root deletion is limited
 
 The plan lists exact selected entries, supported Trash behavior, and the effect to be confirmed. The user names each selected entry; a client makes no plan of this class or of `DeleteSelectedFiles` from a scan with no named entry ([INTERFACES.md](INTERFACES.md) section 4). The two exceptions are the worktree plan and the uninstall plan at the end of this part: for the first the user names one worktree and a rule gives the targets, and for the second the user names one application and the application inventory gives the targets. Generic automatic exclusions do not turn a deliberate manual selection of an ordinary personal file into an automatic rule; manual selection remains separately scoped and reviewed.
 
+Both manual scan modes require complete coverage of each selected directory. A bundle listed only as a file needs a complete scan because it has no separate coverage field. The client reports an incomplete selection as `incomplete_coverage`. Complete entries in other regions remain eligible.
+
 Use a supported operation and retain its result or resulting item reference when available. If the backend cannot support the target, return an unsupported result. Do not silently permanently delete, copy to an arbitrary fallback location, empty Trash, or expand selection.
 
 Record source and destination evidence without promising automatic restoration. Destination names may differ because of collisions. Moving bytes to Trash must not be counted as reclaimed capacity.

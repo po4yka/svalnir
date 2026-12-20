@@ -124,7 +124,7 @@ pub struct StaleEntry {
     /// The path of the entry.
     pub path: LosslessPath,
     /// `absent`, `changed_since_scan`, `outside_scan_root`,
-    /// `type_not_supported`, or `not_readable`.
+    /// `incomplete_coverage`, `type_not_supported`, or `not_readable`.
     pub reason: &'static str,
 }
 
@@ -185,6 +185,7 @@ struct Recorded<'a> {
     object: FileObjectEvidence,
     logical: Bytes,
     allocated: Bytes,
+    complete: bool,
     /// The number of entries below a directory.
     entries: Option<EntryCount>,
 }
@@ -200,6 +201,7 @@ fn recorded(scan: &ScanResult) -> impl Iterator<Item = Recorded<'_>> {
             logical: directory.logical_bytes,
             allocated: directory.allocated_bytes,
             entries: Some(directory.entries),
+            complete: directory.coverage == svalnir_core::observation::Coverage::Complete,
         })
         .chain(bundle_free_files(scan).map(|file| Recorded {
             path: &file.path,
@@ -207,6 +209,8 @@ fn recorded(scan: &ScanResult) -> impl Iterator<Item = Recorded<'_>> {
             logical: file.logical_bytes,
             allocated: file.allocated_bytes,
             entries: file.entries,
+            complete: file.entries.is_none()
+                || scan.coverage == svalnir_core::observation::Coverage::Complete,
         }))
 }
 
@@ -277,6 +281,10 @@ pub fn select_entries(
             stale("outside_scan_root");
             continue;
         };
+        if !entry.complete {
+            stale("incomplete_coverage");
+            continue;
+        }
         let path: PathBuf = entry.path.to_path_buf();
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
@@ -572,6 +580,94 @@ mod tests {
     use crate::scan::{
         CancellationToken, NoObserver, ScanLimits, ScanRequest, ScanResult, WallScanClock, run_scan,
     };
+
+    #[test]
+    fn a_bundle_without_its_directory_row_requires_complete_scan_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(path.join("Machine.utm")).unwrap();
+        std::fs::write(path.join("Machine.utm/disk.img"), b"contents").unwrap();
+        let mut scan = run_scan(
+            &ScanRequest {
+                scan_id: ScanId::new("bundle_scan").unwrap(),
+                root: LosslessPath::from_path(&path).unwrap(),
+                limits: ScanLimits::default(),
+                volume: None,
+                categories: None,
+                consent: None,
+                deferred: Vec::new(),
+            },
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoObserver,
+        )
+        .unwrap();
+        let root = scan_root(&scan).unwrap();
+        scan.largest_directories.clear();
+        let inputs = super::SelectionInputs {
+            root: &root,
+            permanent: false,
+            plan_text: "plan_bundle",
+            home: Some(&path),
+            state_directory: None,
+            named: None,
+        };
+        let complete = super::select_entries(&scan, &inputs).unwrap();
+        assert_eq!(complete.entries.len(), 1);
+        assert_eq!(
+            complete.entries[0].path.to_path_buf(),
+            path.join("Machine.utm")
+        );
+        scan.coverage = svalnir_core::observation::Coverage::Partial;
+        let partial = super::select_entries(&scan, &inputs).unwrap();
+        assert_eq!(partial.entries.len(), 0);
+        assert_eq!(partial.stale[0].reason, "incomplete_coverage");
+    }
+
+    #[test]
+    fn incomplete_directories_cannot_enter_a_scan_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(path.join("folder")).unwrap();
+        std::fs::write(path.join("folder/data"), b"data").unwrap();
+        std::fs::write(path.join("file"), b"kept").unwrap();
+        let request = ScanRequest {
+            scan_id: ScanId::new("partial_scan").unwrap(),
+            root: LosslessPath::from_path(&path).unwrap(),
+            limits: ScanLimits::default(),
+            volume: None,
+            categories: None,
+            consent: None,
+            deferred: Vec::new(),
+        };
+        let mut scan = run_scan(
+            &request,
+            &CancellationToken::new(),
+            &WallScanClock,
+            &mut NoObserver,
+        )
+        .unwrap();
+        let root = scan_root(&scan).unwrap();
+        scan.coverage = svalnir_core::observation::Coverage::Partial;
+        scan.largest_directories[0].coverage = scan.coverage.clone();
+        for permanent in [true, false] {
+            let result = super::select_entries(
+                &scan,
+                &super::SelectionInputs {
+                    root: &root,
+                    permanent,
+                    plan_text: "plan_partial",
+                    home: Some(&path),
+                    state_directory: None,
+                    named: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(result.stale.len(), 1);
+            assert_eq!(result.stale[0].reason, "incomplete_coverage");
+            assert_eq!(result.entries.len(), 2);
+        }
+    }
 
     /// The path `/` is not an approved root of the plan rule and of the
     /// executor, so a scan of it gives no cleanup root, before anything is

@@ -35,7 +35,7 @@ impl Request {
         while let Some(flag) = words.next() {
             match flag.as_str() {
                 "--state-dir" if state.is_none() => {
-                    state = Some(super::path_argument(&flag, words.next())?)
+                    state = Some(super::path_argument(&flag, words.next())?);
                 }
                 "--probe" if duration.is_none() => duration = Some(None),
                 "--days" if duration.is_none() => {

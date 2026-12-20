@@ -825,6 +825,7 @@ impl Bench {
             control_plane: Some(Vec::new()),
             degraded: Vec::new(),
             sleep_time: None,
+            full_disk_access: None,
         }
     }
 
@@ -945,6 +946,73 @@ fn with_no_authority_record_the_agent_only_observes_and_reports_it() {
 
 /// A notification center that denies is a capability in the status
 /// record, not an error: the agent runs and observes, and posts nothing.
+#[test]
+fn the_agent_replaces_access_evidence_after_revocation_wake_and_recovery() {
+    use crate::capability::WorkerRole;
+    use crate::capability::probe::{
+        Probed, ProtectedAttempt, ProtectedLocationsFinding, ProtectedReadOutcome,
+    };
+    use crate::capability::report::full_disk_access_entry;
+    use crate::notify::CenterAuthorization;
+    use crate::notify::fake::FakeCenter;
+
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.center = Some(FakeCenter::new(CenterAuthorization::Denied));
+    let mut driver = bench.start();
+    for (outcome, expected, woke) in [
+        (ProtectedReadOutcome::Listed, "available", false),
+        (ProtectedReadOutcome::NotPermitted, "denied", false),
+        (ProtectedReadOutcome::Absent, "unknown", false),
+        (ProtectedReadOutcome::Listed, "available", true),
+    ] {
+        bench.clock.advance(SECOND);
+        let mut sample = bench.sample(100 * GIBIBYTE, PressureState::Normal, Vec::new());
+        let entry = full_disk_access_entry(
+            WorkerRole::Agent,
+            Probed::new(
+                "test",
+                ProtectedLocationsFinding {
+                    attempts: vec![ProtectedAttempt {
+                        path: PathBuf::from("/private/protected-location"),
+                        outcome,
+                    }],
+                    ..ProtectedLocationsFinding::default()
+                },
+            ),
+        );
+        let now = bench.clock.reading().wall;
+        sample.woke = woke;
+        sample.full_disk_access = Some(super::CapabilityLine::of(&entry, Some(now)));
+        let mut next = bench.sample(100 * GIBIBYTE, PressureState::Normal, Vec::new());
+        next.merge_pending(sample);
+        assert_eq!(next.woke, woke);
+        let mut after_sleep = Sample {
+            woke: true,
+            ..Sample::default()
+        };
+        after_sleep.merge_pending(next.clone());
+        assert!(after_sleep.full_disk_access.is_none());
+        driver.tick(Some(next));
+        let summary = bench.status().capabilities.unwrap();
+        assert_eq!(summary.lines.len(), 1);
+        assert_eq!(summary.full_disk_access(now), Some((expected, now)));
+        assert_eq!(
+            summary.full_disk_access(wall(bench.clock.now() + 600 * SECOND)),
+            None
+        );
+        assert_eq!(summary.full_disk_access(WallTime::UNIX_EPOCH), None);
+        assert!(
+            !serde_json::to_string(&summary)
+                .unwrap()
+                .contains("protected-location")
+        );
+    }
+    bench.clock.slept.store(true, Ordering::SeqCst);
+    driver.tick(None);
+    let summary = bench.status().capabilities.unwrap();
+    assert_eq!(summary.full_disk_access(bench.clock.reading().wall), None);
+}
+
 #[test]
 fn a_denied_notification_center_is_reported_in_the_status_record() {
     use crate::notify::CenterAuthorization;
@@ -1531,6 +1599,7 @@ impl Collector for QuietCollector {
             control_plane: Some(Vec::new()),
             degraded: Vec::new(),
             sleep_time: None,
+            full_disk_access: None,
         }
     }
 }
@@ -1879,6 +1948,22 @@ fn a_wake_without_a_sample_discards_old_measurements_until_collection_resumes() 
             .iter()
             .any(|reason| reason == "no_sample")
     );
+}
+
+#[test]
+fn separate_wake_reports_do_not_complete_a_window_from_the_previous_tick() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.seed_authority();
+    let mut driver = bench.start();
+    run_to_the_end_of_the_window(&bench, &mut driver);
+    bench.clock.slept.store(true, Ordering::SeqCst);
+    driver.tick(None);
+    let mut sample = bench.sample(5 * GIBIBYTE, PressureState::Normal, Vec::new());
+    sample.woke = true;
+    driver.tick(Some(sample));
+    assert_eq!(phase(&driver, Guard::Disk), GuardPhase::Qualifying);
+    assert_eq!(bench.modes.lock().unwrap().len(), 0);
+    assert!(driver.controller_state().outstanding.is_none());
 }
 
 #[test]

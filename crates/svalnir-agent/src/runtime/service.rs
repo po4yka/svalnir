@@ -165,12 +165,7 @@ fn collect_loop<E>(
             let mut slot = shared.slot();
             let mut sample: Sample = sample;
             if let Some(earlier) = slot.take() {
-                sample.woke |= earlier.woke;
-                for reason in earlier.degraded {
-                    if !sample.degraded.contains(&reason) {
-                        sample.degraded.push(reason);
-                    }
-                }
+                sample.merge_pending(earlier);
             }
             *slot = Some(sample);
         }

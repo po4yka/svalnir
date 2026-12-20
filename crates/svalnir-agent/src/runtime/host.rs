@@ -35,8 +35,11 @@ use thiserror::Error;
 use super::candidates::RuleCandidateSource;
 use super::driver::DriverParts;
 use super::ports::{AgentClock, Collector, Sample, SelfFootprint};
-use super::record::CapabilitySummary;
-use crate::capability::{CapabilityReport, WorkerRole, diagnose_in};
+use super::record::{CapabilityLine, CapabilitySummary};
+use crate::capability::report::full_disk_access_entry;
+use crate::capability::{
+    CapabilityProbes as _, CapabilityReport, HostProbes, WorkerRole, diagnose_in,
+};
 use crate::coordinator::{IdSource, Measurements, SystemProbe, TimeReading};
 use crate::executor::fs::{ApprovedRoots, ExecutorLimits, FsExecutor, FsExecutorConfig};
 use crate::executor::owner::{OwnerExecutor, OwnerExecutorConfig};
@@ -392,6 +395,7 @@ pub struct SystemCollector {
     selector: Option<VolumeSelector>,
     volumes: KnownVolumes,
     sleep: SleepContinuity,
+    access_probed: Option<MonotonicNanos>,
 }
 
 impl fmt::Debug for SystemCollector {
@@ -544,6 +548,33 @@ impl SystemCollector {
     }
 }
 
+fn access_due(last: Option<MonotonicNanos>, now: Option<MonotonicNanos>, woke: bool) -> bool {
+    woke || now.is_some_and(|now| {
+        last.and_then(|at| now.checked_duration_since(at))
+            .is_none_or(|age| age >= Nanoseconds::new(300_000_000_000))
+    })
+}
+
+#[test]
+fn access_refresh_is_bounded_and_restarts_on_wake_or_clock_regression() {
+    let first = Some(MonotonicNanos::new(1));
+    assert!(access_due(None, first, false));
+    assert!(!access_due(
+        first,
+        Some(MonotonicNanos::new(300_000_000_000)),
+        false
+    ));
+    assert!(access_due(
+        first,
+        Some(MonotonicNanos::new(300_000_000_001)),
+        false
+    ));
+    assert!(access_due(first, first, true));
+    assert!(access_due(first, Some(MonotonicNanos::new(0)), false));
+    assert!(!access_due(first, None, false));
+    assert!(access_due(first, None, true));
+}
+
 impl Collector for SystemCollector {
     fn collect(&mut self) -> Sample {
         let mut sample: Sample = Sample::default();
@@ -561,6 +592,16 @@ impl Collector for SystemCollector {
         }
         if self.sleep.observe(&sleep) {
             sample.woke = true;
+        }
+        let now = self.context.clock().monotonic_now().ok();
+        if access_due(self.access_probed, now, sample.woke) {
+            let entry =
+                full_disk_access_entry(WorkerRole::Agent, HostProbes::new().protected_locations());
+            sample.full_disk_access = Some(CapabilityLine::of(
+                &entry,
+                self.context.clock().wall_now().ok(),
+            ));
+            self.access_probed = now;
         }
         self.collect_volumes(&mut sample);
         self.collect_memory(&mut sample);
@@ -682,6 +723,7 @@ pub fn system_parts(
         selector: VolumeSelector::new(STARTUP_DATA_SELECTOR),
         volumes: Arc::clone(&volumes),
         sleep: SleepContinuity::starting_at(&context.sleep_time()),
+        access_probed: context.clock().monotonic_now().ok(),
     };
     let driver: DriverParts = DriverParts {
         clock: Arc::clone(&clock) as Arc<dyn AgentClock>,

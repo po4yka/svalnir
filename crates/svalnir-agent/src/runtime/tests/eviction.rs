@@ -382,6 +382,7 @@ impl Bench {
             control_plane: Some(Vec::new()),
             degraded: Vec::new(),
             sleep_time: None,
+            full_disk_access: None,
         }
     }
 

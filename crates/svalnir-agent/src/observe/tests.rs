@@ -381,6 +381,7 @@ fn the_capability_summary_of_the_agent_has_the_freshness_of_its_status() {
         probed_at: Some(wall(90)),
         lines: vec![CapabilityLine {
             id: CapabilityId::MetricsSwapUsage,
+            checked_at: Some(wall(90)),
             title: "Swap usage query".to_owned(),
             requirement: Requirement::Required,
             state: CapabilityState::Denied,

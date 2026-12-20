@@ -804,7 +804,7 @@ fn protected_outcome_text(outcome: &ProtectedReadOutcome) -> String {
     }
 }
 
-fn full_disk_access_entry(
+pub(crate) fn full_disk_access_entry(
     role: WorkerRole,
     probed: Probed<ProtectedLocationsFinding>,
 ) -> CapabilityEntry {
@@ -833,7 +833,12 @@ fn full_disk_access_entry(
                  Settings > Privacy & Security > Full Disk Access and add Svalnir. Then open \
                  Svalnir again. This does not give the access to the background agent."
             }
-            WorkerRole::Agent | WorkerRole::Helper => {
+            WorkerRole::Agent => {
+                "Optional. For the background agent, check the installed svalnir-agent in \
+                 System Settings > Privacy & Security > Full Disk Access. Restart the agent \
+                 and check its own result again."
+            }
+            WorkerRole::Helper => {
                 "Optional. To scan privacy-protected locations, open System Settings > Privacy \
                  & Security > Full Disk Access and add Svalnir."
             }

@@ -59,13 +59,6 @@ pub struct PolicySource {
     pub problem: Option<String>,
 }
 
-/// The result of the capability check at the start.
-///
-/// The agent runs the probes one time, at its start, under its own process
-/// identity. Access that the user gives later, for example Full Disk Access,
-/// applies to the agent only after a restart, so the start is the time of
-/// the probes. A client shows [`CapabilitySummary::probed_at`] with the
-/// lines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilitySummary {
     /// `ready`, `unverified`, or `blocked`.
@@ -98,6 +91,8 @@ pub struct CapabilitySummary {
 pub struct CapabilityLine {
     /// The stable identifier.
     pub id: CapabilityId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<WallTime>,
     /// A short name for a table.
     pub title: String,
     /// The class of the capability.
@@ -111,9 +106,10 @@ pub struct CapabilityLine {
 }
 
 impl CapabilityLine {
-    fn of(entry: &CapabilityEntry) -> Self {
+    pub(super) fn of(entry: &CapabilityEntry, checked_at: Option<WallTime>) -> Self {
         Self {
             id: entry.id,
+            checked_at,
             title: entry.title.clone(),
             requirement: entry.requirement,
             state: entry.state.clone(),
@@ -124,6 +120,51 @@ impl CapabilityLine {
 }
 
 impl CapabilitySummary {
+    #[must_use]
+    pub fn full_disk_access(&self, now: WallTime) -> Option<(&'static str, WallTime)> {
+        let line = self
+            .lines
+            .iter()
+            .find(|line| line.id == CapabilityId::FullDiskAccess)?;
+        let checked = line.checked_at?;
+        if checked > now || now.unix_seconds().saturating_sub(checked.unix_seconds()) >= 600 {
+            return None;
+        }
+        let state = match line.state {
+            CapabilityState::Available => "available",
+            CapabilityState::Denied => "denied",
+            _ => "unknown",
+        };
+        Some((state, checked))
+    }
+
+    pub(super) fn update_access(&mut self, check: CapabilityLine) -> bool {
+        if check.id != CapabilityId::FullDiskAccess {
+            return false;
+        }
+        if let Some(line) = self.lines.iter_mut().find(|line| line.id == check.id) {
+            let changed = line.state != check.state;
+            *line = check;
+            changed
+        } else {
+            self.lines.push(check);
+            true
+        }
+    }
+
+    pub(super) fn expire_access(&mut self) {
+        if let Some(line) = self
+            .lines
+            .iter_mut()
+            .find(|line| line.id == CapabilityId::FullDiskAccess)
+        {
+            line.checked_at = None;
+            line.state = CapabilityState::Unknown;
+            "Waiting for a new access check after wake.".clone_into(&mut line.detail);
+            line.remediation = None;
+        }
+    }
+
     /// The summary of a capability report of the agent process.
     #[must_use]
     pub fn of(report: &CapabilityReport) -> Self {
@@ -140,7 +181,7 @@ impl CapabilitySummary {
                 .capabilities
                 .iter()
                 .take(CapabilityId::ALL.len())
-                .map(CapabilityLine::of)
+                .map(|entry| CapabilityLine::of(entry, report.probed_at))
                 .collect(),
             notifications: None,
             catalog_watch: None,

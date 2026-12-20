@@ -1255,6 +1255,9 @@ impl Driver {
             self.clock.mark_discontinuity();
         }
         self.reset_candidates();
+        if let Some(summary) = &mut self.capabilities {
+            summary.expire_access();
+        }
         self.observations = Observations::default();
         self.last_sample_at = None;
         self.last_status_at = None;
@@ -1266,6 +1269,15 @@ impl Driver {
     }
 
     fn take_sample(&mut self, sample: Sample, time: &TimeReading) {
+        if let (Some(summary), Some(access)) = (&mut self.capabilities, sample.full_disk_access) {
+            if summary.update_access(access) {
+                self.reset_candidates();
+            }
+            self.last_status_at = None;
+        }
+        if !self.has_sample {
+            self.last_status_at = None;
+        }
         self.last_sample_at = Some(time.clock.now);
         let candidates = self.observations.candidates.take();
         self.observations = sample.observations;

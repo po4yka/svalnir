@@ -68,6 +68,7 @@ pub struct Sample {
     /// runtime then records a clock discontinuity and discards the
     /// prepared candidates.
     pub woke: bool,
+    pub full_disk_access: Option<super::record::CapabilityLine>,
     /// The processes of the control plane, when the process inventory
     /// gave them.
     pub control_plane: Option<Vec<ControlPlaneProcess>>,
@@ -78,6 +79,20 @@ pub struct Sample {
     /// the evidence of a sleep boundary between two of them. `None` when
     /// the clock gave no acquisition window.
     pub sleep_time: Option<Observation<Nanoseconds>>,
+}
+
+impl Sample {
+    pub(super) fn merge_pending(&mut self, earlier: Self) {
+        if !self.woke && self.full_disk_access.is_none() {
+            self.full_disk_access = earlier.full_disk_access;
+        }
+        self.woke |= earlier.woke;
+        for reason in earlier.degraded {
+            if !self.degraded.contains(&reason) {
+                self.degraded.push(reason);
+            }
+        }
+    }
 }
 
 /// The collectors. The collector thread calls it; a collection can take

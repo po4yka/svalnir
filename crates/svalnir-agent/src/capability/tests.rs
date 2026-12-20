@@ -528,6 +528,7 @@ fn the_full_disk_access_hint_names_the_tested_process() {
     assert!(hint_for(WorkerRole::Cli).contains("terminal"));
     assert!(hint_for(WorkerRole::Cli).contains("does not give the access to the background agent"));
     assert!(!hint_for(WorkerRole::Agent).contains("terminal"));
+    assert!(hint_for(WorkerRole::Agent).contains("svalnir-agent"));
     let window: String = hint_for(WorkerRole::Window);
     assert!(!window.contains("terminal"), "{window}");
     assert!(window.contains("add Svalnir"), "{window}");

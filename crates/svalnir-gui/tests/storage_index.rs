@@ -223,7 +223,7 @@ fn all_batches_finish_and_scan_wide_views_wait_for_rescan(cx: &mut TestAppContex
     assert!(stale.len() > 16);
     let model = scanned.model.clone();
     model.update(&mut scanned.vcx, |model, cx| {
-        model.mark_children_stale(&stale, cx)
+        model.mark_children_stale(&stale, cx);
     });
     scanned.vcx.run_until_parked();
     assert_eq!(
@@ -243,7 +243,7 @@ fn all_batches_finish_and_scan_wide_views_wait_for_rescan(cx: &mut TestAppContex
     assert!(label(&mut scanned, "storage-rescan-after-operation").is_some());
     let changed = scanned.root.join("Library");
     model.update(&mut scanned.vcx, |model, cx| {
-        assert!(!model.open_from_index(&changed, cx))
+        assert!(!model.open_from_index(&changed, cx));
     });
 }
 

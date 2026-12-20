@@ -98,6 +98,8 @@ pub(crate) mod summary;
 pub(crate) mod trash;
 #[cfg(unix)]
 pub(crate) mod uninstall;
+#[cfg(unix)]
+mod upgrade;
 pub(crate) mod worktree;
 
 const LICENSE_SPDX_ID: &str = "GPL-3.0-only";
@@ -421,9 +423,10 @@ fn dispatch(cli: &Cli, invocation: &mut Invocation<'_>) -> Result<ExitStatus, Co
         #[cfg(unix)]
         Command::Uninstall(arguments) => uninstall::run(arguments, invocation),
         #[cfg(unix)]
-        Command::State {
-            command: StateCommand::SetAside(arguments),
-        } => state::set_aside(arguments, invocation),
+        Command::State { command } => match command {
+            StateCommand::CheckUpgrade => upgrade::run(invocation),
+            StateCommand::SetAside(arguments) => state::set_aside(arguments, invocation),
+        },
         #[cfg(unix)]
         Command::Cli {
             command: CliCommand::Link,

@@ -1205,3 +1205,28 @@ fn a_read_only_open_refuses_an_older_version_and_does_not_change_it() {
     );
     assert_eq!(std::fs::read(fixture.path()).unwrap(), bytes_before);
 }
+
+#[test]
+fn upgrade_counts_only_unconsumed_plans_and_unresolved_work() {
+    let fixture = Fixture::new();
+    let mut journal = fixture.open();
+    let pending = file_plan("pending", 1);
+    journal.record_plan(&pending).unwrap();
+    let active = file_plan("admitted", 1);
+    let _operation = admit(&mut journal, &active, "operation_1", "epoch_1");
+    let work = journal.upgrade_work().unwrap();
+    assert_eq!(work.unsettled_operations, 1);
+    assert_eq!(work.pending_plans, 1);
+    assert_eq!(work.incompatible_plans, 0);
+    let connection = Connection::open(fixture.path()).unwrap();
+    connection
+        .execute(
+            "UPDATE plan SET content = json_set(content, '$.content.schema_version', 1)",
+            [],
+        )
+        .unwrap();
+    let work = journal.upgrade_work().unwrap();
+    assert_eq!(work.pending_plans, 1);
+    assert_eq!(work.incompatible_plans, 1);
+    assert_eq!(work.unsettled_operations, 1);
+}

@@ -352,6 +352,11 @@ available to open. The window explains why it cannot compare them.
 An inspection can explain a proposed rule, but it cannot enable removal.
 A move to Trash can leave available capacity unchanged.
 
+Before an in-place upgrade, follow [the upgrade procedure](docs/ARCHITECTURE.md#14-lifecycle-packaging-and-upgrades).
+Use the candidate `svalnir state check-upgrade --format json` to check the
+paused, stopped installation. A blocked report identifies the outstanding
+work or the state that needs attention. The check applies no plan.
+
 ### Proposed command surface
 
 | Command | Purpose |

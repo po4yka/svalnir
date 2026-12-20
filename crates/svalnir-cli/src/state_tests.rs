@@ -362,3 +362,119 @@ fn the_base_versions_agree_with_the_constants_of_the_build() {
     ]);
     assert_eq!(table, constants);
 }
+
+fn inspect_upgrade(world: &World) -> crate::intervention_tests::Outcome {
+    json(&world.environment, &["state", "check-upgrade"])
+}
+
+#[test]
+fn upgrade_requires_a_stopped_service_a_free_lock_and_a_durable_pause() {
+    let mut client = world(Ok(true));
+    client.activate("schema_version = 1\n", "none");
+    let blocked = inspect_upgrade(&client);
+    assert_eq!(blocked.status, ExitStatus::Conflict, "{}", blocked.stdout);
+    assert_eq!(
+        blocked.result()["blockers"],
+        serde_json::json!(["agent_registered", "pause_required"])
+    );
+    client.environment.seams.test.service_host = Some(Arc::new(QueryHost(Err(()))));
+    assert_eq!(
+        inspect_upgrade(&client).result()["blockers"][0],
+        "service_unknown"
+    );
+    client.environment.seams.test.service_host = Some(Arc::new(QueryHost(Ok(false))));
+    let database = journal_path(&state(&client));
+    let lock = CoordinatorLock::try_acquire(&database, CoordinatorRole::Client).unwrap();
+    assert_eq!(
+        inspect_upgrade(&client).result()["blockers"][0],
+        "coordinator_busy"
+    );
+    drop(lock);
+    let tree = client.tree();
+    let scan = client.scan(&tree);
+    let id = client.plan(&scan, "trash");
+    assert_eq!(
+        json(&client.environment, &["agent", "pause"]).status,
+        ExitStatus::Success
+    );
+    let before = std::fs::read(&database).unwrap();
+    let ready = inspect_upgrade(&client);
+    assert_eq!(ready.status, ExitStatus::Success, "{}", ready.stdout);
+    assert_eq!(ready.result()["ready"], true);
+    assert_eq!(ready.result()["work"]["pending_plans"], 1);
+    assert_eq!(ready.result()["work"]["incompatible_plans"], 0);
+    assert!(!ready.stdout.contains(&id));
+    assert_eq!(std::fs::read(&database).unwrap(), before);
+    assert!(tree.join("notes.txt").is_file());
+    assert_eq!(
+        json(&client.environment, &["clean", "show", "--plan", &id]).status,
+        ExitStatus::Success
+    );
+}
+
+#[test]
+fn upgrade_refuses_incompatible_or_absent_state_without_creating_or_moving_it() {
+    let client = world(Ok(false));
+    let missing = inspect_upgrade(&client);
+    assert_eq!(missing.status, ExitStatus::Conflict);
+    assert_eq!(missing.result()["blockers"][0], "state_absent");
+    assert!(!state(&client).exists());
+    let directory = make_state(&client, JOURNAL_VERSION + 1);
+    let db = journal_path(&directory);
+    let before = std::fs::read(&db).unwrap();
+    let result = inspect_upgrade(&client);
+    assert_eq!(result.status, ExitStatus::Conflict);
+    assert_eq!(result.result()["blockers"][0], "journal_incompatible");
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn upgrade_preserves_queued_requests_and_requires_drain() {
+    let client = world(Ok(false));
+    client.activate("schema_version = 1\n", "none");
+    let scan = client.scan(&client.tree());
+    let plan = client.plan(&scan, "trash");
+    let db = journal_path(&state(&client));
+    let lock = CoordinatorLock::try_acquire(&db, CoordinatorRole::Agent).unwrap();
+    let submitted = json(
+        &client.environment,
+        &["clean", "apply", "--plan", &plan, "--yes", "--no-wait"],
+    );
+    assert_eq!(submitted.result()["state"], "queued");
+    drop(lock);
+    assert_eq!(
+        json(&client.environment, &["agent", "pause"]).status,
+        ExitStatus::Success
+    );
+    for _ in 0..2 {
+        let result = inspect_upgrade(&client);
+        assert_eq!(result.status, ExitStatus::Conflict);
+        assert_eq!(result.result()["work"]["open_requests"], 1);
+        assert_eq!(
+            result.result()["blockers"],
+            serde_json::json!(["open_requests"])
+        );
+    }
+}
+
+#[test]
+fn upgrade_refuses_a_timed_pause_and_a_link_in_place_of_a_database() {
+    let client = world(Ok(false));
+    client.activate("schema_version = 1\n", "none");
+    assert_eq!(
+        json(&client.environment, &["agent", "pause", "--for", "1h"]).status,
+        ExitStatus::Success
+    );
+    assert_eq!(
+        inspect_upgrade(&client).result()["blockers"][0],
+        "pause_required"
+    );
+    let directory = state(&client);
+    let catalog = directory.join("catalog.sqlite");
+    std::os::unix::fs::symlink(journal_path(&directory), &catalog).unwrap();
+    assert_eq!(
+        inspect_upgrade(&client).result()["blockers"][0],
+        "unsafe_database"
+    );
+    assert!(catalog.is_symlink());
+}

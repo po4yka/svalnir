@@ -325,3 +325,37 @@ impl OperationJournal {
         Ok(dispatches)
     }
 }
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct UpgradeWork {
+    pub open_requests: u64,
+    pub unsettled_operations: u64,
+    pub pending_plans: u64,
+    pub incompatible_plans: u64,
+}
+
+impl OperationJournal {
+    pub fn upgrade_work(&self) -> Result<UpgradeWork, OperationJournalError> {
+        let snapshot = self.read_transaction()?;
+        let open_requests: i64 = snapshot.query_row(
+            "SELECT count(*) FROM request WHERE state != 'completed'",
+            [],
+            |row| row.get(0),
+        )?;
+        let (pending_plans, incompatible_plans): (i64, i64) = snapshot.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE json_extract(p.content, '$.content.schema_version') IS NOT ?1)
+             FROM plan p WHERE NOT EXISTS (SELECT 1 FROM plan_consumption c WHERE c.plan_id = p.plan_id)",
+            [svalnir_core::action::PLAN_SCHEMA_VERSION],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let count = |value: i64| {
+            u64::try_from(value).map_err(|_| OperationJournalError::row("upgrade", "count"))
+        };
+        Ok(UpgradeWork {
+            open_requests: count(open_requests)?,
+            unsettled_operations: self.unsettled_operation_count()?,
+            pending_plans: count(pending_plans)?,
+            incompatible_plans: count(incompatible_plans)?,
+        })
+    }
+}

@@ -216,6 +216,9 @@ impl Command {
             Self::Setup => "setup",
             Self::Uninstall(_) => "uninstall",
             Self::State {
+                command: StateCommand::CheckUpgrade,
+            } => "state check-upgrade",
+            Self::State {
                 command: StateCommand::SetAside(_),
             } => "state set-aside",
             Self::Cli { command } => match command {
@@ -265,6 +268,8 @@ impl Command {
 /// The state directory.
 #[derive(Debug, Subcommand)]
 pub enum StateCommand {
+    #[command(about = "Check the stopped installation before an upgrade")]
+    CheckUpgrade,
     /// Move a state directory that this build does not read to a name
     /// beside it, with the version and the date. Nothing is removed.
     SetAside(StateSetAsideArgs),

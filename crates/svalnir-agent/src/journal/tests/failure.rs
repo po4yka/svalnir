@@ -534,3 +534,66 @@ fn new_work_stops_before_the_hard_limit_and_admitted_work_continues() {
         Enqueued::New
     );
 }
+
+#[test]
+fn sqlite_full_during_an_incident_rolls_back_the_dispatch_and_preserves_prior_usage() {
+    use super::{charge, incident, incident::disk_plan};
+    use svalnir_core::authority::Generation;
+
+    let fixture = Fixture::new();
+    let mut journal = fixture.open();
+    let plan = disk_plan("disk", 2);
+    let mut operation = admit(&mut journal, &plan, "disk_operation", "epoch_1");
+    dispatch(&mut journal, &plan, &mut operation, "s0");
+    journal
+        .commit_intent(&envelope(&plan, &operation, "s1"))
+        .unwrap();
+    let id = operation.operation_id();
+    let generation = Generation::new(1);
+    let usage = |journal: &OperationJournal| {
+        journal
+            .incident_usage(&incident(), generation)
+            .unwrap()
+            .unwrap()
+            .work
+    };
+    assert_eq!(usage(&journal), charge(10, 1));
+    journal
+        .connection
+        .execute_batch(
+            "CREATE TABLE page_pressure (content BLOB);
+             CREATE TEMP TRIGGER exhaust_on_charge AFTER UPDATE ON main.incident_usage
+             BEGIN
+                 INSERT INTO page_pressure VALUES (zeroblob(1048576));
+             END;",
+        )
+        .unwrap();
+    fill(&mut journal);
+    let second = step_id("s1");
+    let error = journal.try_consume_dispatch(id, &second).unwrap_err();
+    assert!(matches!(error, OperationJournalError::Full(_)), "{error:?}");
+    assert_eq!(error.to_journal_error(), JournalError::Full);
+    assert_eq!(usage(&journal), charge(10, 1));
+    let stored = journal.try_operation(id).unwrap().unwrap();
+    assert_eq!(
+        stored.step(&second).unwrap().progress().state(),
+        &StepState::IntentCommitted
+    );
+    drop(journal);
+
+    let mut journal = fixture.open();
+    assert_eq!(usage(&journal), charge(10, 1));
+    assert_eq!(
+        journal.try_consume_dispatch(id, &step_id("s0")).unwrap(),
+        DispatchConsumption::AlreadyConsumed
+    );
+    assert_eq!(
+        journal.try_consume_dispatch(id, &second).unwrap(),
+        DispatchConsumption::Consumed
+    );
+    assert_eq!(
+        journal.try_consume_dispatch(id, &second).unwrap(),
+        DispatchConsumption::AlreadyConsumed
+    );
+    assert_eq!(usage(&fixture.open()), charge(20, 2));
+}

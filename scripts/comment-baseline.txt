@@ -36,7 +36,7 @@
 64 crates/svalnir-agent/src/client/history.rs
 119 crates/svalnir-agent/src/client/link.rs
 39 crates/svalnir-agent/src/client/location.rs
-348 crates/svalnir-agent/src/client/mod.rs
+345 crates/svalnir-agent/src/client/mod.rs
 75 crates/svalnir-agent/src/client/report.rs
 78 crates/svalnir-agent/src/client/session_end.rs
 70 crates/svalnir-agent/src/client/setup.rs

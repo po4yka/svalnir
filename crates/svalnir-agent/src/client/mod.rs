@@ -7,9 +7,6 @@
 //! revision. The functions here are that shared path, so that each client
 //! uses the same identities, the same wait, and the same write.
 //!
-//! No function here admits a plan, executes a step, or takes the
-//! coordinator lock. The coordinator of the agent decides each request.
-//!
 //! [`cleanup`] has the rule checks, the discoveries, the inspections, and
 //! the plan builder calls of the manual cleanup plans that the clients
 //! share. [`link`] makes and removes the link of the CLI in
@@ -25,6 +22,8 @@ pub mod cleanup;
 pub mod history;
 #[cfg(unix)]
 pub mod link;
+#[cfg(target_os = "macos")]
+pub mod local_trash;
 pub mod location;
 pub mod report;
 pub mod scan_compare;

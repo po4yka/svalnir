@@ -569,7 +569,7 @@ pub(crate) fn plan(
     if arguments.mode == CleanMode::Restore {
         return restore_plan(arguments, invocation);
     }
-    if arguments.trash {
+    if arguments.local_trash.trash {
         let scan = trash_review(arguments, invocation.environment)?;
         return plan_scan(arguments, invocation, scan, None, None);
     }
@@ -651,6 +651,7 @@ fn restore_plan(
     let environment = invocation.environment;
     let operation = OperationId::new(
         arguments
+            .local_trash
             .operation
             .as_deref()
             .ok_or_else(|| restore_error("operation_required"))?,
@@ -698,7 +699,7 @@ fn selected_paths(
             }
             names
         }
-    } else if arguments.trash {
+    } else if arguments.local_trash.trash {
         svalnir_agent::client::cleanup::review::named_trash_entries(scan, &arguments.entries)
             .map_err(trash_error)?
     } else {
@@ -723,7 +724,12 @@ fn plan_scan(
 ) -> Result<ExitStatus, CommandFailure> {
     let environment = invocation.environment;
     if arguments.entries.is_empty() && restore.is_none() {
-        return list_candidates(&scan, arguments.mode, arguments.trash, invocation);
+        return list_candidates(
+            &scan,
+            arguments.mode,
+            arguments.local_trash.trash,
+            invocation,
+        );
     }
     let named = selected_paths(arguments, &scan, restore.as_ref(), environment)?;
     let host: Host = Host::open()?;
@@ -743,7 +749,7 @@ fn plan_scan(
         environment,
         Some(&named),
     )?;
-    if arguments.trash {
+    if arguments.local_trash.trash {
         if !chosen.stale.is_empty() || chosen.entries.len() != named.len() {
             return Err(trash_error("trash_entry_changed").into());
         }

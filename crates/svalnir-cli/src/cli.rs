@@ -533,7 +533,7 @@ pub struct CleanExplainArgs {
 }
 
 #[derive(Debug, Args)]
-pub struct CleanPlanArgs {
+pub struct LocalTrashArgs {
     #[arg(
         long,
         value_name = "OPERATION_ID",
@@ -548,6 +548,12 @@ pub struct CleanPlanArgs {
         conflicts_with_all = ["scan", "profile", "rule", "duplicates", "include_clear"]
     )]
     pub trash: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CleanPlanArgs {
+    #[command(flatten)]
+    pub local_trash: LocalTrashArgs,
     /// Saved scan for a manual Trash or permanent selection. Omit it
     /// for local Trash review, restore, duplicate results, and rule plans.
     #[arg(long, value_name = "SCAN_ID")]

@@ -89,10 +89,11 @@ pub(crate) fn option_not_accepted() -> ErrorBody {
 ///
 /// Returns `option_not_accepted`.
 pub(crate) fn check_plan_options(arguments: &crate::cli::CleanPlanArgs) -> Result<(), ErrorBody> {
-    if arguments.operation.is_some() && arguments.mode != crate::cli::CleanMode::Restore {
+    if arguments.local_trash.operation.is_some() && arguments.mode != crate::cli::CleanMode::Restore
+    {
         return Err(option_not_accepted());
     }
-    if arguments.trash && arguments.mode != crate::cli::CleanMode::Permanent {
+    if arguments.local_trash.trash && arguments.mode != crate::cli::CleanMode::Permanent {
         return Err(option_not_accepted());
     }
     let evict: bool = arguments.mode == crate::cli::CleanMode::Evict;

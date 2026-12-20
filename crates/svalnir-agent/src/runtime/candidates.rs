@@ -224,8 +224,7 @@ impl RuleCandidateSource {
             rules: self
                 .scope
                 .as_ref()
-                .map(|(rules, _)| rules.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(rules, _)| rules.clone()),
             prepared_at: at,
             complete,
             candidates: discovery

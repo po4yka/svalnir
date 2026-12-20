@@ -152,11 +152,26 @@ fn a_journal_of_a_later_version_moves() {
 }
 
 #[test]
+fn a_catalog_that_can_migrate_does_not_require_a_set_aside() {
+    let fixture = Fixture::new();
+    let catalog = fixture.state.join(CATALOG_FILE_NAME);
+    drop(Store::open(&catalog, &StoreOptions::default()).unwrap());
+    set_version(&catalog, 4);
+    let versions = StateVersions::read(&fixture.state);
+    assert_eq!(versions.catalog.state, VersionState::Migratable);
+    assert!(!versions.set_aside);
+    assert!(matches!(
+        prepare_set_aside(&fixture.state, now()),
+        Err(SetAsideError::Current(_))
+    ));
+}
+
+#[test]
 fn a_catalog_store_of_an_earlier_version_moves_the_directory() {
     let fixture = Fixture::new();
     let catalog: PathBuf = fixture.state.join(CATALOG_FILE_NAME);
     drop(Store::open(&catalog, &StoreOptions::default()).unwrap());
-    set_version(&catalog, STATE_STORE_VERSION - 1);
+    set_version(&catalog, 3);
     let versions = StateVersions::read(&fixture.state);
     assert_eq!(versions.catalog.state, VersionState::Older);
     assert!(versions.set_aside);
@@ -164,11 +179,7 @@ fn a_catalog_store_of_an_earlier_version_moves_the_directory() {
         .unwrap()
         .commit()
         .unwrap();
-    assert!(
-        done.to
-            .to_string_lossy()
-            .ends_with(&format!("-catalog-v{}", STATE_STORE_VERSION - 1))
-    );
+    assert!(done.to.to_string_lossy().ends_with("-catalog-v3"));
 }
 
 #[test]

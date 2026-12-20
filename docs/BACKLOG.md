@@ -86,7 +86,7 @@ The owner answered the open points of the analysis of the remaining work. Each d
 - Supported environment: the first release declares each Mac with Apple Silicon and macOS 27. The physical evidence comes from the Mac of the owner (`REL-02`).
 - G-04 is `excluded` from the first-release scope: the release has one user, and no host account is made for a second user (`docs/VALIDATION.md` section 9).
 - Evidence files of a host run are tracked in `docs/evidence/RUN/`, with the paths, the names, and the identifiers of the host replaced (`REL-03`).
-- Stored versions: the versions of the first release are the base. Before the release, there is no migration from a development version; after the release, each change of a stored format has a migration and a test of VAL-16. A command sets aside a state directory that a build refuses (`REL-04`).
+- Stored versions: the versions of the first release are the base. The development build can migrate catalog version 4 to 5. After the release, each change of a stored format has a migration and a test of VAL-16. A command sets aside a state directory that a build refuses (`REL-04`).
 - Performance budgets: a session proposes them from measurements, and they apply after the owner approves them (`REL-05`).
 - Packaging: the binaries archive keeps the four executables. A second job of the release workflow, in a protected environment, signs and notarizes (`REL-06`).
 - Disk guard: when the guard has no candidate below `reclaim_below`, it starts one bounded discovery for each disk incident (`REL-07`).
@@ -973,11 +973,11 @@ P2 · M · M4 · merges 1
 
 P3 · M · M4 · merges 1
 
-- **Behavior**: The capacity history also stores, at most one time each hour, the unit total of each rule from the last summary of `CLN-01`. `report` shows the rules that grew most in the window and a note for a growth above a limit.
+- **Behavior**: Store at most one set of unit totals per hour for each inspection source. `report` and Storage compare complete measurements with the same rule revision, roots and settings.
 - **Changes**: `svalnir-agent` (`capacity`, `store`), `svalnir-cli`. Specification first: `docs/RESOURCE_MODEL.md`.
 - **Safety**: The history is bounded. The note authorizes no action.
 - **Accept**: With a controlled clock and injected totals: the retention bound and the growth order.
-- **State**: In code on 2026-12-05, not validated on a host. `clean inspect --all` writes the unit total of each rule into the catalog store (version 3, table `rule_total`) at most one time each hour, with a retention of 30 days and at most 256 rules (`store::rule_total`). `report` has `capacity.rule_growth` (capacity schema version 5): at most five rules with the largest growth in the window and a note for a growth above 5 GB. Tests cover the hourly bound, the retention, and the growth order.
+- **State**: In code with fixture tests. Catalog version 5 stores up to 256 rules per inspection and retains 30 days of totals. Version 4 totals remain separate because their scope cannot be verified. The version 6 capacity report labels the source of each growth estimate and lists up to five positive changes. A change above 5 GB adds a note. Tests cover source separation, changes of scope, partial readings, migration, retention and growth order. Long-running validation on a host remains open.
 - **Depends**: `CLN-01`.
 
 ### CLN-18 — Projects view

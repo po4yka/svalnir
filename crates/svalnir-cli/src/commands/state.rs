@@ -64,6 +64,7 @@ impl SetAsideView {
 fn version_text(version: &StoredVersion) -> String {
     let state: &str = match version.state {
         VersionState::Current => "current",
+        VersionState::Migratable => "migrates on write",
         VersionState::Older => "earlier",
         VersionState::Newer => "later",
         VersionState::Absent => "absent",

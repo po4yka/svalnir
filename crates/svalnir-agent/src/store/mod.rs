@@ -12,8 +12,8 @@
 //! # Use
 //!
 //! [`Store::open`] opens the database at the path that the caller gives and
-//! makes a new database of [`STATE_STORE_VERSION`]; it refuses a database of
-//! another version. The store does not find a default
+//! creates or migrates it to [`STATE_STORE_VERSION`]. It refuses versions
+//! outside the migration range. The store does not find a default
 //! path and does not make a directory. A `Store` is one connection; it is
 //! `Send` and not `Sync`.
 //!
@@ -77,7 +77,8 @@ use self::migration::{MIGRATIONS, Migration};
 pub use self::query::{QueryLimit, TimeOrder, TimeRange};
 pub use self::retention::{DEFAULT_MAX_BATCHES, RetentionPolicy, RetentionReport};
 pub use self::rule_total::{
-    MAX_RULE_TOTALS, RULE_TOTAL_INTERVAL_S, RULE_TOTAL_RETENTION_S, RuleGrowth, RuleTotal,
+    InspectionSource, MAX_RULE_TOTALS, RULE_TOTAL_INTERVAL_S, RULE_TOTAL_RETENTION_S, RuleGrowth,
+    RuleTotal,
 };
 pub use self::sample::{EncodedSample, MAX_SAMPLE_BATCH, SampleQuery, SampleRow};
 pub use self::scan::{MAX_SCAN_RESULT_BYTES, ScanQuery, ScanRecord, ScanSummary};
@@ -176,7 +177,7 @@ impl Store {
         Self::open_with_migrations(path, options, MIGRATIONS)
     }
 
-    #[doc = "Opens a current catalog without creating or migrating it.
+    #[doc = "Opens a supported catalog without creating or migrating it.
 
 # Errors
 Returns the storage or schema error when the catalog cannot be read."]
@@ -200,7 +201,7 @@ Returns the storage or schema error when the catalog cannot be read."]
         )?;
         connection.busy_timeout(StoreOptions::default().busy_timeout)?;
         let found = migration::recorded_version(&connection, STATE_STORE_VERSION)?;
-        if found != STATE_STORE_VERSION {
+        if found < MIGRATIONS[0].version {
             return Err(StoreError::OlderVersion {
                 found,
                 supported: STATE_STORE_VERSION,

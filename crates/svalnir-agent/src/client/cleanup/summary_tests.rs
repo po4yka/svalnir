@@ -383,3 +383,103 @@ fn proposed_xcode_units_can_be_measured_but_cannot_be_evicted() {
     );
     assert!(root.exists());
 }
+
+#[test]
+fn growth_binds_the_real_root_set_revision_and_measurement_settings() {
+    let home = Home::new();
+    let registry = ReviewedRules::new().unwrap();
+    let mut record = RuleRecord {
+        rule: rule(&registry, PROJECT_RULE_ID).clone(),
+        kind: RuleKind::Evict,
+        mode_class: ModeClass::InspectionOnly,
+        lifecycle: "proposed".to_owned(),
+        status: InspectionStatus::Inspected,
+        roots: Vec::new(),
+        units: vec![unit(
+            "generated",
+            Some((10, ReclaimBasis::PrivateAllocated)),
+            false,
+        )],
+        complete: true,
+    };
+    let options = template();
+    let key = |record: &RuleRecord| comparison_key(record, &options).unwrap();
+    let first = home.path.join("first");
+    let second = home.path.join("second");
+    for root in [&first, &second] {
+        fs::create_dir(root).unwrap();
+        record.roots.push(RootRecord {
+            path: Some(root.clone()),
+            problem: None,
+        });
+    }
+    let baseline = key(&record);
+    record.roots.reverse();
+    record.units.push(unit(
+        "new",
+        Some((20, ReclaimBasis::PrivateAllocated)),
+        false,
+    ));
+    assert_eq!(key(&record), baseline);
+    let settings = config("schema_version=1\n[cleanup.projects]\nquiet_period='2d'");
+    assert_ne!(comparison_key(&record, &settings).unwrap(), baseline);
+    let mut revised = record.clone();
+    let mut declaration = revised.rule.into_inner();
+    declaration.reference.revision = svalnir_core::id::RuleRevisionId::new("r999").unwrap();
+    revised.rule = Rule::new(declaration).unwrap();
+    assert_ne!(key(&revised), baseline);
+    let mut smaller = record.clone();
+    smaller.roots.pop();
+    assert_ne!(key(&smaller), baseline);
+    fs::rename(&first, home.path.join("moved")).unwrap();
+    assert!(comparison_key(&record, &options).is_none());
+    fs::create_dir(&first).unwrap();
+    assert_ne!(key(&record), baseline);
+    let total = |record: &RuleRecord| rule_totals(std::slice::from_ref(record), &options).remove(0);
+    assert_eq!(total(&record).unit_bytes, 30);
+    assert!(total(&record).complete);
+    record.units[0].partial = true;
+    assert!(!total(&record).complete);
+    record.units[0].partial = false;
+    record.units[0].reclaim.as_mut().unwrap().basis = ReclaimBasis::AllocatedUpperBound;
+    assert!(!total(&record).complete);
+    record.units[1].reclaim.as_mut().unwrap().basis = ReclaimBasis::AllocatedUpperBound;
+    assert!(total(&record).complete);
+    record.complete = false;
+    assert!(!total(&record).complete);
+}
+
+#[test]
+fn a_bounded_or_unreadable_walk_is_not_a_complete_measurement() {
+    use crate::rules::projects::{RootKind, RootSource, SearchRootEntry};
+    let entry = SearchRootEntry {
+        relative: PathBuf::from("Projects"),
+        kind: RootKind::Search,
+        source: RootSource::Configuration,
+    };
+    let mut root = SearchRootReport::of(
+        &entry,
+        Some(Path::new("/home")),
+        SearchRootOutcome::Examined(SearchCompletion::Complete),
+    );
+    assert!(search_root_problem(&root).is_none());
+    root.unreadable_directories = 1;
+    assert_eq!(
+        search_root_problem(&root).as_deref(),
+        Some("incomplete_search")
+    );
+    root.unreadable_directories = 0;
+    for end in [
+        SearchCompletion::DepthLimitReached,
+        SearchCompletion::UnitLimitReached,
+        SearchCompletion::DirectoryLimitReached,
+        SearchCompletion::DeadlineReached,
+        SearchCompletion::Cancelled,
+    ] {
+        root.outcome = SearchRootOutcome::Examined(end);
+        assert_eq!(
+            search_root_problem(&root).as_deref(),
+            Some("incomplete_search")
+        );
+    }
+}

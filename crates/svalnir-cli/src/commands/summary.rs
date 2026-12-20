@@ -33,7 +33,11 @@ struct SummaryView {
     growth_record: Option<&'static str>,
 }
 
-fn record_totals(environment: &Environment, records: &[RuleRecord]) -> &'static str {
+fn record_totals(
+    environment: &Environment,
+    records: &[RuleRecord],
+    config: &ValidatedConfig,
+) -> &'static str {
     let Ok(path) = environment.catalog_path() else {
         return "no_catalog_store";
     };
@@ -56,7 +60,11 @@ fn record_totals(environment: &Environment, records: &[RuleRecord]) -> &'static 
     else {
         return "failed";
     };
-    match store.record_rule_totals(now, &rule_totals(records)) {
+    match store.record_rule_totals(
+        now,
+        svalnir_agent::store::InspectionSource::Manual,
+        &rule_totals(records, config),
+    ) {
         Ok(true) => "recorded",
         Ok(false) => "not_due",
         Err(_) => "failed",
@@ -212,7 +220,7 @@ pub(crate) fn inspect_all(
         all: true,
         summary: summary::summarize(&records),
         note: NOTE,
-        growth_record: Some(record_totals(environment, &records)),
+        growth_record: Some(record_totals(environment, &records, &context.config)),
     };
     invocation.emit(Kind::Report, &view, SummaryView::render)?;
     Ok(ExitStatus::Success)

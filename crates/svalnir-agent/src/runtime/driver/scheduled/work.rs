@@ -18,7 +18,7 @@ use crate::scan::{
     self, CancellationToken, ConsentGate, NoObserver, ScanCompletion, ScanLimits, ScanRequest,
     ScanTimestamp,
 };
-use crate::store::{RetentionPolicy, Store, StoreOptions};
+use crate::store::{InspectionSource, RetentionPolicy, Store, StoreOptions};
 
 pub(super) struct Saved {
     pub(super) finished: i64,
@@ -207,10 +207,10 @@ impl Work {
         };
         let records = summary::inspect_each_rule(&inputs, &self.cancel)
             .map_err(|_| "The inspection was cancelled.")?;
-        let totals = summary::rule_totals(&records);
+        let totals = summary::rule_totals(&records, &self.config);
         let now = self.check(Task::Inspection)?;
         if !store
-            .record_rule_totals(now.unix_seconds(), &totals)
+            .record_rule_totals(now.unix_seconds(), InspectionSource::Scheduled, &totals)
             .map_err(|_| "The agent could not save the inspection.")?
         {
             return Err("The inspection was too close to a previous measurement to save.");

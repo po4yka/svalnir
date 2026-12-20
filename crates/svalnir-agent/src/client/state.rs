@@ -50,8 +50,9 @@ const MAX_NAME_SUFFIX: u32 = 99;
 pub enum VersionState {
     /// The version of this build.
     Current,
-    /// An earlier version, which this build does not read: no stored
-    /// format has a migration from a development version.
+    /// A version that the next writable open can migrate.
+    Migratable,
+    /// An earlier version that this build cannot read.
     Older,
     /// A later version, which this build does not read.
     Newer,
@@ -107,7 +108,7 @@ pub struct StateVersions {
     /// The catalog store `catalog.sqlite`.
     pub catalog: StoredVersion,
     /// Whether this build does not read the state directory: the journal
-    /// or the catalog store has a different version.
+    /// or the catalog store has an unsupported version.
     pub set_aside: bool,
     /// [`SET_ASIDE_COMMAND`] when [`Self::set_aside`] is true.
     pub set_aside_command: Option<&'static str>,
@@ -140,6 +141,11 @@ impl StateVersions {
                 Ok(None) => {
                     StoredVersion::without_version(VersionState::Absent, STATE_STORE_VERSION)
                 }
+                Ok(Some(4)) => StoredVersion {
+                    state: VersionState::Migratable,
+                    found: Some(4),
+                    supported: STATE_STORE_VERSION,
+                },
                 Ok(Some(found)) => StoredVersion::of(found, STATE_STORE_VERSION),
                 Err(StoreError::NotAStateStore) => {
                     StoredVersion::without_version(VersionState::NotRecognized, STATE_STORE_VERSION)

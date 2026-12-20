@@ -387,8 +387,9 @@ impl DataSource for LiveSource {
             .as_secs();
         let from = i64::try_from(now.saturating_sub(u64::from(days) * 86_400))
             .map_err(|error| error.to_string())?;
+        let through = i64::try_from(now).map_err(|error| error.to_string())?;
         Store::open_read_only(&path)
-            .and_then(|store| store.rule_growth(from))
+            .and_then(|store| store.rule_growth(from, through))
             .map_err(|error| error.to_string())
     }
 
@@ -1535,6 +1536,7 @@ mod saved_scan_tests {
         .unwrap();
         for (age, size) in [(15, 10), (3, 20), (0, 30)] {
             let total = svalnir_agent::store::RuleTotal {
+                comparison_key: Some("fixture".to_owned()),
                 rule_id: "a".to_owned(),
                 unit_bytes: size,
                 units: 1,
@@ -1542,7 +1544,11 @@ mod saved_scan_tests {
             };
             assert!(
                 store
-                    .record_rule_totals(now - age * 86_400, &[total])
+                    .record_rule_totals(
+                        now - age * 86_400,
+                        svalnir_agent::store::InspectionSource::Manual,
+                        &[total]
+                    )
                     .unwrap()
             );
         }

@@ -299,6 +299,49 @@ fn a_database_of_a_different_application_is_refused_and_not_changed() {
 }
 
 #[test]
+fn upgrading_v4_keeps_history_scans_indexes_and_unattributed_totals() {
+    let directory = TempDir::new();
+    let path = directory.database();
+    let record = scan_record("saved", 7);
+    let rows = [directory_row(0, None, b"", 4096)];
+    {
+        let mut old = Store::open_with_migrations(&path, &options(), &MIGRATIONS[..1]).unwrap();
+        insert_series(&mut old, 1..4);
+        old.insert_scan_with_index(&record, &rows).unwrap();
+        old.connection
+            .execute_batch(
+                "INSERT INTO rule_total VALUES ('a', 0, 1, 1, 1), ('a', 3600, 999, 1, 1);",
+            )
+            .unwrap();
+    }
+    let read = Store::open_read_only(&path).unwrap();
+    assert_eq!(read.version().unwrap(), 4);
+    assert_eq!(read.samples(&all_samples()).unwrap().len(), 3);
+    assert_eq!(read.scan(&record.scan_id).unwrap().as_ref(), Some(&record));
+    assert_eq!(read.scan_directories(&record.scan_id).unwrap(), rows);
+    assert!(read.rule_growth(0, 3600).unwrap().is_empty());
+    drop(read);
+    assert_eq!(user_version(&path), 4);
+    let upgraded = Store::open(&path, &options()).unwrap();
+    assert_eq!(upgraded.version().unwrap(), STATE_STORE_VERSION);
+    assert_eq!(upgraded.samples(&all_samples()).unwrap().len(), 3);
+    assert_eq!(
+        upgraded.scan(&record.scan_id).unwrap().as_ref(),
+        Some(&record)
+    );
+    assert_eq!(upgraded.scan_directories(&record.scan_id).unwrap(), rows);
+    assert!(upgraded.rule_growth(0, 3600).unwrap().is_empty());
+    assert_eq!(
+        upgraded
+            .connection
+            .query_row("SELECT count(*) FROM legacy_rule_total", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn a_failed_migration_rolls_back_to_the_previous_version() {
     const FAILING: &[Migration] = &[
         MIGRATIONS[0],
@@ -312,7 +355,7 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
     let directory = TempDir::new();
     let path = directory.database();
     {
-        let mut store = Store::open(&path, &options()).unwrap();
+        let mut store = Store::open_with_migrations(&path, &options(), &MIGRATIONS[..1]).unwrap();
         insert_series(&mut store, 0..2);
     }
 
@@ -332,7 +375,7 @@ fn a_failed_migration_rolls_back_to_the_previous_version() {
         .unwrap();
     assert_eq!(extra_tables, 0);
 
-    let store = Store::open(&path, &options()).unwrap();
+    let store = Store::open_with_migrations(&path, &options(), &MIGRATIONS[..1]).unwrap();
     assert_eq!(store.version().unwrap(), 4);
     assert_eq!(store.sample_count().unwrap(), EntryCount::new(2));
 }
@@ -365,7 +408,7 @@ fn a_later_migration_runs_on_an_existing_store_and_an_older_build_refuses_it() {
     let directory = TempDir::new();
     let path = directory.database();
     {
-        let mut store = Store::open(&path, &options()).unwrap();
+        let mut store = Store::open_with_migrations(&path, &options(), &MIGRATIONS[..1]).unwrap();
         insert_series(&mut store, 0..2);
     }
     {
@@ -373,7 +416,7 @@ fn a_later_migration_runs_on_an_existing_store_and_an_older_build_refuses_it() {
         assert_eq!(store.version().unwrap(), 5);
         assert_eq!(store.sample_count().unwrap(), EntryCount::new(2));
     }
-    let error = Store::open(&path, &options()).unwrap_err();
+    let error = Store::open_with_migrations(&path, &options(), &MIGRATIONS[..1]).unwrap_err();
     assert!(matches!(
         error,
         StoreError::NewerVersion {

@@ -6,7 +6,7 @@ use crate::text::{human_bytes, put_line};
 pub(crate) const MAX_GROWTH_ROWS: usize = 5;
 pub(crate) const GROWTH_NOTE_BYTES: u64 = 5_000_000_000;
 
-const GROWTH_STATEMENT: &str = "The growth is the last unit total of a rule minus its first total in the window, from scheduled inspections or `clean inspect --all`; it is a change of an estimate, not an observed capacity change.";
+const GROWTH_STATEMENT: &str = "Growth compares complete inspections from the same source with the same roots, rule revision and measurement settings. The estimate can differ from the change in free space.";
 const GROWTH_NOTE: &str = "A rule grew by more than 5 GB in the window. `svalnir clean inspect --rule RULE` shows its units; the note authorizes no action.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,7 +39,7 @@ impl RuleGrowthView {
         if self.comparable_rules == 0 {
             put_line!(
                 out,
-                "  Insufficient data. Each rule needs two complete measurements in this window."
+                "  Insufficient data. Each rule needs two comparable, complete measurements in this window."
             );
         } else if self.rules.is_empty() {
             put_line!(out, "  No measured rule grew in the window.");
@@ -47,8 +47,9 @@ impl RuleGrowthView {
         for row in &self.rules {
             put_line!(
                 out,
-                "  {}   +{}   {} -> {}{}",
+                "  {} ({})   +{}   {} -> {}{}",
                 row.rule_id,
+                row.source.as_str(),
                 human_bytes(u64::try_from(row.growth_bytes).unwrap_or(0)),
                 human_bytes(row.first_bytes),
                 human_bytes(row.last_bytes),
@@ -72,6 +73,7 @@ mod tests {
 
     fn row(rule: &str, growth: i64) -> RuleGrowth {
         RuleGrowth {
+            source: svalnir_agent::store::InspectionSource::Manual,
             rule_id: rule.to_owned(),
             first_unix_s: 0,
             last_unix_s: 3_600,
@@ -113,6 +115,13 @@ mod tests {
         let ids: Vec<&str> = view.rules.iter().map(|row| row.rule_id.as_str()).collect();
         assert_eq!(ids, ["a", "b", "c", "d", "e"]);
         assert!(view.note.is_some());
+        let mut text = String::new();
+        view.render(&mut text);
+        assert!(text.contains("a (manual)"));
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["rules"][0]["source"],
+            "manual"
+        );
         assert!(growth_view(vec![row("b", 5)]).note.is_none());
         assert_eq!(growth_view(vec![row("h", -9)]).rules.len(), 0);
     }

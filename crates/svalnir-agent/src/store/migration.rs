@@ -5,11 +5,11 @@
 //! The two fields change in the transaction of the migration, so that a
 //! failed migration leaves the previous version.
 //!
-//! The first entry of [`MIGRATIONS`] makes a new store. Before the first
-//! release there is no migration from a development version: the first
-//! entry has the schema of the current version, and a store of an earlier
-//! version is refused (`docs/INTERFACES.md` section 2). After the release,
-//! add one [`Migration`] at the end of [`MIGRATIONS`] for each version and
+//! The first entry of [`MIGRATIONS`] makes a new store. Each subsequent
+//! step updates one supported schema. Version 5 preserves version 4 scans,
+//! directory indexes, samples and totals. Only new totals can show growth
+//! because previous totals have no source or scope. For each new version,
+//! add one [`Migration`] at the end of [`MIGRATIONS`] and
 //! increase [`STATE_STORE_VERSION`]. Do not change or remove an entry that a
 //! released build used.
 
@@ -21,7 +21,7 @@ use super::error::StoreError;
 ///
 /// It is independent of the configuration, CLI, IPC, and journal versions
 /// (`docs/INTERFACES.md`, section 2).
-pub const STATE_STORE_VERSION: u32 = 4;
+pub const STATE_STORE_VERSION: u32 = 5;
 
 /// The `application_id` of a Svalnir state store: the ASCII text `SVLN`.
 pub(super) const APPLICATION_ID: i64 = 0x5356_4C4E;
@@ -37,10 +37,30 @@ pub(super) struct Migration {
 
 /// The migrations of this build, in order. The first one makes a new
 /// store.
-pub(super) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 4,
-    sql: SCHEMA_V4,
-}];
+pub(super) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 4,
+        sql: SCHEMA_V4,
+    },
+    Migration {
+        version: 5,
+        sql: SCHEMA_V5,
+    },
+];
+
+const SCHEMA_V5: &str = "
+ALTER TABLE rule_total RENAME TO legacy_rule_total;
+CREATE TABLE rule_total (
+    source TEXT NOT NULL CHECK (source IN ('manual', 'scheduled')),
+    rule_id TEXT NOT NULL,
+    captured_unix_s INTEGER NOT NULL,
+    comparison_key TEXT,
+    unit_bytes INTEGER NOT NULL CHECK (unit_bytes >= 0),
+    units INTEGER NOT NULL CHECK (units >= 0),
+    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    PRIMARY KEY (source, captured_unix_s, rule_id)
+) STRICT, WITHOUT ROWID;
+";
 
 /// Version 4: metric history samples, saved scan records, the directory
 /// index of a saved scan with inodes and sums, and the rule totals.

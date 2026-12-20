@@ -1047,8 +1047,9 @@ fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Toke
                 }
                 let span = row.last_unix_s.abs_diff(row.first_unix_s) / 3_600;
                 let text = format!(
-                    "{}   +{}   ({} to {} over {span} h)",
+                    "{} · {}   +{}   ({} to {} over {span} h)",
                     row.rule_id,
+                    row.source.as_str(),
                     chart_bytes(row.growth_bytes.unsigned_abs()),
                     chart_bytes(row.first_bytes),
                     chart_bytes(row.last_bytes)
@@ -1057,7 +1058,7 @@ fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Toke
                 shown += 1;
             }
             if total == 0 {
-                "Each rule needs two complete measurements. Use scheduled inspections or run svalnir clean inspect --all.".to_owned()
+                "Each rule needs two complete measurements with matching roots, settings and source. Use scheduled inspections or run svalnir clean inspect --all.".to_owned()
             } else if shown == 0 {
                 "No measured rule grew in this period.".to_owned()
             } else {

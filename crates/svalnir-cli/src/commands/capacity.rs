@@ -41,7 +41,7 @@ use crate::text::{
 };
 
 /// The version of the field set of the capacity part.
-pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 5;
+pub(crate) const CAPACITY_SCHEMA_VERSION: u32 = 6;
 
 /// The number of the newest saved scans that a report examines for a scan
 /// of the startup data volume.
@@ -232,8 +232,13 @@ fn rule_growth_since(
     store: &Result<Store, (HistoryUnavailable, Option<String>)>,
     window: Nanoseconds,
 ) -> Option<Vec<svalnir_agent::store::RuleGrowth>> {
-    let from: WallTime = window_start(window)?;
-    store.as_ref().ok()?.rule_growth(from.unix_seconds()).ok()
+    let now = WallTime::try_from(SystemTime::now()).ok()?.unix_seconds();
+    let seconds = i64::try_from(window.get() / 1_000_000_000).ok()?;
+    store
+        .as_ref()
+        .ok()?
+        .rule_growth(now.checked_sub(seconds)?, now)
+        .ok()
 }
 
 fn window_start(window: Nanoseconds) -> Option<WallTime> {
@@ -898,7 +903,7 @@ pub(crate) mod tests {
     #[test]
     fn the_structured_output_has_a_versioned_field_set() {
         let value = serde_json::to_value(view()).unwrap();
-        assert_eq!(value["schema_version"], 5);
+        assert_eq!(value["schema_version"], 6);
         assert!(value["groups"].is_null());
         assert_eq!(value["selector"], "startup-data");
         assert_eq!(value["window_ns"], "86400000000000");

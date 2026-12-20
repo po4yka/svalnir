@@ -9,11 +9,13 @@
 //! gives a record with the stable code of the failure, and the other rules
 //! continue.
 
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use svalnir_core::action::OwnerOperationKind;
 use svalnir_core::config::ValidatedConfig;
+use svalnir_core::digest::ContentDigest;
 use svalnir_core::file::LosslessPath;
 use svalnir_core::quantity::Bytes;
 use svalnir_core::rule::{CandidateEligibility, LifecycleState, Rule, RuleMode, RuleRegistry as _};
@@ -26,7 +28,10 @@ use crate::rules::caches::{
 use crate::rules::clear::ClearRootEntry;
 use crate::rules::models::StoreOutcome;
 use crate::rules::producers::{GuardOutcome, MAX_PRODUCER_EXECUTABLE_BYTES, OwnerInspection};
-use crate::rules::projects::{PROJECT_RULE_ID, ProjectUnitOutcome, SearchRootOutcome};
+use crate::rules::projects::{
+    MiseState, PROJECT_RULE_ID, ProjectLimits, ProjectUnitOutcome, SearchCompletion,
+    SearchRootOutcome, SearchRootReport,
+};
 use crate::rules::{
     DiscoveryEnvironment, DiscoveryHost, EXPIRED_TEMPORARY_RULE_ID, EvictionDiscovery,
     ReviewedRules, RootResult, SizeMeasure, XCODE_DERIVED_DATA_RULE_ID,
@@ -35,24 +40,125 @@ use crate::scan::CancellationToken;
 
 use crate::store::{MAX_RULE_TOTALS, RuleTotal};
 
+fn project_parameters(config: &ValidatedConfig) -> Option<ContentDigest> {
+    let project = &config.cleanup().projects;
+    let limits = ProjectLimits::default();
+    let layouts: Vec<_> = project
+        .layouts
+        .iter()
+        .map(|layout| {
+            (
+                &layout.directory,
+                &layout.markers,
+                &layout.inner_marker,
+                &layout.protected,
+                layout.quiet_period,
+            )
+        })
+        .collect();
+    let search_roots: std::collections::BTreeSet<_> = project.search_roots.iter().collect();
+    ContentDigest::of_json(&(
+        search_roots,
+        project.quiet_period,
+        project.paseo_agents,
+        project.paseo_executable.as_ref().map(ToString::to_string),
+        project
+            .claude_config_dirs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        &project.busy_markers,
+        layouts,
+        (
+            limits.max_depth,
+            limits.max_directories,
+            limits.max_units,
+            limits.max_duration,
+        ),
+    ))
+    .ok()
+}
+
+fn comparison_key(record: &RuleRecord, config: &ValidatedConfig) -> Option<String> {
+    if record.roots.is_empty() {
+        return None;
+    }
+    let mut roots = Vec::with_capacity(record.roots.len());
+    for root in &record.roots {
+        let path = root.path.as_deref()?;
+        let identity = match root.problem.as_deref() {
+            Some("root_absent") => None,
+            None => {
+                let info = std::fs::symlink_metadata(path).ok()?;
+                if info.is_symlink() {
+                    return None;
+                }
+                Some((info.dev(), info.ino()))
+            }
+            _ => return None,
+        };
+        roots.push((path.as_os_str().as_encoded_bytes(), identity));
+    }
+    roots.sort_unstable();
+    let exclusions: std::collections::BTreeSet<_> = config
+        .protections()
+        .excluded_paths
+        .iter()
+        .chain(&config.disk_guard().exclusions.paths)
+        .map(ToString::to_string)
+        .collect();
+    let project = if record.rule.reference.id.as_str() == PROJECT_RULE_ID {
+        Some(project_parameters(config)?)
+    } else {
+        None
+    };
+    let limits = InspectionLimits::default();
+    let mut basis = None;
+    for unit in &record.units {
+        let current = unit.reclaim?.basis;
+        if unit.partial || basis.is_some_and(|previous| previous != current) {
+            return None;
+        }
+        basis = Some(current);
+    }
+    ContentDigest::of_json(&(
+        "rule-total-v1",
+        &*record.rule,
+        roots,
+        exclusions,
+        project,
+        limits.max_entries_per_unit,
+        limits.max_depth,
+        basis,
+    ))
+    .ok()
+    .map(String::from)
+}
+
 #[must_use]
-pub fn rule_totals(records: &[RuleRecord]) -> Vec<RuleTotal> {
+pub fn rule_totals(records: &[RuleRecord], config: &ValidatedConfig) -> Vec<RuleTotal> {
     records
         .iter()
         .take(MAX_RULE_TOTALS)
-        .map(|record| RuleTotal {
-            rule_id: record.rule.reference.id.as_str().to_owned(),
-            unit_bytes: record
+        .map(|record| {
+            let comparison_key = (record.complete
+                && matches!(record.status, InspectionStatus::Inspected))
+            .then(|| comparison_key(record, config))
+            .flatten();
+            let unit_bytes = record
                 .units
                 .iter()
-                .filter_map(|unit| unit.reclaim.as_ref())
+                .filter_map(|unit| unit.reclaim)
                 .fold(0_u64, |sum, reclaim| {
                     sum.saturating_add(reclaim.bytes.get())
-                }),
-            units: u64::try_from(record.units.len()).unwrap_or(u64::MAX),
-            complete: record.complete
-                && matches!(record.status, InspectionStatus::Inspected)
-                && record.units.iter().all(|unit| unit.reclaim.is_some()),
+                });
+            RuleTotal {
+                rule_id: record.rule.reference.id.as_str().to_owned(),
+                complete: comparison_key.is_some() && i64::try_from(unit_bytes).is_ok(),
+                comparison_key,
+                unit_bytes,
+                units: u64::try_from(record.units.len()).unwrap_or(u64::MAX),
+            }
         })
         .collect()
 }
@@ -456,9 +562,14 @@ fn root_outcome_problem(outcome: RootOutcome) -> Option<String> {
     }
 }
 
-fn search_root_problem(outcome: &SearchRootOutcome) -> Option<String> {
-    match outcome {
-        SearchRootOutcome::Examined(_) => None,
+fn search_root_problem(root: &SearchRootReport) -> Option<String> {
+    match &root.outcome {
+        SearchRootOutcome::Examined(SearchCompletion::Complete)
+            if root.unreadable_directories == 0 =>
+        {
+            None
+        }
+        SearchRootOutcome::Examined(_) => Some("incomplete_search".to_owned()),
         SearchRootOutcome::Absent => Some("root_absent".to_owned()),
         SearchRootOutcome::Refused(reason) | SearchRootOutcome::Covered(reason) => {
             Some((*reason).to_owned())
@@ -817,7 +928,7 @@ fn add_worktrees(
         .iter()
         .map(|root| RootRecord {
             path: root.path.clone(),
-            problem: search_root_problem(&root.outcome),
+            problem: search_root_problem(root),
         })
         .collect();
     for repository in &inspection.repositories {
@@ -854,6 +965,9 @@ fn inspect_rule(
     }
     if id == PROJECT_RULE_ID {
         let roots: ProjectRoots = inputs.project_roots(true)?;
+        if roots.mise.truncated || matches!(roots.mise.state, MiseState::Refused(_)) {
+            record.complete = false;
+        }
         let inspection = super::inspect_projects(
             registry,
             inputs.host,
@@ -868,7 +982,7 @@ fn inspect_rule(
             .iter()
             .map(|root| RootRecord {
                 path: root.path.clone(),
-                problem: search_root_problem(&root.outcome),
+                problem: search_root_problem(root),
             })
             .collect();
         for unit in &inspection.units {

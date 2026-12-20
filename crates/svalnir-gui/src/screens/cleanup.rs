@@ -1002,6 +1002,22 @@ fn warning_text(reading: &Loadable<svalnir_agent::capacity::ThresholdForecast>) 
     }
 }
 
+fn interval_advice(days: u32, interval: Option<i64>) -> Option<&'static str> {
+    if interval? < i64::from(days) * 86_400 {
+        return None;
+    }
+    Some(if days == 30 {
+        "History covers 30 days. Choose a shorter inspection interval in Automation to keep two scheduled measurements."
+    } else {
+        "The inspection interval is at least as long as this period. Select a longer period or schedule more frequent inspections in Automation."
+    })
+}
+
+fn scheduled_interval(model: &AppModel) -> Option<i64> {
+    let schedule = model.archive.schedule.as_ref()?.as_ref().ok()?.as_ref()?;
+    Some(schedule.inspection.as_ref()?.interval_seconds)
+}
+
 fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Tokens) -> AnyElement {
     const DAYS: [u32; 3] = [1, 7, 30];
     let selector = model_entity.clone();
@@ -1068,6 +1084,10 @@ fn growth_block(model_entity: &Entity<AppModel>, model: &AppModel, tokens: &Toke
     };
     block
         .child(caption("cleanup-growth-status", status, tokens))
+        .children(
+            interval_advice(model.growth_days, scheduled_interval(model))
+                .map(|advice| caption("cleanup-growth-interval", advice, tokens)),
+        )
         .children(model.growth_checked_at.map(|at| {
             caption(
                 "cleanup-checked-at",
@@ -2820,6 +2840,22 @@ pub fn open_cleanup(
 mod tests {
     use super::*;
     use crate::actions::cleanup::{SizeKind, UnitFacts};
+
+    #[test]
+    fn growth_warns_if_a_second_scheduled_reading_may_fall_outside_the_period() {
+        assert_eq!(interval_advice(7, None), None);
+        assert_eq!(interval_advice(7, Some(86_400)), None);
+        assert!(
+            interval_advice(1, Some(86_400))
+                .unwrap()
+                .contains("longer period")
+        );
+        assert!(
+            interval_advice(30, Some(30 * 86_400))
+                .unwrap()
+                .contains("30 days")
+        );
+    }
 
     #[test]
     fn an_unavailable_or_stale_forecast_gives_no_deadline() {

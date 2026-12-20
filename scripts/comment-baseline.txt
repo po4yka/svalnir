@@ -40,7 +40,7 @@
 75 crates/svalnir-agent/src/client/report.rs
 78 crates/svalnir-agent/src/client/session_end.rs
 70 crates/svalnir-agent/src/client/setup.rs
-134 crates/svalnir-agent/src/client/state.rs
+129 crates/svalnir-agent/src/client/state.rs
 12 crates/svalnir-agent/src/client/state_tests.rs
 92 crates/svalnir-agent/src/client/storage.rs
 99 crates/svalnir-agent/src/controller/authority.rs
@@ -52,7 +52,7 @@
 19 crates/svalnir-agent/src/controller/tests/rearm.rs
 51 crates/svalnir-agent/src/controller/tests/support.rs
 32 crates/svalnir-agent/src/coordinator/acknowledge.rs
-89 crates/svalnir-agent/src/coordinator/board.rs
+82 crates/svalnir-agent/src/coordinator/board.rs
 494 crates/svalnir-agent/src/coordinator/core.rs
 285 crates/svalnir-agent/src/coordinator/dispatch.rs
 118 crates/svalnir-agent/src/coordinator/error.rs
@@ -363,12 +363,12 @@
 32 crates/svalnir-cli/src/commands/home.rs
 113 crates/svalnir-cli/src/commands/inspect.rs
 35 crates/svalnir-cli/src/commands/monitor.rs
-116 crates/svalnir-cli/src/commands/operation_view.rs
+113 crates/svalnir-cli/src/commands/operation_view.rs
 84 crates/svalnir-cli/src/commands/operations.rs
 50 crates/svalnir-cli/src/commands/owner.rs
 93 crates/svalnir-cli/src/commands/plan_store.rs
 13 crates/svalnir-cli/src/commands/plan_view.rs
-58 crates/svalnir-cli/src/commands/policy.rs
+55 crates/svalnir-cli/src/commands/policy.rs
 96 crates/svalnir-cli/src/commands/processes.rs
 50 crates/svalnir-cli/src/commands/resources.rs
 132 crates/svalnir-cli/src/commands/scan.rs
@@ -391,7 +391,7 @@
 11 crates/svalnir-cli/src/history_prune_tests.rs
 33 crates/svalnir-cli/src/host.rs
 72 crates/svalnir-cli/src/interrupt.rs
-258 crates/svalnir-cli/src/intervention_tests.rs
+257 crates/svalnir-cli/src/intervention_tests.rs
 38 crates/svalnir-cli/src/leftover_stop_tests.rs
 55 crates/svalnir-cli/src/lib.rs
 8 crates/svalnir-cli/src/main.rs
@@ -415,11 +415,11 @@
 25 crates/svalnir-cli/tests/stop_signal.rs
 19 crates/svalnir-gui/examples/process_read_cost.rs
 51 crates/svalnir-gui/src/actions/browser.rs
-304 crates/svalnir-gui/src/actions/cleanup.rs
+298 crates/svalnir-gui/src/actions/cleanup.rs
 53 crates/svalnir-gui/src/actions/detail.rs
 45 crates/svalnir-gui/src/actions/fixture.rs
 58 crates/svalnir-gui/src/actions/fixture_cleanup.rs
-223 crates/svalnir-gui/src/actions/live.rs
+219 crates/svalnir-gui/src/actions/live.rs
 111 crates/svalnir-gui/src/actions/live_cleanup.rs
 21 crates/svalnir-gui/src/actions/live_detail.rs
 26 crates/svalnir-gui/src/actions/live_sessions.rs
@@ -434,7 +434,7 @@
 105 crates/svalnir-gui/src/data/live_records.rs
 90 crates/svalnir-gui/src/data/mod.rs
 236 crates/svalnir-gui/src/data/model.rs
-402 crates/svalnir-gui/src/data/records.rs
+400 crates/svalnir-gui/src/data/records.rs
 91 crates/svalnir-gui/src/data/sessions.rs
 321 crates/svalnir-gui/src/data/store.rs
 42 crates/svalnir-gui/src/data/store_storage.rs

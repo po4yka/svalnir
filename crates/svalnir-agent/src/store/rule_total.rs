@@ -316,11 +316,11 @@ mod tests {
         store
             .record_rule_totals(7200, InspectionSource::Manual, &[partial])
             .unwrap();
-        assert!(store.rule_growth(0, i64::MAX).unwrap().is_empty());
+        assert_eq!(store.rule_growth(0, i64::MAX).unwrap(), []);
         store
             .record_rule_totals(10800, InspectionSource::Manual, &[total("a", 200)])
             .unwrap();
-        assert!(store.rule_growth(0, i64::MAX).unwrap().is_empty());
+        assert_eq!(store.rule_growth(0, i64::MAX).unwrap(), []);
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
                     .unwrap()
             );
         }
-        assert!(store.rule_growth(0, 3599).unwrap().is_empty());
+        assert_eq!(store.rule_growth(0, 3599).unwrap(), []);
         let scheduled = store.rule_growth(0, 3600).unwrap();
         assert_eq!(scheduled.len(), 1);
         assert_eq!(scheduled[0].source, InspectionSource::Scheduled);

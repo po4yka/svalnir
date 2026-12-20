@@ -319,7 +319,7 @@ fn upgrading_v4_keeps_history_scans_indexes_and_unattributed_totals() {
     assert_eq!(read.samples(&all_samples()).unwrap().len(), 3);
     assert_eq!(read.scan(&record.scan_id).unwrap().as_ref(), Some(&record));
     assert_eq!(read.scan_directories(&record.scan_id).unwrap(), rows);
-    assert!(read.rule_growth(0, 3600).unwrap().is_empty());
+    assert_eq!(read.rule_growth(0, 3600).unwrap(), []);
     drop(read);
     assert_eq!(user_version(&path), 4);
     let upgraded = Store::open(&path, &options()).unwrap();
@@ -330,7 +330,7 @@ fn upgrading_v4_keeps_history_scans_indexes_and_unattributed_totals() {
         Some(&record)
     );
     assert_eq!(upgraded.scan_directories(&record.scan_id).unwrap(), rows);
-    assert!(upgraded.rule_growth(0, 3600).unwrap().is_empty());
+    assert_eq!(upgraded.rule_growth(0, 3600).unwrap(), []);
     assert_eq!(
         upgraded
             .connection

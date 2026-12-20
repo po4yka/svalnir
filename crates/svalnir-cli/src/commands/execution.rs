@@ -440,6 +440,15 @@ fn start_coordinator(
     Ok(start)
 }
 
+pub(crate) fn uses_local_trash(plan: &Plan, environment: &crate::environment::Environment) -> bool {
+    environment.home.as_ref().is_some_and(|home| {
+        let root = home.join(".Trash");
+        plan.targets.iter().any(|target| {
+            matches!(&target.binding, TargetBinding::File(file) if file.root_path.to_path_buf() == root)
+        })
+    })
+}
+
 /// Applies the stored plan of `input`.
 ///
 /// # Errors
@@ -539,6 +548,14 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
             // The agent that the probe saw can have stopped, and a client
             // coordinator can hold the lock now. This request permits no
             // executor but the agent: write nothing to the queue.
+            if uses_local_trash(input.plan, input.environment) {
+                return Err(ErrorBody::new(
+                    "local_trash_coordinator_busy",
+                    ErrorFamily::Eligibility,
+                    ErrorStage::Dispatch,
+                    "Local Trash requires this client to hold the coordinator lock. Stop the background agent or wait for the other operation. No request was queued.",
+                ));
+            }
             if lacks_required_agent(input.require_agent, holder) {
                 drop(journal);
                 return Err(agent_required());

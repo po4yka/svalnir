@@ -9,16 +9,18 @@ pub enum CleanupMode {
     Trash,
     Permanent,
     Evict,
+    Restore,
 }
 
 impl CleanupMode {
-    pub const ALL: [Self; 3] = [Self::Trash, Self::Permanent, Self::Evict];
+    pub const ALL: [Self; 4] = [Self::Trash, Self::Permanent, Self::Evict, Self::Restore];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Trash => "trash",
             Self::Permanent => "permanent",
             Self::Evict => "evict",
+            Self::Restore => "restore",
         }
     }
 
@@ -29,6 +31,7 @@ impl CleanupMode {
     pub const fn action_class(self) -> ActionClass {
         match self {
             Self::Trash => ActionClass::MoveToTrash,
+            Self::Restore => ActionClass::RestoreFromTrash,
             Self::Permanent => ActionClass::DeleteSelectedFiles,
             Self::Evict => ActionClass::EvictRegenerableData,
         }
@@ -36,7 +39,7 @@ impl CleanupMode {
 
     pub const fn rule_mode(self) -> Option<RuleMode> {
         match self {
-            Self::Trash | Self::Permanent => None,
+            Self::Trash | Self::Permanent | Self::Restore => None,
             Self::Evict => Some(RuleMode::ManualEviction),
         }
     }
@@ -82,6 +85,7 @@ pub fn mode_of(plan: &PlanContent) -> Option<PlanMode> {
         }
         let mode: CleanupMode = match first {
             ActionClass::MoveToTrash => CleanupMode::Trash,
+            ActionClass::RestoreFromTrash => CleanupMode::Restore,
             ActionClass::DeleteSelectedFiles => CleanupMode::Permanent,
             ActionClass::EvictRegenerableData => CleanupMode::Evict,
             ActionClass::RunOwnerOperation => return owner_mode(plan),

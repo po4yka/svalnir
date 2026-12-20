@@ -106,16 +106,27 @@ fn render_target(target: &TargetExplanation, out: &mut String) {
             target_id,
             path,
             object_type,
+            restore,
             estimate,
             ..
-        } => put_line!(
-            out,
-            "  {}  {}  {}",
-            wire(object_type),
-            optional_bytes(estimate.logical_bytes),
-            path.as_ref()
-                .map_or_else(|| target_id.to_string(), LosslessPath::display_label),
-        ),
+        } => {
+            put_line!(
+                out,
+                "  {}  {}  {}",
+                wire(object_type),
+                optional_bytes(estimate.logical_bytes),
+                path.as_ref()
+                    .map_or_else(|| target_id.to_string(), LosslessPath::display_label),
+            );
+            if let Some(binding) = restore {
+                put_line!(
+                    out,
+                    "    Restore to {} (transfer {})",
+                    binding.destination.display_label(),
+                    binding.operation
+                );
+            }
+        }
         TargetExplanation::Application {
             instance_id,
             members,

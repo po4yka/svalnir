@@ -420,7 +420,24 @@ svalnir monitor --format ndjson
 
 `SCAN_ID`, `PLAN_ID`, and target IDs are placeholders for identifiers returned by Svalnir. Plans bind to targets, policy/rule revisions, selected action modes, and an expiry. Applying a plan consumes it; retries inspect the recorded operation instead of blindly repeating deletion.
 
-The manual cleanup modes are `trash` (move selected entries to Trash), `permanent` (permanently delete selected entries), and `evict` (permanently remove candidates of one reviewed rule). Each mode needs its own authorization.
+To review local Trash, open **Storage → Review Trash…** or use the CLI. These actions need Full Disk Access for the client and a free coordinator lock. A running agent prevents local deletion and restore.
+
+```sh
+svalnir clean plan --mode permanent --trash
+svalnir clean plan --mode permanent --trash --entry "REVIEWED_NAME"
+svalnir clean show --plan PLAN_ID
+svalnir clean apply --plan PLAN_ID
+```
+
+The first command lists items and returns exit code 2 because the selection is empty. Repeat `--entry` for each name. Deletion is permanent. To return an item that Svalnir moved to Trash, use the original transfer ID from `svalnir history` while the item is still there.
+
+```sh
+svalnir clean plan --mode restore --operation OPERATION_ID
+svalnir clean show --plan PLAN_ID
+svalnir clean apply --plan PLAN_ID
+```
+
+Check the destinations before approval. A restore requires a vacant path and an existing parent. History reports the measured change in available space on each volume separately from the work done. Other processes can affect this measurement.
 
 Read-only commands do not authorize cleanup. A plan can be created and examined without mutation. Interactive apply shows its scope; noninteractive apply requires `--yes` or an applicable standing authorization. `--yes` does not override exclusions, failed identity checks, or a stale plan.
 

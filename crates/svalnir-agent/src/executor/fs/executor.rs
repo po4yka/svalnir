@@ -448,7 +448,7 @@ impl FsExecutor {
         }
         let class: &ActionClass = step.action_class();
         let is_trash: bool = match class {
-            ActionClass::MoveToTrash => true,
+            ActionClass::MoveToTrash | ActionClass::RestoreFromTrash => true,
             ActionClass::DeleteSelectedFiles | ActionClass::EvictRegenerableData => false,
             _ => {
                 return Draft::refused(Refusal::skipped(Cause::request(
@@ -458,6 +458,9 @@ impl FsExecutor {
         };
         let located: Located = match locate(step.file(), roots, &self.home, &self.injection) {
             Resolution::Located(located) => located,
+            Resolution::Absent if *class == ActionClass::RestoreFromTrash => {
+                return Draft::refused(Refusal::skipped(Cause::evidence("trash_item_missing")));
+            }
             Resolution::Absent => return Draft::absent_before_call(),
             Resolution::Refused(refusal) => return Draft::refused(refusal),
         };
@@ -642,6 +645,83 @@ impl FsExecutor {
         )
     }
 
+    fn restore(
+        located: &Located,
+        restore: &svalnir_core::action::RestoreBinding,
+        signal: &dyn StopSignal,
+    ) -> Draft {
+        use super::resolve::identity_of;
+        let refuse = |code| Draft::refused(Refusal::skipped(Cause::evidence(code)));
+        let Some(mut parts) = path_components(restore.destination.as_bytes(), true) else {
+            return refuse("restore_destination_invalid");
+        };
+        let Some(name) = parts.pop() else {
+            return refuse("restore_destination_invalid");
+        };
+        let Ok(mut directory) = native::open_filesystem_root() else {
+            return refuse("restore_parent_unavailable");
+        };
+        for part in parts {
+            let Ok(next) = native::open_directory_at(directory.as_fd(), &part) else {
+                return refuse("restore_parent_unavailable");
+            };
+            directory = next;
+        }
+        let parent = directory.as_fd();
+        if native::stat_descriptor(parent)
+            .ok()
+            .as_ref()
+            .and_then(identity_of)
+            != Some(restore.parent)
+        {
+            return refuse("restore_parent_changed");
+        }
+        let destination = || native::stat_at(parent, &name);
+        if !destination().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+            return refuse("restore_destination_occupied");
+        }
+        let source = || native::stat_at(located.parent.as_fd(), &located.name);
+        if let Some(stop) = signal.check() {
+            return Draft::stopped(stop);
+        }
+        if !source().is_ok_and(|m| m == located.metadata) {
+            return refuse("trash_item_changed");
+        }
+        let work = ProcessedWork::none();
+        match native::rename_exclusive(located.parent.as_fd(), &located.name, parent, &name) {
+            Ok(())
+                if destination().ok().as_ref().and_then(identity_of) == Some(located.object)
+                    && source().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                let mut draft =
+                    Draft::submitted(TargetEffect::Restored, NativeResult::Succeeded, work);
+                draft.attribution = Attribution::Established;
+                draft
+            }
+            Ok(()) => Draft::unknown(
+                NativeResult::Succeeded,
+                Cause::outcome(code::OUTCOME_UNVERIFIED),
+                work,
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Draft::no_effect(
+                error.raw_os_error(),
+                Cause::native("restore_destination_occupied"),
+                work,
+            ),
+            Err(error) => match mutation_verdict(error.raw_os_error()) {
+                CallVerdict::NoEffect(cause) => Draft::no_effect(error.raw_os_error(), cause, work),
+                CallVerdict::Absent => Draft::no_effect(
+                    error.raw_os_error(),
+                    Cause::native("trash_item_missing"),
+                    work,
+                ),
+                CallVerdict::Indeterminate(cause) => {
+                    Draft::unknown(native_of(error.raw_os_error()), cause, work)
+                }
+            },
+        }
+    }
+
     /// Moves a revalidated target to Trash. A failure is reported; it is
     /// never replaced with a permanent removal.
     fn move_to_trash(
@@ -664,6 +744,9 @@ impl FsExecutor {
         }
         if let Some(stop) = signal.check() {
             return Draft::stopped(stop);
+        }
+        if let Some(restore) = step.file().restore.as_deref() {
+            return Self::restore(located, restore, signal);
         }
         let Ok(path) = LosslessPath::from_bytes(located.path.clone()) else {
             return Draft::refused(Refusal::skipped(Cause::request(

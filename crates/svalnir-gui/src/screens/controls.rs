@@ -102,6 +102,7 @@ pub const fn class_phrase(class: &ActionClass) -> &'static str {
         ActionClass::RequestApplicationExit => "ask an application to quit",
         ActionClass::ForceApplicationExit => "force an application to quit",
         ActionClass::MoveToTrash => "move files to the Trash",
+        ActionClass::RestoreFromTrash => "restore files to their original paths",
         ActionClass::DeleteSelectedFiles => "delete files permanently",
         ActionClass::RunOwnerOperation => "run the cleanup command of a producer",
         ActionClass::Unrecognized(_) => "act with a different action class",

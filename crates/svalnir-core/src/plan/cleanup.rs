@@ -581,6 +581,7 @@ fn plan_parts(
         targets.push(PlanTarget {
             target_id: entry.target_id.clone(),
             binding: TargetBinding::File(FileBinding {
+                restore: None,
                 root_id: entry.root_id.clone(),
                 root_path: entry.root_path.clone(),
                 root_object: entry.root_object,

@@ -597,6 +597,7 @@ impl DiscoveredCandidate {
     /// The binding of the unit for a plan target.
     pub fn file_binding(&self) -> FileBinding {
         FileBinding {
+            restore: None,
             root_id: self.root.root_id.clone(),
             root_path: self.root.path.clone(),
             root_object: self.root.object,

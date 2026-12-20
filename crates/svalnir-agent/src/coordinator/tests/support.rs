@@ -1223,6 +1223,7 @@ impl Tree {
         let path: PathBuf = self.root.join(name);
         let file_type = fs::symlink_metadata(&path).unwrap().file_type();
         FileBinding {
+            restore: None,
             root_id: RootId::new(ROOT_ID).unwrap(),
             root_path: LosslessPath::from_path(&self.root).unwrap(),
             root_object: object_of(&self.root),

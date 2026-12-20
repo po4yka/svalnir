@@ -31,7 +31,7 @@ use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
-pub const PLAN_SCHEMA_VERSION: u32 = 19;
+pub const PLAN_SCHEMA_VERSION: u32 = 20;
 
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 
@@ -176,7 +176,18 @@ pub struct AdmittedRepository {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RestoreBinding {
+    pub operation: crate::id::OperationId,
+    pub source_target: TargetId,
+    pub destination: LosslessPath,
+    pub parent: FileObjectEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileBinding {
+    #[serde(deserialize_with = "required_option::deserialize")]
+    pub restore: Option<Box<RestoreBinding>>,
     pub root_id: RootId,
     pub root_path: LosslessPath,
     pub root_object: FileObjectEvidence,
@@ -529,13 +540,29 @@ pub(super) fn check_file_binding(
         }
         HardLinkPolicy::Unrecognized(_) => return Err(PlanError::Unrecognized),
     };
-    let needs_tree = matches!(class, ActionClass::DeleteSelectedFiles)
-        || (matches!(class, ActionClass::EvictRegenerableData)
-            && file
-                .rule
-                .as_ref()
-                .zip(file.layout.as_deref())
-                .is_some_and(|(rule, layout)| rule.requires_eviction_digest(layout)));
+    if matches!(class, ActionClass::RestoreFromTrash) != file.restore.is_some()
+        || file.restore.as_ref().is_some_and(|restore| {
+            !is_absolute_root(&restore.destination)
+                || file.rule.is_some()
+                || file.object.is_none()
+                || !matches!(executor, ExecutorRole::User)
+                || !matches!(
+                    file.object_type,
+                    FileObjectType::Directory | FileObjectType::RegularFile
+                )
+        })
+    {
+        return Err(PlanError::Binding);
+    }
+    let needs_tree = matches!(
+        class,
+        ActionClass::DeleteSelectedFiles | ActionClass::RestoreFromTrash
+    ) || (matches!(class, ActionClass::EvictRegenerableData)
+        && file
+            .rule
+            .as_ref()
+            .zip(file.layout.as_deref())
+            .is_some_and(|(rule, layout)| rule.requires_eviction_digest(layout)));
     let class_agrees: bool = class.takes_file_target()
         && (file.tree_digest.is_some() == needs_tree
             || (matches!(class, ActionClass::MoveToTrash) && file.rule.is_none()));
@@ -711,6 +738,18 @@ impl PlanContent {
     }
 
     fn check_trigger(&self) -> Result<(), PlanError> {
+        if self
+            .steps
+            .iter()
+            .any(|step| step.action_class == ActionClass::RestoreFromTrash)
+            && (!matches!(self.principal.role, ClientRole::Cli | ClientRole::Gui)
+                || self
+                    .steps
+                    .iter()
+                    .any(|step| step.action_class != ActionClass::RestoreFromTrash))
+        {
+            return Err(PlanError::Trigger);
+        }
         check_trigger_identities(&self.trigger)?;
         if self.trigger.class.is_automatic() {
             if self.authority.action_grants.is_empty() {

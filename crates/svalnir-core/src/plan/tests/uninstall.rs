@@ -29,6 +29,7 @@ fn binding() -> UninstallBinding {
 
 fn file(root: &str, root_inode: u64, entry: &str, inode: u64) -> FileBinding {
     FileBinding {
+        restore: None,
         root_id: RootId::new(format!("root_{root_inode}")).unwrap(),
         root_path: path(root),
         root_object: object(root_inode),

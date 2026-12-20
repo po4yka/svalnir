@@ -1585,6 +1585,7 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
         targets: vec![PlanTarget {
             target_id: target_id.clone(),
             binding: TargetBinding::File(FileBinding {
+                restore: None,
                 root_id: RootId::new(ROOT_ID).unwrap(),
                 root_path: LosslessPath::from_path(&bench.root).unwrap(),
                 root_object: object_of(&bench.root),

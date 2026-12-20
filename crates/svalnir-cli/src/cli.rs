@@ -534,6 +534,8 @@ pub struct CleanExplainArgs {
 
 #[derive(Debug, Args)]
 pub struct CleanPlanArgs {
+    #[arg(long, value_name="OPERATION_ID", help="Restore items from this recorded transfer to Trash.",required_if_eq("mode","restore"),conflicts_with_all=["scan","trash","profile","rule","duplicates"])]
+    pub operation: Option<String>,
     #[arg(long, help="Review the local Trash for permanent removal. Select listed names with --entry NAME.", conflicts_with_all=["scan","profile","rule","duplicates"])]
     pub trash: bool,
     /// Identifier of the scan that supplies the candidates. The `trash` and
@@ -680,6 +682,8 @@ pub struct CleanInspectArgs {
 /// Manual cleanup mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CleanMode {
+    #[value(help = "Return items from a recorded Trash transfer to their original paths.")]
+    Restore,
     /// Move the selected entries to Trash.
     Trash,
     /// Permanently delete the selected entries.

@@ -274,6 +274,7 @@ fn file_target(
     };
     let root: BoundRoot = bind_root(parent).map_err(|_| changed())?;
     let binding = FileBinding {
+        restore: None,
         root_id: root.binding.root_id.clone(),
         root_path: LosslessPath::from_path(parent).map_err(|_| changed())?,
         root_object: root.object,

@@ -221,6 +221,7 @@ fn binding_with(
     object: Option<FileObjectEvidence>,
 ) -> FileBinding {
     FileBinding {
+        restore: None,
         root_id: RootId::new(ROOT_ID).unwrap(),
         root_path: LosslessPath::from_path(&fixture.root).unwrap(),
         root_object: object_of(&fixture.root),
@@ -245,7 +246,21 @@ fn binding_with(
 }
 
 fn envelope_content(class: ActionClass, target: &str, mut file: FileBinding) -> EnvelopeContent {
-    if class == ActionClass::DeleteSelectedFiles {
+    if class == ActionClass::RestoreFromTrash {
+        file.rule = None;
+        file.layout = None;
+        file.restore = Some(Box::new(svalnir_core::action::RestoreBinding {
+            operation: OperationId::new("transfer").unwrap(),
+            source_target: TargetId::new("transfer-target").unwrap(),
+            destination: LosslessPath::from_path(&file.root_path.to_path_buf().join("original"))
+                .unwrap(),
+            parent: file.root_object,
+        }));
+    }
+    if matches!(
+        class,
+        ActionClass::DeleteSelectedFiles | ActionClass::RestoreFromTrash
+    ) {
         file.tree_digest = Some(
             super::tree_digest(&file, Some(&file.root_path))
                 .unwrap_or_else(|| ContentDigest::of_bytes(b"unavailable")),

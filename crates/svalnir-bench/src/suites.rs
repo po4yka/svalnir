@@ -793,6 +793,7 @@ fn removal_envelope(
     let operation_id: OperationId = identifier(|| OperationId::new("operation_removal"))?;
     let executor_epoch: ExecutorEpochId = identifier(|| ExecutorEpochId::new("epoch_bench"))?;
     let mut file = FileBinding {
+        restore: None,
         root_id: root.root_id.clone(),
         root_path: root.path.clone(),
         root_object: root.object,

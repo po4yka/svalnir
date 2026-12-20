@@ -278,6 +278,7 @@ mod tests {
 
     fn binding(root: &Path, relative: &str) -> FileBinding {
         FileBinding {
+            restore: None,
             root_id: RootId::new("root-1").unwrap(),
             root_path: LosslessPath::from_path(root).unwrap(),
             root_object: FileObjectEvidence {

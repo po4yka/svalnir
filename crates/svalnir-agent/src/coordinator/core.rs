@@ -877,7 +877,10 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if request.principal.role == svalnir_core::action::ClientRole::CodingAgent
             && matches!(
                 mode,
-                PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Permanent)
+                PlanMode::Cleanup(
+                    svalnir_core::plan::CleanupMode::Permanent
+                        | svalnir_core::plan::CleanupMode::Restore
+                )
             )
         {
             return Err(Box::new(admission_error(
@@ -906,6 +909,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         self.check_protections(plan)?;
         if requester == Requester::Queue {
             self.check_requester_access(plan)?;
+        }
+        if mode == PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Restore) {
+            let locations = self.authority.protected_locations();
+            let error =
+                |reason: &str| Box::new(admission_error(reason, ErrorFamily::Evidence, plan_id));
+            let home = locations
+                .home_directory()
+                .ok_or_else(|| error("home_not_known"))?;
+            crate::client::cleanup::restore::verify(&self.journal, plan, home).map_err(error)?;
         }
         self.check_owner_bindings(plan, time)?;
         Ok(None)
@@ -1017,7 +1029,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let locations: ProtectedLocations = self.authority.protected_locations();
         for target in &plan.targets {
             let fact: ProtectionFact = match &target.binding {
-                TargetBinding::File(file) => locations.of_binding(file, Some(mounts)),
+                TargetBinding::File(file) => {
+                    let source = locations.of_binding(file, Some(mounts));
+                    match (&file.restore, source) {
+                        (Some(restore), ProtectionFact::NotProtected) => {
+                            locations.of_text(&restore.destination.to_path_buf())
+                        }
+                        (_, source) => source,
+                    }
+                }
                 // The entry of an owner operation is its scope root.
                 TargetBinding::OwnerOperation(owner) => {
                     locations.of_scope_root(&owner.root_path.to_path_buf(), Some(mounts))
@@ -1076,12 +1096,20 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         let excluded: ExcludedPaths = ExcludedPaths::resolve(&protections, home.as_ref());
         for target in &plan.targets {
             let (is_protected, is_unknown): (bool, bool) = match &target.binding {
-                TargetBinding::File(file) => excluded_verdict(
-                    &excluded,
-                    &file.root_path,
-                    Some(&file.relative_entry),
-                    mounts,
-                ),
+                TargetBinding::File(file) => {
+                    let source = excluded_verdict(
+                        &excluded,
+                        &file.root_path,
+                        Some(&file.relative_entry),
+                        mounts,
+                    );
+                    match (&file.restore, source) {
+                        (Some(restore), (false, false)) => {
+                            excluded_verdict(&excluded, &restore.destination, None, mounts)
+                        }
+                        (_, source) => source,
+                    }
+                }
                 TargetBinding::OwnerOperation(owner) => {
                     excluded_verdict(&excluded, &owner.root_path, None, mounts)
                 }

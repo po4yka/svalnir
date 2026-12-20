@@ -459,6 +459,7 @@ fn target(
     }
     let root: BoundRoot = bind_root(parent).map_err(crate::rules::RootProblem::as_str)?;
     let binding: FileBinding = FileBinding {
+        restore: None,
         root_id: root.binding.root_id.clone(),
         root_path: LosslessPath::from_path(parent).map_err(|_| "path_not_representable")?,
         root_object: root.object,

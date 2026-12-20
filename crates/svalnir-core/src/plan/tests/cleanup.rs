@@ -93,7 +93,7 @@ fn each_mode_gives_a_plan_of_its_action_class() {
 fn the_spelling_of_each_mode_is_the_one_of_the_command() {
     for (mode, text) in CleanupMode::ALL
         .into_iter()
-        .zip(["trash", "permanent", "evict"])
+        .zip(["trash", "permanent", "evict", "restore"])
     {
         assert_eq!(mode.as_str(), text);
         assert_eq!(mode.to_string(), text);

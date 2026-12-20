@@ -60,7 +60,7 @@ pub use plan::{
     ExecutorRole, FileBinding, FileObjectType, MAX_ADMITTED_REPOSITORIES, MAX_APPLICATION_MEMBERS,
     MAX_LEFTOVER_TARGETS, MAX_PLAN_TARGETS, PLAN_SCHEMA_VERSION, Plan, PlanApproval, PlanContent,
     PlanError, PlanLimits, PlanTarget, PlannedStep, Principal, ProcessBinding, RepositoryKind,
-    TargetBinding, Trigger, Validity,
+    RestoreBinding, TargetBinding, Trigger, Validity,
 };
 pub use reconciliation::StepReconciliation;
 pub use shortfall::{

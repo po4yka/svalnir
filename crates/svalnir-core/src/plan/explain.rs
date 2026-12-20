@@ -27,6 +27,7 @@ pub const ESTIMATE_STATEMENT: &str = "Each size is an estimate from the time of 
 #[serde(rename_all = "snake_case")]
 pub enum Consequence {
     TrashNotReclaimed,
+    RestoreToOriginal,
     PermanentNoUndo,
     EvictionNoUndo,
     GracefulExit,
@@ -40,6 +41,7 @@ impl Consequence {
     pub const fn of(mode: PlanMode) -> Self {
         match mode {
             PlanMode::Cleanup(CleanupMode::Trash) => Self::TrashNotReclaimed,
+            PlanMode::Cleanup(CleanupMode::Restore) => Self::RestoreToOriginal,
             PlanMode::Cleanup(CleanupMode::Permanent) => Self::PermanentNoUndo,
             PlanMode::Cleanup(CleanupMode::Evict) => Self::EvictionNoUndo,
             PlanMode::Stop(StopKind::Graceful) => Self::GracefulExit,
@@ -52,6 +54,9 @@ impl Consequence {
 
     pub const fn statement(self) -> &'static str {
         match self {
+            Self::RestoreToOriginal => {
+                "Move the selected items back to their original paths. Existing entries are never replaced. This action does not free space."
+            }
             Self::TrashNotReclaimed => {
                 "The entries move to Trash. A move to Trash is not reclaimed capacity. Svalnir \
                  does not empty Trash and does not promise that an entry can be restored."
@@ -88,7 +93,10 @@ impl Consequence {
     }
 
     pub const fn is_irreversible(self) -> bool {
-        !matches!(self, Self::TrashNotReclaimed | Self::GracefulExit)
+        !matches!(
+            self,
+            Self::TrashNotReclaimed | Self::RestoreToOriginal | Self::GracefulExit
+        )
     }
 }
 
@@ -138,6 +146,8 @@ pub enum TargetExplanation {
         path: Option<LosslessPath>,
         root_id: RootId,
         relative_entry: LosslessPath,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restore: Option<Box<crate::action::RestoreBinding>>,
         volume_id: VolumeId,
         object_type: FileObjectType,
         owner: Uid,
@@ -219,6 +229,7 @@ fn target_explanation(
             path: preview.and_then(|preview| preview.path.clone()),
             root_id: file.root_id.clone(),
             relative_entry: file.relative_entry.clone(),
+            restore: file.restore.clone(),
             volume_id: file.volume_id.clone(),
             object_type: file.object_type.clone(),
             owner: file.owner,

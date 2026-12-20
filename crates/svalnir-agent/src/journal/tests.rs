@@ -127,6 +127,7 @@ fn file_target(id: &str) -> PlanTarget {
     PlanTarget {
         target_id: target_id(id),
         binding: TargetBinding::File(FileBinding {
+            restore: None,
             root_id: RootId::new("root_1").unwrap(),
             root_path: LosslessPath::from_bytes("/Users/a/Library/Caches").unwrap(),
             root_object: FileObjectEvidence {

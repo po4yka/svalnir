@@ -636,6 +636,7 @@ P3 · M · Later · merges 1
 - **Changes**: `svalnir-core` (`plan`, `action`), `svalnir-agent` (`executor`), `svalnir-cli`. Specification first: `docs/ACTION_CONTRACTS.md`.
 - **Safety**: A restore never replaces an existing file. The specification must state that this is a new operation and not an undo of the journal.
 - **Accept**: Fixture: a restore to a vacant path; refusals for a changed identity, an occupied path, and a missing parent.
+- **State**: Implemented for recorded transfers to local Trash in the CLI. The new operation uses an exclusive rename and verifies the result. History uses the verified destination. Host validation remains open.
 
 ## DUP: Duplicate files
 

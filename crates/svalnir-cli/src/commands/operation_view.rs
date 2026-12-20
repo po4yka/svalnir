@@ -108,6 +108,7 @@ const DEGRADED_NOTE: &str = "A record of this operation is not in the durable jo
 pub(crate) struct EffectCounts {
     /// Entries that were moved to Trash. Not reclaimed capacity.
     pub(crate) moved_to_trash: u64,
+    pub(crate) restored: u64,
     /// Entries whose name is absent after a removal call. Each one has the
     /// attribution `possible`: macOS has no conditional unlink, so the
     /// call can have removed a replacement of the planned object.
@@ -132,6 +133,7 @@ impl EffectCounts {
         for result in counted_results(results) {
             let slot: &mut u64 = match &result.effect {
                 TargetEffect::Trashed => &mut counts.moved_to_trash,
+                TargetEffect::Restored => &mut counts.restored,
                 TargetEffect::Removed => &mut counts.permanently_removed,
                 TargetEffect::ExitVerified => &mut counts.exit_verified,
                 TargetEffect::OperationCompleted => &mut counts.operations_completed,
@@ -154,6 +156,7 @@ impl EffectCounts {
         let parts: Vec<String> = [
             (self.permanently_removed, "permanently removed"),
             (self.moved_to_trash, "moved to Trash"),
+            (self.restored, "restored from Trash"),
             (self.exit_verified, "exit observed"),
             (self.operations_completed, "owner operation completed"),
             (self.already_absent, "already absent"),

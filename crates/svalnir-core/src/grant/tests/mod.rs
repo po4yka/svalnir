@@ -370,6 +370,7 @@ fn automatic_trigger(class: TriggerClass) -> Trigger {
 
 fn file_binding(rule: Option<RuleRef>) -> FileBinding {
     FileBinding {
+        restore: None,
         root_id: RootId::new("root_1").unwrap(),
         root_path: LosslessPath::from_bytes("/Users/a/Library/Caches").unwrap(),
         root_object: FileObjectEvidence {

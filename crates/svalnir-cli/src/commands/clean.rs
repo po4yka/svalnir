@@ -566,9 +566,12 @@ pub(crate) fn plan(
         .as_deref()
         .map(|name| super::evict::preset(name, None))
         .transpose()?;
+    if arguments.mode == CleanMode::Restore {
+        return restore_plan(arguments, invocation);
+    }
     if arguments.trash {
         let scan = trash_review(arguments, invocation.environment)?;
-        return plan_scan(arguments, invocation, scan, None);
+        return plan_scan(arguments, invocation, scan, None, None);
     }
     let Some(scan_text) = arguments.scan.as_deref() else {
         return Err(ErrorBody::new(
@@ -582,7 +585,7 @@ pub(crate) fn plan(
     };
     let environment: &Environment = invocation.environment;
     let scan: ScanResult = super::scan::load_scan(scan_text, environment)?;
-    plan_scan(arguments, invocation, scan, preset.as_ref())
+    plan_scan(arguments, invocation, scan, preset.as_ref(), None)
 }
 
 fn trash_error(code: &'static str) -> ErrorBody {
@@ -624,17 +627,83 @@ fn trash_review(
     Ok(scan)
 }
 
+struct Restoring {
+    operation: OperationId,
+    items: BTreeMap<LosslessPath, svalnir_agent::client::cleanup::restore::Transfer>,
+}
+
+fn restore_error(code: &'static str) -> ErrorBody {
+    ErrorBody::new(
+        code,
+        ErrorFamily::Evidence,
+        ErrorStage::Storage,
+        format!(
+            "Cannot restore the selected transfer ({code}). Check the Trash item and its original folder. Nothing was moved."
+        ),
+    )
+}
+
+fn restore_plan(
+    arguments: &CleanPlanArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    use svalnir_agent::client::cleanup::{restore, review};
+    let environment = invocation.environment;
+    let operation = OperationId::new(
+        arguments
+            .operation
+            .as_deref()
+            .ok_or_else(|| restore_error("operation_required"))?,
+    )
+    .map_err(|_| restore_error("invalid_operation_id"))?;
+    let gate =
+        super::scan::consent_gate(environment).ok_or_else(|| trash_error("home_not_known"))?;
+    let root = review::trash_root(&gate).map_err(trash_error)?;
+    let items = restore::transfers(
+        &session::open_journal(environment)?,
+        &operation,
+        session::current_uid(),
+        &root.to_path_buf(),
+    )
+    .map_err(restore_error)?;
+    let id = ScanId::new(session::new_id("restore")).map_err(|_| session::identity_error())?;
+    let scan = review::list_trash(&gate, id, &svalnir_agent::scan::CancellationToken::new())
+        .map_err(trash_error)?;
+    plan_scan(
+        arguments,
+        invocation,
+        scan,
+        None,
+        Some(Restoring { operation, items }),
+    )
+}
+
 fn plan_scan(
     arguments: &CleanPlanArgs,
     invocation: &mut Invocation<'_>,
     scan: ScanResult,
     preset: Option<&SelectionPreset>,
+    restore: Option<Restoring>,
 ) -> Result<ExitStatus, CommandFailure> {
     let environment = invocation.environment;
-    if arguments.entries.is_empty() {
+    if arguments.entries.is_empty() && restore.is_none() {
         return list_candidates(&scan, arguments.mode, arguments.trash, invocation);
     }
-    let named: BTreeSet<LosslessPath> = if arguments.trash {
+    let named: BTreeSet<LosslessPath> = if let Some(r) = &restore {
+        if arguments.entries.is_empty() {
+            r.items.keys().cloned().collect()
+        } else {
+            let names = svalnir_agent::client::cleanup::review::named_trash_entries(
+                &scan,
+                &arguments.entries,
+            )
+            .map_err(restore_error)?;
+            if names.iter().any(|name| !r.items.contains_key(name)) {
+                return Err(restore_error("trash_transfer_unavailable").into());
+            }
+            names
+        }
+    } else if arguments.trash {
         svalnir_agent::client::cleanup::review::named_trash_entries(&scan, &arguments.entries)
             .map_err(trash_error)?
     } else {
@@ -675,7 +744,10 @@ fn plan_scan(
         )
         .map_err(trash_error)?;
     }
-    let outcome: PlanOutcome = build(
+    if restore.is_some() && (!chosen.stale.is_empty() || chosen.entries.len() != named.len()) {
+        return Err(restore_error("trash_item_changed").into());
+    }
+    let mut outcome: PlanOutcome = build(
         environment,
         &now,
         &config,
@@ -689,6 +761,10 @@ fn plan_scan(
         },
     )?;
     selection::refuse_protected(&outcome)?;
+    if let Some(r) = restore {
+        svalnir_agent::client::cleanup::restore::seal(&mut outcome, &r.operation, &r.items)
+            .map_err(restore_error)?;
+    }
     let has_plan: bool = outcome.plan.is_some();
     if let Some(plan) = &outcome.plan {
         // The journal has the sealed plan before the document names it.
@@ -949,6 +1025,7 @@ fn permits_mode(mode: CleanMode, plan: PlanMode) -> bool {
     matches!(
         (mode, plan),
         (CleanMode::Trash, PlanMode::Cleanup(CleanupMode::Trash))
+            | (CleanMode::Restore, PlanMode::Cleanup(CleanupMode::Restore))
             | (
                 CleanMode::Permanent,
                 PlanMode::Cleanup(CleanupMode::Permanent)
@@ -1044,8 +1121,17 @@ pub(crate) fn apply(
         Some(journal) => apply::existing_operation(journal, &plan_id)?.is_some(),
         None => false,
     };
-    if !applied_before && environment.home.as_ref().is_some_and(|home| stored.plan.targets.iter().any(|t|matches!(&t.binding,TargetBinding::File(f) if f.root_path.to_path_buf()==home.join(".Trash")))) && !environment.seams.full_disk_access().opens_gated_areas(){
-        return Err(trash_error("consent_required").into());
+    if !applied_before
+        && super::execution::uses_local_trash(&stored.plan, environment)
+        && !environment.seams.full_disk_access().opens_gated_areas()
+    {
+        return Err(ErrorBody::new(
+            "consent_required",
+            ErrorFamily::Eligibility,
+            ErrorStage::Dispatch,
+            "Allow this client Full Disk Access before applying a local Trash plan.",
+        )
+        .into());
     }
     let unusable: Option<&'static str> = match stored.document_state {
         DocumentState::NotReadable => Some(
@@ -1073,6 +1159,14 @@ pub(crate) fn apply(
     // entries. A plan that was applied before is only reported: its
     // entries are not at their paths now.
     super::worktree::check_apply(&stored.plan, arguments, applied_before)?;
+    if arguments.coding_agent
+        && matches!(
+            plan_mode,
+            Some(PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Restore))
+        )
+    {
+        return Err(mode_not_permitted(&plan_id).into());
+    }
     if arguments.coding_agent
         && !applied_before
         && matches!(

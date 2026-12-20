@@ -60,6 +60,7 @@ fn rule() -> RuleRef {
 
 fn file_binding(entry: &str, bytes: u64) -> FileBinding {
     FileBinding {
+        restore: None,
         root_id: RootId::new("root_1").unwrap(),
         root_path: LosslessPath::from_bytes("/Users/a/Library/Caches").unwrap(),
         root_object: FileObjectEvidence {
@@ -276,7 +277,10 @@ fn failure(family: ErrorFamily, dispatch: DispatchState) -> ActionError {
 fn record(target: &str, effect: TargetEffect) -> TargetResultRecord {
     use DispatchState::{NotSubmitted, SubmissionUncertain, Submitted};
     let (dispatch, native, attribution, stop_reason, error) = match effect {
-        TargetEffect::Trashed | TargetEffect::Removed | TargetEffect::ExitVerified => (
+        TargetEffect::Trashed
+        | TargetEffect::Restored
+        | TargetEffect::Removed
+        | TargetEffect::ExitVerified => (
             Submitted,
             NativeResult::Succeeded,
             Attribution::Established,
@@ -509,7 +513,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(19));
+        assert_eq!(value["content"]["schema_version"], json!(20));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -1490,6 +1494,7 @@ fn an_unknown_effect_stays_unknown() {
             matches!(
                 effect,
                 TargetEffect::Trashed
+                    | TargetEffect::Restored
                     | TargetEffect::Removed
                     | TargetEffect::ExitVerified
                     | TargetEffect::OperationCompleted

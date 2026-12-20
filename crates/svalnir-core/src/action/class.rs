@@ -3,6 +3,7 @@ use crate::encoding::wire_enum;
 wire_enum! {
     ActionClass {
         MoveToTrash => "MoveToTrash",
+        RestoreFromTrash => "RestoreFromTrash",
         DeleteSelectedFiles => "DeleteSelectedFiles",
         EvictRegenerableData => "EvictRegenerableData",
         RunOwnerOperation => "RunOwnerOperation",
@@ -12,8 +13,9 @@ wire_enum! {
 }
 
 impl ActionClass {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::MoveToTrash,
+        Self::RestoreFromTrash,
         Self::DeleteSelectedFiles,
         Self::EvictRegenerableData,
         Self::RunOwnerOperation,
@@ -25,6 +27,7 @@ impl ActionClass {
         matches!(
             self,
             Self::MoveToTrash
+                | Self::RestoreFromTrash
                 | Self::DeleteSelectedFiles
                 | Self::EvictRegenerableData
                 | Self::RunOwnerOperation
@@ -34,7 +37,10 @@ impl ActionClass {
     pub fn takes_file_target(&self) -> bool {
         matches!(
             self,
-            Self::MoveToTrash | Self::DeleteSelectedFiles | Self::EvictRegenerableData
+            Self::MoveToTrash
+                | Self::RestoreFromTrash
+                | Self::DeleteSelectedFiles
+                | Self::EvictRegenerableData
         )
     }
 
@@ -97,6 +103,7 @@ mod tests {
     fn each_class_has_the_spelling_of_the_specification() {
         let spellings = [
             "MoveToTrash",
+            "RestoreFromTrash",
             "DeleteSelectedFiles",
             "EvictRegenerableData",
             "RunOwnerOperation",

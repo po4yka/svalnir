@@ -18,6 +18,7 @@ use crate::time::WallTime;
 wire_enum! {
     TargetEffect {
         Trashed => "Trashed",
+        Restored => "Restored",
         Removed => "Removed",
         ExitVerified => "ExitVerified",
         OperationCompleted => "OperationCompleted",
@@ -31,8 +32,9 @@ wire_enum! {
 }
 
 impl TargetEffect {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Trashed,
+        Self::Restored,
         Self::Removed,
         Self::ExitVerified,
         Self::OperationCompleted,
@@ -47,7 +49,11 @@ impl TargetEffect {
     pub fn is_verified(&self) -> bool {
         matches!(
             self,
-            Self::Trashed | Self::Removed | Self::ExitVerified | Self::OperationCompleted
+            Self::Trashed
+                | Self::Restored
+                | Self::Removed
+                | Self::ExitVerified
+                | Self::OperationCompleted
         )
     }
 
@@ -171,6 +177,7 @@ impl Check for TargetResultRecord {
         }
         let dispatch_agrees: bool = match self.effect {
             TargetEffect::Trashed
+            | TargetEffect::Restored
             | TargetEffect::Removed
             | TargetEffect::ExitVerified
             | TargetEffect::OperationCompleted
@@ -186,7 +193,10 @@ impl Check for TargetResultRecord {
             return Err(OutcomeError::Dispatch);
         }
         let attribution_agrees: bool = match self.effect {
-            TargetEffect::Trashed | TargetEffect::Removed | TargetEffect::ExitVerified => {
+            TargetEffect::Trashed
+            | TargetEffect::Restored
+            | TargetEffect::Removed
+            | TargetEffect::ExitVerified => {
                 matches!(
                     self.attribution,
                     Attribution::Established | Attribution::Possible
@@ -208,6 +218,7 @@ impl Check for TargetResultRecord {
             TargetEffect::Skipped => !matches!(self.stop_reason, StopReason::Completed),
             TargetEffect::Refused => matches!(self.stop_reason, StopReason::Failed),
             TargetEffect::Trashed
+            | TargetEffect::Restored
             | TargetEffect::Removed
             | TargetEffect::ExitVerified
             | TargetEffect::OperationCompleted
@@ -236,6 +247,13 @@ impl Check for TargetResultRecord {
         if failure_understates {
             return Err(OutcomeError::Failure);
         }
+        self.check_effect_evidence()
+    }
+}
+
+impl TargetResultRecord {
+    fn check_effect_evidence(&self) -> Result<(), OutcomeError> {
+        use DispatchState::{NotSubmitted, Submitted};
         let has_trash_item: bool = self.evidence.trash_item.is_some();
         let called: bool = !matches!(self.evidence.native, NativeResult::NotCalled);
         let evidence_agrees: bool = match self.dispatch {
@@ -253,7 +271,10 @@ impl Check for TargetResultRecord {
             && matches!(self.dispatch, Submitted)
             && !matches!(
                 self.effect,
-                TargetEffect::Trashed | TargetEffect::Removed | TargetEffect::AlreadyAbsent
+                TargetEffect::Trashed
+                    | TargetEffect::Restored
+                    | TargetEffect::Removed
+                    | TargetEffect::AlreadyAbsent
             );
         let completion_differs: bool = matches!(self.effect, TargetEffect::OperationCompleted)
             && !matches!(self.evidence.native, NativeResult::ExitStatus { status: 0 });

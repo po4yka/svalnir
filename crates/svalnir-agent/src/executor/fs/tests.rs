@@ -4296,3 +4296,25 @@ fn xcode_tree_digest_refuses_equal_size_rewrites_before_unlink() {
     assert_eq!(fs::read(binary).unwrap(), b"new");
     fixture.assert_outside_unchanged();
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exclusive_rename_never_replaces_a_file_or_a_dangling_link() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let parent = fs::File::open(root).unwrap();
+    fs::write(root.join("source"), b"source").unwrap();
+    fs::write(root.join("file"), b"keep").unwrap();
+    symlink("missing", root.join("link")).unwrap();
+    for name in [c"file", c"link"] {
+        let error =
+            native::rename_exclusive(parent.as_fd(), c"source", parent.as_fd(), name).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(root.join("source")).unwrap(), b"source");
+    }
+    assert_eq!(fs::read(root.join("file")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read_link(root.join("link")).unwrap(),
+        Path::new("missing")
+    );
+}

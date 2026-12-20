@@ -349,3 +349,37 @@ impl Drop for DirStream {
         let _status: libc::c_int = unsafe { libc::closedir(self.stream.as_ptr()) };
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) fn rename_exclusive(
+    parent: BorrowedFd<'_>,
+    from: &CStr,
+    destination: BorrowedFd<'_>,
+    to: &CStr,
+) -> io::Result<()> {
+    // SAFETY: Both descriptors and both NUL-terminated names stay valid for the call.
+    let status: libc::c_int = unsafe {
+        libc::renameatx_np(
+            parent.as_raw_fd(),
+            from.as_ptr(),
+            destination.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn rename_exclusive(
+    _parent: BorrowedFd<'_>,
+    _from: &CStr,
+    _destination: BorrowedFd<'_>,
+    _to: &CStr,
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}

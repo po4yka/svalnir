@@ -14,7 +14,7 @@
 //! directory in its open parent directory, with no replacement of an
 //! existing name. Nothing is removed.
 
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -281,36 +281,6 @@ fn is_private(directory: BorrowedFd<'_>) -> io::Result<bool> {
         && metadata.mode().trailing_zeros() >= 6)
 }
 
-/// Renames `from` to `to` in the open directory `parent`. The call fails
-/// with `EEXIST` when an object has the name `to`, and replaces nothing.
-#[cfg(target_os = "macos")]
-fn rename_exclusive(parent: BorrowedFd<'_>, from: &CStr, to: &CStr) -> io::Result<()> {
-    use std::os::fd::AsRawFd as _;
-    // SAFETY: `parent` is an open descriptor for the call, and `from` and
-    // `to` are NUL-terminated strings that live for the call. The call
-    // reads the two strings and writes no memory of this process.
-    let status: libc::c_int = unsafe {
-        libc::renameatx_np(
-            parent.as_raw_fd(),
-            from.as_ptr(),
-            parent.as_raw_fd(),
-            to.as_ptr(),
-            libc::RENAME_EXCL,
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// A system with no exclusive rename call renames nothing.
-#[cfg(not(target_os = "macos"))]
-fn rename_exclusive(_parent: BorrowedFd<'_>, _from: &CStr, _to: &CStr) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 /// The date of `now` in UTC as `YYYY-MM-DD`.
 fn utc_date(now: WallTime) -> String {
     let text: String = now.to_string();
@@ -491,7 +461,12 @@ impl PreparedSetAside {
         for number in 1..=MAX_NAME_SUFFIX {
             let candidate: std::ffi::OsString = self.candidate(number);
             let target: CString = c_name(&candidate)?;
-            match rename_exclusive(self.parent.as_fd(), &self.name, &target) {
+            match native::rename_exclusive(
+                self.parent.as_fd(),
+                &self.name,
+                self.parent.as_fd(),
+                &target,
+            ) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(SetAsideError::Rename(error)),
@@ -505,7 +480,12 @@ impl PreparedSetAside {
                 // the rename. It goes back to its name; a failure leaves
                 // it at the new name, which the error reports.
                 return Err(
-                    match rename_exclusive(self.parent.as_fd(), &target, &self.name) {
+                    match native::rename_exclusive(
+                        self.parent.as_fd(),
+                        &target,
+                        self.parent.as_fd(),
+                        &self.name,
+                    ) {
                         Ok(()) => SetAsideError::Changed,
                         Err(_) => SetAsideError::ChangedNotRestored {
                             at: self.parent_path.join(candidate),

@@ -678,6 +678,42 @@ fn restore_plan(
     )
 }
 
+fn selected_paths(
+    arguments: &CleanPlanArgs,
+    scan: &ScanResult,
+    restore: Option<&Restoring>,
+    environment: &Environment,
+) -> Result<BTreeSet<LosslessPath>, CommandFailure> {
+    let named: BTreeSet<LosslessPath> = if let Some(r) = restore {
+        if arguments.entries.is_empty() {
+            r.items.keys().cloned().collect()
+        } else {
+            let names = svalnir_agent::client::cleanup::review::named_trash_entries(
+                scan,
+                &arguments.entries,
+            )
+            .map_err(restore_error)?;
+            if names.iter().any(|name| !r.items.contains_key(name)) {
+                return Err(restore_error("trash_transfer_unavailable").into());
+            }
+            names
+        }
+    } else if arguments.trash {
+        svalnir_agent::client::cleanup::review::named_trash_entries(scan, &arguments.entries)
+            .map_err(trash_error)?
+    } else {
+        selection::named_entries(
+            // The scan root is the cleanup root and never a target.
+            &recorded_paths(scan)
+                .filter(|path| *path != &scan.root)
+                .collect::<Vec<&LosslessPath>>(),
+            &arguments.entries,
+            environment,
+        )?
+    };
+    Ok(named)
+}
+
 fn plan_scan(
     arguments: &CleanPlanArgs,
     invocation: &mut Invocation<'_>,
@@ -689,33 +725,7 @@ fn plan_scan(
     if arguments.entries.is_empty() && restore.is_none() {
         return list_candidates(&scan, arguments.mode, arguments.trash, invocation);
     }
-    let named: BTreeSet<LosslessPath> = if let Some(r) = &restore {
-        if arguments.entries.is_empty() {
-            r.items.keys().cloned().collect()
-        } else {
-            let names = svalnir_agent::client::cleanup::review::named_trash_entries(
-                &scan,
-                &arguments.entries,
-            )
-            .map_err(restore_error)?;
-            if names.iter().any(|name| !r.items.contains_key(name)) {
-                return Err(restore_error("trash_transfer_unavailable").into());
-            }
-            names
-        }
-    } else if arguments.trash {
-        svalnir_agent::client::cleanup::review::named_trash_entries(&scan, &arguments.entries)
-            .map_err(trash_error)?
-    } else {
-        selection::named_entries(
-            // The scan root is the cleanup root and never a target.
-            &recorded_paths(&scan)
-                .filter(|path| *path != &scan.root)
-                .collect::<Vec<&LosslessPath>>(),
-            &arguments.entries,
-            environment,
-        )?
-    };
+    let named = selected_paths(arguments, &scan, restore.as_ref(), environment)?;
     let host: Host = Host::open()?;
     let now: Now = Now::read(&host)?;
     let mut journal: OperationJournal = session::open_journal(environment)?;
@@ -1060,27 +1070,17 @@ fn digest_mismatch(plan_id: &PlanId) -> ErrorBody {
     .with_next_action(NextAction::PrepareNewPlan)
 }
 
-pub(crate) fn apply(
-    arguments: &CleanApplyArgs,
-    invocation: &mut Invocation<'_>,
-) -> Result<ExitStatus, CommandFailure> {
-    let plan_id: PlanId = parse_plan_id(&arguments.plan.plan)?;
-    let environment: &Environment = invocation.environment;
-    let journal: Option<OperationJournal> = session::open_existing_journal(environment)?;
-    // The principal of the request, and for a coding agent the switch of
-    // the configuration in effect, before each other check.
-    let principal = super::coding_agent::request_principal(arguments, journal.as_ref(), &plan_id)?;
-    let stored: StoredPlan = load_plan(journal.as_ref(), environment, &plan_id)?;
+fn checked_mode(arguments: &CleanApplyArgs, plan: &Plan) -> Result<PlanMode, CommandFailure> {
+    let plan_id = &plan.plan_id;
     // The digest that was shown for the approval must be that of the
     // stored plan. The approval then binds the same digest.
     if let Some(expected) = &arguments.digest
-        && expected.as_str() != stored.plan.digest().as_str()
+        && expected.as_str() != plan.digest().as_str()
     {
-        return Err(digest_mismatch(&plan_id).into());
+        return Err(digest_mismatch(plan_id).into());
     }
-    let plan_mode: Option<PlanMode> = mode_of(&stored.plan);
+    let plan_mode: Option<PlanMode> = mode_of(plan);
     // An owner operation is a cleanup of its scope root.
-    let is_cleanup: bool = matches!(plan_mode, Some(PlanMode::Cleanup(_) | PlanMode::Owner(_)));
     // The modes that the caller permits, for example `svalnir mcp`. With a
     // list, only a plan of a listed mode is applied: an owner operation
     // needs `owner` in the list, and a stop plan and a plan of no known
@@ -1093,10 +1093,10 @@ pub(crate) fn apply(
                 .any(|permitted| permits_mode(*permitted, plan))
         });
         if !permitted {
-            return Err(mode_not_permitted(&plan_id).into());
+            return Err(mode_not_permitted(plan_id).into());
         }
     }
-    if !is_cleanup {
+    let Some(mode @ (PlanMode::Cleanup(_) | PlanMode::Owner(_))) = plan_mode else {
         return Err(ErrorBody::new(
             "not_a_cleanup_plan",
             ErrorFamily::Request,
@@ -1106,7 +1106,22 @@ pub(crate) fn apply(
         .with_fields(&["plan"])
         .with_plan(plan_id.as_str())
         .into());
-    }
+    };
+    Ok(mode)
+}
+
+pub(crate) fn apply(
+    arguments: &CleanApplyArgs,
+    invocation: &mut Invocation<'_>,
+) -> Result<ExitStatus, CommandFailure> {
+    let plan_id: PlanId = parse_plan_id(&arguments.plan.plan)?;
+    let environment: &Environment = invocation.environment;
+    let journal: Option<OperationJournal> = session::open_existing_journal(environment)?;
+    // The principal of the request, and for a coding agent the switch of
+    // the configuration in effect, before each other check.
+    let principal = super::coding_agent::request_principal(arguments, journal.as_ref(), &plan_id)?;
+    let stored: StoredPlan = load_plan(journal.as_ref(), environment, &plan_id)?;
+    let plan_mode = checked_mode(arguments, &stored.plan)?;
     let authority = match &journal {
         Some(journal) => session::read_authority(journal)?.state,
         None => return Err(plan_not_found(plan_id.as_str()).into()),
@@ -1162,7 +1177,7 @@ pub(crate) fn apply(
     if arguments.coding_agent
         && matches!(
             plan_mode,
-            Some(PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Restore))
+            PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Restore)
         )
     {
         return Err(mode_not_permitted(&plan_id).into());
@@ -1171,9 +1186,9 @@ pub(crate) fn apply(
         && !applied_before
         && matches!(
             plan_mode,
-            Some(PlanMode::Cleanup(
+            PlanMode::Cleanup(
                 svalnir_core::plan::CleanupMode::Trash | svalnir_core::plan::CleanupMode::Permanent
-            ))
+            )
         )
     {
         super::coding_agent::check(&stored.plan, environment.home.as_deref())?;

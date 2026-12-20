@@ -545,21 +545,7 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
             holder,
             ..
         } => {
-            // The agent that the probe saw can have stopped, and a client
-            // coordinator can hold the lock now. This request permits no
-            // executor but the agent: write nothing to the queue.
-            if uses_local_trash(input.plan, input.environment) {
-                return Err(ErrorBody::new(
-                    "local_trash_coordinator_busy",
-                    ErrorFamily::Eligibility,
-                    ErrorStage::Dispatch,
-                    "Local Trash requires this client to hold the coordinator lock. Stop the background agent or wait for the other operation. No request was queued.",
-                ));
-            }
-            if lacks_required_agent(input.require_agent, holder) {
-                drop(journal);
-                return Err(agent_required());
-            }
+            check_queue_access(input, holder)?;
             let request = QueuedRequest {
                 request_id: input.request_id.clone(),
                 principal,
@@ -583,6 +569,27 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
 
 /// Whether a request that needs an agent finds a different holder of the
 /// coordinator lock.
+fn check_queue_access(
+    input: &ExecutionInput<'_>,
+    holder: CoordinatorRole,
+) -> Result<(), ErrorBody> {
+    // The agent that the probe saw can have stopped, and a client
+    // coordinator can hold the lock now. This request permits no
+    // executor but the agent: write nothing to the queue.
+    if uses_local_trash(input.plan, input.environment) {
+        return Err(ErrorBody::new(
+            "local_trash_coordinator_busy",
+            ErrorFamily::Eligibility,
+            ErrorStage::Dispatch,
+            "Local Trash requires this client to hold the coordinator lock. Stop the background agent or wait for the other operation. No request was queued.",
+        ));
+    }
+    if lacks_required_agent(input.require_agent, holder) {
+        return Err(agent_required());
+    }
+    Ok(())
+}
+
 const fn lacks_required_agent(require_agent: bool, holder: CoordinatorRole) -> bool {
     require_agent && !matches!(holder, CoordinatorRole::Agent)
 }

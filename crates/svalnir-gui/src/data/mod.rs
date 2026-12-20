@@ -192,6 +192,10 @@ pub trait DataSource: Send + Sync + Debug {
         Ok(None)
     }
 
+    fn trash_review_directory(&self) -> Option<&Path> {
+        None
+    }
+
     fn monitoring_directory(&self) -> Option<&Path> {
         None
     }

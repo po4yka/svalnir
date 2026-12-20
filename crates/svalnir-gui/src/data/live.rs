@@ -753,6 +753,10 @@ impl DataSource for LiveSource {
         Ok(newest.map(|(saved, rows)| indexed_summary(&saved, rows)))
     }
 
+    fn trash_review_directory(&self) -> Option<&Path> {
+        self.state_directory.as_deref()
+    }
+
     fn monitoring_directory(&self) -> Option<&Path> {
         self.state_directory.as_deref()
     }

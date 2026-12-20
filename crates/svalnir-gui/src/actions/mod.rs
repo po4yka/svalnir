@@ -1,6 +1,6 @@
 //! The state-changing actions of the client.
 //!
-//! The client is not a coordinator. An action reaches the agent through
+//! Each queued action reaches the agent through
 //! the operation journal, on the path that the CLI uses when the agent
 //! holds the coordinator lock (`svalnir_agent::client`):
 //!
@@ -16,7 +16,7 @@
 //!   client reads the completion. With no agent that holds the lock, each
 //!   of these is refused with the cause, and nothing is written.
 //!
-//! The client never takes the coordinator lock. For a pause, a resume, or
+//! Only local Trash deletion takes the lock. For a pause, a resume, or
 //! a disable with no state directory or no journal, it makes the private
 //! state directory and the journal through the shared function of the CLI
 //! (`client::create_state_directory`); no other action makes them.
@@ -32,6 +32,7 @@ mod live_detail;
 mod live_duplicates;
 mod live_sessions;
 pub mod queue;
+pub(crate) mod trash_review;
 
 use crate::data::model::OperationPhase;
 use crate::ui::pill::Tone;

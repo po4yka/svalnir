@@ -625,6 +625,7 @@ P2 · L · Later · merges 2
 - **Safety**: Each entry is bound by identity. The plan is manual, permanent, and never available to a coding agent. The repository check and the use check apply.
 - **Accept**: Fixture Trash: a replaced entry is refused at the step; a new entry stays; the result has the observed capacity change.
 - **Depends**: `TRASH-01`.
+- **State**: Implemented for local Trash on the startup volume. The CLI supports `clean plan --mode permanent --trash` and explicit entry names. Storage has a separate list and confirmation in "Review Trash…". The window uses its own Full Disk Access and a local coordinator for this plan only. A running agent blocks submission. See [DESIGN.md](../DESIGN.md) section 7 and [INTERFACES.md](INTERFACES.md). Host validation remains open.
 
 ### TRASH-03 — Put-back of a Trash transfer
 

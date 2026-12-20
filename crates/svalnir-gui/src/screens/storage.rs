@@ -88,6 +88,8 @@ pub mod duplicates;
 pub mod kinds;
 #[path = "storage_schedule.rs"]
 mod storage_schedule;
+#[path = "storage_trash.rs"]
+mod storage_trash;
 #[path = "storage_table.rs"]
 pub mod table;
 use table::TableState;
@@ -923,6 +925,7 @@ fn volume_card(
     tokens: &Tokens,
     width: f32,
     dark: bool,
+    review: Option<AnyElement>,
 ) -> AnyElement {
     let mut header: ShellHeader = ShellHeader::new(IconName::HardDrive, "Startup volume");
     let body: AnyElement = match host {
@@ -983,6 +986,7 @@ fn volume_card(
                     )
                     .id("volume-provenance"),
                 )
+                .children(review)
                 .into_any_element()
         }
     };
@@ -2886,7 +2890,15 @@ impl Render for StorageScreen {
             .child(self.anchored(
                 Section::StorageStartupVolume,
                 card_entry(
-                    volume_card(&host, &trash, &self.roll_used, tokens, width, dark),
+                    volume_card(
+                        &host,
+                        &trash,
+                        &self.roll_used,
+                        tokens,
+                        width,
+                        dark,
+                        storage_trash::button(&self.model, cx),
+                    ),
                     0,
                     self.activation,
                     reduce,

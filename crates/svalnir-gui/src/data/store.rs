@@ -882,6 +882,13 @@ impl AppModel {
         }
     }
 
+    pub(crate) fn refresh_after_trash(&mut self, cx: &mut Context<Self>) {
+        self.trash_read_at = None;
+        self.trash = Loadable::Loading;
+        self.refresh(cx);
+        cx.notify();
+    }
+
     /// Starts one background read of each kind that the screen in front
     /// shows, with the capability probes when it shows them. A request for a
     /// kind that is in flight is dropped.

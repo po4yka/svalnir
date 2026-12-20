@@ -916,6 +916,7 @@ pub(super) fn history(scenario: FixtureScenario) -> HistorySnapshot {
     let mut snapshot = HistorySnapshot {
         captured_at,
         journal_present: scenario != FixtureScenario::AgentAbsent,
+        omitted_at: None,
         operations: Vec::new(),
         totals: Vec::new(),
         problems: Vec::new(),

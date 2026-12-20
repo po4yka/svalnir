@@ -781,6 +781,7 @@ pub(super) fn inspect_rules(
     environment: &LiveEnvironment,
     cancel: &CancellationToken,
 ) -> Result<CleanupSnapshot, String> {
+    let captured_at = SystemTime::now();
     let config: ValidatedConfig = inspection_config(state_directory)
         .ok_or_else(|| "No valid configuration is available for the inspection.".to_owned())?;
     let host: Host = Host::new(config, state_directory, environment);
@@ -873,7 +874,7 @@ pub(super) fn inspect_rules(
     stopped()?;
     let mut snapshot = CleanupSnapshot {
         rules,
-        captured_at: SystemTime::now(),
+        captured_at,
         projects: project_report
             .zip(worktree_report)
             .map(|(projects, worktrees)| projects_view(&projects, &worktrees)),

@@ -1194,6 +1194,13 @@ fn large_file(file: &LargeFile) -> LargeItem {
     }
 }
 
+fn scan_elapsed(result: &ScanResult) -> Option<Duration> {
+    match (result.started.wall, result.finished.wall) {
+        (Some(start), Some(end)) => system_time(end).duration_since(system_time(start)).ok(),
+        _ => result.elapsed.map(Duration::from),
+    }
+}
+
 fn summarize(
     root: &Path,
     result: &ScanResult,
@@ -1254,8 +1261,11 @@ fn summarize(
         complete: result.coverage == Coverage::Complete && ended == ScanEnd::Finished,
         ended,
         gaps,
-        elapsed: result.elapsed.map(Duration::from),
-        finished_at: SystemTime::now(),
+        elapsed: scan_elapsed(result),
+        finished_at: result
+            .finished
+            .wall
+            .map_or_else(SystemTime::now, system_time),
         categories: category_state(&result.categories),
         largest_files: result.largest_files.iter().map(large_file).collect(),
         largest_directories: result

@@ -888,6 +888,7 @@ pub struct HistorySnapshot {
     pub journal_present: bool,
     /// The operations, newest first, at most [`HISTORY_ROWS_MAX`].
     pub operations: Vec<OperationDetail>,
+    pub omitted_at: Option<SystemTime>,
     pub totals: Vec<svalnir_agent::journal::OperationTotals>,
     /// A sentence for each read that failed.
     pub problems: Vec<String>,

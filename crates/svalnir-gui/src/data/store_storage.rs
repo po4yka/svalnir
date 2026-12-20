@@ -41,10 +41,7 @@ pub fn stale_children<S: std::hash::BuildHasher>(
     operations: &[OperationDetail],
     handled: &mut std::collections::HashSet<String, S>,
 ) -> BTreeSet<PathBuf> {
-    let started: SystemTime = summary
-        .elapsed
-        .and_then(|elapsed| summary.finished_at.checked_sub(elapsed))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let started = scan_start(summary);
     let mut stale: BTreeSet<PathBuf> = BTreeSet::new();
     let rows = std::cell::LazyCell::new(|| {
         summary
@@ -62,6 +59,7 @@ pub fn stale_children<S: std::hash::BuildHasher>(
         if !settled
             || operation.effects_through.is_some_and(|end| end < started)
             || handled.contains(&operation.operation_id)
+            || !operation.targets.iter().any(|target| target.path.is_some())
         {
             continue;
         }
@@ -85,6 +83,43 @@ pub fn stale_children<S: std::hash::BuildHasher>(
         }
     }
     stale
+}
+
+fn scan_start(summary: &ScanSummary) -> SystemTime {
+    summary
+        .elapsed
+        .and_then(|elapsed| summary.finished_at.checked_sub(elapsed))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn changes_since_scan(
+    summary: &ScanSummary,
+    history: &HistorySnapshot,
+    handled: &mut std::collections::HashSet<String>,
+) -> BTreeSet<PathBuf> {
+    let mut stale = stale_children(summary, &history.operations, handled);
+    if history
+        .omitted_at
+        .is_some_and(|time| time >= scan_start(summary))
+        && !summary.stale.contains(&summary.root)
+    {
+        stale.insert(summary.root.clone());
+    }
+    stale
+}
+
+fn inspection_changed(captured_at: SystemTime, history: &HistorySnapshot) -> bool {
+    history.omitted_at.is_some_and(|time| time >= captured_at)
+        || history.operations.iter().any(|operation| {
+            operation
+                .effects_through
+                .is_none_or(|end| end >= captured_at)
+                && !matches!(
+                    operation.phase,
+                    OperationPhase::Pending | OperationPhase::Running
+                )
+                && operation.targets.iter().any(|target| target.path.is_some())
+        })
 }
 
 /// `summary` with the children of `stale` marked stale.
@@ -276,16 +311,7 @@ impl AppModel {
             return;
         }
         if let Loadable::Ready(snapshot) = &self.cleanup
-            && history.operations.iter().any(|operation| {
-                operation
-                    .effects_through
-                    .is_none_or(|end| end >= snapshot.captured_at)
-                    && !matches!(
-                        operation.phase,
-                        OperationPhase::Pending | OperationPhase::Running
-                    )
-                    && operation.targets.iter().any(|target| target.path.is_some())
-            })
+            && inspection_changed(snapshot.captured_at, &history)
         {
             self.cleanup = Loadable::Stale(Arc::clone(snapshot));
         }
@@ -301,7 +327,7 @@ impl AppModel {
                 .handled_operations
                 .entry(record.latest.root.clone())
                 .or_default();
-            let stale = stale_children(&record.latest, &history.operations, handled);
+            let stale = changes_since_scan(&record.latest, &history, handled);
             if !stale.is_empty() {
                 record.latest = Arc::new(with_stale(&record.latest, &stale));
                 if !self.archive.historical
@@ -321,7 +347,7 @@ impl AppModel {
             .handled_operations
             .entry(summary.root.clone())
             .or_default();
-        let stale: BTreeSet<PathBuf> = stale_children(summary, &history.operations, handled);
+        let stale = changes_since_scan(summary, &history, handled);
         if stale.is_empty() {
             return;
         }
@@ -529,6 +555,51 @@ mod tests {
         assert!(!handled.contains("op-3"));
         // An operation counts one time.
         assert!(stale_children(&summary(), &operations, &mut handled).is_empty());
+    }
+
+    #[test]
+    fn a_missing_plan_is_retried_and_a_gap_invalidates_the_root_once() {
+        let mut handled = HashSet::new();
+        let mut history = crate::data::records::HistorySnapshot {
+            captured_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1050),
+            journal_present: true,
+            omitted_at: None,
+            problems: vec![],
+            totals: vec![],
+            operations: vec![operation(
+                "pending-path",
+                OperationPhase::Completed,
+                1001,
+                &["/r/a/item"],
+            )],
+        };
+        let mut current = summary();
+        let path = history.operations[0].targets[0].path.take();
+        assert_eq!(
+            super::changes_since_scan(&current, &history, &mut handled),
+            BTreeSet::new()
+        );
+        history.operations[0].targets[0].path = path;
+        assert_eq!(
+            super::changes_since_scan(&current, &history, &mut handled),
+            BTreeSet::from([PathBuf::from("/r/a")])
+        );
+        assert!(super::inspection_changed(current.finished_at, &history));
+        assert!(!super::inspection_changed(history.captured_at, &history));
+        history.operations.clear();
+        history.omitted_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(989));
+        assert_eq!(
+            super::changes_since_scan(&current, &history, &mut handled),
+            BTreeSet::new()
+        );
+        history.omitted_at = Some(current.finished_at);
+        let stale = super::changes_since_scan(&current, &history, &mut handled);
+        assert_eq!(stale, BTreeSet::from([current.root.clone()]));
+        current = super::with_stale(&current, &stale);
+        assert_eq!(
+            super::changes_since_scan(&current, &history, &mut handled),
+            BTreeSet::new()
+        );
     }
 
     #[test]

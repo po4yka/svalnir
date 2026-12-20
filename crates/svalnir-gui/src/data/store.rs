@@ -1282,6 +1282,8 @@ impl AppModel {
                         model.cleanup_book.inspection_shown();
                     }
                     model.cleanup = loaded(result);
+                    model.checked_history = None;
+                    model.check_operations(cx);
                     model.read_exclusions(cx);
                     cx.notify();
                 })

@@ -955,9 +955,8 @@ fn target_path(plan: Option<&Plan>, target_id: &TargetId) -> Option<PathBuf> {
                 root.join(entry)
             })
         }
-        TargetBinding::Application(_)
-        | TargetBinding::Process(_)
-        | TargetBinding::OwnerOperation(_) => None,
+        TargetBinding::OwnerOperation(owner) => Some(owner.root_path.to_path_buf()),
+        TargetBinding::Application(_) | TargetBinding::Process(_) => None,
     }
 }
 
@@ -1063,6 +1062,7 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
     let mut snapshot = HistorySnapshot {
         captured_at: SystemTime::now(),
         journal_present: false,
+        omitted_at: None,
         operations: Vec::new(),
         totals: Vec::new(),
         problems: Vec::new(),
@@ -1084,7 +1084,7 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
         )),
     }
     let operations: Vec<(Operation, OperationOrigin)> =
-        match journal.recent_operations_with_origin(HISTORY_ROWS_MAX, None) {
+        match journal.recent_operations_with_origin(HISTORY_ROWS_MAX + 1, None) {
             Ok(operations) => operations,
             Err(error) => {
                 snapshot
@@ -1095,7 +1095,10 @@ pub(super) fn history(state_directory: Option<&Path>) -> HistorySnapshot {
         };
     let mut effects_failed: bool = false;
     let mut plans_failed: bool = false;
-    for (operation, origin) in &operations {
+    snapshot.omitted_at = operations
+        .get(HISTORY_ROWS_MAX)
+        .map(|(op, _)| system_time(op.admitted_at()));
+    for (operation, origin) in operations.iter().take(HISTORY_ROWS_MAX) {
         // The plan gives the path of each file target for the row actions
         // of the detail view; a plan that cannot be read gives no path.
         let plan: Option<Plan> = match journal.try_plan(operation.plan_id()) {

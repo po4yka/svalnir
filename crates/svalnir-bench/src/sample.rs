@@ -16,6 +16,8 @@ use serde::Serialize;
 /// The usage of a process at one time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
+    pub process_start_ticks: u64,
+    pub bytes_read: u64,
     /// User and system CPU time, in nanoseconds.
     pub cpu_nanoseconds: u64,
     /// Package idle wakes plus interrupt wakes.
@@ -37,6 +39,7 @@ pub struct Interval {
     pub cpu_milliseconds: f64,
     /// The wakes of the interval.
     pub wakes: u64,
+    pub bytes_read: u64,
     /// The bytes written in the interval.
     pub bytes_written: u64,
     /// The physical footprint at the end of the interval, in bytes.
@@ -72,6 +75,7 @@ pub struct SampleReport {
     pub cpu_percent_of_one_core: f64,
     /// Wakes for each interval.
     pub wakes: Statistic,
+    pub bytes_read: Statistic,
     /// Bytes written for each interval.
     pub bytes_written: Statistic,
     /// The physical footprint at the ends of the intervals, in bytes.
@@ -88,6 +92,8 @@ pub enum SampleError {
     /// The first read of the usage failed: no such process, or a process of
     /// another user.
     Unreadable(i32),
+    ProcessChanged,
+    CounterReset,
     /// The time base of the CPU times is not known.
     Timebase,
 }
@@ -98,6 +104,8 @@ impl std::fmt::Display for SampleError {
             Self::Unreadable(pid) => {
                 write!(formatter, "the usage of the process {pid} cannot be read")
             }
+            Self::ProcessChanged => formatter.write_str("the process generation changed"),
+            Self::CounterReset => formatter.write_str("a process usage counter decreased"),
             Self::Timebase => formatter.write_str("the time base of the CPU times cannot be read"),
         }
     }
@@ -182,6 +190,8 @@ pub fn read_usage(pid: i32, timebase: Timebase) -> Option<Usage> {
     // zeroed before, so each field has a defined value.
     let info: libc::rusage_info_v4 = unsafe { info.assume_init() };
     Some(Usage {
+        process_start_ticks: info.ri_proc_start_abstime,
+        bytes_read: info.ri_diskio_bytesread,
         cpu_nanoseconds: timebase
             .nanoseconds(info.ri_user_time.saturating_add(info.ri_system_time)),
         wakes: info
@@ -201,24 +211,27 @@ pub fn read_usage(_pid: i32, _timebase: Timebase) -> Option<Usage> {
 }
 
 /// The interval between two reads.
-#[must_use]
-pub fn interval(previous: Usage, current: Usage, end_seconds: f64) -> Interval {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a CPU time of one interval is far below 2^52 nanoseconds"
-    )]
-    let cpu_milliseconds: f64 = current
-        .cpu_nanoseconds
-        .saturating_sub(previous.cpu_nanoseconds) as f64
-        / 1_000_000.0;
-    Interval {
+pub fn interval(
+    previous: Usage,
+    current: Usage,
+    end_seconds: f64,
+) -> Result<Interval, SampleError> {
+    if previous.process_start_ticks == 0
+        || previous.process_start_ticks != current.process_start_ticks
+    {
+        return Err(SampleError::ProcessChanged);
+    }
+    let delta = |new: u64, old: u64| new.checked_sub(old).ok_or(SampleError::CounterReset);
+    let cpu_time = Duration::from_nanos(delta(current.cpu_nanoseconds, previous.cpu_nanoseconds)?);
+    Ok(Interval {
         end_seconds,
-        cpu_milliseconds,
-        wakes: current.wakes.saturating_sub(previous.wakes),
-        bytes_written: current.bytes_written.saturating_sub(previous.bytes_written),
+        cpu_milliseconds: cpu_time.as_secs_f64() * 1_000.0,
+        wakes: delta(current.wakes, previous.wakes)?,
+        bytes_read: delta(current.bytes_read, previous.bytes_read)?,
+        bytes_written: delta(current.bytes_written, previous.bytes_written)?,
         phys_footprint: current.phys_footprint,
         resident_size: current.resident_size,
-    }
+    })
 }
 
 /// The mean, the 99th percentile (nearest rank), and the largest value.
@@ -268,7 +281,8 @@ pub fn report(
         clippy::cast_precision_loss,
         reason = "the byte counts of one run are far below 2^52"
     )]
-    let (written, footprint, resident): (Vec<f64>, Vec<f64>, Vec<f64>) = (
+    let (read, written, footprint, resident) = (
+        pick(|interval| interval.bytes_read as f64),
         pick(|interval| interval.bytes_written as f64),
         pick(|interval| interval.phys_footprint as f64),
         pick(|interval| interval.resident_size as f64),
@@ -291,6 +305,7 @@ pub fn report(
         cpu_milliseconds: statistic(&cpu),
         cpu_percent_of_one_core,
         wakes: statistic(&wakes),
+        bytes_read: statistic(&read),
         bytes_written: statistic(&written),
         phys_footprint: statistic(&footprint),
         resident_size: statistic(&resident),
@@ -318,7 +333,7 @@ pub fn run(pid: i32, every: Duration, count: u32) -> Result<SampleReport, Sample
             exited_early = true;
             break;
         };
-        intervals.push(interval(previous, current, start.elapsed().as_secs_f64()));
+        intervals.push(interval(previous, current, start.elapsed().as_secs_f64())?);
         previous = current;
     }
     Ok(report(pid, every.as_secs(), intervals, exited_early))
@@ -330,6 +345,8 @@ mod tests {
 
     fn usage(cpu_nanoseconds: u64, wakes: u64, bytes_written: u64) -> Usage {
         Usage {
+            process_start_ticks: 1,
+            bytes_read: 2,
             cpu_nanoseconds,
             wakes,
             bytes_written,
@@ -339,13 +356,43 @@ mod tests {
     }
 
     #[test]
+    fn a_counter_reset_or_pid_reuse_invalidates_the_interval() {
+        let prior = usage(5, 5, 5);
+        for now in [
+            usage(1, 5, 5),
+            usage(5, 2, 5),
+            usage(5, 5, 3),
+            Usage {
+                bytes_read: 0,
+                ..prior
+            },
+        ] {
+            assert_eq!(interval(prior, now, 1.0), Err(SampleError::CounterReset));
+        }
+        let other = Usage {
+            process_start_ticks: 20,
+            ..usage(60, 60, 60)
+        };
+        assert_eq!(
+            interval(prior, other, 1.0),
+            Err(SampleError::ProcessChanged)
+        );
+    }
+
+    #[test]
     fn an_interval_is_the_difference_of_two_reads() {
-        let first: Interval = interval(usage(1_000_000, 5, 100), usage(4_000_000, 9, 400), 60.0);
+        let first = interval(
+            usage(1_000_000, 5, 100),
+            Usage {
+                bytes_read: 42,
+                ..usage(4_000_000, 9, 400)
+            },
+            60.0,
+        )
+        .unwrap();
         assert!((first.cpu_milliseconds - 3.0).abs() < f64::EPSILON);
         assert_eq!((first.wakes, first.bytes_written), (4, 300));
-        // A counter that goes back gives zero, not a wrap.
-        let back: Interval = interval(usage(5, 5, 5), usage(1, 1, 1), 1.0);
-        assert_eq!((back.wakes, back.bytes_written), (0, 0));
+        assert_eq!(first.bytes_read, 40);
     }
 
     #[test]
@@ -363,12 +410,13 @@ mod tests {
     #[test]
     fn the_report_gives_the_share_of_one_core() {
         let intervals: Vec<Interval> = vec![
-            interval(usage(0, 0, 0), usage(600_000_000, 10, 0), 60.0),
+            interval(usage(0, 0, 0), usage(600_000_000, 10, 0), 60.0).unwrap(),
             interval(
                 usage(600_000_000, 10, 0),
                 usage(1_200_000_000, 30, 0),
                 120.0,
-            ),
+            )
+            .unwrap(),
         ];
         let result: SampleReport = report(1, 60, intervals, false);
         // 1.2 s of CPU time in 120 s is 1 % of one core.

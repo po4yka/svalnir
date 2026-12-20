@@ -328,7 +328,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, ExitCode> {
             ExitCode::from(3)
         })?;
         print(&report)?;
-        return Ok(ExitCode::SUCCESS);
+        return Ok(ExitCode::from(u8::from(report.exited_early)));
     }
     if matches!(arguments.command, Command::Methods) {
         let names: Vec<&str> = ScanMethod::ALL.iter().map(|method| method.name()).collect();

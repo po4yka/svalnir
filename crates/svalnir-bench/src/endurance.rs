@@ -94,7 +94,7 @@ impl Request {
             if state.at.abs_diff(last_wall) > POLL_SECONDS * 2 {
                 poll_gaps += 1;
             }
-            let interval = sample::interval(previous, current, start.elapsed().as_secs_f64());
+            let interval = sample::interval(previous, current, start.elapsed().as_secs_f64())?;
             clean &= series.intact(&agent) && state.within_budget(&agent) && poll_gaps == 0;
             emit(
                 &json!({"kind":"sample","state":state,"series":series,"usage":interval,

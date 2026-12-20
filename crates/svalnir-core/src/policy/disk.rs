@@ -1066,10 +1066,11 @@ pub fn plan_scheduled_eviction(
             continue;
         };
         eligible.retain(|candidate| candidate.rule_id == first.rule_id);
-        eligible.truncate(usize::try_from(schedule.unit_limit.get()).unwrap_or(usize::MAX));
         let batch = fill_batch(
             trigger,
-            BatchSource::Schedule,
+            BatchSource::Schedule {
+                unit_limit: usize::try_from(schedule.unit_limit.get()).unwrap_or(usize::MAX),
+            },
             &[],
             allowance,
             &eligible,
@@ -1202,7 +1203,7 @@ fn charge_rule(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BatchSource {
     Pressure,
-    Schedule,
+    Schedule { unit_limit: usize },
 }
 
 fn finish_batch(
@@ -1279,6 +1280,11 @@ fn fill_batch(
     let mut budget_block: Option<Explanation> = None;
     let mut oversized = None;
     for candidate in ranked {
+        if let BatchSource::Schedule { unit_limit } = source
+            && batch.targets.len() >= unit_limit
+        {
+            break;
+        }
         rank = rank.saturating_add(1);
         let mut decision: CleanupDecision = decision_for(candidate, Vec::new());
         decision.rank = Some(rank);

@@ -1612,3 +1612,28 @@ fn scheduled_batches_check_the_quiet_period_rules_units_and_work_without_pressur
     harness.grants = AssumedGrants::none(GrantBasis::Recorded);
     assert!(plan_scheduled_eviction(&harness.context(&clock), &evaluation, &snapshot).is_none());
 }
+
+#[test]
+fn scheduled_unit_limit_counts_only_targets_that_fit_in_the_batch() {
+    let mut harness = Harness::with_config(&format!(
+        "{BASE_CONFIG}\n[disk_guard.schedule]\ninterval='1d'\nquiet_period='1h'\nbyte_limit='50B'\nunit_limit=2\napproved_rules=['svalnir.expired-temporary']"
+    ));
+    let mut snapshot = disk_snapshot(40 * GIB, 0);
+    snapshot.candidates = vec![
+        temporary("a", 30, 1),
+        temporary("b", 25, 1),
+        temporary("c", 15, 1),
+        temporary("d", 5, 1),
+    ];
+    snapshot.rule_allowances = ample_allowances(&snapshot.candidates);
+    let evaluation = harness.disk(0, &snapshot);
+    let clock = harness.clock(0);
+    let batch =
+        crate::policy::plan_scheduled_eviction(&harness.context(&clock), &evaluation, &snapshot)
+            .unwrap();
+    assert_eq!(
+        batch.targets,
+        [TargetId::new("a").unwrap(), TargetId::new("c").unwrap()]
+    );
+    assert_eq!(batch.work_bytes, Bytes::new(45));
+}

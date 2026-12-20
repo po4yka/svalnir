@@ -396,6 +396,9 @@ impl<'a> Run<'a> {
                     self.set_refusal(&outstanding, None);
                 }
                 ApplyReport::Refused { code, .. } => {
+                    if matches!(outstanding.trigger, TriggerKey::Scheduled { .. }) {
+                        self.schedule_event(super::ScheduleReason::AdmissionRefused);
+                    }
                     self.settle(&outstanding, false);
                     let refusals: u32 = self.set_refusal(&outstanding, Some(code.clone()));
                     // The journal did not record the admission, for
@@ -2202,6 +2205,7 @@ impl<'a> Run<'a> {
                 .and_then(|outstanding| outstanding.operation_id.clone()),
             degraded: self.degraded.clone(),
             optional_work_reduced: reduce.is_some(),
+            scheduled_eviction_history: self.state.scheduled_eviction_history.clone(),
         };
         if self.intents.is_empty() {
             self.intents.push(Intent::Idle);

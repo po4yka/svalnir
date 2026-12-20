@@ -125,6 +125,7 @@ fn controller_status(triggers: Vec<String>, blocked: Vec<BlockedReason>) -> Cont
         outstanding_operation: None,
         degraded: Vec::new(),
         optional_work_reduced: false,
+        scheduled_eviction_history: Vec::new(),
     }
 }
 

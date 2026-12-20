@@ -1493,6 +1493,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
                 outstanding_operation: None,
                 degraded: Vec::new(),
                 optional_work_reduced: false,
+                scheduled_eviction_history: Vec::new(),
             }),
             policy: PolicySource {
                 revision: None,

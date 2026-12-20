@@ -1,6 +1,7 @@
 use svalnir_core::action::{BudgetScope, ScopedAllowance, WorkAllowance, WorkBudget};
 use svalnir_core::config::EvictionSchedule;
 use svalnir_core::policy::{MemoryEvaluation, PolicyId, TriggerState, plan_scheduled_eviction};
+use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::rule::RuleMode;
 use svalnir_core::state::PressureState;
 use svalnir_core::time::MonotonicNanos;
@@ -8,72 +9,115 @@ use svalnir_core::time::MonotonicNanos;
 use super::{Batch, DiskView, Run, nanoseconds, pacing, stamp};
 use crate::controller::{
     AutomaticApply, BlockedReason, Guard, Intent, MonotonicMark, Outstanding, PreparationMode,
-    RuleUsage, ScheduledRun, TriggerKey, TriggerRecord,
+    RuleUsage, ScheduleEvent, ScheduleReason, ScheduledRun, TriggerKey, TriggerRecord,
 };
 use crate::coordinator::{IncidentAllowance, TriggerStanding};
 use crate::rules::DiscoveryLimits;
 
 impl<'a> Run<'a> {
+    pub(super) fn schedule_event(&mut self, reason: ScheduleReason) {
+        let history = &mut self.state.scheduled_eviction_history;
+        if !matches!(
+            reason,
+            ScheduleReason::NoEligibleTarget
+                | ScheduleReason::PlanNotBuilt
+                | ScheduleReason::PlanPrepared
+        ) && history.last().is_some_and(|last| last.reason == reason)
+        {
+            return;
+        }
+        history.push(ScheduleEvent {
+            at: self.input.time.wall,
+            reason,
+        });
+        history.drain(..history.len().saturating_sub(32));
+    }
+
+    fn end_schedule(&mut self, reason: ScheduleReason) {
+        if let Some(run) = &mut self.state.schedule {
+            run.elapsed = Nanoseconds::ZERO;
+            run.anchor.at = self.input.time.clock.now;
+            run.preparing = None;
+        }
+        self.schedule_event(reason);
+    }
+
     fn schedule_sample(
         &self,
         view: &DiskView,
         memory: Option<&MemoryEvaluation>,
-    ) -> Option<MonotonicNanos> {
-        let global = &memory?.global;
-        if self.state.memory_incident.is_some()
-            || !self.state.disk_incidents.is_empty()
-            || global.pressure != Some(PressureState::Normal)
-            || global.state != TriggerState::Normal
-            || !global.evidence.usable
-            || view.evaluation.volumes.is_empty()
-            || self.input.health.self_over_budget
-            || self.input.health.journal_unavailable
-            || self.gate(Guard::Disk).is_some()
-        {
-            return None;
+    ) -> Result<MonotonicNanos, ScheduleReason> {
+        if self.input.health.journal_unavailable {
+            return Err(ScheduleReason::JournalUnavailable);
         }
-        let mut oldest = global.evidence.sampled_at?;
+        if self.input.health.self_over_budget {
+            return Err(ScheduleReason::AgentOverBudget);
+        }
+        if let Some(block) = self.gate(Guard::Disk) {
+            return Err(match block {
+                BlockedReason::AgentStopping => ScheduleReason::Stopping,
+                BlockedReason::RestartBackoff => ScheduleReason::RestartBackoff,
+                BlockedReason::Paused => ScheduleReason::Paused,
+                _ => ScheduleReason::GuardUnavailable,
+            });
+        }
+        if self.state.memory_incident.is_some() || !self.state.disk_incidents.is_empty() {
+            return Err(ScheduleReason::IncidentOpen);
+        }
+        let global = &memory.ok_or(ScheduleReason::StaleMeasurement)?.global;
+        if !global.evidence.usable {
+            return Err(ScheduleReason::StaleMeasurement);
+        }
+        if global.pressure != Some(PressureState::Normal) || global.state != TriggerState::Normal {
+            return Err(ScheduleReason::MemoryPressure);
+        }
+        if view.evaluation.volumes.is_empty() {
+            return Err(ScheduleReason::VolumeUnavailable);
+        }
+        let mut oldest = global
+            .evidence
+            .sampled_at
+            .ok_or(ScheduleReason::StaleMeasurement)?;
         for trigger in &view.evaluation.volumes {
             if !trigger.evidence.usable
                 || !trigger.domain_verified
                 || !matches!(trigger.state, TriggerState::Normal | TriggerState::Advisory)
             {
-                return None;
+                return Err(ScheduleReason::VolumeUnavailable);
             }
-            oldest = oldest.min(trigger.evidence.sampled_at?);
+            oldest = oldest.min(
+                trigger
+                    .evidence
+                    .sampled_at
+                    .ok_or(ScheduleReason::StaleMeasurement)?,
+            );
         }
-        self.is_fresh(Some(oldest)).then_some(oldest)
+        self.is_fresh(Some(oldest))
+            .then_some(oldest)
+            .ok_or(ScheduleReason::StaleMeasurement)
     }
 
     fn schedule_due(&mut self, schedule: &EvictionSchedule) -> bool {
-        let Some(grant) = self
+        let grant = self
             .grant(Guard::Disk)
-            .map(svalnir_core::authority::ActionGrant::reference)
-        else {
-            if let Some(run) = &mut self.state.schedule {
+            .map(svalnir_core::authority::ActionGrant::reference);
+        if let Some(run) = &mut self.state.schedule
+            && grant.as_ref().is_none_or(|current| current == &run.grant)
+        {
+            run.checkpoint(
+                self.input.time,
+                self.input.health.stopping,
+                schedule.interval,
+            );
+            if grant.is_none() {
                 run.preparing = None;
             }
+            return run.elapsed >= schedule.interval;
+        }
+        let Some(grant) = grant else {
             return false;
         };
         let clock = &self.input.time.clock;
-        if let Some(run) = &mut self.state.schedule
-            && run.grant == grant
-            && run.anchor.boot_id == clock.boot_id
-            && run.anchor.clock_domain == clock.clock_domain
-            && let Some(elapsed) = clock.now.checked_duration_since(run.anchor.at)
-        {
-            let agent = self.input.config.agent();
-            let wait = match run.preparing {
-                Some(PreparationMode::Refresh) => DiscoveryLimits::default()
-                    .max_duration
-                    .saturating_add(agent.sample_interval),
-                _ => agent.decision_sample_max_age,
-            };
-            if elapsed > nanoseconds(wait) || elapsed >= schedule.interval {
-                run.preparing = None;
-            }
-            return run.preparing.is_some() || elapsed >= schedule.interval;
-        }
         self.state.schedule = Some(ScheduledRun {
             grant,
             anchor: MonotonicMark {
@@ -81,6 +125,7 @@ impl<'a> Run<'a> {
                 boot_id: clock.boot_id.clone(),
                 clock_domain: clock.clock_domain.clone(),
             },
+            elapsed: Nanoseconds::ZERO,
             preparing: None,
         });
         false
@@ -91,10 +136,11 @@ impl<'a> Run<'a> {
             self.state.schedule = None;
             return;
         };
+        let due = self.schedule_due(schedule);
         let sample = self.schedule_sample(view, memory);
         if let Some(plan) = &self.state.outstanding {
             if let TriggerKey::Scheduled { volume_id } = &plan.trigger
-                && let Some(at) = sample
+                && let Ok(at) = sample
                 && view
                     .evaluation
                     .volumes
@@ -106,12 +152,21 @@ impl<'a> Run<'a> {
                     standing: TriggerStanding::Holds(stamp(self.input.time, at)),
                 });
             }
+            if due {
+                self.schedule_event(ScheduleReason::OperationInProgress);
+            }
             return;
         }
-        if !self.schedule_due(schedule) {
+        if !due {
             return;
         }
-        let Some(at) = sample else { return };
+        let at = match sample {
+            Ok(at) if self.grant(Guard::Disk).is_some() => at,
+            result => {
+                self.schedule_event(result.err().unwrap_or(ScheduleReason::GuardUnavailable));
+                return;
+            }
+        };
         let can_discover = self.input.registry.rules().iter().any(|rule| {
             schedule.approved_rules.contains(&rule.reference.id)
                 && rule.layouts.iter().any(|layout| {
@@ -120,6 +175,7 @@ impl<'a> Run<'a> {
                 })
         });
         if !can_discover {
+            self.schedule_event(ScheduleReason::RuleNotValidated);
             return;
         }
         let Some(set) = self.schedule_candidates(view) else {
@@ -128,9 +184,11 @@ impl<'a> Run<'a> {
         let Some(selected) =
             plan_scheduled_eviction(&self.context(), &view.evaluation, &view.snapshot)
         else {
+            self.end_schedule(ScheduleReason::NoEligibleTarget);
             return;
         };
         let Some(volume_id) = selected.volume_id.clone() else {
+            self.end_schedule(ScheduleReason::PlanNotBuilt);
             return;
         };
         let targets: Vec<_> = set
@@ -143,6 +201,7 @@ impl<'a> Run<'a> {
             })
             .collect();
         let Ok(batch) = Self::batch_from_targets(&targets, &selected) else {
+            self.end_schedule(ScheduleReason::PlanNotBuilt);
             return;
         };
         let key = TriggerKey::Scheduled { volume_id };
@@ -152,6 +211,9 @@ impl<'a> Run<'a> {
         });
         if let Err(detail) = self.commit_schedule(&batch, key) {
             self.block(Guard::Disk, BlockedReason::PlanNotBuilt { detail });
+            self.end_schedule(ScheduleReason::PlanNotBuilt);
+        } else {
+            self.end_schedule(ScheduleReason::PlanPrepared);
         }
     }
 
@@ -161,25 +223,50 @@ impl<'a> Run<'a> {
     ) -> Option<&'a crate::controller::CandidateSet> {
         let now = self.now();
         let fresh = self.usable_candidates().filter(|set| !set.invalidated);
-        let run = self.state.schedule.as_mut()?;
-        if run.preparing.is_some() {
-            let available = self.input.observations.candidates.as_ref()?;
-            if available.prepared_at < run.anchor.at || !available.complete || available.invalidated
+        let pending = self.state.schedule.as_ref()?.preparing;
+        if let Some((mode, started)) = pending {
+            let agent = self.input.config.agent();
+            let wait = match mode {
+                PreparationMode::Refresh => DiscoveryLimits::default()
+                    .max_duration
+                    .saturating_add(agent.sample_interval),
+                _ => agent.decision_sample_max_age,
+            };
+            if now
+                .checked_duration_since(started)
+                .is_none_or(|age| age > nanoseconds(wait))
             {
+                self.end_schedule(ScheduleReason::DiscoveryTimedOut);
+                return None;
+            }
+            let available = self.input.observations.candidates.as_ref()?;
+            if available.prepared_at < started {
+                return None;
+            }
+            if !available.complete {
+                self.end_schedule(ScheduleReason::IncompleteDiscovery);
+                return None;
+            }
+            if available.invalidated {
+                self.end_schedule(ScheduleReason::Invalidated);
                 return None;
             }
         }
-        let pending = run.preparing.take();
-        run.anchor.at = now;
         if fresh.is_some() {
             return fresh;
         }
-        let mode = match pending {
-            None => PreparationMode::Refresh,
-            Some(PreparationMode::Refresh) => PreparationMode::KnownOnly,
-            _ => return None,
+        let (mode, reason) = match pending {
+            None => (PreparationMode::Refresh, ScheduleReason::Discovering),
+            Some((PreparationMode::Refresh, _)) => {
+                (PreparationMode::KnownOnly, ScheduleReason::CheckingKnown)
+            }
+            _ => {
+                self.end_schedule(ScheduleReason::StaleMeasurement);
+                return None;
+            }
         };
-        run.preparing = Some(mode);
+        self.state.schedule.as_mut()?.preparing = Some((mode, now));
+        self.schedule_event(reason);
         if !self
             .intents
             .iter()

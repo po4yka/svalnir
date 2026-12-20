@@ -434,7 +434,7 @@ The budget generation is state of the controller of the agent, so only that cont
 
 The optional [schedule](SCHEDULED_EVICTION.md) of an enabled disk guard has a separate trigger. It does not set a pressure level or create a low-space measurement. The reviewed schedule binds the rule subset, interval, quiet period and byte and unit limits. A change needs a new grant. The command to enable this revision requires both `--accept-permanent-eviction` and `--accept-scheduled-eviction`. The window must show the values in the confirmation. A read-only inspection, a forecast or a candidate list never implies acceptance.
 
-The controller waits one interval before the first run. It records the run before admission. It cannot replay the batch on restart. A new boot starts a new interval. Each target must still pass automatic lifecycle, activity, location, identity and budget checks. With no promoted automatic layout, the schedule has no eligible action.
+The controller waits one interval before the first run. It records the run before admission. It cannot replay the batch on restart. A due run that only started discovery stays due on restart. A new boot retains only the elapsed monotonic time that the controller recorded for this grant. A change to the wall clock gives no credit for elapsed time. The agent reports the last 32 schedule state changes, including the reasons for deferral and skipped runs, in `agent status`. Each target must still pass automatic lifecycle, activity, location, identity and budget checks. With no promoted automatic layout, the schedule has no eligible action.
 
 ### Entry and continuation
 

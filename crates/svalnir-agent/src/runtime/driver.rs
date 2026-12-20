@@ -1422,12 +1422,7 @@ impl Driver {
     }
 
     fn harvest_schedule(&mut self, time: &TimeReading) -> bool {
-        let Some(run) = self
-            .state
-            .schedule
-            .as_ref()
-            .filter(|run| run.preparing.is_some())
-        else {
+        let Some((_, started)) = self.state.schedule.as_ref().and_then(|run| run.preparing) else {
             return false;
         };
         let config = self.effective.as_ref().unwrap_or(&self.settings.proposal);
@@ -1437,7 +1432,7 @@ impl Driver {
         self.observations.candidates.as_ref().is_some_and(|set| {
             set.complete
                 && !set.invalidated
-                && set.prepared_at >= run.anchor.at
+                && set.prepared_at >= started
                 && time
                     .clock
                     .now
@@ -1838,6 +1833,14 @@ impl Driver {
         let mut written: bool = false;
         if clean {
             let mut view: ControllerState = self.state.durable_view();
+            if let Some(run) = &mut view.schedule
+                && let Some(schedule) = self
+                    .effective
+                    .as_ref()
+                    .and_then(|config| config.disk_guard().schedule.as_ref())
+            {
+                run.checkpoint(&time, true, schedule.interval);
+            }
             view.clean_stop = true;
             written = self
                 .records

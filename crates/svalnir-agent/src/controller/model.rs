@@ -16,7 +16,7 @@ use svalnir_core::policy::{
     CooldownCause, MemorySnapshot, PolicyId, PolicyState, QualificationWindow, VolumeEvidence,
 };
 use svalnir_core::process::Uid;
-use svalnir_core::quantity::{ByteDelta, Bytes};
+use svalnir_core::quantity::{ByteDelta, Bytes, Nanoseconds};
 use svalnir_core::rule::{RuleCandidate, RuleRegistry};
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
@@ -319,6 +319,8 @@ pub struct ControllerState {
     /// policy evaluation.
     pub policy: PolicyState,
     pub schedule: Option<ScheduledRun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheduled_eviction_history: Vec<ScheduleEvent>,
     /// One record for each open disk incident.
     pub disk_incidents: Vec<DiskIncidentRecord>,
     /// The record of the open memory incident.
@@ -355,8 +357,71 @@ pub struct ControllerState {
 pub struct ScheduledRun {
     pub anchor: MonotonicMark,
     pub grant: ActionGrantRef,
+    #[serde(default)]
+    pub elapsed: Nanoseconds,
     #[serde(skip)]
-    pub preparing: Option<PreparationMode>,
+    pub preparing: Option<(PreparationMode, MonotonicNanos)>,
+}
+
+impl ScheduledRun {
+    pub(crate) fn checkpoint(&mut self, time: &TimeReading, force: bool, interval: Nanoseconds) {
+        let clock = &time.clock;
+        if self.anchor.boot_id == clock.boot_id
+            && self.anchor.clock_domain == clock.clock_domain
+            && let Some(delta) = clock.now.checked_duration_since(self.anchor.at)
+        {
+            let total = self
+                .elapsed
+                .checked_add(delta)
+                .unwrap_or(Nanoseconds::MAX)
+                .min(interval);
+            if self.elapsed >= interval
+                || !(force || total >= interval || delta.get() >= 3_600_000_000_000)
+            {
+                return;
+            }
+            self.elapsed = total;
+        } else {
+            self.preparing = None;
+        }
+        self.anchor = MonotonicMark {
+            at: clock.now,
+            boot_id: clock.boot_id.clone(),
+            clock_domain: clock.clock_domain.clone(),
+        };
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleEvent {
+    pub at: WallTime,
+    pub reason: ScheduleReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleReason {
+    Paused,
+    Stopping,
+    RestartBackoff,
+    GuardUnavailable,
+    IncidentOpen,
+    AgentOverBudget,
+    JournalUnavailable,
+    MemoryPressure,
+    VolumeUnavailable,
+    StaleMeasurement,
+    RuleNotValidated,
+    Discovering,
+    CheckingKnown,
+    DiscoveryTimedOut,
+    IncompleteDiscovery,
+    Invalidated,
+    NoEligibleTarget,
+    PlanNotBuilt,
+    PlanPrepared,
+    AdmissionRefused,
+    OperationInProgress,
 }
 
 /// A time of the monotonic clock with its clock domain and its boot. A
@@ -401,6 +466,7 @@ impl Default for ControllerState {
             schema_version: CONTROLLER_STATE_VERSION,
             policy: PolicyState::default(),
             schedule: None,
+            scheduled_eviction_history: Vec::new(),
             disk_incidents: Vec::new(),
             memory_incident: None,
             outstanding: None,
@@ -1177,6 +1243,8 @@ pub struct ControllerStatus {
     pub degraded: Vec<String>,
     /// Whether the controller asked the runtime to reduce optional work.
     pub optional_work_reduced: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheduled_eviction_history: Vec<ScheduleEvent>,
 }
 
 /// The standing of one trigger, for the authority source of the

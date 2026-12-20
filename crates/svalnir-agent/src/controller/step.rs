@@ -30,8 +30,8 @@ use svalnir_core::policy::{
     CleanupCandidate, Cooldown, CooldownCause, CooldownStatus, DecisionReason, DiskEvaluation,
     DiskIncident, DiskSnapshot, EvaluationContext, Explanation, ForceEscalation, GrantBasis,
     MemoryEvaluation, PolicyId, ProtectionContext, ReasonDetail, RuleAllowance, RuleReadiness,
-    SessionProcessCandidate, TriggerState, VolumeTrigger, WorkUsage, evaluate_disk_guard,
-    evaluate_memory_guard, plan_cleanup, plan_intervention,
+    SessionProcessCandidate, TriggerState, VolumeEvidence, VolumeTrigger, WorkUsage,
+    evaluate_disk_guard, evaluate_memory_guard, plan_cleanup, plan_intervention,
 };
 use svalnir_core::quantity::{Bytes, EntryCount, Nanoseconds};
 use svalnir_core::rule::{Rule, RuleMode, RuleRef, RuleRefusal};
@@ -2218,13 +2218,8 @@ impl<'a> Run<'a> {
         if let Some(id) = self.state.scheduled_incident() {
             incidents.push(self.open_budget(id, PolicyId::DiskGuard));
         }
-        let startup_capacity = disk.and_then(|view| {
-            let trigger =
-                view.evaluation.volumes.iter().find(|trigger| {
-                    trigger.selector == "startup-data" && trigger.evidence.usable
-                })?;
-            Some((trigger.level, trigger.available?))
-        });
+        let startup_capacity =
+            VolumeEvidence::startup_capacity(&self.input.observations.volumes, &self.context());
         StepOutput {
             startup_capacity,
             state: self.state,

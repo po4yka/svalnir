@@ -2576,3 +2576,64 @@ fn a_scheduled_eviction_reaches_the_coordinator_once_with_spare_capacity() {
     assert_eq!(bench.notes.1.lock().unwrap().len(), 1);
     assert!(restarted.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn startup_capacity_without_guard_volumes_controls_alerts_and_scheduled_readings_only() {
+    use crate::controller::tests::support::activated;
+    use crate::notify::{CenterAuthorization, NoticeKind, fake::FakeCenter};
+    use crate::store::Store;
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.text = config_text(&[
+        (
+            "[disk_guard]\nenabled = true",
+            "[disk_guard]\nenabled = false",
+        ),
+        ("volumes = [\"startup-data\"]", "volumes = []"),
+        ("warn_below = \"20GiB\"", "warn_below = \"24GiB\""),
+    ]);
+    bench.text.push_str("\n[scan]\nscheduled_root='~/builds'\n");
+    let root = bench.home.join("builds");
+    fs::create_dir(&root).unwrap();
+    let control = bench.file("untouched");
+    bench.write_authority(&activated(&bench.text, &bench.registry));
+    let center = FakeCenter::new(CenterAuthorization::Authorized);
+    bench.center = Some(center.clone());
+    let mut driver = bench.start();
+    let sample = |gib: u64| bench.sample(gib * GIBIBYTE, PressureState::Normal, Vec::new());
+    let mut ambiguous = sample(40);
+    ambiguous
+        .observations
+        .volumes
+        .push(volume(Some(40 * GIBIBYTE), bench.clock.now()));
+    driver.tick(Some(ambiguous));
+    assert!(!driver.finish_scheduled_check());
+    let old = sample(40);
+    bench.clock.advance(11 * SECOND);
+    driver.tick(Some(old));
+    assert!(!driver.finish_scheduled_check());
+    for (gib, expected) in [
+        (22, NoticeKind::DiskSpaceLow),
+        (1, NoticeKind::DiskSpaceCritical),
+    ] {
+        bench.clock.advance(SAMPLE);
+        driver.tick(Some(sample(gib)));
+        assert!(!driver.finish_scheduled_check());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !center.with(|state| state.posted.iter().any(|notice| notice.kind == expected)) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    bench.clock.advance(SAMPLE);
+    driver.tick(Some(sample(40)));
+    assert!(driver.finish_scheduled_check());
+    let path = bench.state.join(crate::client::state::CATALOG_FILE_NAME);
+    let store = Store::open_read_only(&path).unwrap();
+    assert_eq!(store.scan_count().unwrap().get(), 1);
+    assert_eq!(driver.controller_state().policy.disk.volumes.len(), 0);
+    assert_eq!(driver.controller_state().disk_incidents.len(), 0);
+    assert!(bench.modes.lock().unwrap().is_empty());
+    assert!(control.exists());
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+}

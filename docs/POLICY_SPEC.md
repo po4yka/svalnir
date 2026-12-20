@@ -178,6 +178,8 @@ A size limit preserves the newest scan and the newest complete scan for each roo
 ### Scheduled storage readings
 
 Only the active revision can start background work. A proposal file cannot start it.
+A single fresh reading of the startup data volume controls disk alerts and the capacity check for scheduled work. This check applies even when the disk guard is off and its volume list is empty. Missing, stale or ambiguous readings cannot start scheduled work. The volume list still limits eviction authority.
+
 These optional keys belong to `[scan]`. Each is independent of deletion authority.
 
 | Key | Accepted value | If absent |

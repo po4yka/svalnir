@@ -27,6 +27,45 @@ pub struct VolumeEvidence {
     pub available: Observation<Bytes>,
 }
 
+impl VolumeEvidence {
+    fn usable(
+        &self,
+        context: &EvaluationContext<'_>,
+        max_age: Nanoseconds,
+    ) -> Result<Usable<'_, Bytes>, EvidenceProblem> {
+        let scope = Scope::volume(self.identity.volume_id.clone());
+        assess(
+            &self.available,
+            &metric::DISK_AVAILABLE_BYTES,
+            ScopeCheck::Exact(&scope),
+            context.clock,
+            max_age,
+        )
+    }
+
+    pub fn startup_capacity(
+        volumes: &[Self],
+        context: &EvaluationContext<'_>,
+    ) -> Option<(CapacityLevel, Bytes)> {
+        if volumes.len() > MAX_VOLUMES {
+            return None;
+        }
+        let mut matches = volumes
+            .iter()
+            .filter(|volume| volume.selector.as_str() == "startup-data");
+        let startup = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let age = nanoseconds(context.config.agent().decision_sample_max_age);
+        let available = *startup.usable(context, age).ok()?.value;
+        Some((
+            CapacityLevel::of(context.config.disk_guard(), available),
+            available,
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleReadiness {
@@ -315,15 +354,15 @@ struct Thresholds<'a> {
     max_gap: Nanoseconds,
 }
 
-impl Thresholds<'_> {
-    fn level(&self, available: Bytes) -> CapacityLevel {
-        if available < self.guard.emergency_below {
+impl CapacityLevel {
+    fn of(guard: &DiskGuard, available: Bytes) -> Self {
+        if available < guard.emergency_below {
             CapacityLevel::Emergency
-        } else if available < self.guard.reclaim_below {
+        } else if available < guard.reclaim_below {
             CapacityLevel::Reclaim
-        } else if available < self.guard.warn_below {
+        } else if available < guard.warn_below {
             CapacityLevel::Warning
-        } else if available < self.guard.recover_above {
+        } else if available < guard.recover_above {
             CapacityLevel::AboveWarning
         } else {
             CapacityLevel::AtRecoveryTarget
@@ -559,14 +598,7 @@ fn evaluate_volume(
             return blocked_volume(thresholds, prior, None, report, &problem);
         }
     };
-    let scope: Scope = Scope::volume(evidence.identity.volume_id.clone());
-    let usable = match assess(
-        &evidence.available,
-        &metric::DISK_AVAILABLE_BYTES,
-        ScopeCheck::Exact(&scope),
-        context.clock,
-        thresholds.max_age,
-    ) {
+    let usable = match evidence.usable(context, thresholds.max_age) {
         Ok(usable) => usable,
         Err(problem) => {
             let report: EvidenceReport =
@@ -685,7 +717,7 @@ fn measured_volume(
         mount_id: Some(evidence.identity.mount_id.clone()),
         domain_verified: known.is_some(),
         domain: known,
-        level: thresholds.level(available),
+        level: CapacityLevel::of(guard, available),
         state,
         available: Some(available),
         evidence: evidence_report(&evidence.available, context.clock, None),

@@ -34,7 +34,7 @@ pub fn child_containing(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 /// The children of `summary` that contain a target of an operation of
-/// `operations` that settled, that was admitted after the scan started, and
+/// `operations` that settled, whose effects can overlap or follow the scan, and
 /// that is not in `handled`. Each such operation is added to `handled`.
 pub fn stale_children<S: std::hash::BuildHasher>(
     summary: &ScanSummary,
@@ -42,9 +42,9 @@ pub fn stale_children<S: std::hash::BuildHasher>(
     handled: &mut std::collections::HashSet<String, S>,
 ) -> BTreeSet<PathBuf> {
     let started: SystemTime = summary
-        .finished_at
-        .checked_sub(summary.elapsed.unwrap_or_default())
-        .unwrap_or(summary.finished_at);
+        .elapsed
+        .and_then(|elapsed| summary.finished_at.checked_sub(elapsed))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut stale: BTreeSet<PathBuf> = BTreeSet::new();
     let rows = std::cell::LazyCell::new(|| {
         summary
@@ -59,7 +59,9 @@ pub fn stale_children<S: std::hash::BuildHasher>(
             operation.phase,
             OperationPhase::Pending | OperationPhase::Running
         );
-        if !settled || operation.admitted_at < started || handled.contains(&operation.operation_id)
+        if !settled
+            || operation.effects_through.is_some_and(|end| end < started)
+            || handled.contains(&operation.operation_id)
         {
             continue;
         }
@@ -275,7 +277,9 @@ impl AppModel {
         }
         if let Loadable::Ready(snapshot) = &self.cleanup
             && history.operations.iter().any(|operation| {
-                operation.admitted_at >= snapshot.captured_at
+                operation
+                    .effects_through
+                    .is_none_or(|end| end >= snapshot.captured_at)
                     && !matches!(
                         operation.phase,
                         OperationPhase::Pending | OperationPhase::Running
@@ -468,6 +472,7 @@ mod tests {
             phase,
             state_text: String::new(),
             admitted_at: SystemTime::UNIX_EPOCH + Duration::from_secs(admitted),
+            effects_through: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(admitted)),
             trigger: "manual".to_owned(),
             automatic: false,
             origin: "gui".to_owned(),
@@ -520,6 +525,29 @@ mod tests {
         assert!(!handled.contains("op-3"));
         // An operation counts one time.
         assert!(stale_children(&summary(), &operations, &mut handled).is_empty());
+    }
+
+    #[test]
+    fn a_cleanup_that_spans_the_scan_invalidates_its_child() {
+        let mut op = operation("overlap", OperationPhase::Completed, 900, &["/r/a/removed"]);
+        op.effects_through = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_010));
+        let dirty = stale_children(&summary(), &[op], &mut HashSet::new());
+        assert_eq!(dirty, BTreeSet::from([PathBuf::from("/r/a")]));
+    }
+
+    #[test]
+    fn unknown_completion_and_the_start_boundary_are_conservative() {
+        for end in [
+            None,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(990)),
+        ] {
+            let mut op = operation("edge", OperationPhase::Completed, 900, &["/r/b/item"]);
+            op.effects_through = end;
+            assert_eq!(
+                stale_children(&summary(), &[op], &mut HashSet::new()),
+                BTreeSet::from([PathBuf::from("/r/b")])
+            );
+        }
     }
 
     #[test]

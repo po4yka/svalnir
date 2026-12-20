@@ -1167,6 +1167,10 @@ fn saved_summary(root: &Path, saved: &SavedScan) -> ScanSummary {
     let children: Vec<ChildSize> = directories.chain(files).collect();
     let mut summary: ScanSummary = summarize(root, &saved.result, children, 0);
     summary.finished_at = system_time(saved.finished_at);
+    summary.elapsed = summary
+        .finished_at
+        .duration_since(system_time(saved.started_at))
+        .ok();
     summary.scan_id = Some(saved.scan_id.to_string());
     summary.saved = true;
     summary

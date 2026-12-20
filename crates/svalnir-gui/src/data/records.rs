@@ -831,6 +831,7 @@ pub struct OperationDetail {
     pub state_text: String,
     /// When the operation was admitted.
     pub admitted_at: SystemTime,
+    pub effects_through: Option<SystemTime>,
     /// The trigger class.
     pub trigger: String,
     /// Whether a guard started the operation.

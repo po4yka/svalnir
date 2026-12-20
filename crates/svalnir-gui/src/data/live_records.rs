@@ -1034,6 +1034,16 @@ fn operation_detail(
         phase: refine_phase(phase, &steps),
         state_text,
         admitted_at: system_time(operation.admitted_at()),
+        effects_through: operation
+            .target_results()
+            .iter()
+            .filter(|result| result.dispatch != svalnir_core::action::DispatchState::NotSubmitted)
+            .try_fold(system_time(operation.admitted_at()), |latest, result| {
+                result
+                    .evidence
+                    .observed_at
+                    .map(|time| latest.max(system_time(time)))
+            }),
         trigger: operation.trigger_class().as_str().to_owned(),
         automatic: operation.trigger_class().is_automatic(),
         origin: origin.role.as_str().to_owned(),

@@ -169,11 +169,24 @@ impl Store {
     /// Returns [`StoreError::InvalidRow`] when a stored field is outside the
     /// range of its core type, or a storage error.
     pub fn scans(&self, query: &ScanQuery) -> Result<Vec<ScanSummary>, StoreError> {
+        self.scan_page(query, None, 0)
+    }
+
+    pub fn scan_page(
+        &self,
+        query: &ScanQuery,
+        root: Option<&LosslessPath>,
+        offset: u32,
+    ) -> Result<Vec<ScanSummary>, StoreError> {
         let mut sql: String = String::from(
             "SELECT scan_id, root, started_unix_s, started_subsec_ns, finished_unix_s, \
              finished_subsec_ns, result_size FROM scan_record WHERE 1",
         );
         let mut parameters: Vec<Value> = Vec::new();
+        if let Some(root) = root {
+            sql.push_str(" AND root = ?");
+            parameters.push(Value::Blob(root.as_bytes().to_vec()));
+        }
         push_range(&mut sql, &mut parameters, "started", query.range);
         let order: &str = query.order.sql();
         sql.push_str(" ORDER BY started_unix_s ");
@@ -182,8 +195,9 @@ impl Store {
         sql.push_str(order);
         sql.push_str(", scan_id ");
         sql.push_str(order);
-        sql.push_str(" LIMIT ?");
+        sql.push_str(" LIMIT ? OFFSET ?");
         parameters.push(Value::Integer(i64::from(query.limit.get())));
+        parameters.push(Value::Integer(i64::from(offset)));
 
         let mut statement = self.connection.prepare_cached(&sql)?;
         let mut rows = statement.query(params_from_iter(parameters))?;

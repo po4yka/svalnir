@@ -25,8 +25,8 @@ use crate::store::{
     StoreOptions,
 };
 
-/// The number of the newest saved scans that [`newest_saved_scan`] reads.
-pub const SAVED_SCAN_SEARCH_LIMIT: u32 = 20;
+/// The page size of the search for the latest readable scan.
+const SAVED_SCAN_PAGE: u32 = 20;
 
 /// The context of the storage classifier: `home` (the home directory of the
 /// account record), `user`, and the search roots and the layouts of
@@ -455,7 +455,11 @@ pub fn saved_scan(store: &Store, scan_id: &ScanId) -> Result<Option<SavedScan>, 
     };
     let result: ScanResult = serde_json::from_str(&record.result_json)
         .ok()
-        .filter(|result: &ScanResult| result.schema_version == SCAN_RESULT_SCHEMA_VERSION)
+        .filter(|result: &ScanResult| {
+            result.schema_version == SCAN_RESULT_SCHEMA_VERSION
+                && result.scan_id == record.scan_id
+                && result.root == record.root
+        })
         .ok_or(SavedScanError::Unreadable)?;
     Ok(Some(SavedScan {
         scan_id: record.scan_id,
@@ -467,7 +471,7 @@ pub fn saved_scan(store: &Store, scan_id: &ScanId) -> Result<Option<SavedScan>, 
 }
 
 /// The newest saved scan of `store` with the schema version of this build,
-/// among the [`SAVED_SCAN_SEARCH_LIMIT`] newest records by start time. With
+/// in descending order of start time. With
 /// `root`, only a scan of that root counts (the bytes are compared). A
 /// record of another schema version or that does not decode is not read:
 /// there is no migration of a saved scan.
@@ -479,23 +483,25 @@ pub fn newest_saved_scan(
     store: &Store,
     root: Option<&LosslessPath>,
 ) -> Result<Option<SavedScan>, StoreError> {
-    let limit: QueryLimit = QueryLimit::new(SAVED_SCAN_SEARCH_LIMIT)?;
-    let summaries = store.scans(&ScanQuery::newest(limit))?;
-    Ok(summaries
-        .iter()
-        .filter(|summary| root.is_none_or(|root| summary.root.as_bytes() == root.as_bytes()))
-        .find_map(|summary| {
-            let record = store.scan(&summary.scan_id).ok()??;
-            let result: ScanResult = serde_json::from_str(&record.result_json).ok()?;
-            (result.schema_version == SCAN_RESULT_SCHEMA_VERSION).then_some(())?;
-            Some(SavedScan {
-                scan_id: record.scan_id,
-                root: record.root,
-                started_at: record.started_at,
-                finished_at: record.finished_at,
-                result,
-            })
-        }))
+    let query = ScanQuery::newest(QueryLimit::new(SAVED_SCAN_PAGE)?);
+    let mut offset = 0;
+    loop {
+        let page = store.scan_page(&query, root, offset)?;
+        for summary in &page {
+            match saved_scan(store, &summary.scan_id) {
+                Ok(Some(saved)) if saved.root == summary.root => return Ok(Some(saved)),
+                Err(SavedScanError::Store(error)) => return Err(error),
+                Ok(_) | Err(SavedScanError::Unreadable) => {}
+            }
+        }
+        if page.len() < SAVED_SCAN_PAGE as usize {
+            return Ok(None);
+        }
+        let Some(next) = offset.checked_add(SAVED_SCAN_PAGE) else {
+            return Ok(None);
+        };
+        offset = next;
+    }
 }
 
 #[cfg(test)]
@@ -598,6 +604,22 @@ mod tests {
             3_000,
             SCAN_RESULT_SCHEMA_VERSION - 1,
         );
+        for i in 0..24 {
+            saved(
+                &mut store,
+                &second,
+                &format!("recent_{i}"),
+                4_000 + i,
+                SCAN_RESULT_SCHEMA_VERSION,
+            );
+            saved(
+                &mut store,
+                &first,
+                &format!("incompatible_{i}"),
+                5_000 + i,
+                SCAN_RESULT_SCHEMA_VERSION - 1,
+            );
+        }
         let root = LosslessPath::from_path(&first).unwrap();
         let newest = super::newest_saved_scan(&store, Some(&root))
             .unwrap()
@@ -605,7 +627,7 @@ mod tests {
         assert_eq!(newest.scan_id.as_str(), "scan_old");
         assert_eq!(newest.finished_at.unix_seconds(), 1_001);
         let any = super::newest_saved_scan(&store, None).unwrap().unwrap();
-        assert_eq!(any.scan_id.as_str(), "scan_other_root");
+        assert_eq!(any.scan_id.as_str(), "recent_23");
     }
 
     #[test]

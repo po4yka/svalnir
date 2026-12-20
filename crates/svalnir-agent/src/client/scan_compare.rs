@@ -162,8 +162,17 @@ pub fn saved_scan_list(
     store: &Store,
     limit: QueryLimit,
 ) -> Result<Vec<SavedScanEntry>, StoreError> {
+    saved_scan_page(store, limit, None, 0)
+}
+
+pub fn saved_scan_page(
+    store: &Store,
+    limit: QueryLimit,
+    root: Option<&LosslessPath>,
+    offset: u32,
+) -> Result<Vec<SavedScanEntry>, StoreError> {
     let mut entries: Vec<SavedScanEntry> = Vec::new();
-    for summary in store.scans(&ScanQuery::newest(limit))? {
+    for summary in store.scan_page(&ScanQuery::newest(limit), root, offset)? {
         if let Some(entry) = load(store, &summary.scan_id)?.entry() {
             entries.push(entry);
         }

@@ -373,6 +373,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         } else if finished {
             self.ledger.release_unknown(operation.operation_id());
         }
+        let effects = self.journal.resource_effects(operation.operation_id());
+        let degraded_recording = !written || effects.is_err();
+        let resource_effects = effects.unwrap_or_default();
         self.board.publish(OperationView {
             stop: stop_fence.then_some(StopView {
                 reason: StopReason::Canceled,
@@ -384,9 +387,9 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             }),
             operation,
             phase: Phase::Finished,
-            resource_effects: Vec::new(),
-            work: WorkTotals::default(),
-            degraded_recording: false,
+            work: WorkTotals::recorded(&resource_effects).unwrap_or_default(),
+            resource_effects,
+            degraded_recording,
         });
         written
     }

@@ -496,3 +496,64 @@ fn a_clean_stop_releases_the_registration_and_needs_no_reconciliation() {
             .released
     );
 }
+
+#[test]
+fn restarting_with_an_unsaved_result_keeps_durable_work_and_retries_only_the_record() {
+    let (mut bench, mut coordinator, operation_id) = admitted_cleanup();
+    bench.fail(FailPoint::RecordOperation);
+    let original = run(&mut coordinator, &bench.clock, &operation_id);
+    assert!(original.degraded_recording);
+    assert_eq!(original.work.removed_entries.get(), 2);
+    drop(coordinator);
+    let effects = open_journal(&bench.tree.database)
+        .resource_effects(&operation_id)
+        .unwrap();
+    assert_eq!(
+        svalnir_core::action::WorkTotals::recorded(&effects),
+        Some(original.work)
+    );
+    let replacement = bench.tree.file("a");
+    let mut coordinator = bench.start();
+    coordinator.step();
+    let pending = coordinator.operation(&operation_id).unwrap().unwrap();
+    assert!(coordinator.reconciliation_pending());
+    assert!(pending.degraded_recording);
+    assert_eq!(pending.work, original.work);
+    assert_eq!(pending.resource_effects, effects);
+    bench.heal();
+    coordinator.step();
+    let recovered = coordinator.operation(&operation_id).unwrap().unwrap();
+    assert!(!coordinator.reconciliation_pending());
+    assert!(!recovered.degraded_recording);
+    assert_eq!(recovered.operation.state(), &OperationState::Completed);
+    assert_eq!(recovered.work, original.work);
+    assert_eq!(recovered.resource_effects, effects);
+    assert_eq!(bench.intents(), 2);
+    assert!(replacement.exists());
+}
+
+#[test]
+fn an_unreadable_effect_does_not_mask_a_recovered_result_or_claim_exact_work() {
+    let (mut bench, mut coordinator, operation_id) = admitted_cleanup();
+    bench.fail(FailPoint::RecordOperation);
+    run(&mut coordinator, &bench.clock, &operation_id);
+    drop(coordinator);
+    bench.heal();
+    let database = rusqlite::Connection::open(&bench.tree.database).unwrap();
+    assert_eq!(
+        database
+            .execute("UPDATE operation_effect SET content = '{}'", [])
+            .unwrap(),
+        1
+    );
+    drop(database);
+    let mut coordinator = bench.start();
+    coordinator.step();
+    let recovered = coordinator.operation(&operation_id).unwrap().unwrap();
+    assert!(!coordinator.reconciliation_pending());
+    assert!(recovered.degraded_recording);
+    assert_eq!(recovered.operation.state(), &OperationState::Completed);
+    assert!(!recovered.work.exact);
+    assert!(recovered.resource_effects.is_empty());
+    assert_eq!(bench.intents(), 2);
+}

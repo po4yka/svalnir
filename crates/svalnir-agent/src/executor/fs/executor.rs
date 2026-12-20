@@ -519,7 +519,11 @@ impl FsExecutor {
                     charge: step.file().charge,
                     tree_digest: step.file().tree_digest.as_ref(),
                     hard_links: tree_hard_links(class, &step.file().hard_links),
-                    refuse_repositories: *class == ActionClass::EvictRegenerableData,
+                    refuse_repositories: *class == ActionClass::EvictRegenerableData
+                        || located
+                            .path
+                            .split(|b| *b == b'/')
+                            .any(|part| part.eq_ignore_ascii_case(b".Trash")),
                     admitted: &step.file().repositories,
                 };
                 match remove_tree(

@@ -534,6 +534,8 @@ pub struct CleanExplainArgs {
 
 #[derive(Debug, Args)]
 pub struct CleanPlanArgs {
+    #[arg(long, help="Review the local Trash for permanent removal. Select listed names with --entry NAME.", conflicts_with_all=["scan","profile","rule","duplicates"])]
+    pub trash: bool,
     /// Identifier of the scan that supplies the candidates. The `trash` and
     /// `permanent` modes require it. The `evict` and `owner` modes read no
     /// scan: their candidates come from the rule.

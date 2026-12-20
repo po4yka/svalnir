@@ -224,7 +224,7 @@ fn stop_path(environment: &Environment, target: &StopKey) -> Result<PathBuf, Err
 
 /// Writes a document beside its final name and renames it, so a reader
 /// never sees a part of it. The file is readable only by its owner.
-fn write_document<T: Serialize>(
+pub(super) fn write_document<T: Serialize>(
     environment: &Environment,
     path: &Path,
     document: &T,
@@ -286,7 +286,7 @@ fn write_file<T: Serialize>(path: &Path, document: &T) -> Result<(), ErrorBody> 
 /// Reads a document. `Ok(None)` when the file does not exist. A document
 /// of a different version is the error of `other_version`; no field of it
 /// is read.
-fn read_document<T: for<'de> Deserialize<'de>>(
+pub(super) fn read_document<T: for<'de> Deserialize<'de>>(
     path: &Path,
     other_version: impl FnOnce() -> ErrorBody,
 ) -> Result<Option<T>, ErrorBody> {

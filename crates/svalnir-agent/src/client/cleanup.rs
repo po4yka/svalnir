@@ -60,6 +60,7 @@ pub mod duplicates;
 pub mod exclusions;
 pub mod explain;
 pub mod profile;
+pub mod review;
 pub mod summary;
 pub mod trash;
 pub mod uninstall;

@@ -89,6 +89,9 @@ pub(crate) fn option_not_accepted() -> ErrorBody {
 ///
 /// Returns `option_not_accepted`.
 pub(crate) fn check_plan_options(arguments: &crate::cli::CleanPlanArgs) -> Result<(), ErrorBody> {
+    if arguments.trash && arguments.mode != crate::cli::CleanMode::Permanent {
+        return Err(option_not_accepted());
+    }
     let evict: bool = arguments.mode == crate::cli::CleanMode::Evict;
     // A preset with no `--rule` can select `project.dependency-directory`.
     let preset_rules: bool = evict && arguments.rule.is_none() && arguments.profile.is_some();

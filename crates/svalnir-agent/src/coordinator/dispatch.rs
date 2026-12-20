@@ -912,6 +912,23 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if self.rule_check_refused(active, step, (charge, charged), rule, (binding, use_path))? {
             return Ok(true);
         }
+        if step.action_class == ActionClass::DeleteSelectedFiles
+            && self
+                .authority
+                .protected_locations()
+                .home_directory()
+                .is_some_and(|home| use_path.starts_with(home.join(".Trash")))
+        {
+            let reason = match self.authority.unit_use(use_path) {
+                UnitUse::NotInUse => None,
+                UnitUse::InUse { .. } => Some((code::UNIT_IN_USE, ErrorFamily::Eligibility)),
+                UnitUse::Unknown { .. } => Some((code::UNIT_USE_UNKNOWN, ErrorFamily::Evidence)),
+            };
+            if let Some((code, family)) = reason {
+                self.end_refused(active, step, (charge, charged), code, family)?;
+                return Ok(true);
+            }
+        }
         if active.principal.role == svalnir_core::action::ClientRole::CodingAgent
             && step.action_class == ActionClass::MoveToTrash
             && let TargetBinding::File(file) = binding

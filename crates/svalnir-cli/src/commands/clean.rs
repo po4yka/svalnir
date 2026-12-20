@@ -482,11 +482,12 @@ fn build(
 fn list_candidates(
     scan: &ScanResult,
     mode: CleanMode,
+    local_trash: bool,
     invocation: &mut Invocation<'_>,
 ) -> Result<ExitStatus, CommandFailure> {
     let root: RootRecord = root_record(scan)?;
     let listed: Selection = select(scan, &root, mode, "candidate", invocation.environment, None)?;
-    let view = selection::CandidatesView::new(
+    let mut view = selection::CandidatesView::new(
         scan.scan_id.clone(),
         if mode == CleanMode::Permanent {
             "permanent"
@@ -496,6 +497,24 @@ fn list_candidates(
         &listed.entries,
         listed.stale,
     );
+    if local_trash {
+        let mut saved = scan.clone();
+        let eligible: BTreeSet<_> = listed.entries.iter().map(|entry| &entry.path).collect();
+        saved.largest_files.retain(|f| eligible.contains(&f.path));
+        saved
+            .largest_directories
+            .retain(|f| eligible.contains(&f.path));
+        let path = invocation
+            .environment
+            .plan_directory()?
+            .join("trash-review.json");
+        plan_store::write_document(
+            invocation.environment,
+            &path,
+            &(plan_store::DOCUMENT_VERSION, &saved),
+        )?;
+        view.note = "No plan was made. Select top-level names with clean plan --mode permanent --trash --entry NAME. Permanent removal cannot be undone.";
+    }
     invocation.emit(Kind::Report, &view, selection::CandidatesView::render)?;
     Ok(selection::NO_ENTRY_STATUS)
 }
@@ -547,6 +566,10 @@ pub(crate) fn plan(
         .as_deref()
         .map(|name| super::evict::preset(name, None))
         .transpose()?;
+    if arguments.trash {
+        let scan = trash_review(arguments, invocation.environment)?;
+        return plan_scan(arguments, invocation, scan, None);
+    }
     let Some(scan_text) = arguments.scan.as_deref() else {
         return Err(ErrorBody::new(
             "scan_required",
@@ -559,17 +582,71 @@ pub(crate) fn plan(
     };
     let environment: &Environment = invocation.environment;
     let scan: ScanResult = super::scan::load_scan(scan_text, environment)?;
+    plan_scan(arguments, invocation, scan, preset.as_ref())
+}
+
+fn trash_error(code: &'static str) -> ErrorBody {
+    ErrorBody::new(
+        code,
+        ErrorFamily::Evidence,
+        ErrorStage::Storage,
+        format!(
+            "Trash review failed ({code}). Check Full Disk Access and list the local Trash again with clean plan --mode permanent --trash. No item was removed."
+        ),
+    )
+}
+
+fn trash_review(
+    arguments: &CleanPlanArgs,
+    environment: &Environment,
+) -> Result<ScanResult, ErrorBody> {
+    use svalnir_agent::client::cleanup::review::{list_trash, trash_root};
+    let gate =
+        super::scan::consent_gate(environment).ok_or_else(|| trash_error("home_not_known"))?;
+    let path = environment.plan_directory()?.join("trash-review.json");
     if arguments.entries.is_empty() {
-        return list_candidates(&scan, arguments.mode, invocation);
+        let id = ScanId::new(session::new_id("trash")).map_err(|_| session::identity_error())?;
+        let scan = list_trash(&gate, id, &svalnir_agent::scan::CancellationToken::new())
+            .map_err(trash_error)?;
+
+        return Ok(scan);
     }
-    let named: BTreeSet<LosslessPath> = selection::named_entries(
-        // The scan root is the cleanup root and never a target.
-        &recorded_paths(&scan)
-            .filter(|path| *path != &scan.root)
-            .collect::<Vec<&LosslessPath>>(),
-        &arguments.entries,
-        environment,
-    )?;
+    let root = trash_root(&gate).map_err(trash_error)?;
+    let missing = || trash_error("trash_review_required");
+    let (version, scan): (u32, ScanResult) =
+        plan_store::read_document(&path, missing)?.ok_or_else(missing)?;
+    if version != plan_store::DOCUMENT_VERSION
+        || scan.root != root
+        || scan.schema_version != svalnir_agent::scan::SCAN_RESULT_SCHEMA_VERSION
+    {
+        return Err(missing());
+    }
+    Ok(scan)
+}
+
+fn plan_scan(
+    arguments: &CleanPlanArgs,
+    invocation: &mut Invocation<'_>,
+    scan: ScanResult,
+    preset: Option<&SelectionPreset>,
+) -> Result<ExitStatus, CommandFailure> {
+    let environment = invocation.environment;
+    if arguments.entries.is_empty() {
+        return list_candidates(&scan, arguments.mode, arguments.trash, invocation);
+    }
+    let named: BTreeSet<LosslessPath> = if arguments.trash {
+        svalnir_agent::client::cleanup::review::named_trash_entries(&scan, &arguments.entries)
+            .map_err(trash_error)?
+    } else {
+        selection::named_entries(
+            // The scan root is the cleanup root and never a target.
+            &recorded_paths(&scan)
+                .filter(|path| *path != &scan.root)
+                .collect::<Vec<&LosslessPath>>(),
+            &arguments.entries,
+            environment,
+        )?
+    };
     let host: Host = Host::open()?;
     let now: Now = Now::read(&host)?;
     let mut journal: OperationJournal = session::open_journal(environment)?;
@@ -587,6 +664,23 @@ pub(crate) fn plan(
         environment,
         Some(&named),
     )?;
+    if arguments.trash {
+        if !chosen.stale.is_empty() || chosen.entries.len() != named.len() {
+            return Err(trash_error("trash_entry_changed").into());
+        }
+        let source = environment.seams.discovery_environment();
+        for path in &named {
+            if let Some(code) = source
+                .unit_use(session::current_uid(), &path.to_path_buf())
+                .refusal()
+            {
+                return Err(trash_error(code).into());
+            }
+        }
+        if let Some(refusal) = repository_refusals(named.iter()).first() {
+            return Err(trash_error(refusal.code).into());
+        }
+    }
     let outcome: PlanOutcome = build(
         environment,
         &now,
@@ -597,7 +691,7 @@ pub(crate) fn plan(
             policy_revision: &active.revision.revision_id,
             mode: arguments.mode,
             entries: &chosen.entries,
-            preset: preset.as_ref(),
+            preset,
         },
     )?;
     selection::refuse_protected(&outcome)?;
@@ -956,6 +1050,9 @@ pub(crate) fn apply(
         Some(journal) => apply::existing_operation(journal, &plan_id)?.is_some(),
         None => false,
     };
+    if !applied_before && environment.home.as_ref().is_some_and(|home| stored.plan.targets.iter().any(|t|matches!(&t.binding,TargetBinding::File(f) if f.root_path.to_path_buf()==home.join(".Trash")))) && !environment.seams.full_disk_access().opens_gated_areas(){
+        return Err(trash_error("consent_required").into());
+    }
     let unusable: Option<&'static str> = match stored.document_state {
         DocumentState::NotReadable => Some(
             "the plan document of this client cannot be read; prepare a new plan; the command made no change",

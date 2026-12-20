@@ -874,6 +874,18 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 plan_id,
             )));
         };
+        if request.principal.role == svalnir_core::action::ClientRole::CodingAgent
+            && matches!(
+                mode,
+                PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Permanent)
+            )
+        {
+            return Err(Box::new(admission_error(
+                "coding_agent_not_permitted",
+                ErrorFamily::Authority,
+                plan_id,
+            )));
+        }
         // Milestone 2 calls no helper.
         if !matches!(plan.executor, ExecutorRole::User) {
             return Err(Box::new(admission_error(

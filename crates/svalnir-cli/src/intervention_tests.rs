@@ -3860,3 +3860,6 @@ fn enabling_a_scheduled_guard_also_requires_schedule_acceptance() {
         "xcode.inactive-derived-data"
     );
 }
+
+#[cfg(debug_assertions)]
+mod trash_review;

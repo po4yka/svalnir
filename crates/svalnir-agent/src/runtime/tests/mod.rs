@@ -1849,6 +1849,52 @@ fn run_to_the_end_of_the_window(bench: &Bench, driver: &mut Driver) {
 }
 
 #[test]
+fn a_wake_without_a_sample_discards_old_measurements_until_collection_resumes() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.seed_authority();
+    let mut driver = bench.start();
+    run_to_the_end_of_the_window(&bench, &mut driver);
+    bench.clock.slept.store(true, Ordering::SeqCst);
+    driver.tick(None);
+    assert!(
+        bench
+            .status()
+            .degraded
+            .iter()
+            .any(|reason| reason == "no_sample")
+    );
+    assert!(driver.controller_state().outstanding.is_none());
+    assert_eq!(bench.modes.lock().unwrap().len(), 0);
+    bench.clock.advance(SAMPLE);
+    driver.tick(Some(bench.sample(
+        5 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    assert_eq!(phase(&driver, Guard::Disk), GuardPhase::Qualifying);
+    assert!(
+        !bench
+            .status()
+            .degraded
+            .iter()
+            .any(|reason| reason == "no_sample")
+    );
+}
+
+#[test]
+fn a_wake_seen_by_both_sources_advances_the_clock_only_once_per_tick() {
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.seed_authority();
+    let mut driver = bench.start();
+    let mut sample = bench.sample(5 * GIBIBYTE, PressureState::Normal, Vec::new());
+    sample.woke = true;
+    bench.clock.slept.store(true, Ordering::SeqCst);
+    driver.tick(Some(sample));
+    assert_eq!(bench.clock.discontinuities.load(Ordering::SeqCst), 1);
+    assert_eq!(phase(&driver, Guard::Disk), GuardPhase::Qualifying);
+}
+
+#[test]
 fn the_first_sample_after_a_wake_does_not_complete_a_window() {
     let mut bench = Bench::new(TestClock::fixed(), validated_registry());
     bench.seed_authority();

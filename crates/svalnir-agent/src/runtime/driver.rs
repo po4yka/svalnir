@@ -1239,19 +1239,34 @@ impl Driver {
             .is_some_and(|footprint| footprint > self.settings.self_budget);
     }
 
-    /// Takes a new sample: the observations replace the earlier ones, and
-    /// a wake discards what the time before the sleep supported. Returns
-    /// whether the sample reported a wake: a clock reading from before
-    /// this call then has the continuity generation of before the sleep.
-    fn take_sample(&mut self, sample: Sample, time: &TimeReading) -> bool {
-        let woke: bool = sample.woke;
-        self.last_sample_at = Some(time.clock.now);
-        if sample.woke {
-            // The windows start again, and a candidate set from before
-            // the sleep is not a fresh check.
-            self.clock.mark_discontinuity();
-            self.observations.candidates = None;
+    fn reset_candidates(&mut self) {
+        self.observations.candidates = None;
+        self.candidates.reset();
+        if let Some(run) = &mut self.state.schedule {
+            run.preparing = None;
         }
+    }
+
+    fn observe_wake(&mut self, sample: Option<&Sample>) -> bool {
+        if !self.clock.observe_continuity() {
+            if !sample.is_some_and(|value| value.woke) {
+                return false;
+            }
+            self.clock.mark_discontinuity();
+        }
+        self.reset_candidates();
+        self.observations = Observations::default();
+        self.last_sample_at = None;
+        self.last_status_at = None;
+        self.startup_capacity = None;
+        self.has_sample = false;
+        self.sample_degraded.clear();
+        self.authority.records().control_plane = None;
+        true
+    }
+
+    fn take_sample(&mut self, sample: Sample, time: &TimeReading) {
+        self.last_sample_at = Some(time.clock.now);
         let candidates = self.observations.candidates.take();
         self.observations = sample.observations;
         self.notifier.pressure(
@@ -1266,7 +1281,6 @@ impl Driver {
         self.sample_degraded = sample.degraded;
         self.has_sample = true;
         self.authority.records().control_plane = sample.control_plane;
-        woke
     }
 
     fn connect_history(&mut self, now: MonotonicNanos) {
@@ -1289,11 +1303,8 @@ impl Driver {
         };
         // A sleep of the host that the clock finds between two ticks is
         // known before the next collection reports it.
-        let mut discontinuity: bool = self.clock.observe_continuity();
-        if discontinuity {
-            self.observations.candidates = None;
-        }
-        let Some(mut time) = self.clock.now() else {
+        let discontinuity = self.observe_wake(sample.as_ref());
+        let Some(time) = self.clock.now() else {
             return NOTHING;
         };
         // The authority record is read before the coordinator dispatches
@@ -1313,17 +1324,7 @@ impl Driver {
         let has_new_sample: bool = sample.is_some();
         let sleep = sample.as_ref().and_then(|sample| sample.sleep_time.clone());
         if let Some(sample) = sample {
-            discontinuity |= self.take_sample(sample, &time);
-        }
-        if discontinuity {
-            // The reading of before the discontinuity has the earlier
-            // continuity generation. The evaluation and the coordinator
-            // of this tick must not use it: each window starts again
-            // with the first sample after a wake.
-            let Some(after) = self.clock.now() else {
-                return NOTHING;
-            };
-            time = after;
+            self.take_sample(sample, &time);
         }
         if self.state.outstanding.is_some()
             && (has_new_sample || discontinuity || authority_changed)

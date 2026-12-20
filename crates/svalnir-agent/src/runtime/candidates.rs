@@ -244,7 +244,9 @@ impl RuleCandidateSource {
     pub(crate) fn wait_for_discovery(&mut self) -> Option<CandidateSet> {
         if let Some(worker) = self.worker.take() {
             let discovery: EvictionDiscovery = worker.handle.join().unwrap_or_default();
-            self.record(discovery, worker.started_at, true);
+            if !worker.cancel.is_cancelled() {
+                self.record(discovery, worker.started_at, true);
+            }
         }
         self.latest.clone()
     }
@@ -266,7 +268,7 @@ impl RuleCandidateSource {
             return;
         };
         let discovery: EvictionDiscovery = worker.handle.join().unwrap_or_default();
-        if &worker.scope == scope {
+        if &worker.scope == scope && !worker.cancel.is_cancelled() {
             self.record(discovery, worker.started_at, true);
         }
     }
@@ -363,7 +365,7 @@ impl CandidateSource for RuleCandidateSource {
             discovery_rules(config, worker.scheduled)?,
             host.user_exclusions,
         );
-        let applicable = worker.scope == scope;
+        let applicable = worker.scope == scope && !worker.cancel.is_cancelled();
         self.take_finished(&scope);
         if applicable {
             self.latest.clone()
@@ -453,6 +455,13 @@ impl CandidateSource for RuleCandidateSource {
         if let Some(worker) = &self.worker {
             worker.cancel.cancel();
         }
+    }
+
+    fn reset(&mut self) {
+        self.cancel();
+        self.latest = None;
+        self.known.clear();
+        self.scope = None;
     }
 
     fn cancel_optional(&mut self) {
@@ -570,6 +579,27 @@ mod tests {
                 config,
             })
             .map(|set| (set.complete, set.candidates.len()))
+    }
+
+    #[test]
+    fn a_reset_discards_cached_candidates_and_a_finished_unread_discovery() {
+        use std::time::{Duration, Instant};
+        let (_directory, mut source, volume) = source();
+        let config = approved();
+        count(&mut source, PreparationMode::Refresh, &volume, &config, 1);
+        assert_eq!(source.wait_for_discovery().unwrap().candidates.len(), 3);
+        count(&mut source, PreparationMode::Refresh, &volume, &config, 2);
+        let start = Instant::now();
+        while !source.worker.as_ref().unwrap().handle.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        source.reset();
+        assert!(source.take_ready(&config).is_none());
+        assert!(source.latest.is_none());
+        assert_eq!(source.known.len(), 0);
+        assert!(count(&mut source, PreparationMode::Refresh, &volume, &config, 3).is_none());
+        assert_eq!(source.wait_for_discovery().unwrap().candidates.len(), 3);
     }
 
     #[test]

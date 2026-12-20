@@ -129,6 +129,10 @@ pub trait CandidateSource: Send {
     /// and at a stop. The default is a source with no background work.
     fn cancel(&mut self) {}
 
+    fn reset(&mut self) {
+        self.cancel();
+    }
+
     /// Stops a discovery that runs now as optional work
     /// ([`PreparationMode::Refresh`]), and not the discovery of a disk
     /// incident ([`PreparationMode::IncidentDiscovery`]). The driver calls

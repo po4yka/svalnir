@@ -259,7 +259,7 @@
 117 crates/svalnir-agent/src/rules/producers/tests.rs
 75 crates/svalnir-agent/src/rules/projects/activity.rs
 92 crates/svalnir-agent/src/rules/projects/discover.rs
-118 crates/svalnir-agent/src/rules/projects/discover_tests.rs
+117 crates/svalnir-agent/src/rules/projects/discover_tests.rs
 91 crates/svalnir-agent/src/rules/projects/evidence_tests.rs
 32 crates/svalnir-agent/src/rules/projects/hard_link_tests.rs
 552 crates/svalnir-agent/src/rules/projects/inspect.rs
@@ -282,7 +282,7 @@
 56 crates/svalnir-agent/src/rules/worktrees/mod.rs
 96 crates/svalnir-agent/src/rules/worktrees/removal.rs
 65 crates/svalnir-agent/src/rules/worktrees/tests.rs
-338 crates/svalnir-agent/src/rules/xcode.rs
+336 crates/svalnir-agent/src/rules/xcode.rs
 12 crates/svalnir-agent/src/rules/xcode_orphan_tests.rs
 154 crates/svalnir-agent/src/runtime/candidates.rs
 389 crates/svalnir-agent/src/runtime/driver.rs

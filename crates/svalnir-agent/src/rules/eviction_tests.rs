@@ -1348,3 +1348,100 @@ fn a_guarded_location_is_found_by_text_and_by_identity() {
         assert!(guarded(&downloads.join("file")));
     }
 }
+
+mod planned_xcode {
+    use std::fs;
+    use std::sync::Arc;
+
+    use svalnir_core::action::TriggerClass;
+
+    use super::{PROJECT, UserTree, automatic_registry, month_later};
+    use crate::controller::tests::support::{activated, config_text};
+    use crate::controller::{AuthorityRecords, SharedAuthority};
+    use crate::coordinator::AuthoritySource as _;
+    use crate::rules::fixture::FixtureEnvironment;
+    use crate::rules::projects::UnitRecheck;
+    use crate::rules::{
+        XCODE_DERIVED_DATA_LAYOUT, XCODE_DERIVED_DATA_RULE_ID, XcodeDerivedDataRule,
+    };
+
+    fn authority(home: &UserTree) -> SharedAuthority {
+        let mut records = AuthorityRecords::new(home.principal, Box::new(automatic_registry()));
+        records.environment = Some(Arc::new(month_later()));
+        SharedAuthority::new(records)
+    }
+
+    fn check(home: &UserTree, authority: &SharedAuthority, trigger: &TriggerClass) -> UnitRecheck {
+        authority.unit_recheck(
+            &XcodeDerivedDataRule::new().unwrap().rule().reference,
+            Some(XCODE_DERIVED_DATA_LAYOUT),
+            &home.root,
+            &home.root.join(PROJECT).join("Build/Products"),
+            &[],
+            trigger,
+        )
+    }
+
+    #[test]
+    fn a_planned_xcode_unit_cannot_include_new_signing_material() {
+        let home = UserTree::with_project();
+        let authority = authority(&home);
+        let unit = home.root.join(PROJECT).join("Build/Products");
+        let recheck = || check(&home, &authority, &TriggerClass::Manual);
+        assert_eq!(recheck(), UnitRecheck::Passed);
+        fs::write(unit.join("Debug/App.app/identity.p12"), b"private").unwrap();
+        assert_eq!(recheck(), UnitRecheck::Refused("unit_layout_changed"));
+    }
+
+    #[test]
+    fn a_new_sibling_database_lock_or_missing_workspace_stops_eviction() {
+        let home = UserTree::with_project();
+        let authority = authority(&home);
+        let project = home.root.join(PROJECT);
+        let database = project.join("Build/Intermediates.noindex/XCBuildData/build.db");
+        let recheck = || check(&home, &authority, &TriggerClass::DiskPressure);
+        assert_eq!(recheck(), UnitRecheck::Passed);
+        let db = fs::File::open(&database).unwrap();
+        db.lock().unwrap();
+        assert_eq!(recheck(), UnitRecheck::Refused("producer_active"));
+        db.unlock().unwrap();
+        assert_eq!(recheck(), UnitRecheck::Passed);
+        fs::remove_file(home.base.join("src/App/App.xcodeproj/project.pbxproj")).unwrap();
+        assert_eq!(recheck(), UnitRecheck::Refused("unit_layout_changed"));
+    }
+
+    #[test]
+    fn a_scheduled_unit_needs_the_active_quiet_period_and_fresh_content_age() {
+        let home = UserTree::with_project();
+        let authority = authority(&home);
+        let scheduled = || check(&home, &authority, &TriggerClass::ScheduledEviction);
+        assert_eq!(scheduled(), UnitRecheck::Unknown("schedule_not_active"));
+        let schedule = "[disk_guard.schedule]\ninterval='1d'\nquiet_period='40d'\nbyte_limit='1MiB'\nunit_limit=1\napproved_rules=['test.cache']\n[memory_guard]";
+        let text = config_text(&[
+            ("[memory_guard]", schedule),
+            ("test.cache", XCODE_DERIVED_DATA_RULE_ID),
+        ]);
+        authority.records().state = Some(activated(&text, &automatic_registry()));
+        assert_eq!(
+            check(&home, &authority, &TriggerClass::DiskPressure),
+            UnitRecheck::Passed
+        );
+        assert_eq!(scheduled(), UnitRecheck::Refused("retention_not_elapsed"));
+        authority.records().environment = Some(Arc::new(FixtureEnvironment::days_later(45)));
+        assert_eq!(scheduled(), UnitRecheck::Passed);
+        let file = home
+            .root
+            .join(PROJECT)
+            .join("Build/Products/Debug/App.app/App");
+        let modified = std::time::SystemTime::now() + std::time::Duration::from_hours(35 * 24);
+        fs::File::open(file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(scheduled(), UnitRecheck::Refused("retention_not_elapsed"));
+        assert_eq!(
+            check(&home, &authority, &TriggerClass::Manual),
+            UnitRecheck::Refused("retention_not_elapsed")
+        );
+    }
+}

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use svalnir_core::action::Plan;
+use svalnir_core::action::{Plan, TriggerClass};
 use svalnir_core::authority::ActionGrant;
 use svalnir_core::config::UserLayout;
 use svalnir_core::grant::{
@@ -429,16 +429,32 @@ impl AuthoritySource for SharedAuthority {
         root: &std::path::Path,
         path: &std::path::Path,
         admitted: &[svalnir_core::action::AdmittedRepository],
+        trigger: &TriggerClass,
     ) -> UnitRecheck {
         // The reading of the filesystem and of the process table is
         // outside the critical section.
-        let (environment, principal, layouts, source) = {
+        let (environment, principal, layouts, source, quiet_period) = {
             let records = self.records();
+            let quiet_period = if *trigger == TriggerClass::ScheduledEviction {
+                let Some(schedule) = records
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.active.as_ref())
+                    .and_then(|active| active.scope.disk.schedule.as_ref())
+                    .filter(|schedule| schedule.approved_rules.contains(&rule.id))
+                else {
+                    return UnitRecheck::Unknown("schedule_not_active");
+                };
+                schedule.quiet_period
+            } else {
+                svalnir_core::quantity::Nanoseconds::ZERO
+            };
             (
                 records.environment.clone(),
                 records.principal,
                 records.project_layouts.clone(),
                 records.project_agents.clone(),
+                quiet_period,
             )
         };
         // One Paseo call for each check, only for the rule that has the
@@ -453,6 +469,24 @@ impl AuthoritySource for SharedAuthority {
             }
         });
         environment.map_or(UnitRecheck::Unknown("no_process_evidence"), |environment| {
+            if rule.id.as_str() == crate::rules::XCODE_DERIVED_DATA_RULE_ID
+                && layout == Some(crate::rules::XCODE_DERIVED_DATA_LAYOUT)
+                && admitted.is_empty()
+            {
+                let Ok(xcode) = crate::rules::XcodeDerivedDataRule::new() else {
+                    return UnitRecheck::Unknown("unit_recheck_unavailable");
+                };
+                if xcode.rule().reference != *rule {
+                    return UnitRecheck::Refused("unit_layout_changed");
+                }
+                return xcode.recheck_generated(
+                    principal,
+                    root,
+                    path,
+                    environment.as_ref(),
+                    quiet_period,
+                );
+            }
             environment.unit_recheck(
                 principal, rule, layout, root, path, &layouts, &agents, admitted,
             )
@@ -462,6 +496,7 @@ impl AuthoritySource for SharedAuthority {
 
 #[cfg(test)]
 mod tests {
+    use svalnir_core::action::TriggerClass;
     use svalnir_core::file::LosslessPath;
     use svalnir_core::id::{BootId, ProcessGenerationId};
     use svalnir_core::policy::{ControlPlaneProcess, ProtectionFact};
@@ -551,10 +586,8 @@ mod tests {
             attribution: svalnir_core::session::SessionAttribution::Detached,
             leftover: true,
         };
-        let limit = svalnir_core::policy::LeftoverLimit::for_target(
-            &svalnir_core::action::TriggerClass::Manual,
-            Some(&facts),
-        );
+        let limit =
+            svalnir_core::policy::LeftoverLimit::for_target(&TriggerClass::Manual, Some(&facts));
         assert!(limit.is_some());
         assert_eq!(
             authority.protection(std::slice::from_ref(&script), None),
@@ -620,10 +653,18 @@ mod tests {
             &root,
             &gone,
             &[],
+            &TriggerClass::Manual,
         );
         assert_eq!(calls(), 0);
         // Another rule never asks.
-        let _ = authority.unit_recheck(&rule("yarn.cache"), None, &root, &unit, &[]);
+        let _ = authority.unit_recheck(
+            &rule("yarn.cache"),
+            None,
+            &root,
+            &unit,
+            &[],
+            &TriggerClass::Manual,
+        );
         assert_eq!(calls(), 0);
         // The project rule asks once for a unit that is there.
         let _ = authority.unit_recheck(
@@ -632,6 +673,7 @@ mod tests {
             &root,
             &unit,
             &[],
+            &TriggerClass::Manual,
         );
         assert_eq!(calls(), 1);
     }

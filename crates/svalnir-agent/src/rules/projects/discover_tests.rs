@@ -934,7 +934,6 @@ fn the_environment_checks_a_unit_of_the_rule_only() {
         ),
         UnitRecheck::Absent
     );
-    // Another rule has no such check.
     let xcode = svalnir_core::rule::RuleRef {
         id: RuleId::new(crate::rules::XCODE_DERIVED_DATA_RULE_ID).unwrap(),
         revision: svalnir_core::id::RuleRevisionId::new("r1").unwrap(),
@@ -950,7 +949,7 @@ fn the_environment_checks_a_unit_of_the_rule_only() {
             &AgentListing::Off,
             &[]
         ),
-        UnitRecheck::Passed
+        UnitRecheck::Unknown("unit_recheck_unavailable")
     );
 }
 

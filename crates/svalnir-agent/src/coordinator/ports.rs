@@ -208,9 +208,11 @@ pub trait AuthoritySource: Debug {
         _root: &Path,
         _path: &Path,
         _admitted: &[svalnir_core::action::AdmittedRepository],
+        _trigger: &svalnir_core::action::TriggerClass,
     ) -> UnitRecheck {
         if rule.id.as_str() == crate::rules::projects::PROJECT_RULE_ID
             || crate::rules::clear::is_clear_rule(rule.id.as_str())
+            || rule.id.as_str() == crate::rules::XCODE_DERIVED_DATA_RULE_ID
             || layout == Some(crate::rules::XCODE_ORPHAN_LAYOUT)
         {
             UnitRecheck::Unknown("unit_recheck_unavailable")

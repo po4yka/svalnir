@@ -83,14 +83,16 @@ use svalnir_core::rule::{
 };
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
+use super::eviction::{DiscoveryEnvironment, bind_root};
 use super::git::{GitTool, GitToolProblem};
 use super::model::{
     DiscoveredCandidate, Discovery, DiscoveryCompletion, DiscoveryControl, DiscoveryError,
-    DiscoveryMode, DiscoveryScope, SkipReason,
+    DiscoveryLimits, DiscoveryMode, DiscoveryScope, SkipReason,
 };
 use super::native::is_locked_by_another_process;
 use super::nested_git::{RepositoryPolicy, SwiftPmCheckouts};
 use super::plist::{ProjectInfo, parse_project_info};
+use super::projects::UnitRecheck;
 use super::registry::RegistryError;
 use super::unit::{
     Assessment, Collector, ObjectKind, ObjectSnapshot, RecordRead, RootView, UnitUnderMeasurement,
@@ -98,7 +100,7 @@ use super::unit::{
     read_record, reason_of, target_evidence, walk_local,
 };
 use crate::platform::volume::{MountTable, MountTableSource};
-use crate::scan::EntryKind;
+use crate::scan::{CancellationToken, EntryKind};
 
 /// The identity of the rule.
 pub const XCODE_DERIVED_DATA_RULE_ID: &str = "xcode.inactive-derived-data";
@@ -644,9 +646,18 @@ enum Outcome {
     Stopped(DiscoveryCompletion),
 }
 
+fn split_generated_unit(relative: &Path) -> Option<(PathBuf, &'static Path)> {
+    let project = PathBuf::from(relative.components().next()?.as_os_str());
+    let unit = UNIT_PATHS
+        .into_iter()
+        .map(Path::new)
+        .find(|unit| project.join(unit).as_os_str() == relative.as_os_str())?;
+    Some((project, unit))
+}
+
 impl XcodeDerivedDataRule {
     /// Makes the rule with the declaration of this build.
-    pub(super) fn new() -> Result<Self, RegistryError> {
+    pub(crate) fn new() -> Result<Self, RegistryError> {
         Self::with_lock_probe(is_locked_by_another_process)
     }
 
@@ -695,6 +706,88 @@ impl XcodeDerivedDataRule {
     /// The checked declaration of the rule revision.
     pub fn rule(&self) -> &Rule {
         &self.rule
+    }
+
+    pub(crate) fn recheck_generated(
+        &self,
+        principal: svalnir_core::process::Uid,
+        root: &Path,
+        path: &Path,
+        environment: &dyn DiscoveryEnvironment,
+        quiet_period: Nanoseconds,
+    ) -> UnitRecheck {
+        let Some((name, unit)) = path.strip_prefix(root).ok().and_then(split_generated_unit) else {
+            return UnitRecheck::Refused("unit_layout_changed");
+        };
+        let (Ok(bound), Ok(mounts)) = (bind_root(root), (self.mounts)()) else {
+            return UnitRecheck::Unknown("unit_not_readable");
+        };
+        let scope = DiscoveryScope {
+            root: &bound.binding,
+            principal,
+            protected_paths: &[],
+            user_exclusions: &[],
+        };
+        let Ok(root) = RootView::open(&scope, &mounts) else {
+            return UnitRecheck::Unknown("unit_not_readable");
+        };
+        let control = DiscoveryControl {
+            clock: environment,
+            cancel: &CancellationToken::new(),
+            limits: DiscoveryLimits {
+                max_entries: self.rule.budget.per_candidate.items,
+                max_duration: self.rule.activity.evidence_expiry.into(),
+                ..DiscoveryLimits::default()
+            },
+        };
+        let Ok(mut collector) = Collector::new(&control) else {
+            return UnitRecheck::Unknown("unit_recheck_unavailable");
+        };
+        let mut context = UnitContext {
+            rule: self,
+            root: &root,
+            mounts: &mounts,
+            scope: &scope,
+            evidence: environment.xcode_evidence(principal),
+            after_measurement: &mut |_| {},
+        };
+        let project = match context.recognize(name) {
+            Ok(project) => project,
+            Err(skip) if skip.reasons.contains(&SkipReason::Vanished) => {
+                return UnitRecheck::Absent;
+            }
+            Err(_) => return UnitRecheck::Refused("unit_layout_changed"),
+        };
+        let assessment = match context.assess(&project, unit, None, &mut collector) {
+            Ok(Outcome::Assessed(assessment)) => assessment,
+            Ok(Outcome::Absent) => return UnitRecheck::Absent,
+            _ => return UnitRecheck::Unknown("unit_recheck_unavailable"),
+        };
+        if root.verify_unchanged().is_err() || collector.bounds.stop().is_some() {
+            return UnitRecheck::Unknown("unit_recheck_unavailable");
+        }
+        if assessment.reasons.contains(&SkipReason::ActiveProducer) {
+            return UnitRecheck::Refused("producer_active");
+        }
+        if assessment.reasons.contains(&SkipReason::ActivityUnknown) {
+            return UnitRecheck::Unknown("producer_activity_unknown");
+        }
+        if assessment
+            .reasons
+            .contains(&SkipReason::RetentionNotElapsed)
+        {
+            return UnitRecheck::Refused("retention_not_elapsed");
+        }
+        if !assessment.reasons.is_empty() || assessment.measurement.is_none() {
+            return UnitRecheck::Refused("unit_layout_changed");
+        }
+        match assessment.activity {
+            ActivityFact::Inactive { inactive_for } if inactive_for >= quiet_period => {
+                UnitRecheck::Passed
+            }
+            ActivityFact::Inactive { .. } => UnitRecheck::Refused("retention_not_elapsed"),
+            _ => UnitRecheck::Unknown("producer_activity_unknown"),
+        }
     }
 
     /// Finds the candidates of the `DerivedData` root of `scope`.
@@ -830,17 +923,7 @@ impl UnitContext<'_> {
             let relative: PathBuf = candidate.evidence.relative_entry.to_path_buf();
             // A known unit is `PROJECT/UNIT`, with a unit of the fixed
             // list.
-            let split: Option<(PathBuf, &Path)> = relative.components().next().and_then(|first| {
-                let project: PathBuf = PathBuf::from(first.as_os_str());
-                UNIT_PATHS
-                    .iter()
-                    .map(Path::new)
-                    // The text is exactly `PROJECT/UNIT`: another spelling
-                    // of the same path is not the known unit.
-                    .find(|unit| project.join(unit).as_os_str() == relative.as_os_str())
-                    .map(|unit| (project, unit))
-            });
-            let Some((project_name, unit)) = split else {
+            let Some((project_name, unit)) = split_generated_unit(&relative) else {
                 return Err(DiscoveryError::KnownCandidate);
             };
             let project: Project = match self.recognize(project_name) {
@@ -1540,9 +1623,8 @@ pub(super) fn recheck_orphan(
     root: &Path,
     path: &Path,
     admitted: &[svalnir_core::action::AdmittedRepository],
-) -> super::projects::UnitRecheck {
+) -> UnitRecheck {
     use super::nested_git::{RepositoryRecheck, recheck_admitted};
-    use super::projects::UnitRecheck;
 
     let Ok(relative) = path.strip_prefix(root) else {
         return UnitRecheck::Refused("unit_layout_changed");

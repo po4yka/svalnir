@@ -399,6 +399,18 @@ pub fn build_duplicate_plan(
     build(context, request, Some(selection))
 }
 
+fn contains_xcode_build_database(item: &Eligible<'_>) -> bool {
+    item.entry.rule.as_ref().is_some_and(|rule| {
+        rule.rule.id.as_str() == "xcode.inactive-derived-data"
+            && rule.layout == "derived-data-project-v1"
+            && item
+                .entry
+                .relative_entry
+                .as_bytes()
+                .ends_with(b"/Build/Intermediates.noindex")
+    })
+}
+
 fn build(
     context: &PlanContext<'_>,
     request: &CleanupRequest<'_>,
@@ -425,13 +437,14 @@ fn build(
         .rule
         .as_ref()
         .map_or_else(BTreeMap::new, RuleSet::ceilings);
-    let included: Vec<Eligible<'_>> = fill(
+    let mut included: Vec<Eligible<'_>> = fill(
         disjoint,
         request.limits.plan,
         rule_ceilings,
         &request.limits.batch,
         &mut omitted,
     );
+    included.sort_by_key(contains_xcode_build_database);
     omitted.sort_by(|left, right| left.target_id.cmp(&right.target_id));
 
     let mut preview: PlanPreview = PlanPreview {

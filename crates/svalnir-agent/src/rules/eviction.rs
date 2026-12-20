@@ -821,6 +821,9 @@ pub trait DiscoveryEnvironment: ScanClock {
         if rule.id.as_str() == XCODE_DERIVED_DATA_RULE_ID && layout == Some(XCODE_ORPHAN_LAYOUT) {
             return super::xcode::recheck_orphan(principal, root, path, admitted);
         }
+        if rule.id.as_str() == XCODE_DERIVED_DATA_RULE_ID && admitted.is_empty() {
+            return UnitRecheck::Unknown("unit_recheck_unavailable");
+        }
         if rule.id.as_str() != PROJECT_RULE_ID {
             // No other rule or layout runs the check of the admitted
             // repositories, so a plan that lists one cannot be right: it

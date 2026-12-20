@@ -855,6 +855,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         &self,
         rule: &RuleRef,
         file: &svalnir_core::action::FileBinding,
+        trigger: &svalnir_core::action::TriggerClass,
     ) -> Option<(&'static str, ErrorFamily)> {
         let root: PathBuf = file.root_path.to_path_buf();
         let path: PathBuf = root.join(file.relative_entry.to_path_buf());
@@ -864,6 +865,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             &root,
             &path,
             &file.repositories,
+            trigger,
         ) {
             UnitRecheck::Passed => None,
             UnitRecheck::Refused(code) => Some((code, ErrorFamily::Eligibility)),
@@ -990,7 +992,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         };
         let refusal: Option<(&'static str, ErrorFamily)> = match active.plan.worktree.as_ref() {
             Some(worktree) => self.worktree_refusal(active, file, worktree),
-            None => self.rule_recheck(rule, file),
+            None => self.rule_recheck(rule, file, &active.plan.trigger.class),
         };
         let Some((code, family)) = refusal else {
             return Ok(false);

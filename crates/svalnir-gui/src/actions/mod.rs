@@ -1287,10 +1287,15 @@ impl ActionBook {
             .filter_map(|(slot, state)| match state {
                 ActionState::Finished {
                     operation,
-                    outcome: None,
+                    outcome,
                     reads,
                     ..
-                } if *reads < OUTCOME_READS => Some((slot.clone(), operation.clone())),
+                } if outcome.as_deref().map_or(*reads < OUTCOME_READS, |value| {
+                    value.awaiting_capacity() && *reads < 8
+                }) =>
+                {
+                    Some((slot.clone(), operation.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -1302,10 +1307,12 @@ impl ActionBook {
         if let Some(ActionState::Finished {
             operation: finished,
             outcome,
+            reads,
             ..
         }) = self.states.get_mut(slot)
             && finished == operation
         {
+            *reads = reads.saturating_add(1);
             *outcome = Some(Box::new(read));
         }
     }
@@ -1841,18 +1848,27 @@ mod tests {
             verified_targets: 1,
             removed_bytes: Some(1024),
             scope: None,
-            capacity: None,
+            capacity: Vec::new(),
             to_trash: false,
-            capacity_settled: true,
+            work_exact: true,
         };
         // An outcome of a different operation changes nothing.
         book.record_outcome(&slot, "op-2", outcome.clone());
         assert_eq!(book.outcomes_to_read().len(), 1);
+        let mut pending = outcome.clone();
+        let mut capacity = fixture_cleanup::capacity(0, 1024);
+        capacity.sample = svalnir_core::action::AfterSample::FIRST;
+        pending.capacity.push(capacity);
+        book.record_outcome(&slot, "op-1", pending);
+        assert_eq!(
+            book.outcomes_to_read(),
+            vec![(slot.clone(), "op-1".to_owned())]
+        );
         book.record_outcome(&slot, "op-1", outcome);
         assert_eq!(book.outcomes_to_read().len(), 0);
         let sentence: String = book.state(&slot).unwrap().sentence(Instant::now());
         assert!(
-            sentence.contains("Removed, verified by the executor: 1.0 KiB in 1 of 1 targets"),
+            sentence.contains("Removed, 1 of 1 targets verified. Allocated size estimate: 1.0 KiB"),
             "{sentence}"
         );
     }

@@ -17,7 +17,7 @@ use super::{
     live_cleanup,
 };
 use crate::data::{
-    live_records::{collect_processes, observed_bytes},
+    live_records::{capacity_reading, collect_processes},
     model::{Measured, OperationPhase},
 };
 use std::{
@@ -840,9 +840,7 @@ impl ActionPort for LivePort {
             return None;
         }
         let plan: Plan = journal.try_plan(operation.plan_id()).ok()??;
-        let effects = journal
-            .resource_effects(operation.operation_id())
-            .unwrap_or_default();
+        let effects = journal.resource_effects(operation.operation_id()).ok()?;
         Some(outcome_of(&plan, &operation.target_results(), &effects))
     }
 
@@ -1211,10 +1209,6 @@ pub(super) fn expiry_wall(plan: &Plan) -> SystemTime {
         .unwrap_or(created)
 }
 
-/// The outcome of a cleanup operation from its sealed plan, its target
-/// results, and its resource observations. The removed bytes are the sealed
-/// sizes of the file targets whose removal the executor verified: a target
-/// result has no byte count.
 pub(super) fn outcome_of(
     plan: &Plan,
     results: &[svalnir_core::action::TargetResult],
@@ -1225,24 +1219,28 @@ pub(super) fn outcome_of(
             .iter()
             .any(|result| &result.target_id == target && result.effect.is_verified())
     };
-    let mut removed: Option<u64> = None;
-    for target in &plan.targets {
-        if let TargetBinding::File(file) = &target.binding {
-            let sum: u64 = removed.unwrap_or(0);
-            removed = Some(if verified(&target.target_id) {
-                sum.saturating_add(file.charge.work_bytes.get())
-            } else {
-                sum
-            });
-        }
-    }
+    let to_trash = matches!(
+        svalnir_core::plan::mode_of(plan),
+        Some(svalnir_core::plan::PlanMode::Cleanup(
+            svalnir_core::plan::CleanupMode::Trash
+        ))
+    );
+    let work = svalnir_core::action::WorkTotals::recorded(effects);
+    let removed = if to_trash {
+        plan.targets
+            .iter()
+            .filter(|target| verified(&target.target_id))
+            .try_fold(0u64, |total, target| {
+                let TargetBinding::File(file) = &target.binding else {
+                    return None;
+                };
+                total.checked_add(file.charge.work_bytes.get())
+            })
+    } else {
+        work.map(|work| work.removed_allocated_bytes.get())
+    };
     let mut outcome = CleanupOutcome {
-        to_trash: matches!(
-            svalnir_core::plan::mode_of(plan),
-            Some(svalnir_core::plan::PlanMode::Cleanup(
-                svalnir_core::plan::CleanupMode::Trash
-            ))
-        ),
+        to_trash,
         targets: plan.targets.len(),
         verified_targets: plan
             .targets
@@ -1251,19 +1249,12 @@ pub(super) fn outcome_of(
             .count(),
         removed_bytes: removed,
         scope: None,
-        capacity: None,
-        capacity_settled: true,
+        capacity: Vec::new(),
+        work_exact: work.is_some_and(|work| work.exact),
     };
     for effect in effects {
         match effect {
-            ResourceEffect::Capacity(capacity) => {
-                outcome.capacity = Some((
-                    observed_bytes(capacity.before()),
-                    observed_bytes(capacity.after()),
-                ));
-                outcome.capacity_settled = capacity.after_sample().state
-                    == svalnir_core::action::AfterSampleState::Settled;
-            }
+            ResourceEffect::Capacity(capacity) => outcome.capacity.push(capacity_reading(capacity)),
             ResourceEffect::ScopeAllocation(scope) => {
                 let private = |measurement: &svalnir_core::action::ScopeMeasurement| {
                     measurement.private_allocated_bytes.map_or_else(

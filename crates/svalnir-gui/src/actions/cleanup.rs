@@ -790,21 +790,15 @@ pub struct CleanupOutcome {
     pub targets: usize,
     /// The number of targets whose effect the executor verified.
     pub verified_targets: usize,
-    /// The sum of the sealed sizes (the charge that the plan binds) of the
-    /// file targets with a verified removal. `None` when the operation has
-    /// no file target.
     pub removed_bytes: Option<u64>,
     /// The private allocated bytes of the scope of an owner command,
     /// measured before and after the command.
     pub scope: Option<(Measured<u64>, Measured<u64>)>,
-    /// The available capacity of the volume, observed before and after the
-    /// operation. `None` when the journal has no capacity observation.
-    pub capacity: Option<(Measured<u64>, Measured<u64>)>,
+    pub capacity: Vec<crate::data::records::CapacityReading>,
     /// Whether the plan moved its targets to the Trash. A Trash transfer is
     /// not reclaimed capacity, so the line says "Moved to the Trash".
     pub to_trash: bool,
-    /// Whether the after-sample of the capacity observation settled.
-    pub capacity_settled: bool,
+    pub work_exact: bool,
 }
 
 /// The signed text of the change from `before` to `after`, for example
@@ -850,7 +844,8 @@ impl CleanupOutcome {
         match (&self.scope, self.removed_bytes) {
             (Some(scope), _) => pair_text("Scope of the command, private allocated", scope),
             (None, Some(bytes)) => format!(
-                "Removed, verified by the executor: {} in {counted} (the sealed size of each target)",
+                "Removed, {counted} verified. Allocated size estimate: {}{}",
+                if self.work_exact { "" } else { "at least " },
                 bytes_label(bytes)
             ),
             (None, None) => format!("Removed, verified by the executor: {counted}"),
@@ -860,10 +855,32 @@ impl CleanupOutcome {
     /// The label and the value of the observed capacity change.
     #[must_use]
     pub fn capacity_text(&self) -> String {
-        self.capacity.as_ref().map_or_else(
-            || "Observed capacity change: the journal has no observation".to_owned(),
-            |capacity| pair_text("Observed capacity change", capacity),
-        )
+        if self.capacity.is_empty() {
+            return "Observed capacity change: the journal has no observation".to_owned();
+        }
+        self.capacity
+            .iter()
+            .map(|reading| {
+                let label = reading.sample_label();
+                let text = match (&reading.before, &reading.after, reading.delta) {
+                    (Measured::Value(_), Measured::Value(_), None) => {
+                        "Observed capacity change: not comparable".to_owned()
+                    }
+                    _ => pair_text(
+                        "Observed capacity change",
+                        &(reading.before.clone(), reading.after.clone()),
+                    ),
+                };
+                format!("{text} on {label}")
+            })
+            .collect::<Vec<_>>()
+            .join(". ")
+    }
+
+    pub fn awaiting_capacity(&self) -> bool {
+        self.capacity
+            .iter()
+            .any(|reading| reading.sample.state == svalnir_core::action::AfterSampleState::Pending)
     }
 
     /// The capacity shortfall hint (`docs/ACTION_CONTRACTS.md` section 9,
@@ -880,16 +897,22 @@ impl CleanupOutcome {
         if self.to_trash || self.scope.is_some() {
             return None;
         }
-        let change: Option<ByteDelta> = match &self.capacity {
-            Some((Measured::Value(before), Measured::Value(after))) => {
-                ByteDelta::new(i128::from(*after) - i128::from(*before)).ok()
-            }
-            _ => None,
-        };
+        if self.capacity.is_empty() || self.awaiting_capacity() {
+            return None;
+        }
+        let change = self
+            .capacity
+            .iter()
+            .try_fold(0i128, |sum, reading| sum.checked_add(reading.delta?))
+            .and_then(|delta| ByteDelta::new(delta).ok());
         let hint = capacity_shortfall(
             Bytes::new(self.removed_bytes?),
             change,
-            if self.capacity_settled {
+            if self
+                .capacity
+                .iter()
+                .all(|reading| reading.sample.state == AfterSampleState::Settled)
+            {
                 AfterSampleState::Settled
             } else {
                 AfterSampleState::NotSettled
@@ -1037,9 +1060,9 @@ mod tests {
             verified_targets: 2,
             removed_bytes: Some(1024),
             scope: None,
-            capacity: Some((Measured::Value(10), Measured::Value(10))),
+            capacity: vec![super::super::fixture_cleanup::capacity(10, 10)],
             to_trash: true,
-            capacity_settled: true,
+            work_exact: true,
         };
         let sentence: String = outcome.sentence(OperationPhase::Completed);
         assert!(
@@ -1145,7 +1168,7 @@ mod tests {
         assert_eq!(phase, OperationPhase::Completed);
         assert_eq!(
             complete.sentence(phase),
-            "Removed, verified by the executor: 2.2 GiB in 2 of 2 targets (the sealed size of each target). Observed capacity change: +2.0 GiB (40.0 GiB before, 42.0 GiB after)."
+            "Removed, 2 of 2 targets verified. Allocated size estimate: 2.2 GiB. Observed capacity change: +2.0 GiB (40.0 GiB before, 42.0 GiB after) on startup-data (settled, 2 samples)."
         );
         // The two figures differ: the observed change is not the removal.
         assert_ne!(complete.removed_text(), complete.capacity_text());
@@ -1182,9 +1205,9 @@ mod tests {
             verified_targets: 1,
             removed_bytes: Some(1024),
             scope: None,
-            capacity: None,
+            capacity: Vec::new(),
             to_trash: false,
-            capacity_settled: true,
+            work_exact: true,
         };
         assert_eq!(
             outcome.capacity_text(),
@@ -1359,15 +1382,50 @@ mod shortfall_tests {
     const GIB: u64 = 1024 * 1024 * 1024;
 
     fn outcome(after: u64, settled: bool) -> CleanupOutcome {
+        let mut reading = super::super::fixture_cleanup::capacity(10 * GIB, after);
+        if !settled {
+            reading.sample.state = svalnir_core::action::AfterSampleState::NotSettled;
+        }
         CleanupOutcome {
             targets: 2,
             verified_targets: 2,
             removed_bytes: Some(4 * GIB),
             scope: None,
-            capacity: Some((Measured::Value(10 * GIB), Measured::Value(after))),
+            capacity: vec![reading],
             to_trash: false,
-            capacity_settled: settled,
+            work_exact: true,
         }
+    }
+
+    #[test]
+    fn every_volume_contributes_to_the_change_and_only_final_readings_get_a_hint() {
+        use svalnir_core::action::AfterSampleState;
+        let mut report = outcome(10 * GIB + GIB / 2, true);
+        let mut second = report.capacity[0].clone();
+        second.volume = "external".to_owned();
+        report.capacity.push(second);
+        assert!(
+            report
+                .capacity_text()
+                .contains("startup-data (settled, 2 samples)")
+        );
+        assert!(
+            report
+                .capacity_text()
+                .contains("external (settled, 2 samples)")
+        );
+        assert!(report.shortfall_hint().is_none());
+        report.capacity[1].delta = None;
+        assert!(report.capacity_text().contains("not comparable"));
+        assert!(report.shortfall_hint().is_none());
+        report.capacity.pop();
+        report.capacity[0].sample.state = AfterSampleState::Pending;
+        assert!(report.awaiting_capacity());
+        assert!(report.shortfall_hint().is_none());
+        report.capacity[0].sample.state = AfterSampleState::Settled;
+        assert!(report.shortfall_hint().is_some());
+        report.work_exact = false;
+        assert!(report.removed_text().contains("at least 4.0 GiB"));
     }
 
     #[test]
@@ -1393,10 +1451,8 @@ mod shortfall_tests {
         trash.to_trash = true;
         assert_eq!(trash.shortfall_hint(), None);
         let mut unknown = outcome(10 * GIB, true);
-        unknown.capacity = Some((
-            Measured::Unavailable("no reading".to_owned()),
-            Measured::Value(10 * GIB),
-        ));
+        unknown.capacity[0].before = Measured::Unavailable("no reading".to_owned());
+        unknown.capacity[0].delta = None;
         assert_eq!(unknown.shortfall_hint(), None);
     }
 }

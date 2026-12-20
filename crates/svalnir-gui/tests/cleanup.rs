@@ -177,8 +177,9 @@ fn a_plan_is_sent_only_after_its_confirmation(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let outcome = label(handle, &format!("cleanup-outcome-{PROJECT}"), cx).expect("outcome");
     assert!(
-        outcome
-            .starts_with("Completed: Removed, verified by the executor: 2.2 GiB in 2 of 2 targets"),
+        outcome.starts_with(
+            "Completed: Removed, 2 of 2 targets verified. Allocated size estimate: 2.2 GiB"
+        ),
         "{outcome}"
     );
     assert!(

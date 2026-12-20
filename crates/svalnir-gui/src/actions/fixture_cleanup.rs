@@ -735,12 +735,23 @@ pub fn operation_phase(operation: &str) -> (OperationPhase, String) {
     }
 }
 
+pub(super) fn capacity(before: u64, after: u64) -> crate::data::records::CapacityReading {
+    crate::data::records::CapacityReading {
+        volume: "startup-data".to_owned(),
+        before: Measured::Value(before),
+        after: Measured::Value(after),
+        delta: Some(i128::from(after) - i128::from(before)),
+        sample: svalnir_core::action::AfterSample {
+            state: svalnir_core::action::AfterSampleState::Settled,
+            samples: 2,
+        },
+    }
+}
+
 /// The fixture outcome of a cleanup operation.
 #[must_use]
 pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
     const GIB: u64 = 1024 * 1024 * 1024;
-    let capacity =
-        |before: u64, after: u64| Some((Measured::Value(before), Measured::Value(after)));
     match operation.strip_prefix("op-fixture-clean-")? {
         // A move to the Trash: the capacity does not grow.
         rule if rule == TRASH_PLAN || rule == DUPLICATES_PLAN => Some(CleanupOutcome {
@@ -748,9 +759,9 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
             verified_targets: 2,
             removed_bytes: Some(4 * GIB),
             scope: None,
-            capacity: capacity(40 * GIB, 40 * GIB),
+            capacity: vec![capacity(40 * GIB, 40 * GIB)],
             to_trash: true,
-            capacity_settled: true,
+            work_exact: true,
         }),
         "go.build-cache" => Some(CleanupOutcome {
             targets: 1,
@@ -760,30 +771,35 @@ pub fn outcome(operation: &str) -> Option<CleanupOutcome> {
                 Measured::Value(3 * GIB),
                 Measured::Unavailable("no measurement after the command".to_owned()),
             )),
-            capacity: capacity(40 * GIB, 41 * GIB),
+            capacity: vec![capacity(40 * GIB, 41 * GIB)],
             to_trash: false,
-            capacity_settled: true,
+            work_exact: true,
         }),
         "cargo.registry-cache" => Some(CleanupOutcome {
             targets: 3,
             verified_targets: 1,
             removed_bytes: Some(GIB / 2),
             scope: None,
-            capacity: Some((
-                Measured::Value(40 * GIB),
-                Measured::Unavailable("the volume did not answer".to_owned()),
-            )),
+            capacity: vec![crate::data::records::CapacityReading {
+                after: Measured::Unavailable("the volume did not answer".to_owned()),
+                delta: None,
+                sample: svalnir_core::action::AfterSample {
+                    state: svalnir_core::action::AfterSampleState::NotSettled,
+                    samples: 5,
+                },
+                ..capacity(40 * GIB, 40 * GIB)
+            }],
             to_trash: false,
-            capacity_settled: true,
+            work_exact: true,
         }),
         _ => Some(CleanupOutcome {
             targets: 2,
             verified_targets: 2,
             removed_bytes: Some(2 * GIB + GIB / 4),
             scope: None,
-            capacity: capacity(40 * GIB, 42 * GIB),
+            capacity: vec![capacity(40 * GIB, 42 * GIB)],
             to_trash: false,
-            capacity_settled: true,
+            work_exact: true,
         }),
     }
 }

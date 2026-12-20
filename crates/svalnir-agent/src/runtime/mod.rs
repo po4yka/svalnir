@@ -135,6 +135,7 @@ mod ports;
 mod record;
 mod service;
 pub mod start_failure;
+pub mod storage_schedule;
 #[cfg(test)]
 mod tests;
 

@@ -268,13 +268,3 @@ fn root_from_bytes(bytes: Vec<u8>) -> Result<LosslessPath, StoreError> {
         column: "root",
     })
 }
-
-impl Store {
-    pub(crate) fn last_scan_time(&self, root: &LosslessPath) -> Result<Option<i64>, StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT max(finished_unix_s) FROM scan_record WHERE root = ?1",
-            [root.as_bytes()],
-            |row| row.get(0),
-        )?)
-    }
-}

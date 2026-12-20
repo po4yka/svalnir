@@ -190,20 +190,24 @@ These optional keys belong to `[scan]`. Each is independent of deletion authorit
 | `scheduled_interval` | `1d` or `7d`, with a root | One day when a root is set |
 | `inspection_interval` | From `1h` to `30d` | No background rule totals |
 
-At a fresh normal sample the agent checks for work at most once in ten minutes.
-It compares the wall time with the newest saved finish for that root and the
-newest inspection, including manual readings. The scan worker uses the agent
-clock for its start and finish times and the monotonic part of that clock for
-its deadline. A restart keeps both intervals. A completed scan does not run
-again until its interval has elapsed from the saved finish.
-A backwards clock does not make work due. One worker uses utility disk I/O.
-It scans one volume with one scan worker and the standard entry and index bounds.
-The scan has a five-minute limit. The agent requests cancellation at the next
-tick when the whole job reaches five minutes, during shutdown, on a change of
-authority, or when the host stops meeting the start conditions. These include
-fresh normal memory pressure, capacity at or above the warning threshold, no
-open incident, no pause and no reduction of optional work. Failed background
-work sets `scheduled_storage` in the degraded reasons.
+Each fresh sample can start a due task. The scan and the inspection have
+separate utility workers, deadlines and cancellation tokens. One worker scans
+one volume with the standard entry and index bounds for up to 30 minutes.
+The inspection has five minutes. The agent checks monotonic time and cancels
+work at its deadline, at shutdown, on a revision change or when a start
+condition fails. Work requires fresh normal memory pressure, capacity at or
+above the warning threshold, no open incident, no pause and no reduction of
+optional work. A blocked task keeps its due time and records the reason.
+
+Before it starts each worker, the agent reserves the next interval on disk.
+A failed, interrupted or cancelled attempt keeps that reservation across
+restarts. Success sets the next deadline at least one interval after the
+saved finish. Manual readings do not change either deadline. A different
+root starts a separate scan schedule. The private file
+`agent-storage-schedule.json` records the last attempt, last success, next
+due time in Unix seconds, state and reason for each task. The agent replaces
+it atomically. A storage failure prevents a new start and sets the degraded
+reason `scheduled_storage`. See `agent status` and its `storage_schedule` field.
 
 The agent refuses a root that resolves through a symbolic link, reaches another
 volume, or enters a folder that the scan settings or the consent gate exclude.

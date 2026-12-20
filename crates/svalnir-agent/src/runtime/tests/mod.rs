@@ -2519,8 +2519,12 @@ fn a_scheduled_scan_waits_for_normal_capacity_and_survives_a_restart() {
     let saved_at = || {
         Store::open_read_only(&path)
             .unwrap()
-            .last_scan_time(&LosslessPath::from_path(&root).unwrap())
+            .scans(&crate::store::ScanQuery::newest(
+                crate::store::QueryLimit::new(1).unwrap(),
+            ))
             .unwrap()
+            .first()
+            .map(|record| record.finished_at.unix_seconds())
     };
     check(&mut driver, &bench);
     assert_eq!(count(), 1);
@@ -2528,7 +2532,12 @@ fn a_scheduled_scan_waits_for_normal_capacity_and_survives_a_restart() {
     assert_eq!(saved_at(), Some(first));
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
     let mut driver = bench.start();
-    check(&mut driver, &bench);
+    driver.tick(Some(bench.sample(
+        42 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    assert!(!driver.finish_scheduled_check());
     assert_eq!(count(), 1);
     assert_eq!(saved_at(), Some(first));
     bench.clock.advance(86_400 * SECOND);
@@ -2641,5 +2650,79 @@ fn startup_capacity_without_guard_volumes_controls_alerts_and_scheduled_readings
     assert_eq!(driver.controller_state().disk_incidents.len(), 0);
     assert!(bench.modes.lock().unwrap().is_empty());
     assert!(control.exists());
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+}
+
+#[test]
+fn a_scheduled_scan_keeps_the_last_success_and_error_until_the_next_interval() {
+    use super::storage_schedule;
+    let mut bench = Bench::new(TestClock::fixed(), validated_registry());
+    bench.text.push_str("\n[scan]\nscheduled_root='~/builds'\n");
+    let root = bench.home.join("builds");
+    fs::create_dir(&root).unwrap();
+    bench.seed_authority();
+    let mut driver = bench.start();
+    let read = || {
+        storage_schedule::read(&bench.state)
+            .unwrap()
+            .unwrap()
+            .scan
+            .unwrap()
+    };
+    driver.tick(Some(bench.sample(
+        15 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    let skipped = read();
+    assert!(skipped.reason.unwrap().contains("low"));
+    assert!(skipped.last_attempt.is_none());
+    let normal = || bench.sample(40 * GIBIBYTE, PressureState::Normal, Vec::new());
+    bench.clock.advance(SAMPLE);
+    driver.tick(Some(normal()));
+    assert!(driver.finish_scheduled_check());
+    let first = read();
+    assert_eq!(
+        first.last_success,
+        Some(bench.clock.reading().wall.unix_seconds())
+    );
+    fs::remove_dir(&root).unwrap();
+    bench.clock.advance(86_400 * SECOND);
+    driver.tick(Some(normal()));
+    assert!(driver.wait_for_scheduled_work());
+    let failed = read();
+    assert!(failed.failed);
+    assert!(failed.reason.as_ref().unwrap().contains("missing"));
+    assert_eq!(failed.last_success, first.last_success);
+    assert_eq!(failed.last_attempt, Some(first.next_due));
+    assert_eq!(failed.next_due, first.next_due + 86_400);
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+    fs::create_dir(&root).unwrap();
+    bench.clock.advance(600 * SECOND);
+    let mut driver = bench.start();
+    driver.tick(Some(bench.sample(
+        40 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    assert!(!driver.finish_scheduled_check());
+    assert_eq!(
+        storage_schedule::read(&bench.state).unwrap().unwrap().scan,
+        Some(failed.clone())
+    );
+    bench.clock.advance((86_400 - 600) * SECOND);
+    driver.tick(Some(bench.sample(
+        40 * GIBIBYTE,
+        PressureState::Normal,
+        Vec::new(),
+    )));
+    assert!(driver.finish_scheduled_check());
+    let saved = storage_schedule::read(&bench.state)
+        .unwrap()
+        .unwrap()
+        .scan
+        .unwrap();
+    assert_eq!(saved.last_success, Some(failed.next_due));
+    assert!(!saved.failed);
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
 }

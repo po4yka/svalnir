@@ -18,7 +18,7 @@ use svalnir_agent::journal::{AgentRecord, CoordinatorRecord};
 use svalnir_agent::runtime::launch_agent::{
     LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_LABEL, LaunchAgentDefinition, render,
 };
-use svalnir_agent::runtime::{AgentStatus, LifecycleRecord};
+use svalnir_agent::runtime::{AgentStatus, LifecycleRecord, storage_schedule};
 use svalnir_core::file::LosslessPath;
 use svalnir_core::policy::CONTROL_PLANE_BUNDLE_IDENTIFIER;
 use svalnir_core::time::WallTime;
@@ -210,6 +210,7 @@ struct StatusView {
     summary: AgentSummary,
     /// The latest permanent start error of the agent.
     agent_start_failure: StartFailureView,
+    storage_schedule: Option<storage_schedule::ScheduleStatus>,
     service: ServiceView,
     note: &'static str,
 }
@@ -225,6 +226,42 @@ struct ServiceView {
     /// The log file of the agent that `agent install` names in the
     /// definition. `None` when the home directory is not known.
     log: Option<LosslessPath>,
+}
+
+fn render_schedule(out: &mut String, schedule: &storage_schedule::ScheduleStatus) {
+    let stamp = |seconds: Option<i64>| {
+        seconds
+            .and_then(|value| WallTime::from_unix(value, 0).ok())
+            .map_or_else(|| "none".to_owned(), |date| date.to_string())
+    };
+    for (label, task) in [
+        ("Background scan", &schedule.scan),
+        ("Background inspection", &schedule.inspection),
+    ] {
+        let Some(task) = task else { continue };
+        let root = task
+            .root
+            .as_ref()
+            .map_or_else(String::new, |root| format!(" {}", escape(root)));
+        let state = if task.running {
+            "in progress at last update"
+        } else if task.failed {
+            "failed"
+        } else {
+            "scheduled"
+        };
+        put_line!(out, "  {label}{root}: {state}");
+        put_line!(
+            out,
+            "    Last attempt: {}. Last success: {}. Next due: {}.",
+            stamp(task.last_attempt),
+            stamp(task.last_success),
+            stamp(Some(task.next_due))
+        );
+        if let Some(reason) = &task.reason {
+            put_line!(out, "    {}", escape(reason));
+        }
+    }
 }
 
 impl StatusView {
@@ -268,6 +305,9 @@ impl StatusView {
                 lifecycle.unclean_stops
             );
         }
+        if let Some(schedule) = &self.storage_schedule {
+            render_schedule(&mut out, schedule);
+        }
         self.agent_start_failure.render(&mut out);
         out.push_str("Standing authority\n");
         match &self.summary.authority {
@@ -310,12 +350,25 @@ pub(crate) fn definition_path(environment: &Environment) -> Option<PathBuf> {
 
 pub(crate) fn status(invocation: &mut Invocation<'_>) -> Result<ExitStatus, CommandFailure> {
     let environment: &Environment = invocation.environment;
-    let summary: AgentSummary = AgentSummary::collect(environment)?;
+    let mut summary: AgentSummary = AgentSummary::collect(environment)?;
+    let storage_schedule =
+        if let Ok(record) = storage_schedule::read(&environment.state_directory()?) {
+            record
+        } else {
+            let reason = "The background storage schedule is unreadable.";
+            summary.problem = Some(
+                summary
+                    .problem
+                    .map_or_else(|| reason.to_owned(), |prior| format!("{prior}. {reason}")),
+            );
+            None
+        };
     let path: Option<PathBuf> = definition_path(environment);
     let host: Arc<dyn ServiceHost> = environment.seams.service_host();
     let view = StatusView {
         summary,
         agent_start_failure: StartFailureView::read(environment),
+        storage_schedule,
         service: ServiceView {
             label: LAUNCH_AGENT_LABEL,
             definition_present: path.as_ref().map(|path| host.definition_exists(path)),
@@ -786,4 +839,42 @@ pub(crate) fn summary_or_problem(environment: &Environment) -> AgentSummary {
         summary.problem = Some(error.message);
         summary
     })
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn agent_status_shows_schedule_dates_and_reasons_in_text_and_json() {
+    use crate::intervention_tests::{World, json, run};
+    let world = World::new();
+    let directory = world.environment.state_directory().unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(storage_schedule::FILE_NAME);
+    let state = serde_json::json!({
+        "version": 1,
+        "status": {
+            "scan": {
+                "root": "~/builds",
+                "interval_seconds": 86_400,
+                "last_attempt": 10,
+                "last_success": 5,
+                "next_due": 86_410,
+                "running": false,
+                "failed": true,
+                "reason": "The scan folder is missing or inaccessible."
+            },
+            "inspection": null
+        }
+    });
+    std::fs::write(&path, state.to_string()).unwrap();
+    let result = json(&world.environment, &["agent", "status"]).result();
+    assert_eq!(result["storage_schedule"], state["status"]);
+    let output = run(&world.environment, &["agent", "status"]);
+    assert!(output.stdout.contains("Background scan ~/builds: failed"));
+    assert!(output.stdout.contains("Last success: 1970-01-01T00:00:05Z"));
+    assert!(output.stdout.contains("Next due: 1970-01-02T00:00:10Z"));
+    assert!(output.stdout.contains("missing or inaccessible"));
+    std::fs::write(path, "{").unwrap();
+    let broken = json(&world.environment, &["agent", "status"]).result();
+    assert!(broken["storage_schedule"].is_null());
+    assert!(broken["problem"].as_str().unwrap().contains("unreadable"));
 }

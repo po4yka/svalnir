@@ -1633,7 +1633,7 @@ impl Driver {
         if self.history.unavailable() {
             degraded.push("sample_store".to_owned());
         }
-        if self.scheduled.failed {
+        if self.scheduled.failed() {
             degraded.push("scheduled_storage".to_owned());
         }
         if let Some(reason) = &self.lifecycle.degraded_reason {
@@ -1750,7 +1750,7 @@ impl Driver {
     /// registration. In each other case the registration stays, and the
     /// next start reconciles.
     pub fn shutdown(mut self, idle: &mut dyn Idle) -> ShutdownReport {
-        self.scheduled.cancel();
+        self.scheduled.stop();
         self.stopping = true;
         self.candidates.cancel();
         let give_up_at: Option<MonotonicNanos> = self.clock.now().map(|time| {

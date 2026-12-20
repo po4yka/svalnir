@@ -37,14 +37,6 @@ fn counter(value: i64) -> u64 {
 }
 
 impl Store {
-    pub(crate) fn last_inspection_time(&self) -> Result<Option<i64>, StoreError> {
-        Ok(self
-            .connection
-            .query_row("SELECT max(captured_unix_s) FROM rule_total", [], |row| {
-                row.get(0)
-            })?)
-    }
-
     #[expect(
         clippy::missing_errors_doc,
         reason = "docs/RESOURCE_MODEL.md section 7 owns the contract"

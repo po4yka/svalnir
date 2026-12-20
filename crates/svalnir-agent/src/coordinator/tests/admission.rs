@@ -181,6 +181,9 @@ fn a_manual_eviction_with_a_proposed_rule_is_refused_and_the_trash_mode_is_not()
                 revision: RuleRevisionId::new(EXPIRED_TEMPORARY_REVISION).unwrap(),
             });
             binding.layout = Some(EXPIRED_TEMPORARY_LAYOUT.to_owned());
+            let home = svalnir_core::file::LosslessPath::from_path(bench.tree.home()).unwrap();
+            binding.tree_digest =
+                Some(crate::executor::fs::tree_digest(binding, Some(&home)).unwrap());
         }
     }
     let evict = Plan::seal(content).unwrap();

@@ -719,6 +719,27 @@ fn generated_inspection(
 /// not a snapshot.
 pub(super) const INSPECTION_CANCELLED: &str = "The inspection was cancelled.";
 
+fn project_inspection(
+    host: &Host,
+    registry: &ReviewedRules,
+    cancel: &CancellationToken,
+) -> (
+    RuleInspection,
+    Option<svalnir_agent::rules::projects::ProjectInspection>,
+) {
+    // The rules that search the projects of the user.
+    let projects: &Rule = registry.projects().rule();
+    let mut project: RuleInspection = empty_inspection(
+        projects,
+        RuleFamily::Project,
+        Some(PlanKind::Evict),
+        cleanup::permits_evict(registry, projects),
+    );
+    project.project_options = true;
+    let project_report = inspect_projects(host, registry, cancel, &mut project);
+    (project, project_report)
+}
+
 fn worktree_inspection(
     host: &Host,
     registry: &ReviewedRules,
@@ -772,16 +793,7 @@ pub(super) fn inspect_rules(
     };
     stopped()?;
     let mut rules: Vec<RuleInspection> = Vec::new();
-    // The rules that search the projects of the user.
-    let projects: &Rule = registry.projects().rule();
-    let mut project: RuleInspection = empty_inspection(
-        projects,
-        RuleFamily::Project,
-        Some(PlanKind::Evict),
-        cleanup::permits_evict(registry, projects),
-    );
-    project.project_options = true;
-    let project_report = inspect_projects(&host, registry, cancel, &mut project);
+    let (project, project_report) = project_inspection(&host, registry, cancel);
     rules.push(project);
     stopped()?;
     // The package and build caches, with the owner command of a producer.

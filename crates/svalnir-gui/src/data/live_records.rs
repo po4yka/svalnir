@@ -467,12 +467,12 @@ pub(super) fn live_guard(
 ) -> GuardRow {
     use svalnir_agent::rules::ReviewedRules;
     use svalnir_core::rule::RuleMode;
+    static RULES: std::sync::LazyLock<Option<ReviewedRules>> =
+        std::sync::LazyLock::new(|| ReviewedRules::new().ok());
     let mut row = GuardRow::new(policy.as_str(), standing);
     if policy != PolicyId::DiskGuard || row.standing != super::model::GuardState::Active {
         return row;
     }
-    static RULES: std::sync::LazyLock<Option<ReviewedRules>> =
-        std::sync::LazyLock::new(|| ReviewedRules::new().ok());
     let grant = state.guard(policy).and_then(|guard| guard.grant.as_ref());
     let permitted = state.active.as_ref().is_some_and(|active| {
         active.scope.disk.rules.iter().any(|approved| {

@@ -552,7 +552,12 @@ impl AppModel {
             model.mark_stale();
             model.refresh_kinds(false, false, cx);
         }
-        let probe: Arc<dyn DataSource> = Arc::clone(&model.source);
+        model.load_saved_scan(cx);
+        model
+    }
+
+    fn load_saved_scan(&self, cx: &mut Context<Self>) {
+        let probe = self.source();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             // The default root, then the categories and the folder sizes of its
             // newest saved scan; the reads are on a background thread.
@@ -594,7 +599,6 @@ impl AppModel {
                 .is_ok();
         })
         .detach();
-        model
     }
 
     /// The root that the Storage screen offers first.

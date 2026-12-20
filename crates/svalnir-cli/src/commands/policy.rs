@@ -5,6 +5,8 @@
 //! the proposal against one new snapshot from the collectors of this process
 //! with the pure functions of `svalnir_core::policy`.
 
+mod cleanup;
+
 use serde::Serialize;
 use svalnir_agent::capability::{ProbeSubject, WorkerRole};
 use svalnir_agent::platform::memory;
@@ -39,7 +41,7 @@ const STARTUP_DATA_SELECTOR: &str = "startup-data";
 const NOT_ACTIVE_NOTE: &str = "These policies are a proposal: the configuration file, or the built-in template. This command recorded no grant. `svalnir agent status` shows the revision in effect and the standing of each guard.";
 
 /// The statement of `policy simulate` about its inputs.
-const SIMULATION_NOTE: &str = "This is a simulation of a proposal that is not active. The simulation uses no grant: it does not read the authority record. The snapshot has no cleanup candidate, because this build has no rule registry. The product protection of each application comes from the catalog of hard protections; this process and its ancestors are protected. One snapshot starts a qualification window and cannot complete it.";
+const SIMULATION_NOTE: &str = "This is a simulation of a proposal that is not active. This command reads no authority record. The main simulation assumes no grants. The scheduled preview assumes a due run with a hypothetical eviction grant, no open incident and a fresh budget. No grant or plan is created. One snapshot starts a qualification window and cannot complete it.";
 
 const fn policy_id(name: PolicyName) -> PolicyId {
     match name {
@@ -108,8 +110,9 @@ pub(crate) struct InputSummary {
     /// The volume selectors that this build did not resolve, with the
     /// reason.
     volumes_unresolved: Vec<String>,
-    /// Always 0: this build has no rule registry.
     cleanup_candidates: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleanup_discovery: Option<cleanup::Discovery>,
     /// The application and job instances of the process inventory that are
     /// candidates of the simulation.
     applications: usize,
@@ -126,6 +129,8 @@ pub(crate) struct SimulateView {
     source: SourceView,
     active: bool,
     simulation: SimulationReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scheduled_eviction: Option<cleanup::SchedulePreview>,
     inputs: InputSummary,
     note: &'static str,
 }
@@ -148,6 +153,7 @@ pub(crate) struct SimulationInputs {
     pub(crate) principal: Uid,
     pub(crate) home: Option<LosslessPath>,
     pub(crate) disk: DiskSnapshot,
+    scheduled: Option<cleanup::Selection>,
     pub(crate) memory: MemorySnapshot,
     pub(crate) summary: InputSummary,
 }
@@ -175,18 +181,25 @@ pub(crate) fn simulate_with(
     let revision: RevisionLabel =
         RevisionLabel::new(RevisionSource::Proposed, source.revision_label())
             .map_err(|error| input_error(&error))?;
+    let context = EvaluationContext {
+        config,
+        clock: &inputs.clock,
+        grants: AssumedGrants::none(GrantBasis::Recorded),
+        principal: inputs.principal,
+        home_directory: inputs.home.as_ref(),
+    };
+    let scheduled_eviction = config
+        .disk_guard()
+        .schedule
+        .as_ref()
+        .zip(inputs.scheduled)
+        .map(|(schedule, selection)| cleanup::preview(context, schedule, selection, &inputs.memory))
+        .transpose()
+        .map_err(|error| input_error(&error))?;
     let report: SimulationReport = policy::simulate(&SimulationInput {
         policy,
         revision: &revision,
-        context: EvaluationContext {
-            config,
-            clock: &inputs.clock,
-            // This build has no grant store, so the recorded state is that
-            // no action class has a grant.
-            grants: AssumedGrants::none(GrantBasis::Recorded),
-            principal: inputs.principal,
-            home_directory: inputs.home.as_ref(),
-        },
+        context,
         snapshot_time: inputs.snapshot_time,
         state: &PolicyState::default(),
         disk: &inputs.disk,
@@ -197,6 +210,7 @@ pub(crate) fn simulate_with(
         source,
         active: false,
         simulation: report,
+        scheduled_eviction,
         inputs: inputs.summary,
         note: SIMULATION_NOTE,
     })
@@ -282,6 +296,48 @@ fn add_applications(
     }
 }
 
+fn collect_disk(
+    host: &Host,
+    config: &ValidatedConfig,
+    environment: &Environment,
+    principal: Uid,
+    summary: &mut InputSummary,
+) -> Result<(DiskSnapshot, Option<cleanup::Selection>), ErrorBody> {
+    let context = host.context();
+    let mut disk = DiskSnapshot::default();
+    let mut scheduled = None;
+    for selector in &config.disk_guard().volumes {
+        if selector.as_str() != STARTUP_DATA_SELECTOR {
+            summary.volumes_unresolved.push(format!(
+                "{}: this build resolves only `{STARTUP_DATA_SELECTOR}`",
+                selector.as_str()
+            ));
+            continue;
+        }
+        match Host::startup_data_volume() {
+            Ok(mounted) => {
+                let (pressure, schedule) =
+                    cleanup::collect(config, environment, principal, &mounted.identity.volume_id)?;
+                disk = pressure.snapshot;
+                summary.cleanup_discovery = Some(pressure.discovery);
+                summary.cleanup_candidates = disk.candidates.len();
+                scheduled = schedule;
+                let capacity = volume::collect_capacity(context, &mounted.identity)?;
+                summary.volumes_resolved.push(selector.as_str().to_owned());
+                disk.volumes.push(VolumeEvidence {
+                    selector: selector.clone(),
+                    identity: mounted.identity,
+                    available: capacity.available,
+                });
+            }
+            Err(error) => summary
+                .volumes_unresolved
+                .push(format!("{}: {error}", selector.as_str())),
+        }
+    }
+    Ok((disk, scheduled))
+}
+
 /// Reads one snapshot of the host for a simulation of `policy`.
 fn collect_inputs(
     host: &Host,
@@ -291,37 +347,17 @@ fn collect_inputs(
 ) -> Result<SimulationInputs, ErrorBody> {
     let context = host.context();
     let principal: Uid = ProbeSubject::current(WorkerRole::Cli).effective_uid;
-    let mut disk = DiskSnapshot {
-        rule_allowances: Vec::new(),
-        volumes: Vec::new(),
-        candidates: Vec::new(),
-    };
+    let mut disk = DiskSnapshot::default();
+    let mut scheduled = None;
     let mut memory_snapshot = MemorySnapshot::default();
     let mut summary = InputSummary::default();
     match policy {
         PolicyId::DiskGuard => {
-            for selector in &config.disk_guard().volumes {
-                if selector.as_str() != STARTUP_DATA_SELECTOR {
-                    summary.volumes_unresolved.push(format!(
-                        "{}: this build resolves only `{STARTUP_DATA_SELECTOR}`",
-                        selector.as_str()
-                    ));
-                    continue;
-                }
-                match Host::startup_data_volume() {
-                    Ok(mounted) => {
-                        let capacity = volume::collect_capacity(context, &mounted.identity)?;
-                        summary.volumes_resolved.push(selector.as_str().to_owned());
-                        disk.volumes.push(VolumeEvidence {
-                            selector: selector.clone(),
-                            identity: mounted.identity,
-                            available: capacity.available,
-                        });
-                    }
-                    Err(error) => summary
-                        .volumes_unresolved
-                        .push(format!("{}: {error}", selector.as_str())),
-                }
+            (disk, scheduled) = collect_disk(host, config, environment, principal, &mut summary)?;
+            if config.disk_guard().schedule.is_some() {
+                memory_snapshot.pressure = Some(memory::collect_pressure(context)?);
+                let selection = scheduled.get_or_insert_with(cleanup::Selection::unresolved);
+                selection.snapshot.volumes.clone_from(&disk.volumes);
             }
         }
         PolicyId::MemoryGuard => {
@@ -377,6 +413,7 @@ fn collect_inputs(
             .as_deref()
             .and_then(|home| LosslessPath::from_path(home).ok()),
         disk,
+        scheduled,
         memory: memory_snapshot,
         summary,
     })
@@ -587,6 +624,7 @@ mod tests {
             principal: Uid::new(501),
             home: None,
             disk,
+            scheduled: None,
             memory,
             summary: InputSummary::default(),
         }
@@ -666,6 +704,126 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("It reserves no budget"), "{text}");
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
+    fn simulation_discovers_and_packs_only_the_approved_automatic_rules_without_writes() {
+        use crate::seams::TestEnvironment;
+        use svalnir_agent::rules::fixture::{
+            FixtureEnvironment, automatic_eviction_validated, derived_data_root, write_project,
+            write_workspace,
+        };
+        use svalnir_core::file::LosslessPath;
+        use svalnir_core::observation::Scope;
+        use svalnir_core::state::PressureState;
+
+        let (mut environment, directory) = crate::test_support::environment();
+        let state = environment.state_directory().unwrap();
+        std::fs::create_dir(&state).unwrap();
+        let home = environment.home.as_ref().unwrap();
+        let root = derived_data_root(home);
+        let workspace = write_workspace(&directory.path().join("src"), "App").unwrap();
+        let project = write_project(&root, "App-abcdefghijklmnopqrstuvwxyzab", &workspace).unwrap();
+        let validation = parse_and_validate(
+            "schema_version = 1
+            [agent]
+            profile = 'balanced'
+            [disk_guard]
+            enabled = true
+            volumes = ['startup-data']
+            approved_rules = ['xcode.inactive-derived-data', 'svalnir.expired-temporary']
+            [disk_guard.schedule]
+            interval = '1d'
+            quiet_period = '1h'
+            byte_limit = '1GiB'
+            unit_limit = 1
+            approved_rules = ['xcode.inactive-derived-data']",
+        );
+        let config = validation.config().unwrap();
+        let principal = crate::commands::session::current_uid();
+        let volume = svalnir_agent::rules::bind_root(&root)
+            .unwrap()
+            .volume
+            .volume_id;
+        environment.seams.test.discovery_environment = Some(TestEnvironment(std::sync::Arc::new(
+            FixtureEnvironment::days_later(30),
+        )));
+        environment.seams.test.rule_lifecycle = Some(automatic_eviction_validated());
+        let (pressure, scheduled) =
+            super::cleanup::collect(config, &environment, principal, &volume).unwrap();
+        let mut scheduled = scheduled.unwrap();
+        assert_eq!(pressure.snapshot.candidates.len(), 3);
+        assert_eq!(pressure.snapshot.rule_allowances.len(), 2);
+        assert_eq!(scheduled.snapshot.rule_allowances.len(), 1);
+        let (mut identity, mut capacity, _) = volume_capacity();
+        identity.volume_id = volume.clone();
+        capacity.available.scope = Scope::volume(volume);
+        let mut sample = inputs(pressure.snapshot, MemorySnapshot::default());
+        sample.principal = principal;
+        sample.home = Some(LosslessPath::from_path(home).unwrap());
+        sample.disk.volumes.push(VolumeEvidence {
+            selector: config.disk_guard().volumes[0].clone(),
+            identity,
+            available: capacity.available,
+        });
+        scheduled.snapshot.volumes.clone_from(&sample.disk.volumes);
+        sample.scheduled = Some(scheduled);
+        sample.memory.pressure = Some(memory_snapshot().pressure);
+        let report = |sample| {
+            serde_json::to_value(
+                simulate_with(source(), config, PolicyId::DiskGuard, sample).unwrap(),
+            )
+            .unwrap()
+        };
+        let json = report(sample.clone());
+        assert_eq!(
+            json["simulation"]["candidates"].as_array().unwrap().len(),
+            3
+        );
+        assert_eq!(
+            json["simulation"]["first_actions"][0]["admissible_now"],
+            false
+        );
+        let due = &json["scheduled_eviction"];
+        assert_eq!(due["assumed_grants"]["basis"], "hypothetical");
+        assert_eq!(due["blocked_by"], serde_json::Value::Null, "{due}");
+        assert_eq!(due["first_batch"]["targets"].as_array().unwrap().len(), 1);
+        sample.memory.pressure.as_mut().unwrap().reading =
+            Reading::Available(PressureState::Critical);
+        let blocked = report(sample);
+        assert_eq!(
+            blocked["scheduled_eviction"]["blocked_by"],
+            "memory_pressure_not_normal_or_unknown"
+        );
+        assert!(blocked["scheduled_eviction"]["first_batch"].is_null());
+        assert!(project.join("Build/Products/Debug/App.app/App").is_file());
+        assert_eq!(std::fs::read_dir(state).unwrap().count(), 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn simulation_explains_unapproved_and_unknown_rules_without_scanning_them() {
+        let (mut environment, _directory) = crate::test_support::environment();
+        environment.seams.test.rule_lifecycle =
+            Some(svalnir_agent::rules::fixture::manual_action_validated());
+        let validation = parse_and_validate(
+            "schema_version = 1\n[disk_guard]\napproved_rules = ['xcode.inactive-derived-data', 'unknown.rule']",
+        );
+        let (selection, scheduled) = super::cleanup::collect(
+            validation.config().unwrap(),
+            &environment,
+            Uid::new(501),
+            &volume_capacity().0.volume_id,
+        )
+        .unwrap();
+        let discovery = serde_json::to_value(selection.discovery).unwrap();
+        assert_eq!(discovery["not_validated"][0], "xcode.inactive-derived-data");
+        assert_eq!(discovery["unknown"][0], "unknown.rule");
+        assert_eq!(discovery["blocked_by"], "no_automatic_layout");
+        assert_eq!(discovery["roots"], serde_json::json!([]));
+        assert!(selection.snapshot.candidates.is_empty());
+        assert!(scheduled.is_none());
     }
 
     #[test]

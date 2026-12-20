@@ -29,45 +29,68 @@ struct SummaryView {
     #[serde(flatten)]
     summary: InspectionSummary,
     note: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    growth_record: Option<&'static str>,
+    growth_record: GrowthRecord,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GrowthRecord {
+    Recorded,
+    NotDue,
+    NoCatalogStore,
+    Failed,
+}
+
+impl GrowthRecord {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Recorded => "recorded",
+            Self::NotDue => "not due yet",
+            Self::NoCatalogStore => "not recorded (no catalog store)",
+            Self::Failed => "failed to record rule totals",
+        }
+    }
 }
 
 fn record_totals(
     environment: &Environment,
     records: &[RuleRecord],
     config: &ValidatedConfig,
-) -> &'static str {
+) -> GrowthRecord {
     let Ok(path) = environment.catalog_path() else {
-        return "no_catalog_store";
+        return GrowthRecord::Failed;
     };
-    if !path.is_file() {
-        return "no_catalog_store";
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return GrowthRecord::NoCatalogStore;
+        }
+        Ok(metadata) if metadata.is_file() => {}
+        _ => return GrowthRecord::Failed,
     }
     let Ok(state) = environment.state_directory() else {
-        return "failed";
+        return GrowthRecord::Failed;
     };
     let Ok((options, _)) = svalnir_agent::client::storage::effective_catalog_limits(&state) else {
-        return "failed";
+        return GrowthRecord::Failed;
     };
     let Ok(mut store) = svalnir_agent::store::Store::open(&path, &options) else {
-        return "no_catalog_store";
+        return GrowthRecord::Failed;
     };
     let Some(now) = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
     else {
-        return "failed";
+        return GrowthRecord::Failed;
     };
     match store.record_rule_totals(
         now,
         svalnir_agent::store::InspectionSource::Manual,
         &rule_totals(records, config),
     ) {
-        Ok(true) => "recorded",
-        Ok(false) => "not_due",
-        Err(_) => "failed",
+        Ok(true) => GrowthRecord::Recorded,
+        Ok(false) => GrowthRecord::NotDue,
+        Err(_) => GrowthRecord::Failed,
     }
 }
 
@@ -142,6 +165,7 @@ impl SummaryView {
                 }
             );
         }
+        put_line!(out, "Growth history: {}", self.growth_record.label());
         put_line!(out, "{}", self.note);
         out
     }
@@ -220,8 +244,69 @@ pub(crate) fn inspect_all(
         all: true,
         summary: summary::summarize(&records),
         note: NOTE,
-        growth_record: Some(record_totals(environment, &records, &context.config)),
+        growth_record: record_totals(environment, &records, &context.config),
     };
     invocation.emit(Kind::Report, &view, SummaryView::render)?;
     Ok(ExitStatus::Success)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use crate::intervention_tests::{World, json, run};
+    use crate::output::ExitStatus;
+    use svalnir_agent::store::{Store, StoreOptions};
+
+    const INSPECT: &[&str] = &["clean", "inspect", "--all"];
+
+    fn check_history(world: &World, code: &str, message: &str) {
+        let machine = json(&world.environment, INSPECT);
+        assert_eq!(machine.status, ExitStatus::Success, "{}", machine.stdout);
+        let result = machine.result();
+        assert_eq!(result["growth_record"], code);
+        assert!(
+            result["rows"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "{result}"
+        );
+        let text = run(&world.environment, INSPECT);
+        assert_eq!(text.status, ExitStatus::Success, "{}", text.stdout);
+        assert!(
+            text.stdout.contains(&format!("Growth history: {message}")),
+            "{}",
+            text.stdout
+        );
+    }
+
+    #[test]
+    fn inspect_all_distinguishes_a_missing_catalog_from_an_open_failure() {
+        let world = World::new();
+        let path = world.environment.catalog_path().unwrap();
+        check_history(
+            &world,
+            "no_catalog_store",
+            "not recorded (no catalog store)",
+        );
+        assert!(!path.exists());
+        world.environment.create_state_directory().unwrap();
+        std::fs::write(&path, b"not a SQLite catalog").unwrap();
+        check_history(&world, "failed", "failed to record rule totals");
+        assert_eq!(std::fs::read(path).unwrap(), b"not a SQLite catalog");
+    }
+
+    #[test]
+    fn inspect_all_reports_a_record_and_the_manual_interval() {
+        let world = World::new();
+        world.environment.create_state_directory().unwrap();
+        let path = world.environment.catalog_path().unwrap();
+        drop(Store::open(&path, &StoreOptions::default()).unwrap());
+        let first = run(&world.environment, INSPECT);
+        assert_eq!(first.status, ExitStatus::Success, "{}", first.stdout);
+        assert!(
+            first.stdout.contains("Growth history: recorded"),
+            "{}",
+            first.stdout
+        );
+        check_history(&world, "not_due", "not due yet");
+    }
 }

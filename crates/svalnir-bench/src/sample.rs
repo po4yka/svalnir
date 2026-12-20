@@ -17,6 +17,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
     pub process_start_ticks: u64,
+    pub billed_energy: u64,
+    pub serviced_energy: u64,
     pub bytes_read: u64,
     /// User and system CPU time, in nanoseconds.
     pub cpu_nanoseconds: u64,
@@ -35,6 +37,8 @@ pub struct Usage {
 pub struct Interval {
     /// The end of the interval, in seconds since the first read.
     pub end_seconds: f64,
+    pub billed_energy_delta: Option<u64>,
+    pub serviced_energy_delta: Option<u64>,
     /// The CPU time of the interval, in milliseconds.
     pub cpu_milliseconds: f64,
     /// The wakes of the interval.
@@ -191,6 +195,8 @@ pub fn read_usage(pid: i32, timebase: Timebase) -> Option<Usage> {
     let info: libc::rusage_info_v4 = unsafe { info.assume_init() };
     Some(Usage {
         process_start_ticks: info.ri_proc_start_abstime,
+        billed_energy: info.ri_billed_energy,
+        serviced_energy: info.ri_serviced_energy,
         bytes_read: info.ri_diskio_bytesread,
         cpu_nanoseconds: timebase
             .nanoseconds(info.ri_user_time.saturating_add(info.ri_system_time)),
@@ -223,8 +229,11 @@ pub fn interval(
     }
     let delta = |new: u64, old: u64| new.checked_sub(old).ok_or(SampleError::CounterReset);
     let cpu_time = Duration::from_nanos(delta(current.cpu_nanoseconds, previous.cpu_nanoseconds)?);
+    let energy = |new, old| delta(new, old).map(|value| (new != 0).then_some(value));
     Ok(Interval {
         end_seconds,
+        billed_energy_delta: energy(current.billed_energy, previous.billed_energy)?,
+        serviced_energy_delta: energy(current.serviced_energy, previous.serviced_energy)?,
         cpu_milliseconds: cpu_time.as_secs_f64() * 1_000.0,
         wakes: delta(current.wakes, previous.wakes)?,
         bytes_read: delta(current.bytes_read, previous.bytes_read)?,
@@ -346,6 +355,8 @@ mod tests {
     fn usage(cpu_nanoseconds: u64, wakes: u64, bytes_written: u64) -> Usage {
         Usage {
             process_start_ticks: 1,
+            billed_energy: 0,
+            serviced_energy: 0,
             bytes_read: 2,
             cpu_nanoseconds,
             wakes,
@@ -353,6 +364,28 @@ mod tests {
             phys_footprint: 10,
             resident_size: 20,
         }
+    }
+
+    #[test]
+    fn energy_counters_stay_separate_and_an_absent_signal_is_unknown() {
+        let zero = usage(0, 0, 0);
+        let unknown = interval(zero, zero, 1.0).unwrap();
+        assert_eq!(unknown.billed_energy_delta, None);
+        assert_eq!(unknown.serviced_energy_delta, None);
+        let first = Usage {
+            billed_energy: 50,
+            serviced_energy: 12,
+            ..zero
+        };
+        let last = Usage {
+            billed_energy: 90,
+            serviced_energy: 14,
+            ..first
+        };
+        let measured = interval(first, last, 1.0).unwrap();
+        assert_eq!(measured.billed_energy_delta, Some(40));
+        assert_eq!(measured.serviced_energy_delta, Some(2));
+        assert_eq!(interval(last, first, 1.0), Err(SampleError::CounterReset));
     }
 
     #[test]

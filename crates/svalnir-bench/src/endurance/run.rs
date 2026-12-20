@@ -78,6 +78,8 @@ fn changes(before: &Poll, after: &Poll) -> Value {
         "catalog_pages_growth_bytes":delta(after.state.catalog_pages_bytes,before.state.catalog_pages_bytes),
         "journal_growth_bytes":delta(after.state.journal,before.state.journal),
         "cpu_ns":after.usage.cpu_nanoseconds-before.usage.cpu_nanoseconds,
+        "billed_energy_delta":(after.usage.billed_energy != 0).then(|| after.usage.billed_energy - before.usage.billed_energy),
+        "serviced_energy_delta":(after.usage.serviced_energy != 0).then(|| after.usage.serviced_energy - before.usage.serviced_energy),
         "wakes":after.usage.wakes-before.usage.wakes,
         "read_bytes":after.usage.bytes_read-before.usage.bytes_read,
         "writes_bytes":after.usage.bytes_written-before.usage.bytes_written,

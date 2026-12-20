@@ -30,6 +30,8 @@ fn poll(due: Duration, series: &mut Series) -> Poll {
         },
         usage: Usage {
             process_start_ticks: 9,
+            billed_energy: seconds * 4,
+            serviced_energy: 0,
             cpu_nanoseconds: seconds * 10_000_000,
             wakes: seconds,
             bytes_read: 100 + seconds * 2,
@@ -69,6 +71,8 @@ fn full_windows_count_every_interval_and_capture_growth_and_peaks() {
                         assert_eq!(day["journal_growth_bytes"], -86_400);
                         assert_eq!(day["read_bytes"], 172_800);
                         assert_eq!(day["writes_bytes"], 259_200);
+                        assert_eq!(day["billed_energy_delta"], 345_600);
+                        assert!(day["serviced_energy_delta"].is_null());
                     }
                 } else if row["kind"] == "summary" {
                     summary = row.clone();

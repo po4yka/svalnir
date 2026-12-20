@@ -834,7 +834,7 @@ mod tests {
         assert_eq!(discovery["unknown"][0], "unknown.rule");
         assert_eq!(discovery["blocked_by"], "no_automatic_layout");
         assert_eq!(discovery["roots"], serde_json::json!([]));
-        assert!(selection.snapshot.candidates.is_empty());
+        assert_eq!(selection.snapshot.candidates.len(), 0);
         assert!(scheduled.is_none());
     }
 

@@ -190,9 +190,9 @@ fn a_boot_keeps_only_recorded_elapsed_time_and_restarts_due_discovery() {
         bench.now = super::START;
     };
     restart(&mut bench);
-    assert!(preparations(&bench.step(&quiet(bench.now), &[])).is_empty());
+    assert_eq!(preparations(&bench.step(&quiet(bench.now), &[])).len(), 0);
     bench.advance(DAY / 2 - 1);
-    assert!(preparations(&bench.step(&quiet(bench.now), &[])).is_empty());
+    assert_eq!(preparations(&bench.step(&quiet(bench.now), &[])).len(), 0);
     bench.advance(1);
     assert_eq!(
         preparations(&bench.step(&quiet(bench.now), &[])),
@@ -208,7 +208,7 @@ fn a_boot_keeps_only_recorded_elapsed_time_and_restarts_due_discovery() {
     let planned = bench.step(&sample(bench.now), &[]);
     assert_eq!(applies(&planned).len(), 1);
     restart(&mut bench);
-    assert!(applies(&bench.step(&sample(bench.now), &[])).is_empty());
+    assert_eq!(applies(&bench.step(&sample(bench.now), &[])).len(), 0);
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn scheduled_deferrals_are_bounded_coalesced_and_visible_after_restart() {
         bench.health.self_over_budget = tick % 4 < 2;
         bench.health.journal_unavailable = !bench.health.self_over_budget;
         let skipped = bench.step(&quiet(bench.now), &[]);
-        assert!(preparations(&skipped).is_empty());
+        assert_eq!(preparations(&skipped).len(), 0);
         assert_eq!(
             skipped.status.scheduled_eviction_history.len(),
             (tick / 2 + 1).min(32)
@@ -250,7 +250,7 @@ fn a_failed_discovery_records_the_cause_and_does_not_loop() {
     let mut sample = disk(50 * GIBIBYTE, &specs)(bench.now);
     sample.candidates.as_mut().unwrap().complete = false;
     let failed = bench.step(&sample, &[]);
-    assert!(applies(&failed).is_empty());
+    assert_eq!(applies(&failed).len(), 0);
     assert_eq!(
         failed
             .status
@@ -261,7 +261,7 @@ fn a_failed_discovery_records_the_cause_and_does_not_loop() {
         ScheduleReason::IncompleteDiscovery
     );
     bench.advance(SAMPLE);
-    assert!(preparations(&bench.step(&quiet(bench.now), &[])).is_empty());
+    assert_eq!(preparations(&bench.step(&quiet(bench.now), &[])).len(), 0);
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn a_due_schedule_replaces_the_warning_request_and_ignores_a_different_scope() {
         .rules
         .push(RuleId::new("other.cache").unwrap());
     let request = bench.step(&advisory, &[]);
-    assert!(applies(&request).is_empty());
+    assert_eq!(applies(&request).len(), 0);
     assert_eq!(preparations(&request), [PreparationMode::Refresh]);
     assert!(request.intents.iter().any(|intent| matches!(
         intent,
@@ -290,7 +290,7 @@ fn a_due_schedule_replaces_the_warning_request_and_ignores_a_different_scope() {
             ..
         }
     )));
-    assert!(preparations(&bench.step(&advisory, &[])).is_empty());
+    assert_eq!(preparations(&bench.step(&advisory, &[])).len(), 0);
     assert_eq!(
         applies(&bench.step(&disk(15 * GIBIBYTE, &specs)(bench.now), &[])).len(),
         1

@@ -390,7 +390,7 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(review.read(cx).page, PAGE);
-            assert!(review.read(cx).selected.is_empty());
+            assert_eq!(review.read(cx).selected.len(), 0);
             window.click("trash-close".to_owned(), cx);
         })
         .unwrap();

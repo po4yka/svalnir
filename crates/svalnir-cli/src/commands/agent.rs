@@ -823,7 +823,7 @@ fn scheduled_cleanup_decisions_show_recent_reasons_with_times() {
 
     let mut text = String::new();
     render_eviction_history(&mut text, &[]);
-    assert!(text.is_empty());
+    assert_eq!(text, "");
     let history = (0..6)
         .map(|seconds| ScheduleEvent {
             at: WallTime::from_unix(seconds, 0).unwrap(),

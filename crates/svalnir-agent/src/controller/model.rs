@@ -424,6 +424,35 @@ pub enum ScheduleReason {
     OperationInProgress,
 }
 
+impl std::fmt::Display for ScheduleEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let detail = match self.reason {
+            ScheduleReason::Paused => "Automation was paused",
+            ScheduleReason::Stopping => "The agent was stopping",
+            ScheduleReason::RestartBackoff => "Waiting after an agent restart",
+            ScheduleReason::GuardUnavailable => "The disk guard was unavailable",
+            ScheduleReason::IncidentOpen => "A resource incident was open",
+            ScheduleReason::AgentOverBudget => "The agent exceeded its resource budget",
+            ScheduleReason::JournalUnavailable => "The journal was unavailable",
+            ScheduleReason::MemoryPressure => "Memory pressure blocked cleanup",
+            ScheduleReason::VolumeUnavailable => "Volume conditions did not permit cleanup",
+            ScheduleReason::StaleMeasurement => "A fresh measurement was unavailable",
+            ScheduleReason::RuleNotValidated => "No scheduled rule permits automatic cleanup",
+            ScheduleReason::Discovering => "Started looking for cleanup candidates",
+            ScheduleReason::CheckingKnown => "Started checking known candidates",
+            ScheduleReason::DiscoveryTimedOut => "The search for candidates timed out",
+            ScheduleReason::IncompleteDiscovery => "The search for candidates was incomplete",
+            ScheduleReason::Invalidated => "The candidate data changed during the search",
+            ScheduleReason::NoEligibleTarget => "No eligible target met the cleanup limits",
+            ScheduleReason::PlanNotBuilt => "The agent could not prepare a plan",
+            ScheduleReason::PlanPrepared => "Plan prepared. Check operation history for the result",
+            ScheduleReason::AdmissionRefused => "The coordinator refused the plan",
+            ScheduleReason::OperationInProgress => "Another operation was in progress",
+        };
+        write!(formatter, "{} — {detail}", self.at)
+    }
+}
+
 /// A time of the monotonic clock with its clock domain and its boot. A
 /// time of a different boot is not comparable.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

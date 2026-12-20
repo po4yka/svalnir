@@ -875,6 +875,15 @@ fn guard_card(
             guard, controller, entity, model, now, mono, tokens,
         ));
         if guard.policy == PolicyId::DiskGuard {
+            if let Shown::Data { value, .. } = controller
+                && let Some(decision) = &value.latest_scheduled_eviction
+            {
+                body = body.child(caption(
+                    "automation-scheduled-cleanup",
+                    format!("Scheduled cleanup · Last decision · {decision}"),
+                    tokens,
+                ));
+            }
             body = body.children(disk_cooldowns(controller, stale, mono, tokens));
         }
     } else {

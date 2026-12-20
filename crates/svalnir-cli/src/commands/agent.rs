@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use svalnir_agent::client::service;
+use svalnir_agent::controller::ScheduleEvent;
 use svalnir_agent::journal::{AgentRecord, CoordinatorRecord};
 use svalnir_agent::runtime::launch_agent::{LAUNCH_AGENT_FILE_NAME, LAUNCH_AGENT_LABEL};
 use svalnir_agent::runtime::{AgentStatus, LifecycleRecord, storage_schedule};
@@ -262,6 +263,20 @@ fn render_schedule(out: &mut String, schedule: &storage_schedule::ScheduleStatus
     }
 }
 
+fn render_eviction_history(out: &mut String, history: &[ScheduleEvent]) {
+    const LIMIT: usize = 5;
+    if history.is_empty() {
+        return;
+    }
+    out.push_str("  Scheduled cleanup decisions (newest first)\n");
+    for event in history.iter().rev().take(LIMIT) {
+        put_line!(out, "    {event}");
+    }
+    if history.len() > LIMIT {
+        out.push_str("    Use --format json for all recorded decisions.\n");
+    }
+}
+
 impl StatusView {
     fn render(&self) -> String {
         let mut out = String::new();
@@ -286,12 +301,16 @@ impl StatusView {
                 put_line!(out, "  Degraded: {}", reasons.join(", "));
             }
             if let Some(controller) = &status.controller
-                && let Ok(value) = serde_json::to_value(controller)
+                && let Ok(mut value) = serde_json::to_value(controller)
             {
+                if let Some(fields) = value.as_object_mut() {
+                    fields.remove("scheduled_eviction_history");
+                }
                 out.push_str("  Controller:\n");
                 for line in json_tree(&value).lines() {
                     put_line!(out, "    {line}");
                 }
+                render_eviction_history(&mut out, &controller.scheduled_eviction_history);
             }
         } else {
             out.push_str("  Latest status record: none\n");
@@ -796,4 +815,31 @@ fn agent_status_shows_schedule_dates_and_reasons_in_text_and_json() {
     let broken = json(&world.environment, &["agent", "status"]).result();
     assert!(broken["storage_schedule"].is_null());
     assert!(broken["problem"].as_str().unwrap().contains("unreadable"));
+}
+
+#[test]
+fn scheduled_cleanup_decisions_show_recent_reasons_with_times() {
+    use svalnir_agent::controller::ScheduleReason;
+
+    let mut text = String::new();
+    render_eviction_history(&mut text, &[]);
+    assert!(text.is_empty());
+    let history = (0..6)
+        .map(|seconds| ScheduleEvent {
+            at: WallTime::from_unix(seconds, 0).unwrap(),
+            reason: if seconds == 5 {
+                ScheduleReason::PlanPrepared
+            } else {
+                ScheduleReason::Paused
+            },
+        })
+        .collect::<Vec<_>>();
+    render_eviction_history(&mut text, &history);
+    assert!(text.contains(concat!(
+        "1970-01-01T00:00:05Z — Plan prepared. Check operation history for the result\n",
+        "    1970-01-01T00:00:04Z — Automation was paused",
+    )));
+    assert_eq!(text.matches("Automation was paused").count(), 4);
+    assert!(!text.contains("00:00:00Z"));
+    assert!(text.contains("--format json"));
 }

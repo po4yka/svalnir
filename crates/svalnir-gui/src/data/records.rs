@@ -720,6 +720,7 @@ pub struct ControllerSnapshot {
     pub captured_at: SystemTime,
     /// The age of the status record of the agent.
     pub status_age: StatusAge,
+    pub latest_scheduled_eviction: Option<String>,
     /// The rows. `Unavailable` has the reason that there are none.
     pub rows: Measured<ControllerRows>,
 }

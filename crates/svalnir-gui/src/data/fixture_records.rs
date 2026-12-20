@@ -614,6 +614,7 @@ pub(super) fn controller(scenario: FixtureScenario) -> ControllerSnapshot {
             return ControllerSnapshot {
                 captured_at,
                 status_age: StatusAge::Unknown,
+                latest_scheduled_eviction: None,
                 rows: Measured::Unavailable(not_in_fixture("the controller record")),
             };
         }
@@ -621,6 +622,7 @@ pub(super) fn controller(scenario: FixtureScenario) -> ControllerSnapshot {
             return ControllerSnapshot {
                 captured_at,
                 status_age: StatusAge::Unknown,
+                latest_scheduled_eviction: None,
                 rows: Measured::Unavailable("No journal exists in the state directory.".to_owned()),
             };
         }
@@ -630,6 +632,7 @@ pub(super) fn controller(scenario: FixtureScenario) -> ControllerSnapshot {
     };
     ControllerSnapshot {
         captured_at,
+        latest_scheduled_eviction: None,
         status_age: if scenario == FixtureScenario::Stale {
             StatusAge::Stale {
                 age: Duration::from_mins(12),

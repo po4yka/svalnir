@@ -854,6 +854,12 @@ fn controller_snapshot(
     ControllerSnapshot {
         captured_at,
         status_age: status_age(&records.status),
+        latest_scheduled_eviction: records
+            .status
+            .recorded()
+            .and_then(|reading| reading.status.controller.as_ref())
+            .and_then(|controller| controller.scheduled_eviction_history.last())
+            .map(ToString::to_string),
         rows: match &records.controller {
             RecordReading::Recorded(reading) => Measured::Value(controller_rows(reading)),
             RecordReading::Absent => Measured::Unavailable(
@@ -876,6 +882,7 @@ pub(super) fn controller(
     let unavailable = |reason: String| ControllerSnapshot {
         captured_at,
         status_age: StatusAge::Unknown,
+        latest_scheduled_eviction: None,
         rows: Measured::Unavailable(reason),
     };
     let Some(directory) = state_directory else {
@@ -1337,7 +1344,8 @@ mod tests {
         client,
         controller::{
             CONTROLLER_STATUS_VERSION, ControllerState, ControllerStatus, Guard, GuardPhase,
-            GuardStatus, IncidentStatus, MemoryIncidentRecord, Summary,
+            GuardStatus, IncidentStatus, MemoryIncidentRecord, ScheduleEvent, ScheduleReason,
+            Summary,
         },
         journal::{CoordinatorLock, CoordinatorRole, JournalOptions},
         runtime::{AGENT_STATUS_VERSION, PolicySource, SelfLimits},
@@ -1515,7 +1523,16 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
                 outstanding_operation: None,
                 degraded: Vec::new(),
                 optional_work_reduced: false,
-                scheduled_eviction_history: Vec::new(),
+                scheduled_eviction_history: vec![
+                    ScheduleEvent {
+                        at: wall(0),
+                        reason: ScheduleReason::Discovering,
+                    },
+                    ScheduleEvent {
+                        at: wall(written_at),
+                        reason: ScheduleReason::Paused,
+                    },
+                ],
             }),
             policy: PolicySource {
                 revision: None,
@@ -1785,6 +1802,10 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         // the clock of the window, and the usage of each generation.
         let records: ControllerSnapshot = controller(Some(directory), Ok(clock(100, 95)));
         assert_eq!(records.status_age, StatusAge::Current);
+        assert_eq!(
+            records.latest_scheduled_eviction,
+            Some(format!("{} — Automation was paused", wall(90)))
+        );
         let rows: &ControllerRows = records
             .rows
             .value()
@@ -1875,6 +1896,10 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
             }
         );
         assert!(stale.rows.value().is_some());
+        assert_eq!(
+            stale.latest_scheduled_eviction,
+            records.latest_scheduled_eviction
+        );
     }
 
     #[test]
@@ -1994,6 +2019,7 @@ eligible_groups = ["background-user-applications", "managed-jobs"]
         );
         let snapshot: ControllerSnapshot = controller(Some(directory.path()), Ok(clock(100, 95)));
         assert_eq!(snapshot.status_age, StatusAge::Unknown);
+        assert_eq!(snapshot.latest_scheduled_eviction, None);
         assert!(
             matches!(&snapshot.rows, Measured::Unavailable(reason) if reason.contains("no controller record")),
             "{:?}",

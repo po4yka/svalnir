@@ -1565,7 +1565,7 @@ fn trash_plan_of(bench: &Bench, plan: &str, names: &[&str]) -> Plan {
 fn trash_content(bench: &Bench, name: &str) -> PlanContent {
     let now: u64 = bench.clock.now();
     let target_id = TargetId::new("client-target").unwrap();
-    PlanContent {
+    let mut content = PlanContent {
         schema_version: PLAN_SCHEMA_VERSION,
         plan_id: PlanId::new("client-plan").unwrap(),
         principal: Principal {
@@ -1623,7 +1623,13 @@ fn trash_content(bench: &Bench, name: &str) -> PlanContent {
         worktree: None,
         duplicates: None,
         uninstall: None,
-    }
+    };
+    let TargetBinding::File(file) = &mut content.targets[0].binding else {
+        panic!("file target")
+    };
+    let home = LosslessPath::from_path(&bench.home).unwrap();
+    file.tree_digest = Some(crate::executor::fs::tree_digest(file, Some(&home)).unwrap());
+    content
 }
 
 fn apply_request(plan: &Plan, request: &str, now: u64) -> QueuedRequest {

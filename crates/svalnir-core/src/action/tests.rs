@@ -414,6 +414,7 @@ fn a_plan_of_each_filesystem_class_seals() {
             rule: None,
             layout: None,
             object: None,
+            tree_digest: Some(ContentDigest::of_bytes(b"a")),
             ..file_binding("a", 60)
         }),
     };
@@ -508,7 +509,7 @@ fn a_plan_round_trips_and_a_changed_plan_is_rejected() {
         let plan = seal(content);
         let value = serde_json::to_value(&plan).unwrap();
         assert_eq!(value["digest"], json!(plan.digest().as_str()));
-        assert_eq!(value["content"]["schema_version"], json!(18));
+        assert_eq!(value["content"]["schema_version"], json!(19));
         assert_eq!(serde_json::from_value::<Plan>(value).unwrap(), plan);
     }
 
@@ -2914,6 +2915,25 @@ fn the_footprint_before_a_stop_sums_the_measured_processes_and_reads_back() {
     assert_eq!(total.total.get(), 2000);
     assert_eq!(total.measured, 2);
     assert!(!total.complete());
+}
+
+#[test]
+fn scan_trash_targets_cannot_omit_their_version() {
+    let mut content = file_content(&ActionClass::MoveToTrash);
+    for target in &mut content.targets {
+        let TargetBinding::File(file) = &mut target.binding else {
+            panic!("file target")
+        };
+        file.rule = None;
+        file.layout = None;
+        file.tree_digest = Some(ContentDigest::of_bytes(file.relative_entry.as_bytes()));
+    }
+    Plan::seal(content.clone()).unwrap();
+    let TargetBinding::File(file) = &mut content.targets[0].binding else {
+        panic!("file target")
+    };
+    file.tree_digest = None;
+    assert_eq!(Plan::seal(content).unwrap_err(), PlanError::Binding);
 }
 
 #[test]

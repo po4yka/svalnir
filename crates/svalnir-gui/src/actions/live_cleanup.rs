@@ -941,6 +941,7 @@ pub(super) struct PlanInputs<'a> {
 pub(super) fn plan_refusal(error: &ManualPlanError) -> ActionState {
     ActionState::refused(match error {
         ManualPlanError::Identity => "identity_unavailable",
+        ManualPlanError::Build(PlanBuildError::ScanChanged) => "scan_stale",
         ManualPlanError::Build(PlanBuildError::Rule(_)) => "rule_mode_not_validated",
         ManualPlanError::Build(PlanBuildError::UnsupportedExecutor) => "helper_not_available",
         ManualPlanError::Build(PlanBuildError::Authority | PlanBuildError::Principal) => {
@@ -1102,18 +1103,21 @@ fn build_trash(
     .map_err(|_| ActionState::refused("identity_unavailable"))?;
     let plan_id: PlanId =
         PlanId::new(plan.plan_text).map_err(|_| ActionState::refused("identity_unavailable"))?;
-    let outcome: PlanOutcome = trash::build_scan_plan(&trash::ScanPlanInputs {
-        plan_id: &plan_id,
-        principal: plan.principal,
-        policy_revision: plan.policy_revision,
-        config: plan.config,
-        clock: plan.clock,
-        created_wall: plan.created_wall,
-        home: plan.home_directory,
-        permanent: false,
-        entries: &selected.entries,
-        preset: None,
-    })
+    let outcome: PlanOutcome = trash::build_scan_plan(
+        &trash::ScanPlanInputs {
+            plan_id: &plan_id,
+            principal: plan.principal,
+            policy_revision: plan.policy_revision,
+            config: plan.config,
+            clock: plan.clock,
+            created_wall: plan.created_wall,
+            home: plan.home_directory,
+            permanent: false,
+            entries: &selected.entries,
+            preset: None,
+        },
+        scan.started.wall,
+    )
     .map_err(|error| plan_refusal(&ManualPlanError::Build(error)))?;
     if let Some(refusal) = trash::protection_refusal(&outcome) {
         return Err(ActionState::refused(refusal.code()));

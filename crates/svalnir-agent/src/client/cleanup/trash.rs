@@ -186,8 +186,35 @@ struct Recorded<'a> {
     logical: Bytes,
     allocated: Bytes,
     complete: bool,
+    modified: Option<WallTime>,
+    links: Option<u64>,
     /// The number of entries below a directory.
     entries: Option<EntryCount>,
+}
+
+impl Recorded<'_> {
+    fn matches(&self, metadata: &std::fs::Metadata, started: Option<WallTime>) -> bool {
+        let (Some(started), Some(modified)) = (started, self.modified) else {
+            return false;
+        };
+        object_of(metadata) == Some(self.object)
+            && metadata.is_dir() == self.entries.is_some()
+            && (metadata.mtime(), metadata.mtime_nsec())
+                == (
+                    modified.unix_seconds(),
+                    i64::from(modified.subsecond_nanoseconds()),
+                )
+            && (metadata.ctime(), metadata.ctime_nsec())
+                <= (
+                    started.unix_seconds(),
+                    i64::from(started.subsecond_nanoseconds()),
+                )
+            && self.links.is_none_or(|links| {
+                links == metadata.nlink()
+                    && metadata.len() == self.logical.get()
+                    && metadata.blocks().checked_mul(512) == Some(self.allocated.get())
+            })
+    }
 }
 
 /// The entries that the scan record names, in the sequence of
@@ -201,6 +228,8 @@ fn recorded(scan: &ScanResult) -> impl Iterator<Item = Recorded<'_>> {
             logical: directory.logical_bytes,
             allocated: directory.allocated_bytes,
             entries: Some(directory.entries),
+            modified: directory.modified,
+            links: None,
             complete: directory.coverage == svalnir_core::observation::Coverage::Complete,
         })
         .chain(bundle_free_files(scan).map(|file| Recorded {
@@ -209,6 +238,8 @@ fn recorded(scan: &ScanResult) -> impl Iterator<Item = Recorded<'_>> {
             logical: file.logical_bytes,
             allocated: file.allocated_bytes,
             entries: file.entries,
+            modified: file.modified,
+            links: file.entries.is_none().then_some(file.link_count.get()),
             complete: file.entries.is_none()
                 || scan.coverage == svalnir_core::observation::Coverage::Complete,
         }))
@@ -297,7 +328,7 @@ pub fn select_entries(
                 continue;
             }
         };
-        if object_of(&metadata) != Some(entry.object) {
+        if !entry.matches(&metadata, scan.started.wall) {
             stale("changed_since_scan");
             continue;
         }
@@ -374,8 +405,16 @@ pub struct ScanPlanInputs<'a> {
 /// # Errors
 ///
 /// Returns the error of the plan builder.
-pub fn build_scan_plan(inputs: &ScanPlanInputs<'_>) -> Result<PlanOutcome, PlanBuildError> {
-    build(inputs, None)
+pub fn build_scan_plan(
+    inputs: &ScanPlanInputs<'_>,
+    started: Option<WallTime>,
+) -> Result<PlanOutcome, PlanBuildError> {
+    let mode = ModeSelection::Scanned {
+        permanent: inputs.permanent,
+        started: started.ok_or(PlanBuildError::ScanChanged)?,
+        measure: crate::executor::fs::scanned_tree_digest,
+    };
+    build(inputs, mode, None)
 }
 
 /// Builds the sealed `trash` plan of copies of duplicate groups with the
@@ -390,11 +429,17 @@ pub fn build_duplicate_scan_plan(
     inputs: &ScanPlanInputs<'_>,
     selection: &DuplicateSelection<'_>,
 ) -> Result<PlanOutcome, PlanBuildError> {
-    build(inputs, Some(selection))
+    if inputs.permanent {
+        return Err(PlanBuildError::Plan(
+            svalnir_core::action::PlanError::Binding,
+        ));
+    }
+    build(inputs, ModeSelection::DuplicateTrash, Some(selection))
 }
 
 fn build(
     inputs: &ScanPlanInputs<'_>,
+    mode: ModeSelection<'_>,
     duplicates: Option<&DuplicateSelection<'_>>,
 ) -> Result<PlanOutcome, PlanBuildError> {
     let lifetime: Nanoseconds =
@@ -414,11 +459,7 @@ fn build(
         home_directory: inputs.home,
     };
     let request = CleanupRequest {
-        mode: if inputs.permanent {
-            ModeSelection::Permanent(crate::executor::fs::tree_digest)
-        } else {
-            ModeSelection::Trash
-        },
+        mode,
         entries: inputs.entries,
         preset: inputs.preset,
         limits: CleanupLimits {

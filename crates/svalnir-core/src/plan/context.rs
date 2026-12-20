@@ -53,6 +53,8 @@ pub enum PlanBuildError {
     Lifetime,
     #[error("a duration of the plan is zero or does not fit its bound")]
     Limits,
+    #[error("the selected tree changed or cannot be verified against the scan")]
+    ScanChanged,
     #[error("the plan content was rejected: {0}")]
     Plan(#[source] PlanError),
 }
@@ -60,6 +62,7 @@ pub enum PlanBuildError {
 impl PlanBuildError {
     pub const fn family(&self) -> ErrorFamily {
         match self {
+            Self::ScanChanged => ErrorFamily::Evidence,
             Self::DuplicateIdentity | Self::RootPath | Self::Plan(_) => ErrorFamily::Request,
             Self::Rule(_) | Self::UnsupportedExecutor => ErrorFamily::Eligibility,
             Self::Authority | Self::Principal => ErrorFamily::Authority,

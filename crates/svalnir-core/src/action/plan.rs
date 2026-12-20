@@ -31,7 +31,7 @@ use crate::rule::{HardLinkPolicy, RuleRef};
 use crate::session::{SessionAttribution, SessionFacts};
 use crate::time::{MonotonicNanos, WallTime};
 
-pub const PLAN_SCHEMA_VERSION: u32 = 18;
+pub const PLAN_SCHEMA_VERSION: u32 = 19;
 
 pub const MAX_ADMITTED_REPOSITORIES: usize = 256;
 
@@ -536,7 +536,9 @@ pub(super) fn check_file_binding(
                 .as_ref()
                 .is_some_and(|rule| rule.id.as_str() == "xcode.inactive-derived-data")
             && file.layout.as_deref() == Some("derived-data-project-v1"));
-    let class_agrees: bool = class.takes_file_target() && file.tree_digest.is_some() == needs_tree;
+    let class_agrees: bool = class.takes_file_target()
+        && (file.tree_digest.is_some() == needs_tree
+            || (matches!(class, ActionClass::MoveToTrash) && file.rule.is_none()));
     if class_agrees
         && rule_agrees
         && layout_agrees
@@ -755,6 +757,15 @@ impl PlanContent {
                     return Err(PlanError::Binding);
                 }
                 check_file_binding(class, file, self.principal.uid, &self.executor)?;
+                if matches!(class, ActionClass::MoveToTrash)
+                    && file.rule.is_none()
+                    && self.uninstall.is_none()
+                    && self.duplicates.is_none()
+                    && self.worktree.is_none()
+                    && file.tree_digest.is_none()
+                {
+                    return Err(PlanError::Binding);
+                }
                 Ok(file.charge)
             }
             TargetBinding::OwnerOperation(owner) => {

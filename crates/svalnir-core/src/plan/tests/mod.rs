@@ -209,9 +209,18 @@ fn inode_of(name: &str) -> u64 {
         })
 }
 
+fn scan_mode(permanent: bool) -> ModeSelection<'static> {
+    ModeSelection::Scanned {
+        permanent,
+        started: WallTime::UNIX_EPOCH,
+        measure: tree_digest,
+    }
+}
+
 fn tree_digest(
     file: &crate::action::FileBinding,
     _: Option<&LosslessPath>,
+    _: WallTime,
 ) -> Option<crate::digest::ContentDigest> {
     (!file.relative_entry.as_bytes().is_empty())
         .then(|| crate::digest::ContentDigest::of_bytes(file.relative_entry.as_bytes()))
@@ -276,15 +285,15 @@ fn request<'a>(mode: ModeSelection<'a>, entries: &'a [CleanupEntry]) -> CleanupR
 
 fn modes(rule: &Rule) -> [ModeSelection<'_>; 3] {
     [
-        ModeSelection::Trash,
-        ModeSelection::Permanent(tree_digest),
+        scan_mode(false),
+        scan_mode(true),
         ModeSelection::Evict { rule: Ok(rule) },
     ]
 }
 
 fn trash(entries: &[CleanupEntry]) -> PlanOutcome {
     let fixture: Fixture = Fixture::new();
-    build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, entries)).unwrap()
+    build_cleanup_plan(&fixture.context(), &request(scan_mode(false), entries)).unwrap()
 }
 
 fn planned(outcome: &PlanOutcome) -> Vec<&str> {

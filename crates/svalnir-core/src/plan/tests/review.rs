@@ -161,11 +161,8 @@ fn a_target_of_a_trash_plan_has_no_estimate_of_reclaimable_bytes() {
         assert_eq!(estimate.logical_bytes, Some(Bytes::new(100)));
         estimate.estimated_reclaimable_bytes
     };
-    assert_eq!(reclaimable(ModeSelection::Trash), None);
-    assert_eq!(
-        reclaimable(ModeSelection::Permanent(super::tree_digest)),
-        Some(Bytes::new(50))
-    );
+    assert_eq!(reclaimable(super::scan_mode(false)), None);
+    assert_eq!(reclaimable(super::scan_mode(true)), Some(Bytes::new(50)));
     assert_eq!(
         reclaimable(ModeSelection::Evict { rule: Ok(&rule) }),
         Some(Bytes::new(50))
@@ -218,8 +215,11 @@ fn the_plan_binds_the_root_and_the_rule_layout_of_each_entry() {
     other.root_object.inode = InodeNumber::new(9);
     let entries: [CleanupEntry; 2] = [entry("a", 100), other];
     assert_eq!(
-        build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, &entries))
-            .unwrap_err(),
+        build_cleanup_plan(
+            &fixture.context(),
+            &request(super::scan_mode(false), &entries)
+        )
+        .unwrap_err(),
         PlanBuildError::RootPath
     );
 }

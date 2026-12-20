@@ -1338,7 +1338,10 @@ pub(super) fn cleanup_content(
     let mut total = WorkCharge::ZERO;
     for name in names {
         let mut binding: FileBinding = tree.binding(name);
-        if *class == ActionClass::DeleteSelectedFiles {
+        if matches!(
+            class,
+            ActionClass::DeleteSelectedFiles | ActionClass::MoveToTrash
+        ) {
             let home = LosslessPath::from_path(tree.home()).unwrap();
             binding.tree_digest =
                 Some(crate::executor::fs::tree_digest(&binding, Some(&home)).unwrap());

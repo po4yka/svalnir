@@ -375,7 +375,7 @@ fn the_apply_check_gives_the_first_refusal() {
     let mut context: PlanContext<'_> = fixture.context();
     context.lifetime = Nanoseconds::new(602 * SECOND);
     let entries = [entry("a", 100)];
-    let longer: Plan = build_cleanup_plan(&context, &request(ModeSelection::Trash, &entries))
+    let longer: Plan = build_cleanup_plan(&context, &request(super::scan_mode(false), &entries))
         .unwrap()
         .plan
         .unwrap();

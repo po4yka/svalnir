@@ -416,7 +416,9 @@ fn bound_revision(state: &AuthorityState) -> PolicyRevisionId {
 
 fn file_content(state: &AuthorityState, class: &ActionClass, rule: Option<RuleRef>) -> PlanContent {
     let mut file = file_binding(rule);
-    if *class == ActionClass::DeleteSelectedFiles {
+    if *class == ActionClass::DeleteSelectedFiles
+        || (*class == ActionClass::MoveToTrash && file.rule.is_none())
+    {
         file.tree_digest = Some(ContentDigest::of_bytes(file.relative_entry.as_bytes()));
     }
     PlanContent {

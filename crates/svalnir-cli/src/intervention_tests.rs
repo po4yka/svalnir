@@ -580,6 +580,81 @@ fn a_plan_and_its_view_change_no_file() {
 }
 
 #[test]
+fn a_scan_selection_refuses_a_rewrite_before_review_and_before_trash() {
+    let world = World::new();
+    world.activate("schema_version = 1\n", "none");
+    let tree = world.tree();
+    let file = tree.join("notes.txt");
+    let scan = world.scan(&tree);
+    let plan = plan_with(&world, &scan, "trash", &[&file]);
+    let id = plan.result()["explanation"]["plan"]["plan_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    std::fs::write(&file, b"edits").unwrap();
+    for mode in ["permanent", "trash"] {
+        let listed = plan_with(&world, &scan, mode, &[]);
+        assert_eq!(
+            listed.result()["stale_entries"][0]["reason"],
+            "changed_since_scan"
+        );
+    }
+    let apply = json(
+        &world.environment,
+        &["clean", "apply", "--plan", &id, "--yes"],
+    );
+    let op = &apply.result()["operation"];
+    assert_eq!(op["state"], "NoAction");
+    assert_eq!(op["target_results"][0]["failure"]["code"], "tree_changed");
+    assert_eq!(
+        op["target_results"][0]["failure"]["dispatch"],
+        "not_submitted"
+    );
+    assert_eq!(std::fs::read(file).unwrap(), b"edits");
+    assert_eq!(entries(&world.path("trash")), Vec::<String>::new());
+}
+
+#[test]
+fn a_directory_rewrite_with_restored_mtime_invalidates_the_scan_and_both_plans() {
+    let world = World::new();
+    world.activate("schema_version = 1\n", "none");
+    let tree = world.tree();
+    let folder = tree.join("cache");
+    let path = folder.join("c.bin");
+    let file = std::fs::File::open(&path).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    let scan = world.scan(&tree);
+    let plans = ["trash", "permanent"].map(|mode| {
+        let plan = plan_with(&world, &scan, mode, &[&folder]);
+        plan.result()["explanation"]["plan"]["plan_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    std::fs::write(&path, vec![4_u8; 20_000]).unwrap();
+    file.set_modified(modified).unwrap();
+    for mode in ["trash", "permanent"] {
+        let refused = plan_with(&world, &scan, mode, &[&folder]);
+        assert_eq!(refused.error_code(), "scan_stale", "{}", refused.stdout);
+    }
+    for id in plans {
+        let apply = json(
+            &world.environment,
+            &["clean", "apply", "--plan", &id, "--yes"],
+        );
+        let op = &apply.result()["operation"];
+        assert_eq!(op["state"], "NoAction");
+        assert_eq!(op["target_results"][0]["failure"]["code"], "tree_changed");
+        assert_eq!(
+            op["target_results"][0]["failure"]["dispatch"],
+            "not_submitted"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), vec![4_u8; 20_000]);
+    }
+    assert_eq!(entries(&world.path("trash")), Vec::<String>::new());
+}
+
+#[test]
 fn a_permanent_plan_removes_the_selected_entries() {
     let (world, tree, plan) = World::with_plan("permanent");
     let apply = json(

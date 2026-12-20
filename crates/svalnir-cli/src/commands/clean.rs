@@ -186,6 +186,9 @@ impl PlanView {
 
 pub(crate) fn plan_error(error: &PlanBuildError) -> ErrorBody {
     let code: &'static str = match error {
+        PlanBuildError::ScanChanged => {
+            return scan_stale("the selected tree changed or cannot be verified");
+        }
         PlanBuildError::TooManyEntries { .. } => "selection_too_large",
         PlanBuildError::Rule(_) => "rule_mode_not_validated",
         PlanBuildError::UnsupportedExecutor => "helper_not_available",
@@ -434,6 +437,7 @@ fn parse_plan_id(text: &str) -> Result<PlanId, ErrorBody> {
 
 /// The selection of one plan of a scan.
 struct ScanSelection<'a> {
+    started: Option<svalnir_core::time::WallTime>,
     plan_id: &'a PlanId,
     policy_revision: &'a svalnir_core::id::PolicyRevisionId,
     mode: CleanMode,
@@ -455,18 +459,21 @@ fn build(
         .and_then(|home| std::fs::canonicalize(home).ok())
         .and_then(|home| LosslessPath::from_path(&home).ok());
     let principal = session::principal();
-    build_scan_plan(&ScanPlanInputs {
-        plan_id: selection.plan_id,
-        principal: &principal,
-        policy_revision: selection.policy_revision,
-        config,
-        clock: &now.clock,
-        created_wall: now.wall,
-        home: home.as_ref(),
-        permanent: selection.mode == CleanMode::Permanent,
-        entries: selection.entries,
-        preset: selection.preset,
-    })
+    build_scan_plan(
+        &ScanPlanInputs {
+            plan_id: selection.plan_id,
+            principal: &principal,
+            policy_revision: selection.policy_revision,
+            config,
+            clock: &now.clock,
+            created_wall: now.wall,
+            home: home.as_ref(),
+            permanent: selection.mode == CleanMode::Permanent,
+            entries: selection.entries,
+            preset: selection.preset,
+        },
+        selection.started,
+    )
     .map_err(|error| plan_error(&error))
 }
 
@@ -585,6 +592,7 @@ pub(crate) fn plan(
         &now,
         &config,
         &ScanSelection {
+            started: scan.started.wall,
             plan_id: &plan_id,
             policy_revision: &active.revision.revision_id,
             mode: arguments.mode,

@@ -189,8 +189,11 @@ fn the_evict_mode_takes_only_candidates_of_the_exact_validated_revision() {
     assert_eq!(reasons(&outcome, "keep"), [Reason::RuleExclusion]);
     assert_eq!(reasons(&outcome, "inside"), [Reason::RuleExclusion]);
 
-    let trash_outcome: PlanOutcome =
-        build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, &entries)).unwrap();
+    let trash_outcome: PlanOutcome = build_cleanup_plan(
+        &fixture.context(),
+        &request(super::scan_mode(false), &entries),
+    )
+    .unwrap();
     assert_eq!(trash_outcome.preview.omitted.len(), 1);
     assert_eq!(
         reasons(&trash_outcome, "inside"),
@@ -632,9 +635,12 @@ fn a_preset_only_filters() {
         rules: None,
         roots: None,
     };
-    let plain: PlanOutcome =
-        build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, &entries)).unwrap();
-    let mut with_preset: CleanupRequest<'_> = request(ModeSelection::Trash, &entries);
+    let plain: PlanOutcome = build_cleanup_plan(
+        &fixture.context(),
+        &request(super::scan_mode(false), &entries),
+    )
+    .unwrap();
+    let mut with_preset: CleanupRequest<'_> = request(super::scan_mode(false), &entries);
     with_preset.preset = Some(&everything);
     let filtered: PlanOutcome = build_cleanup_plan(&fixture.context(), &with_preset).unwrap();
     assert_eq!(filtered.plan, plain.plan);
@@ -663,7 +669,7 @@ fn a_preset_only_filters() {
     assert_eq!(reasons(&narrow, "unknown"), [Reason::WorkChargeUnknown]);
     let only_a: PlanOutcome = build_cleanup_plan(
         &fixture.context(),
-        &request(ModeSelection::Trash, &entries[..1]),
+        &request(super::scan_mode(false), &entries[..1]),
     )
     .unwrap();
     assert_eq!(digest_of(&narrow), digest_of(&only_a));
@@ -710,7 +716,7 @@ fn a_parent_and_its_descendant_are_not_two_removals() {
     let entries: [CleanupEntry; 3] = [projects, build, keep];
     let outcome: PlanOutcome = build_cleanup_plan(
         &fixture.context(),
-        &request(ModeSelection::Permanent(super::tree_digest), &entries),
+        &request(super::scan_mode(true), &entries),
     )
     .unwrap();
     assert_eq!(planned(&outcome), ["target_build"]);
@@ -720,7 +726,7 @@ fn a_parent_and_its_descendant_are_not_two_removals() {
 
 fn with_limits(entries: &[CleanupEntry], limits: CleanupLimits) -> PlanOutcome {
     let fixture: Fixture = Fixture::new();
-    let mut request: CleanupRequest<'_> = request(ModeSelection::Trash, entries);
+    let mut request: CleanupRequest<'_> = request(super::scan_mode(false), entries);
     request.limits = limits;
     build_cleanup_plan(&fixture.context(), &request).unwrap()
 }
@@ -973,18 +979,11 @@ fn equal_inputs_in_any_sequence_give_the_same_plan_and_digest() {
         assert_eq!(first.preview.batches.len(), 2);
     }
     entries.rotate_left(2);
-    let rotated: PlanOutcome = build_cleanup_plan(
-        &context,
-        &request(ModeSelection::Permanent(super::tree_digest), &entries),
-    )
-    .unwrap();
+    let rotated: PlanOutcome =
+        build_cleanup_plan(&context, &request(super::scan_mode(true), &entries)).unwrap();
     entries.rotate_right(1);
     assert_eq!(
-        build_cleanup_plan(
-            &context,
-            &request(ModeSelection::Permanent(super::tree_digest), &entries)
-        )
-        .unwrap(),
+        build_cleanup_plan(&context, &request(super::scan_mode(true), &entries)).unwrap(),
         rotated
     );
 }
@@ -1146,11 +1145,8 @@ fn mode_and_clock_digests() -> Vec<(&'static str, ContentDigest)> {
         ));
     }
     for (name, selection) in [
-        ("trash mode", ModeSelection::Trash),
-        (
-            "permanent mode",
-            ModeSelection::Permanent(super::tree_digest),
-        ),
+        ("trash mode", super::scan_mode(false)),
+        ("permanent mode", super::scan_mode(true)),
     ] {
         digests.push((
             name,
@@ -1268,7 +1264,7 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
     let build = |context: &PlanContext<'_>, request: &CleanupRequest<'_>| {
         build_cleanup_plan(context, request).unwrap_err()
     };
-    let base: CleanupRequest<'_> = request(ModeSelection::Trash, &entries);
+    let base: CleanupRequest<'_> = request(super::scan_mode(false), &entries);
 
     let mut same_target: [CleanupEntry; 2] = entries.clone();
     same_target[1].target_id = same_target[0].target_id.clone();
@@ -1277,7 +1273,7 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
     for duplicate in [&same_target, &same_step] {
         let error: PlanBuildError = build(
             &fixture.context(),
-            &request(ModeSelection::Trash, duplicate),
+            &request(super::scan_mode(false), duplicate),
         );
         assert_eq!(error, PlanBuildError::DuplicateIdentity);
         assert_eq!(error.family(), ErrorFamily::Request);
@@ -1288,7 +1284,7 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
     two_roots[1].path = path("/Users/a/Documents/b");
     let error: PlanBuildError = build(
         &fixture.context(),
-        &request(ModeSelection::Trash, &two_roots),
+        &request(super::scan_mode(false), &two_roots),
     );
     assert_eq!(error, PlanBuildError::RootPath);
     assert_eq!(error.family(), ErrorFamily::Request);
@@ -1303,7 +1299,7 @@ fn a_request_that_a_plan_cannot_express_is_an_error() {
         assert_eq!(error, PlanBuildError::Limits);
         assert_eq!(error.family(), ErrorFamily::Limits);
     }
-    let mut zero_empty: CleanupRequest<'_> = request(ModeSelection::Trash, &[]);
+    let mut zero_empty: CleanupRequest<'_> = request(super::scan_mode(false), &[]);
     zero_empty.limits.execution_deadline = Nanoseconds::ZERO;
     assert_eq!(
         build(&fixture.context(), &zero_empty),
@@ -1349,9 +1345,11 @@ fn a_selection_that_is_larger_than_a_plan_is_rejected() {
     let entries: Vec<CleanupEntry> = (0..=MAX_SELECTED_ENTRIES)
         .map(|index| entry(&format!("e{index}"), 1))
         .collect();
-    let error: PlanBuildError =
-        build_cleanup_plan(&fixture.context(), &request(ModeSelection::Trash, &entries))
-            .unwrap_err();
+    let error: PlanBuildError = build_cleanup_plan(
+        &fixture.context(),
+        &request(super::scan_mode(false), &entries),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         PlanBuildError::TooManyEntries {
@@ -1362,7 +1360,7 @@ fn a_selection_that_is_larger_than_a_plan_is_rejected() {
     assert_eq!(error.family(), ErrorFamily::Limits);
 
     let mut largest: CleanupRequest<'_> =
-        request(ModeSelection::Trash, &entries[..MAX_SELECTED_ENTRIES]);
+        request(super::scan_mode(false), &entries[..MAX_SELECTED_ENTRIES]);
     largest.limits.plan = charge(u64::MAX, u64::MAX);
     let outcome: PlanOutcome = build_cleanup_plan(&fixture.context(), &largest).unwrap();
     assert_eq!(

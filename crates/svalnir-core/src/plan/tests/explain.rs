@@ -141,10 +141,7 @@ fn an_estimate_that_is_absent_gives_no_sum() {
     let entries: [CleanupEntry; 2] = [entry("a", 100), no_estimate];
     let outcome: PlanOutcome = build_cleanup_plan(
         &fixture.context(),
-        &request(
-            crate::plan::ModeSelection::Permanent(super::tree_digest),
-            &entries,
-        ),
+        &request(super::scan_mode(true), &entries),
     )
     .unwrap();
     let explanation: PlanExplanation = explain(&outcome, &clock_at(BUILT_AT));
@@ -229,10 +226,7 @@ fn the_mode_of_an_explanation_comes_from_the_sealed_plan() {
     let entries: [CleanupEntry; 1] = [entry("a", 100)];
     let mut outcome: PlanOutcome = build_cleanup_plan(
         &fixture.context(),
-        &request(
-            crate::plan::ModeSelection::Permanent(super::tree_digest),
-            &entries,
-        ),
+        &request(super::scan_mode(true), &entries),
     )
     .unwrap();
     outcome.mode = PlanMode::Cleanup(CleanupMode::Trash);

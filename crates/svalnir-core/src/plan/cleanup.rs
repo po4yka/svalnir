@@ -30,8 +30,13 @@ pub const MAX_SELECTED_ENTRIES: usize = MAX_PLAN_TARGETS;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ModeSelection<'a> {
-    Trash,
-    Permanent(fn(&FileBinding, Option<&LosslessPath>) -> Option<ContentDigest>),
+    DuplicateTrash,
+    Scanned {
+        permanent: bool,
+        started: crate::time::WallTime,
+        measure:
+            fn(&FileBinding, Option<&LosslessPath>, crate::time::WallTime) -> Option<ContentDigest>,
+    },
     Evict {
         rule: Result<&'a Rule, RuleRefusal>,
     },
@@ -43,8 +48,13 @@ pub enum ModeSelection<'a> {
 impl ModeSelection<'_> {
     pub const fn mode(&self) -> CleanupMode {
         match self {
-            Self::Trash => CleanupMode::Trash,
-            Self::Permanent(_) => CleanupMode::Permanent,
+            Self::DuplicateTrash
+            | Self::Scanned {
+                permanent: false, ..
+            } => CleanupMode::Trash,
+            Self::Scanned {
+                permanent: true, ..
+            } => CleanupMode::Permanent,
             Self::Evict { .. } | Self::EvictRules { .. } => CleanupMode::Evict,
         }
     }
@@ -353,7 +363,7 @@ fn check_request(request: &CleanupRequest<'_>) -> Result<(), PlanBuildError> {
 
 fn rule_checks<'a>(mode: &ModeSelection<'a>) -> Result<Option<RuleSet<'a>>, PlanBuildError> {
     let lookups: &[Result<&'a Rule, RuleRefusal>] = match mode {
-        ModeSelection::Trash | ModeSelection::Permanent(_) => return Ok(None),
+        ModeSelection::DuplicateTrash | ModeSelection::Scanned { .. } => return Ok(None),
         ModeSelection::Evict { rule } => std::slice::from_ref(rule),
         ModeSelection::EvictRules { rules } => rules,
     };
@@ -381,6 +391,9 @@ pub fn build_cleanup_plan(
     context: &PlanContext<'_>,
     request: &CleanupRequest<'_>,
 ) -> Result<PlanOutcome, PlanBuildError> {
+    if matches!(request.mode, ModeSelection::DuplicateTrash) {
+        return Err(PlanBuildError::Plan(PlanError::Binding));
+    }
     build(context, request, None)
 }
 
@@ -395,7 +408,7 @@ pub fn build_duplicate_plan(
     request: &CleanupRequest<'_>,
     selection: &DuplicateSelection<'_>,
 ) -> Result<PlanOutcome, PlanBuildError> {
-    if !matches!(request.mode, ModeSelection::Trash) {
+    if !matches!(request.mode, ModeSelection::DuplicateTrash) {
         return Err(PlanBuildError::Plan(PlanError::Binding));
     }
     build(context, request, Some(selection))
@@ -467,12 +480,15 @@ fn build(
     } else {
         let mut parts: PlanParts =
             plan_parts(&included, mode, checks.rule.as_ref(), &request.limits)?;
-        if let ModeSelection::Permanent(measure) = request.mode {
+        if let ModeSelection::Scanned {
+            measure, started, ..
+        } = request.mode
+        {
             for target in &mut parts.targets {
                 if let TargetBinding::File(file) = &mut target.binding {
                     file.tree_digest = Some(
-                        measure(file, context.home_directory)
-                            .ok_or(PlanBuildError::Plan(PlanError::Binding))?,
+                        measure(file, context.home_directory, started)
+                            .ok_or(PlanBuildError::ScanChanged)?,
                     );
                 }
             }

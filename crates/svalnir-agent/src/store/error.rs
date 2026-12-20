@@ -17,6 +17,8 @@ pub enum StoreError {
     /// temporary storage has no space. The operation wrote nothing.
     #[error("the state store is full; the operation wrote nothing")]
     Full(#[source] rusqlite::Error),
+    #[error("the scan would consume the space reserved for metric samples")]
+    HistoryReserve,
     /// `SQLITE_BUSY`: a different connection held a lock for longer than
     /// the busy timeout. Also `SQLITE_LOCKED`, a lock conflict for which
     /// `SQLite` does not wait. The operation wrote nothing.
@@ -162,6 +164,7 @@ impl StoreError {
     pub fn recording_failed(&self) -> bool {
         match self {
             Self::Full(_)
+            | Self::HistoryReserve
             | Self::Busy(_)
             | Self::Corrupt(_)
             | Self::Io(_)

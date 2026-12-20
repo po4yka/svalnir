@@ -1066,6 +1066,31 @@ fn dropping_an_oversize_index_does_not_commit_failed_evictions() {
 }
 
 #[test]
+fn an_index_that_would_fill_an_empty_catalog_leaves_room_for_capacity_history() {
+    let mut probe = memory();
+    let scan = scan_record("first", 1);
+    let mut row = directory_row(0, None, b"", 4096);
+    row.sums = Some(format!(r#""{}""#, "x".repeat(64 * 1024)));
+    let index = [row];
+    probe.insert_scan_with_index(&scan, &index).unwrap();
+    let limit = probe.size().unwrap().used;
+    let mut store = Store::open_in_memory(&StoreOptions {
+        max_database_size: Some(limit),
+        ..options()
+    })
+    .unwrap();
+    assert!(!crate::client::storage::insert_with_index(&mut store, &scan, &index).unwrap());
+    assert!(store.scan(&scan.scan_id).unwrap().is_some());
+    assert_eq!(
+        store.scan_directory_count(&scan.scan_id).unwrap(),
+        EntryCount::ZERO
+    );
+    insert_series(&mut store, 1..17);
+    assert_eq!(store.sample_count().unwrap(), EntryCount::new(16));
+    assert!(store.size().unwrap().file <= limit);
+}
+
+#[test]
 fn a_lock_of_a_different_connection_gives_the_busy_error() {
     let directory = TempDir::new();
     let path = directory.database();

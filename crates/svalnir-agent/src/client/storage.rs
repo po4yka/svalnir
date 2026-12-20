@@ -398,7 +398,7 @@ pub fn insert_with_index(
 ) -> Result<bool, StoreError> {
     match store.save_indexed(record, rows, MAX_SCANS_DELETED_FOR_ROOM) {
         Ok(()) => Ok(!rows.is_empty()),
-        Err(StoreError::Full(_)) if !rows.is_empty() => {
+        Err(StoreError::Full(_) | StoreError::HistoryReserve) if !rows.is_empty() => {
             store.save_indexed(record, &[], MAX_SCANS_DELETED_FOR_ROOM)?;
             Ok(false)
         }

@@ -182,9 +182,9 @@ impl Store {
                     super::retention::discard_superseded(&transaction, Some(record), reclaim)?;
                 more &= u32::try_from(deleted) == Ok(reclaim);
             }
-            match Self::write_indexed(transaction, record, rows) {
-                Err(StoreError::Full(_)) if more => {
-                    reclaim = (reclaim * 2).max(1).min(reclaim_limit);
+            match Self::write_indexed(transaction, record, rows, self.page_limit) {
+                Err(StoreError::Full(_) | StoreError::HistoryReserve) if more => {
+                    reclaim = reclaim.saturating_mul(2).max(1).min(reclaim_limit);
                 }
                 result => return result,
             }
@@ -195,6 +195,7 @@ impl Store {
         transaction: rusqlite::Transaction<'_>,
         record: &ScanRecord,
         rows: &[DirectoryRow],
+        page_limit: Option<u64>,
     ) -> Result<(), StoreError> {
         super::scan::insert_record(&transaction, record)?;
         {
@@ -226,6 +227,21 @@ impl Store {
                     row.inode.map(|inode| stored(inode, "inode")).transpose()?,
                     row.sums,
                 ])?;
+            }
+        }
+        if let Some(limit) = page_limit {
+            let pages: u32 =
+                transaction.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            let free: u32 =
+                transaction.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+            if limit.saturating_sub(u64::from(pages.saturating_sub(free))) < 4
+                && !transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM metric_sample LIMIT 1 OFFSET 63)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(StoreError::HistoryReserve);
             }
         }
         transaction.commit()?;

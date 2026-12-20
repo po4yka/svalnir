@@ -285,7 +285,7 @@
 336 crates/svalnir-agent/src/rules/xcode.rs
 12 crates/svalnir-agent/src/rules/xcode_orphan_tests.rs
 154 crates/svalnir-agent/src/runtime/candidates.rs
-389 crates/svalnir-agent/src/runtime/driver.rs
+379 crates/svalnir-agent/src/runtime/driver.rs
 93 crates/svalnir-agent/src/runtime/host.rs
 126 crates/svalnir-agent/src/runtime/invalidation.rs
 31 crates/svalnir-agent/src/runtime/invalidation/tests.rs
@@ -293,7 +293,7 @@
 122 crates/svalnir-agent/src/runtime/log_file.rs
 125 crates/svalnir-agent/src/runtime/mod.rs
 90 crates/svalnir-agent/src/runtime/ports.rs
-107 crates/svalnir-agent/src/runtime/record.rs
+100 crates/svalnir-agent/src/runtime/record.rs
 67 crates/svalnir-agent/src/runtime/service.rs
 103 crates/svalnir-agent/src/runtime/start_failure.rs
 12 crates/svalnir-agent/src/runtime/tests/busy.rs
@@ -337,7 +337,7 @@
 47 crates/svalnir-bench/src/main.rs
 96 crates/svalnir-bench/src/measure.rs
 9 crates/svalnir-bench/src/rng.rs
-77 crates/svalnir-bench/src/sample.rs
+76 crates/svalnir-bench/src/sample.rs
 120 crates/svalnir-bench/src/suites.rs
 26 crates/svalnir-cli/src/app_tests.rs
 33 crates/svalnir-cli/src/clear_evict_tests.rs
@@ -563,7 +563,7 @@
 9 fuzz/fuzz_targets/process_arguments.rs
 7 fuzz/fuzz_targets/property_lists.rs
 14 fuzz/fuzz_targets/tool_outputs.rs
-56 scripts/check-artifacts.sh
+55 scripts/check-artifacts.sh
 33 scripts/check.sh
 36 scripts/design-lint.sh
 57 scripts/evidence.sh

@@ -539,3 +539,62 @@ fn a_queued_disk_alert_does_not_outlive_recovery() {
     center.with(|state| state.hold = false);
     eventually(&service, |status| status.counts.posted == 1);
 }
+
+#[test]
+fn a_waiting_disk_alert_tracks_the_current_severity_without_spending_the_gate_again() {
+    use svalnir_core::policy::CapacityLevel;
+    use svalnir_core::quantity::Bytes;
+    let center = FakeCenter::new(CenterAuthorization::Authorized);
+    center.with(|state| state.hold = true);
+    let mut service = NotificationService::start(Box::new(center.clone()));
+    service.offer(notice("holding"), at(0));
+    eventually(&service, |_| center.with(|state| state.held > 0));
+    for second in 1..=10 {
+        let level = if second % 2 == 1 {
+            CapacityLevel::Emergency
+        } else {
+            CapacityLevel::Reclaim
+        };
+        service.observe_disk(level, Bytes::new(17 << 20), at(second));
+        assert_eq!(service.waiting(), 1);
+    }
+    service.observe_disk(CapacityLevel::Reclaim, Bytes::new(12 << 20), at(11));
+    assert_eq!(service.status().counts.rate_limited, 0);
+    assert_eq!(service.gate.admitted.len(), 2);
+    center.with(|state| state.hold = false);
+    eventually(&service, |status| status.counts.posted == 2);
+    let delivered = center.with(|state| state.posted[1].clone());
+    assert_eq!(delivered.kind, NoticeKind::DiskSpaceLow);
+    assert!(delivered.body.contains("12 MiB"));
+    service.observe_disk(CapacityLevel::Emergency, Bytes::new(100), at(12));
+    eventually(&service, |status| status.counts.posted == 3);
+    assert_eq!(
+        center.with(|state| state.posted[2].kind),
+        NoticeKind::DiskSpaceCritical
+    );
+}
+
+#[test]
+fn a_rate_limited_disk_alert_can_post_on_the_first_sample_after_the_window() {
+    use svalnir_core::policy::CapacityLevel;
+    use svalnir_core::quantity::Bytes;
+    let center = FakeCenter::new(CenterAuthorization::Authorized);
+    let mut service = NotificationService::start(Box::new(center.clone()));
+    for index in 0..RATE_LIMIT {
+        service.offer(notice(&format!("event-{index}")), at(0));
+    }
+    let count = u64::try_from(RATE_LIMIT).unwrap();
+    eventually(&service, |status| status.counts.posted == count);
+    service.observe_disk(CapacityLevel::Emergency, Bytes::new(200), at(1));
+    assert_eq!(service.status().counts.rate_limited, 1);
+    service.observe_disk(
+        CapacityLevel::Emergency,
+        Bytes::new(100),
+        at(RATE_WINDOW.get() / SECOND),
+    );
+    eventually(&service, |status| status.counts.posted == count + 1);
+    assert_eq!(
+        center.with(|state| state.posted.last().unwrap().kind),
+        NoticeKind::DiskSpaceCritical
+    );
+}

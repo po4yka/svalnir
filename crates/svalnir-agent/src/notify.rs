@@ -341,7 +341,7 @@ impl PressureWatch {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct DiskWatch {
     last_low: Option<MonotonicNanos>,
     last_critical: Option<MonotonicNanos>,
@@ -431,6 +431,14 @@ fn within(at: MonotonicNanos, now: MonotonicNanos, interval: Nanoseconds) -> boo
 }
 
 impl NoticeGate {
+    fn withdraw(&mut self, tag: &str) {
+        if let Some(at) = self.last.remove(tag)
+            && let Some(index) = self.admitted.iter().position(|admitted| *admitted == at)
+        {
+            self.admitted.remove(index);
+        }
+    }
+
     /// Decides one notice with the tag `tag` at `now`.
     pub fn admit(&mut self, tag: &str, now: MonotonicNanos) -> Admission {
         if self
@@ -592,8 +600,15 @@ pub struct NotificationStatus {
 }
 
 #[derive(Debug)]
+struct PendingNotice {
+    notice: Notice,
+    disk_after_dispatch: Option<DiskWatch>,
+}
+
+#[derive(Debug)]
 struct QueueState {
-    pending: VecDeque<Notice>,
+    pending: VecDeque<PendingNotice>,
+    disk: DiskWatch,
     closed: bool,
     authorization: CenterAuthorization,
     detail: String,
@@ -620,7 +635,6 @@ pub struct NotificationService {
     shared: Arc<Shared>,
     gate: NoticeGate,
     pressure: PressureWatch,
-    disk: DiskWatch,
     /// The kinds that the center shows, from [`NotificationCenter::presents`].
     presented: Vec<NoticeKind>,
 }
@@ -638,6 +652,7 @@ impl NotificationService {
         let shared: Arc<Shared> = Arc::new(Shared {
             state: Mutex::new(QueueState {
                 pending: VecDeque::with_capacity(QUEUE_CAPACITY),
+                disk: DiskWatch::default(),
                 closed: false,
                 authorization: CenterAuthorization::NotRead,
                 detail: "The notification center did not report yet.".to_owned(),
@@ -662,13 +677,21 @@ impl NotificationService {
             shared,
             gate: NoticeGate::default(),
             pressure: PressureWatch::default(),
-            disk: DiskWatch::default(),
             presented,
         }
     }
 
     /// Offers `notice` at `now`. The call never waits for the center.
     pub fn offer(&mut self, notice: Notice, now: MonotonicNanos) {
+        self.enqueue(notice, now, None);
+    }
+
+    fn enqueue(
+        &mut self,
+        notice: Notice,
+        now: MonotonicNanos,
+        disk_after_dispatch: Option<DiskWatch>,
+    ) {
         // A closed queue posts nothing, so the notice takes no place of
         // the gate.
         {
@@ -701,20 +724,28 @@ impl NotificationService {
             state.counts.dropped = state.counts.dropped.saturating_add(1);
             return;
         }
+        let pending = PendingNotice {
+            notice,
+            disk_after_dispatch,
+        };
         if let Some(waiting) = state
             .pending
             .iter_mut()
-            .find(|waiting| waiting.tag == notice.tag)
+            .find(|waiting| waiting.notice.tag == pending.notice.tag)
         {
-            *waiting = notice;
+            *waiting = pending;
             state.counts.coalesced = state.counts.coalesced.saturating_add(1);
             return;
         }
         if state.pending.len() >= QUEUE_CAPACITY {
-            state.pending.pop_front();
+            if let Some(discarded) = state.pending.pop_front()
+                && discarded.disk_after_dispatch.is_some()
+            {
+                self.gate.withdraw(&discarded.notice.tag);
+            }
             state.counts.dropped = state.counts.dropped.saturating_add(1);
         }
-        state.pending.push_back(notice);
+        state.pending.push_back(pending);
         drop(state);
         self.shared.ready.notify_one();
     }
@@ -727,18 +758,31 @@ impl NotificationService {
     }
 
     fn observe_disk(&mut self, level: CapacityLevel, available: Bytes, now: MonotonicNanos) {
-        self.shared
-            .lock()
+        let mut state = self.shared.lock();
+        let mut next = state.disk;
+        let notice = next.observe(level, available, now);
+        if let Some(index) = state
             .pending
-            .retain(|notice| match notice.kind {
-                NoticeKind::DiskSpaceCritical => level == CapacityLevel::Emergency,
-                NoticeKind::DiskSpaceLow => {
-                    matches!(level, CapacityLevel::Warning | CapacityLevel::Reclaim)
-                }
-                _ => true,
-            });
-        if let Some(notice) = self.disk.observe(level, available, now) {
-            self.offer(notice, now);
+            .iter()
+            .position(|entry| entry.disk_after_dispatch.is_some())
+        {
+            if let Some(notice) = &notice
+                && let Some(waiting) = state.pending.get_mut(index)
+                && waiting.notice.kind == notice.kind
+            {
+                waiting.notice.clone_from(notice);
+                waiting.disk_after_dispatch = Some(next);
+                return;
+            }
+            if let Some(removed) = state.pending.remove(index) {
+                self.gate.withdraw(&removed.notice.tag);
+            }
+        }
+        if let Some(notice) = notice {
+            drop(state);
+            self.enqueue(notice, now, Some(next));
+        } else {
+            state.disk = next;
         }
     }
 
@@ -796,8 +840,11 @@ fn deliver(shared: &Shared, mut center: Box<dyn NotificationCenter>) {
                 if state.closed {
                     return;
                 }
-                if let Some(notice) = state.pending.pop_front() {
-                    break notice;
+                if let Some(pending) = state.pending.pop_front() {
+                    if let Some(disk) = pending.disk_after_dispatch {
+                        state.disk = disk;
+                    }
+                    break pending.notice;
                 }
                 state = shared
                     .ready

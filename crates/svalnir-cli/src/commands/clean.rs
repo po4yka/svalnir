@@ -668,18 +668,12 @@ fn plan_scan(
         if !chosen.stale.is_empty() || chosen.entries.len() != named.len() {
             return Err(trash_error("trash_entry_changed").into());
         }
-        let source = environment.seams.discovery_environment();
-        for path in &named {
-            if let Some(code) = source
-                .unit_use(session::current_uid(), &path.to_path_buf())
-                .refusal()
-            {
-                return Err(trash_error(code).into());
-            }
-        }
-        if let Some(refusal) = repository_refusals(named.iter()).first() {
-            return Err(trash_error(refusal.code).into());
-        }
+        svalnir_agent::client::cleanup::review::check_selection(
+            &named,
+            session::current_uid(),
+            environment.seams.discovery_environment().as_ref(),
+        )
+        .map_err(trash_error)?;
     }
     let outcome: PlanOutcome = build(
         environment,

@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use super::trash::recorded_paths;
+use super::trash::{recorded_paths, repository_refusals};
+use crate::rules::{
+    DiscoveryEnvironment,
+    in_use::{UnitScope, uses_of},
+};
 use crate::scan::{
     CancellationToken, ConsentGate, DirectoryRecord, EntryKind, EntryRecord, FullDiskAccess,
     LargeDirectory, LargeFile, ScanCompletion, ScanLimits, ScanObserver, ScanRequest, ScanResult,
@@ -9,6 +13,7 @@ use crate::scan::{
 };
 use svalnir_core::file::LosslessPath;
 use svalnir_core::id::ScanId;
+use svalnir_core::process::Uid;
 use svalnir_core::quantity::{EntryCount, Nanoseconds};
 use svalnir_core::storage::FileKind;
 use svalnir_core::time::WallTime;
@@ -148,4 +153,67 @@ pub fn named_trash_entries(
         selected.insert(path);
     }
     Ok(selected)
+}
+
+pub fn check_selection(
+    named: &BTreeSet<LosslessPath>,
+    principal: Uid,
+    source: &dyn DiscoveryEnvironment,
+) -> Result<(), &'static str> {
+    if named.is_empty() {
+        return Err("invalid_trash_name");
+    }
+    let scopes: Vec<_> = named
+        .iter()
+        .map(|path| UnitScope::new(&path.to_path_buf()))
+        .collect();
+    let inventory = source.path_uses(principal, &scopes);
+    for scope in &scopes {
+        if let Some(code) = uses_of(&inventory, scope).refusal() {
+            return Err(code);
+        }
+    }
+    if let Some(refusal) = repository_refusals(named.iter()).first() {
+        return Err(refusal.code);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::fixture::{FixtureEnvironment, FixtureUse};
+
+    #[test]
+    fn one_inventory_covers_the_full_selection_and_a_repository_blocks_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let file = home.join("one");
+        let folder = home.join("two");
+        std::fs::write(&file, b"keep").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let named = BTreeSet::from([
+            LosslessPath::from_path(&file).unwrap(),
+            LosslessPath::from_path(&folder).unwrap(),
+        ]);
+        let source = FixtureEnvironment::days_later(0);
+        let next = source.clone();
+        source.before_next_use_check(move || {
+            let changed = next.clone();
+            next.before_next_use_check(move || changed.set_use(FixtureUse::Unknown));
+        });
+        let uid = crate::observe::current_uid();
+        assert_eq!(check_selection(&named, uid, &source), Ok(()));
+        assert_eq!(
+            check_selection(&named, uid, &source),
+            Err("unit_use_unknown")
+        );
+        source.set_use(FixtureUse::NotInUse);
+        std::fs::create_dir(folder.join(".git")).unwrap();
+        assert_eq!(
+            check_selection(&named, uid, &source),
+            Err("nested_repository")
+        );
+        assert!(file.is_file() && folder.join(".git").is_dir());
+    }
 }

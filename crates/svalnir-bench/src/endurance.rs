@@ -2,20 +2,24 @@ use std::error::Error;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::json;
 use svalnir_agent::client::{self, AgentPresence};
 use svalnir_agent::observe::{self, Freshness, Host};
+use svalnir_agent::platform::memory::{Clock, SystemClock};
 use svalnir_agent::runtime::{RunState, journal_path};
 use svalnir_agent::store::{QueryLimit, SampleQuery, Store, TimeOrder, TimeRange};
 use svalnir_bench::sample::{self, Timebase};
 use svalnir_core::config::{Profile, ValidatedConfig};
 use svalnir_core::id::{ExecutorEpochId, VolumeId};
-use svalnir_core::observation::{Coverage, Scope, metric};
+use svalnir_core::observation::{Coverage, Sample, Scope, metric};
 use svalnir_core::quantity::Bytes;
 use svalnir_core::time::WallTime;
+
+mod run;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const POLL_SECONDS: u64 = 300;
@@ -57,62 +61,35 @@ impl Request {
     }
 
     pub(super) fn run(&self) -> Result<ExitCode> {
-        let start = Instant::now();
         let clock = Timebase::host()?;
-        let mut series = Series::default();
-        let (agent, first) = snapshot(&self.state, &mut series)?;
-        let mut previous =
-            sample::read_usage(agent.pid, clock).ok_or("cannot read the agent process")?;
-        let mut clean = series.intact(&agent) && first.within_budget(&agent);
-        emit(
-            &json!({"kind":"probe","days":self.days,"agent_version":agent.version,"sample_seconds":agent.period,
-            "catalog_limit":agent.limit, "state":first,"series":series,"rss_bytes":previous.resident_size,
-            "footprint_bytes":previous.phys_footprint,"current":clean}),
-        )?;
-        if !clean {
-            return Ok(ExitCode::from(1));
-        }
-        let Some(days) = self.days else {
-            return Ok(ExitCode::SUCCESS);
+        let mut origin = None;
+        let poll = |due: Duration, series: &mut Series| -> Result<run::Poll> {
+            if let Some(start) = origin {
+                let elapsed = SystemClock
+                    .monotonic_now()?
+                    .checked_duration_since(start)
+                    .ok_or("the monotonic clock moved backwards")?;
+                std::thread::sleep(due.saturating_sub(Duration::from_nanos(elapsed.get())));
+            }
+            let (agent, state) = snapshot(&self.state, series)?;
+            let usage =
+                sample::read_usage(agent.pid, clock).ok_or("cannot read the agent process")?;
+            let slept = SystemClock
+                .sleep_time()
+                .map_err(|_| "cannot measure sleep time")?;
+            let now = SystemClock.monotonic_now()?;
+            let elapsed = now
+                .checked_duration_since(*origin.get_or_insert(now))
+                .ok_or("the monotonic clock moved backwards")?;
+            Ok(run::Poll {
+                agent,
+                state,
+                usage,
+                elapsed: Duration::from_nanos(elapsed.get()),
+                slept,
+            })
         };
-        let mut intervals = Vec::new();
-        let mut last_wall = first.at;
-        let mut poll_gaps = 0_u32;
-        for _ in 0..u64::from(days) * 86_400 / POLL_SECONDS {
-            std::thread::sleep(Duration::from_secs(POLL_SECONDS));
-            let (observed, state) = snapshot(&self.state, &mut series)?;
-            if observed != agent {
-                return Err(
-                    "the agent, authority revision, operation count or volume changed".into(),
-                );
-            }
-            let current =
-                sample::read_usage(agent.pid, clock).ok_or("the agent process disappeared")?;
-            if state.at <= last_wall || current.cpu_nanoseconds < previous.cpu_nanoseconds {
-                return Err("the wall clock or CPU counter moved backwards".into());
-            }
-            if state.at.abs_diff(last_wall) > POLL_SECONDS * 2 {
-                poll_gaps += 1;
-            }
-            let interval = sample::interval(previous, current, start.elapsed().as_secs_f64())?;
-            clean &= series.intact(&agent) && state.within_budget(&agent) && poll_gaps == 0;
-            emit(
-                &json!({"kind":"sample","state":state,"series":series,"usage":interval,
-                "poll_gaps":poll_gaps,"catalog_growth_bytes":i128::from(state.catalog_used)-i128::from(first.catalog_used),
-                "journal_growth_bytes":i128::from(state.journal)-i128::from(first.journal)}),
-            )?;
-            intervals.push(interval);
-            previous = current;
-            last_wall = state.at;
-        }
-        let summary = sample::report(agent.pid, POLL_SECONDS, intervals, false);
-        emit(
-            &json!({"kind":"summary","days":days,"intervals":summary.intervals.len(),"series":series,
-            "cpu_percent_of_one_core":summary.cpu_percent_of_one_core,"cpu_ms":summary.cpu_milliseconds,
-            "rss_bytes":summary.resident_size,"footprint_bytes":summary.phys_footprint,
-            "writes_bytes":summary.bytes_written,"wakes":summary.wakes,"poll_gaps":poll_gaps,
-            "continuous_observation":clean,"release_validated":false}),
-        )?;
+        let clean = run::observe(self.days, poll, emit)?;
         Ok(ExitCode::from(u8::from(!clean)))
     }
 }
@@ -125,19 +102,21 @@ fn emit(value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Agent {
     pid: i32,
     epoch: ExecutorEpochId,
+    started_at: WallTime,
     version: String,
     volume: VolumeId,
     revision: u64,
     operations: u64,
     period: u64,
     limit: u64,
+    memory_limit: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 struct State {
     at: i64,
     catalog_used: u64,
@@ -163,6 +142,9 @@ fn wal(path: &Path) -> io::Result<u64> {
 }
 
 fn read_agent(state: &Path, now: WallTime) -> Result<(Agent, bool)> {
+    if !client::is_private_directory(state) {
+        return Err("expected a private state directory".into());
+    }
     let path = journal_path(state);
     if client::agent_presence(&path) != AgentPresence::Agent {
         return Err("a running agent must hold the journal lock".into());
@@ -173,6 +155,14 @@ fn read_agent(state: &Path, now: WallTime) -> Result<(Agent, bool)> {
         .recorded()
         .ok_or("missing or unreadable agent status")?;
     let status = &reading.status;
+    if !journal.coordination()?.is_some_and(|record| {
+        !record.released
+            && !record.reconciliation_pending
+            && record.executor_epoch == status.executor_epoch
+            && record.process_id == status.process_id
+    }) {
+        return Err("the agent registration is stale or recovery is pending".into());
+    }
     let authority = observe::read_authority(&journal, observe::current_uid())?;
     if !matches!(reading.freshness, Freshness::Current { .. })
         || status.state != RunState::Running
@@ -209,12 +199,14 @@ fn read_agent(state: &Path, now: WallTime) -> Result<(Agent, bool)> {
         Agent {
             pid: i32::try_from(status.process_id)?,
             epoch: status.executor_epoch.clone(),
+            started_at: status.started_at,
             version: status.agent_version.clone(),
             volume: Host::startup_data_volume()?.identity.volume_id,
             revision: authority.revision,
             operations,
             period: config.agent().sample_interval.as_secs().max(1),
             limit: config.history().max_database_size.get(),
+            memory_limit: status.limits.budget_bytes,
         },
         status.limits.over_budget,
     ))
@@ -250,11 +242,14 @@ struct Series {
     last_available: Option<i64>,
     #[serde(skip)]
     last: Option<WallTime>,
+    #[serde(skip)]
+    source: Option<(i64, Sample)>,
 }
 
 impl Series {
     fn intact(&self, agent: &Agent) -> bool {
         self.measurements > 0
+            && self.last.is_some_and(|at| at >= agent.started_at)
             && self.unavailable == 0
             && self.max_gap_seconds <= agent.period.saturating_mul(3)
     }
@@ -309,10 +304,24 @@ impl Series {
             {
                 return Err("inconsistent capacity series or timestamp".into());
             }
-            self.observe(
-                at,
-                observation.coverage == Coverage::Complete && observation.value().is_some(),
-            );
+            let available =
+                observation.coverage == Coverage::Complete && observation.value().is_some();
+            let sample = observation.sample;
+            if let Some((previous_row, previous)) = &self.source {
+                if *previous_row == row.row_id && *previous == sample {
+                    continue;
+                }
+                if previous.collector_epoch != sample.collector_epoch
+                    || previous.boot_id != sample.boot_id
+                    || previous.clock_domain != sample.clock_domain
+                    || previous.captured_at >= sample.captured_at
+                    || previous.finished_monotonic_ns >= sample.finished_monotonic_ns
+                {
+                    return Err("the capacity collector or sample clock changed".into());
+                }
+            }
+            self.source = Some((row.row_id, sample));
+            self.observe(at, available);
         }
         self.gap(now.unix_seconds());
         Ok(())
@@ -366,13 +375,14 @@ mod tests {
             (60, "vol_other", "complete"),
             (120, "vol_fixture", "partial"),
             (240, "vol_fixture", "complete"),
+            (300, "vol_fixture", "complete"),
         ] {
             let observation: svalnir_core::observation::Observation<Bytes> = serde_json::from_value(json!({
                 "metric_id":"disk.available_bytes", "scope":{"kind":"volume","identity_id":scope},
                 "value":"4096","unit":"byte","kind":"gauge","availability":"available","reason":null,
                 "coverage":coverage,
                 "source":{"adapter_id":"macos.statfs","adapter_revision":"1","native_api":"statfs","native_field":"f_bavail * f_bsize","worker_id":"worker_example"},
-                "sample":{"sample_id":"sample_example","clock_domain":"clock_example","boot_id":"boot_example","collector_epoch":"collector_example","started_monotonic_ns":"100","finished_monotonic_ns":"200","captured_at":time(at)}
+                "sample":{"sample_id":"sample_example","clock_domain":"clock_example","boot_id":"boot_example","collector_epoch":if at == 300 {"collector_new"} else {"collector_example"},"started_monotonic_ns":(100+at).to_string(),"finished_monotonic_ns":(200+at).to_string(),"captured_at":time(at)}
             })).unwrap();
             store.insert_sample(&observation).unwrap();
         }
@@ -390,6 +400,7 @@ mod tests {
             ),
             (2, 1, 240)
         );
+        assert!(series.read(&store, &volume, time(350)).is_err());
     }
 
     #[test]

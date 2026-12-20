@@ -234,6 +234,10 @@ Assert configured caps on queues, work units, retained samples, database/WAL gro
 
 Numeric release budgets and measurement conditions must be approved before evaluating release results. Section 10 defines the required record; this document asserts no benchmark outcome.
 
+#### Isolated endurance checks
+
+The runtime tests advance an injected clock and read the actual catalog in a private temporary directory. The fourteen-day case requires all 288 five-minute capacity readings for each day. It alternates low and normal capacity and signals wake once per day. The seven-day case injects two four-interval footprint overruns each day. It checks every retained timestamp and value, including the first reading after each suspension. The agent must keep its process lifetime and must perform no cleanup. The independent observer tests cover 7 and 14 days, daily totals, incomplete intervals and changed process or collector identities. These tests do not measure elapsed uptime on an installed system.
+
 #### Observe-only endurance on macOS
 
 Use a development build of `svalnir-bench` with an existing agent on the test Mac. The [Observe example](../examples/storage-observe.toml) describes a suitable active policy. The command starts no agent, changes no policy and performs no cleanup. Use an absolute path to the private state directory. Run the probe first. For the long run, choose 7 through 14 days and a new private output file outside the state directory.

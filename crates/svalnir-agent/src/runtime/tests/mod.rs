@@ -11,6 +11,7 @@
 #![cfg(target_os = "macos")]
 
 mod busy;
+mod endurance;
 mod eviction;
 mod rearm;
 mod records;

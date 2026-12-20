@@ -2496,36 +2496,40 @@ fn a_scheduled_scan_waits_for_normal_capacity_and_survives_a_restart() {
         bench.clock.advance(SAMPLE);
     }
     assert_eq!(count(), 0);
-    for _ in 0..10 {
-        driver.tick(Some(bench.sample(
-            42 * GIBIBYTE,
-            PressureState::Normal,
-            Vec::new(),
-        )));
-        bench.clock.advance(SAMPLE);
-        std::thread::sleep(Duration::from_millis(10));
-        if count() == 1 {
-            break;
+    let check = |driver: &mut Driver, bench: &Bench| {
+        for _ in 0..10 {
+            driver.tick(Some(bench.sample(
+                42 * GIBIBYTE,
+                PressureState::Normal,
+                Vec::new(),
+            )));
+            if driver.finish_scheduled_check() {
+                return;
+            }
+            bench.clock.advance(SAMPLE);
         }
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while count() == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(count(), 1, "{:?}", bench.status().degraded);
+        panic!("no scheduled check started");
+    };
+    let saved_at = || {
+        Store::open_read_only(&path)
+            .unwrap()
+            .last_scan_time(&LosslessPath::from_path(&root).unwrap())
+            .unwrap()
+    };
+    check(&mut driver, &bench);
+    assert_eq!(count(), 1);
+    let first = bench.clock.reading().wall.unix_seconds();
+    assert_eq!(saved_at(), Some(first));
     assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
     let mut driver = bench.start();
-    for _ in 0..4 {
-        driver.tick(Some(bench.sample(
-            42 * GIBIBYTE,
-            PressureState::Normal,
-            Vec::new(),
-        )));
-        bench.clock.advance(SAMPLE);
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
+    check(&mut driver, &bench);
     assert_eq!(count(), 1);
+    assert_eq!(saved_at(), Some(first));
+    bench.clock.advance(86_400 * SECOND);
+    check(&mut driver, &bench);
+    assert_eq!(count(), 2);
+    assert_eq!(saved_at(), Some(bench.clock.reading().wall.unix_seconds()));
+    assert!(driver.shutdown(&mut TestIdle(bench.clock.clone())).clean);
     assert_eq!(fs::read(file).unwrap(), b"build");
 }
 

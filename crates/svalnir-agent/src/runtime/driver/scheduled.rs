@@ -11,7 +11,7 @@ use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::state::PressureState;
 use svalnir_core::time::{MonotonicNanos, WallTime};
 
-use super::{Driver, TimeReading};
+use super::{ClockHandle, Driver, TimeReading};
 use crate::client::cleanup::{MiseRequest, summary};
 use crate::client::state::CATALOG_FILE_NAME;
 use crate::client::storage::{self, FolderChoice, SystemHistory};
@@ -19,7 +19,7 @@ use crate::platform::{process::DarwinProcessSource, volume};
 use crate::protection::ProtectedLocations;
 use crate::rules::{DiscoveryHost, ReviewedRules, SourceEnvironment};
 use crate::scan::{
-    self, CancellationToken, ConsentGate, NoObserver, ScanLimits, ScanRequest, WallScanClock,
+    self, CancellationToken, ConsentGate, NoObserver, ScanLimits, ScanRequest, ScanTimestamp,
 };
 use crate::store::{RetentionPolicy, Store, StoreOptions};
 
@@ -79,6 +79,22 @@ fn enabled(settings: &ScanSettings) -> bool {
 }
 
 impl Driver {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(in crate::runtime) fn finish_scheduled_check(&mut self) -> bool {
+        let Some(job) = &self.scheduled.running else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !job.handle.is_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!job.cancel.is_cancelled());
+        self.scheduled.reap();
+        assert!(!self.scheduled.failed);
+        true
+    }
+
     pub(super) fn update_schedule(&mut self, time: &TimeReading, fresh: bool) {
         self.scheduled.reap();
         let now = time.clock.now;
@@ -154,6 +170,7 @@ impl Driver {
             config: config.clone(),
             cancel: CancellationToken::new(),
             now: time.wall,
+            clock: ClockHandle(std::sync::Arc::clone(&self.clock)),
         };
         let cancel = work.cancel.clone();
         match Builder::new()
@@ -188,6 +205,17 @@ struct Work {
     config: ValidatedConfig,
     cancel: CancellationToken,
     now: WallTime,
+    clock: ClockHandle,
+}
+
+impl scan::ScanClock for ClockHandle {
+    fn now(&self) -> ScanTimestamp {
+        let time = self.0.now();
+        ScanTimestamp {
+            wall: time.as_ref().map(|reading| reading.wall),
+            monotonic_ns: time.map(|reading| reading.clock.now),
+        }
+    }
 }
 
 impl Work {
@@ -277,7 +305,7 @@ impl Work {
             &request,
             &mut SystemHistory,
             &self.cancel,
-            &WallScanClock,
+            &self.clock,
             &mut NoObserver,
         )
         .map_err(|_| ())?;

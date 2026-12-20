@@ -184,7 +184,10 @@ These optional keys belong to `[scan]`. Each is independent of deletion authorit
 
 At a fresh normal sample the agent checks for work at most once in ten minutes.
 It compares the wall time with the newest saved finish for that root and the
-newest inspection, including manual readings. A restart keeps both deadlines.
+newest inspection, including manual readings. The scan worker uses the agent
+clock for its start and finish times and the monotonic part of that clock for
+its deadline. A restart keeps both intervals. A completed scan does not run
+again until its interval has elapsed from the saved finish.
 A backwards clock does not make work due. One worker uses utility disk I/O.
 It scans one volume with one scan worker and the standard entry and index bounds.
 The scan has a five-minute limit. The agent requests cancellation at the next

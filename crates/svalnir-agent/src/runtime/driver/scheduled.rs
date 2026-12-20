@@ -192,9 +192,13 @@ impl Scheduled {
     }
 
     pub(super) fn stop(&mut self) {
+        self.interrupt_all(STOPPED);
+    }
+
+    pub(super) fn interrupt_all(&mut self, reason: &'static str) {
         for kind in TASKS {
             self.reap(kind);
-            self.interrupt(kind, STOPPED);
+            self.interrupt(kind, reason);
         }
         self.flush();
     }

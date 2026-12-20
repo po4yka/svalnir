@@ -106,27 +106,7 @@ fn an_attempt_requires_a_private_durable_record_and_a_failed_write_does_not_spen
 fn a_long_scan_outlives_the_inspection_budget_and_stops_under_pressure() {
     let directory = tempfile::tempdir().unwrap();
     let mut scheduler = Scheduled::new(directory.path());
-    configure(&mut scheduler, 10);
-    let (send, receive) = std::sync::mpsc::channel();
-    for kind in TASKS {
-        assert!(scheduler.reserve(kind, 10, None));
-        let cancel = CancellationToken::new();
-        let token = cancel.clone();
-        let send = send.clone();
-        let handle = std::thread::spawn(move || {
-            while !token.is_cancelled() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            send.send(kind).unwrap();
-            Err("Cancelled")
-        });
-        scheduler.running[kind as usize] = Some(Running {
-            handle,
-            cancel,
-            revision: Some(1),
-            start: MonotonicNanos::new(0),
-        });
-    }
+    let receive = start_both_tasks(&mut scheduler);
     let at = |seconds: u64| MonotonicNanos::new(seconds * 1_000_000_000_u64);
     assert!(!scheduler.check_running(Task::Inspection, at(299), Some(1), None));
     assert!(scheduler.check_running(Task::Inspection, at(300), Some(1), None));
@@ -149,4 +129,55 @@ fn a_long_scan_outlives_the_inspection_budget_and_stops_under_pressure() {
     assert_eq!(scan.next_due, 86_410);
     assert_eq!(scan.last_success, None);
     assert_eq!(saved.inspection.unwrap().reason.as_deref(), Some(DEADLINE));
+}
+
+fn start_both_tasks(scheduler: &mut Scheduled) -> std::sync::mpsc::Receiver<Task> {
+    configure(scheduler, 10);
+    let (send, receive) = std::sync::mpsc::channel();
+    for kind in TASKS {
+        assert!(scheduler.reserve(kind, 10, None));
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let send = send.clone();
+        let handle = std::thread::spawn(move || {
+            while !token.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            send.send(kind).unwrap();
+            Err("Cancelled")
+        });
+        scheduler.running[kind as usize] = Some(Running {
+            handle,
+            cancel,
+            revision: Some(1),
+            start: MonotonicNanos::new(0),
+        });
+    }
+    receive
+}
+
+#[test]
+fn a_wake_or_permission_change_interrupts_both_tasks_and_preserves_their_deadlines() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut scheduler = Scheduled::new(directory.path());
+    let receive = start_both_tasks(&mut scheduler);
+    let reason = "The host woke during the task.";
+    scheduler.interrupt_all(reason);
+    let first = receive.recv_timeout(Duration::from_secs(2)).unwrap();
+    let second = receive.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_ne!(first, second);
+    scheduler.stop();
+    let mut restored = Scheduled::new(directory.path());
+    for kind in TASKS {
+        let task = kind.slot(&mut restored.status).as_ref().unwrap();
+        assert!(!task.running);
+        assert!(!task.failed);
+        assert_eq!(task.reason.as_deref(), Some(reason));
+        assert_eq!(task.last_attempt, Some(10));
+        assert_eq!(task.last_success, None);
+        let deadline = 10 + task.interval_seconds;
+        assert_eq!(task.next_due, deadline);
+        assert!(!restored.reserve(kind, deadline - 1, None));
+        assert!(restored.reserve(kind, deadline, None));
+    }
 }

@@ -1239,7 +1239,8 @@ impl Driver {
             .is_some_and(|footprint| footprint > self.settings.self_budget);
     }
 
-    fn reset_candidates(&mut self) {
+    fn reset_discovery(&mut self, reason: &'static str) {
+        self.scheduled.interrupt_all(reason);
         self.observations.candidates = None;
         self.candidates.reset();
         if let Some(run) = &mut self.state.schedule {
@@ -1254,7 +1255,7 @@ impl Driver {
             }
             self.clock.mark_discontinuity();
         }
-        self.reset_candidates();
+        self.reset_discovery("The host woke during the task.");
         if let Some(summary) = &mut self.capabilities {
             summary.expire_access();
         }
@@ -1271,7 +1272,7 @@ impl Driver {
     fn take_sample(&mut self, sample: Sample, time: &TimeReading) {
         if let (Some(summary), Some(access)) = (&mut self.capabilities, sample.full_disk_access) {
             if summary.update_access(access) {
-                self.reset_candidates();
+                self.reset_discovery("The agent's access to protected locations changed.");
             }
             self.last_status_at = None;
         }

@@ -1017,6 +1017,7 @@ pub struct AgentStatusRow {
     pub policy_problem: Option<String>,
     /// The verdict of the capability check of the agent.
     pub capability_verdict: Option<String>,
+    pub full_disk_access: Option<String>,
     /// The required capabilities that the agent does not have.
     pub required_not_available: Vec<String>,
     /// The notification capability of the agent, as the one sentence that

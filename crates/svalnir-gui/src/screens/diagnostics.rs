@@ -55,6 +55,7 @@ pub enum AgentCapabilities {
         /// The notification capability of the agent as one sentence, or
         /// `None` when the record has none.
         notifications: Option<String>,
+        full_disk_access: Option<String>,
     },
     /// No current summary: one sentence with the reason.
     Unavailable(String),
@@ -100,6 +101,7 @@ pub fn agent_capabilities(snapshot: &DiagnosticsSnapshot) -> AgentCapabilities {
             missing: status.required_not_available.clone(),
             age,
             notifications: status.notifications.clone(),
+            full_disk_access: status.full_disk_access.clone(),
         },
         None => AgentCapabilities::Unavailable(
             "No agent capability summary: the status record has no capability check of the agent."
@@ -473,7 +475,7 @@ fn agent_list(value: &DiagnosticsSnapshot, mono: &SharedString, tokens: &Tokens)
         .child(list_title("diagnostics-list-agent", "Agent", tokens))
         .child(caption(
             "diagnostics-agent-scope",
-            "The capability check that the agent made at its start, from its status record.",
+            "The agent reports its startup checks and the latest Full Disk Access probe.",
             tokens,
         ));
     match agent_capabilities(value) {
@@ -490,6 +492,7 @@ fn agent_list(value: &DiagnosticsSnapshot, mono: &SharedString, tokens: &Tokens)
             missing,
             age,
             notifications,
+            full_disk_access,
         } => {
             let (text, tone) = agent_verdict_pill(&verdict);
             list = list
@@ -550,9 +553,13 @@ fn agent_list(value: &DiagnosticsSnapshot, mono: &SharedString, tokens: &Tokens)
                 false,
                 tokens,
             ));
-            list = list.child(caption(
-                "diagnostics-agent-summary-limit",
-                "The record has the verdict and the required capabilities that are not available, not the state of each capability.",
+            list = list.child(body_line(
+                "diagnostics-agent-access",
+                format!(
+                    "Agent Full Disk Access probe: {}. This result applies only to the tested locations. Check the installed svalnir-agent separately from the window.",
+                    full_disk_access.as_deref().unwrap_or("no current result"),
+                ),
+                false,
                 tokens,
             ));
         }
@@ -984,6 +991,7 @@ mod tests {
     fn a_current_status_record_gives_the_summary_of_the_agent() {
         let snapshot = snapshot_with(|mut status, now| {
             status.capability_verdict = Some("blocked".to_owned());
+            status.full_disk_access = Some("denied".to_owned());
             status.required_not_available = vec!["privacy.full_disk_access".to_owned()];
             status.written_at = now - Duration::from_secs(30);
             Measured::Value(status)
@@ -994,11 +1002,29 @@ mod tests {
                 verdict: "blocked".to_owned(),
                 missing: vec!["privacy.full_disk_access".to_owned()],
                 age: Duration::from_secs(30),
+                full_disk_access: Some("denied".to_owned()),
                 notifications: Some(svalnir_agent::notify::DIALOG_DETAIL.to_owned()),
             }
         );
         assert_eq!(agent_verdict_pill("blocked"), ("Blocked", Tone::Negative));
         assert_eq!(agent_verdict_pill("other"), ("Not known", Tone::Warning));
+    }
+
+    #[test]
+    fn an_inconclusive_agent_probe_does_not_reuse_the_previous_access_result() {
+        for latest in [Some("available"), Some("unknown"), None] {
+            let snapshot = snapshot_with(|mut status, _| {
+                status.full_disk_access = latest.map(str::to_owned);
+                Measured::Value(status)
+            });
+            let AgentCapabilities::Current {
+                full_disk_access, ..
+            } = agent_capabilities(&snapshot)
+            else {
+                panic!("the agent status record must remain current");
+            };
+            assert_eq!(full_disk_access.as_deref(), latest);
+        }
     }
 
     #[test]

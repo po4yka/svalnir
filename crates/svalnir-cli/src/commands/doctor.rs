@@ -330,6 +330,26 @@ fn freshness_text(freshness: &Freshness) -> &'static str {
     }
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct AgentAccessView {
+    state: &'static str,
+    checked_at: WallTime,
+}
+
+impl AgentAccessView {
+    fn current(reading: &AgentCapabilityReading, now: WallTime) -> Option<Self> {
+        let AgentCapabilityReading::Recorded {
+            summary,
+            freshness: Freshness::Current { .. },
+        } = reading
+        else {
+            return None;
+        };
+        let (state, checked_at) = summary.full_disk_access(now)?;
+        Some(Self { state, checked_at })
+    }
+}
+
 /// The result of `doctor`: the capability report of this process, the
 /// notification capability and the catalog invalidation capability of the
 /// agent, and the latest permanent start error of the agent.
@@ -337,6 +357,7 @@ fn freshness_text(freshness: &Freshness) -> &'static str {
 struct DoctorView {
     #[serde(flatten)]
     report: CapabilityReport,
+    agent_full_disk_access: Option<AgentAccessView>,
     agent_notifications: AgentNotificationsView,
     agent_catalog_watch: AgentCatalogWatchView,
     agent_start_failure: StartFailureView,
@@ -349,6 +370,22 @@ struct DoctorView {
 
 fn render_view(view: &DoctorView) -> String {
     let mut out: String = render(&view.report);
+    out.push('\n');
+    if let Some(check) = &view.agent_full_disk_access {
+        put_line!(
+            out,
+            "Agent Full Disk Access probe: {} (checked {})",
+            check.state,
+            check.checked_at
+        );
+        match check.state {
+            "denied" => out.push_str("  Check Full Disk Access for the installed svalnir-agent. Restart it and verify the agent result again.\n"),
+            "available" => out.push_str("  This result covers only the protected locations the agent could test.\n"),
+            _ => out.push_str("  The probe could not establish access.\n"),
+        }
+    } else {
+        out.push_str("Agent Full Disk Access: no current probe result.\n");
+    }
     out.push('\n');
     view.agent_notifications.render(&mut out);
     out.push('\n');
@@ -479,6 +516,9 @@ pub(crate) fn run(
     let agent: AgentCapabilityReading = read_agent_capabilities(invocation);
     let view = DoctorView {
         report,
+        agent_full_disk_access: WallTime::try_from(std::time::SystemTime::now())
+            .ok()
+            .and_then(|now| AgentAccessView::current(&agent, now)),
         agent_notifications: AgentNotificationsView::of(&agent),
         agent_catalog_watch: AgentCatalogWatchView::of(&agent),
         agent_start_failure: StartFailureView::read(invocation.environment),
@@ -521,6 +561,46 @@ pub(crate) fn run(
 mod tests {
     use super::render;
     use crate::test_support::capability_report;
+
+    #[test]
+    fn doctor_uses_only_fresh_agent_access_evidence() {
+        use super::{AgentAccessView, AgentCapabilityReading, Freshness};
+        use svalnir_agent::capability::{CapabilityId, WorkerRole};
+        use svalnir_agent::runtime::CapabilitySummary;
+        use svalnir_core::quantity::Nanoseconds;
+        use svalnir_core::state::CapabilityState;
+        use svalnir_core::time::WallTime;
+
+        let mut report = capability_report(false);
+        report.subject.role = WorkerRole::Agent;
+        report
+            .capabilities
+            .iter_mut()
+            .find(|entry| entry.id == CapabilityId::FullDiskAccess)
+            .unwrap()
+            .state = CapabilityState::Denied;
+        let now = report.probed_at.unwrap();
+        let reading = |freshness| AgentCapabilityReading::Recorded {
+            summary: Box::new(CapabilitySummary::of(&report)),
+            freshness,
+        };
+        let current = reading(Freshness::Current {
+            age: Nanoseconds::new(0),
+        });
+        let result = AgentAccessView::current(&current, now).unwrap();
+        assert_eq!(result.state, "denied");
+        assert_eq!(result.checked_at, now);
+        let old = WallTime::from_unix(now.unix_seconds() + 601, 0).unwrap();
+        assert_eq!(AgentAccessView::current(&current, old), None);
+        assert_eq!(
+            AgentAccessView::current(&reading(Freshness::Stopped), now),
+            None
+        );
+        assert_eq!(
+            AgentAccessView::current(&AgentCapabilityReading::NoStatus, now),
+            None
+        );
+    }
 
     #[test]
     fn the_text_has_one_row_for_each_capability_and_the_hints() {

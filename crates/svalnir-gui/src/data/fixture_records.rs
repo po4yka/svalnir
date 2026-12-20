@@ -1103,6 +1103,11 @@ pub(super) fn diagnostics(scenario: FixtureScenario) -> DiagnosticsSnapshot {
                 FixtureScenario::Drift => None,
                 _ => Some("ready".to_owned()),
             },
+            full_disk_access: match scenario {
+                FixtureScenario::Pressure => Some("denied".to_owned()),
+                FixtureScenario::Drift | FixtureScenario::Stale => None,
+                _ => Some("available".to_owned()),
+            },
             required_not_available: if scenario == FixtureScenario::Pressure {
                 vec!["privacy.full_disk_access".to_owned()]
             } else {

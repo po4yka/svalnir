@@ -1635,6 +1635,9 @@ mod saved_scan_tests {
             let change = window.try_find("snapshot-change-1".to_owned()).unwrap();
             assert!(change.label().unwrap().contains("Allocated space"));
             assert!(change.label().unwrap().contains('+'));
+            let logical = window.try_find("snapshot-change-2".to_owned()).unwrap();
+            assert!(logical.label().unwrap().starts_with("Logical size"));
+            assert!(logical.label().unwrap().contains('→'));
         })
         .unwrap();
         click("snapshot-open-1", cx);

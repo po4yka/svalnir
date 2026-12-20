@@ -76,10 +76,15 @@ fn differences(result: &ScanComparison) -> Vec<String> {
         lines.push(format!("{} → {}", stamp(before), stamp(after)));
     }
     lines.push(format!(
-        "Allocated space  {} → {}  ({})   ·   Logical size  {}",
+        "Allocated space  {} → {}  ({})",
         size(totals.before.allocated_bytes.get()),
         size(totals.after.allocated_bytes.get()),
         signed(totals.change.allocated_bytes),
+    ));
+    lines.push(format!(
+        "Logical size  {} → {}  ({})",
+        size(totals.before.logical_bytes.get()),
+        size(totals.after.logical_bytes.get()),
         signed(totals.change.logical_bytes)
     ));
     match children.as_ref() {
@@ -136,7 +141,7 @@ fn differences(result: &ScanComparison) -> Vec<String> {
 }
 
 fn line(id: String, text: String, tokens: &Tokens) -> AnyElement {
-    let visible = middle_ellipsis(&text, MAX_PATH_CHARS);
+    let visible = text.clone();
     div()
         .id(SharedString::from(id))
         .test_support()
@@ -274,7 +279,14 @@ impl StorageScreen {
         }
         v_flex()
             .gap(tokens::SPACE_1)
-            .child(line(format!("snapshot-path-{index}"), path, tokens))
+            .child(
+                div()
+                    .id(SharedString::from(format!("snapshot-path-{index}")))
+                    .test_support()
+                    .aria_label(path.clone())
+                    .text_size(tokens::TEXT_CAPTION)
+                    .child(middle_ellipsis(&path, MAX_PATH_CHARS)),
+            )
             .child(controls)
             .into_any_element()
     }

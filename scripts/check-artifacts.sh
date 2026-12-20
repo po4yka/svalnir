@@ -82,7 +82,7 @@ if [ "${1:-}" = "--no-run" ]; then
 fi
 [ "$#" -le 1 ] || fail "usage: scripts/check-artifacts.sh [--no-run] [DIST]"
 [ "$(uname -s)" = "Darwin" ] || fail "the artifact check needs macOS"
-for tool in codesign lipo otool plutil strings shasum unzip zipinfo; do
+for tool in codesign lipo otool plutil strings python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "'$tool' is not installed; install the Xcode command line tools"
 done
 [ -d "${1:-$ROOT/dist}" ] || fail "no directory '${1:-$ROOT/dist}'; run scripts/package.sh first"
@@ -93,21 +93,10 @@ version="$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' 
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "cannot read the workspace version from Cargo.toml"
 NAME="$(artifact_name "$version")"
 readonly NAME
-readonly ARCHIVE="$DIST/$NAME.tar.gz"
-readonly APP_ZIP="$DIST/$NAME-app.zip"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/svalnir-artifacts.XXXXXX")"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
-
-# Fail when two lists of lines differ: same_lines WHAT EXPECTED ACTUAL.
-same_lines() {
-    if [ "$2" != "$3" ]; then
-        echo "error: $1 differs from the layout contract (< contract, > artifact):" >&2
-        diff <(echo "$2") <(echo "$3") >&2 || true
-        exit 1
-    fi
-}
 
 # Print the printable strings of a file. `|| true`: a reader that stops early
 # closes the pipe.
@@ -199,31 +188,14 @@ check_run() {
     [ -z "$(ls -A "$home")" ] || fail "a read-only command wrote into the home directory: $(ls -A "$home")"
 }
 
-step "files"
-same_lines "the file list of $DIST" \
-    "$(printf '%s\n' SHA256SUMS "$NAME-app.zip" "$NAME.tar.gz" | LC_ALL=C sort)" \
-    "$(cd "$DIST" && find . -mindepth 1 -maxdepth 1 | sed 's:^\./::' | LC_ALL=C sort)"
-same_lines "the file list of SHA256SUMS" \
-    "$(printf '%s\n' "$NAME-app.zip" "$NAME.tar.gz" | LC_ALL=C sort)" \
-    "$(awk '{ print $2 }' "$DIST/SHA256SUMS" | LC_ALL=C sort)"
-(cd "$DIST" && shasum -a 256 --check --strict --quiet SHA256SUMS) || fail "SHA256SUMS does not agree with the artifacts"
-
-step "layout"
-same_lines "the binaries archive" \
+step "files, checksums and layout"
+python3 -I "$ROOT/scripts/verify-archives.py" "$DIST" "$WORK/archive" "$NAME" \
     "$(archive_entries "$version")" \
-    "$(tar -tzf "$ARCHIVE" | sed 's:/$::' | LC_ALL=C sort)"
-same_lines "the application archive" \
-    "$(if [ "$NOTARIZE" = "1" ]; then app_entries stapled; else app_entries; fi)" \
-    "$(zipinfo -1 "$APP_ZIP" | sed 's:/$::' | LC_ALL=C sort)"
-owners="$(tar -tvzf "$ARCHIVE" | awk '$3 != "0" || $4 != "0"')"
-[ -z "$owners" ] || fail "an entry of the binaries archive does not have the owner 0 and the group 0"
-mkdir "$WORK/archive" "$WORK/app"
-tar -xzf "$ARCHIVE" -C "$WORK/archive"
-unzip -q "$APP_ZIP" -d "$WORK/app"
+    "$(if [ "$NOTARIZE" = "1" ]; then app_entries stapled; else app_entries; fi)"
 readonly BIN_DIR="$WORK/archive/$NAME/bin"
-readonly APP="$WORK/app/Svalnir.app"
+readonly APP="$WORK/archive/Svalnir.app"
 readonly APP_BIN_DIR="$APP/Contents/MacOS"
-links="$(find "$WORK/archive" "$WORK/app" -type l)"
+links="$(find "$WORK/archive" -type l)"
 [ -z "$links" ] || fail "an artifact has a symbolic link: $links"
 modes="$(find "$WORK/archive/$NAME" "$APP" \( \( -type d ! -perm 755 \) -o \
     \( -type f ! -path '*/bin/*' ! -path '*/Contents/MacOS/*' ! -perm 644 \) \) -print)"

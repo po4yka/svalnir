@@ -250,6 +250,8 @@ self_test() {
     if check_extracted_entries 1.2.3 "$tree" 2>/dev/null; then
         fail "self-test: a symbolic link was accepted"
     fi
+    python3 -I scripts/test-verify-archives.py "$name" "$(archive_entries 1.2.3)" \
+        "$(app_entries)" "$(app_entries stapled)"
     echo "package.sh self-test passed" >&2
 }
 
@@ -333,15 +335,13 @@ if [ -n "$SIGN_ARTIFACTS" ]; then
             fail "--sign-artifacts needs a directory outside $DIST, because the script writes $DIST again" ;;
     esac
     echo "==> verify the artifacts of $SIGN_ARTIFACTS" >&2
-    [ -f "$SIGN_ARTIFACTS/$NAME-app.zip" ] || fail "$SIGN_ARTIFACTS has no $NAME-app.zip"
-    [ -f "$SIGN_ARTIFACTS/SHA256SUMS" ] || fail "$SIGN_ARTIFACTS has no SHA256SUMS"
-    (cd "$SIGN_ARTIFACTS" && shasum -a 256 --check --strict SHA256SUMS >/dev/null) ||
-        fail "the checksums of $SIGN_ARTIFACTS do not match"
+    sign_work="$(mktemp -d .svalnir-sign.XXXXXX)"
+    trap 'rm -rf "$sign_work"' EXIT
+    python3 -I scripts/verify-archives.py "$SIGN_ARTIFACTS" "$sign_work/stage" "$NAME" \
+        "$(archive_entries "$version")" "$(app_entries)"
     rm -rf "$DIST"
-    mkdir -p "$STAGE"
-    echo "==> extract and sign ($SIGNING)" >&2
-    tar -xzf "$SIGN_ARTIFACTS/$NAME.tar.gz" -C "$STAGE"
-    (cd "$STAGE" && unzip -q "$SIGN_ARTIFACTS/$NAME-app.zip")
+    mkdir -p "$DIST"
+    mv "$sign_work/stage" "$STAGE"
     # The exact entries of the contract, before any signature: a file that
     # the build job added gets no Developer ID signature and no ticket.
     check_extracted_entries "$version" "$STAGE" ||

@@ -816,15 +816,14 @@ fn the_card_of_a_folder_shows_its_density(cx: &mut TestAppContext) {
     assert!(card.contains("Density: 80%"), "{card}");
 }
 
-#[gpui_kit::test]
-fn the_card_of_a_changed_folder_shows_the_signed_difference(cx: &mut TestAppContext) {
+fn folder_changes(source: FixtureSource, cx: &mut TestAppContext) -> Vec<String> {
     cx.update(|cx| request_launch_focus(FocusTarget::Folders, cx));
     cx.update(gpui_kit::init);
     cx.update(nav::bind_keys);
     let (handle, view) = cx.update(|cx| {
         open_main_window(
             Bounds::new(Point::default(), size(px(1120.0), px(720.0))),
-            Arc::new(FixtureSource::new(FixtureScenario::Healthy)),
+            Arc::new(source),
             None,
             cx,
         )
@@ -842,15 +841,31 @@ fn the_card_of_a_changed_folder_shows_the_signed_difference(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     let mut changes: Vec<String> = Vec::new();
+    let mut cards = 0;
     for _ in 0..8 {
-        if let Some(card) = label_of(handle, "storage-band-tip", cx)
-            && let Some(text) = card.split("Change: ").nth(1)
-        {
-            changes.push(text.split(". ").next().unwrap_or_default().to_owned());
+        if let Some(card) = label_of(handle, "storage-band-tip", cx) {
+            cards += 1;
+            if let Some(text) = card.split("Change: ").nth(1) {
+                changes.push(text.split(". ").next().unwrap_or_default().to_owned());
+            }
         }
         press(handle, "right", cx);
     }
+    assert!(cards > 0, "no folder card was visible");
+    changes
+}
+
+#[gpui_kit::test]
+fn the_card_of_a_changed_folder_shows_the_signed_difference(cx: &mut TestAppContext) {
+    let source = FixtureSource::new(FixtureScenario::Healthy).with_complete_scans();
+    let changes = folder_changes(source, cx);
     assert!(changes.contains(&"+2.1 GB".to_owned()), "{changes:?}");
+}
+
+#[gpui_kit::test]
+fn the_card_omits_changes_when_both_scans_have_gaps(cx: &mut TestAppContext) {
+    let changes = folder_changes(FixtureSource::new(FixtureScenario::Healthy), cx);
+    assert_eq!(changes, Vec::<String>::new());
 }
 
 #[gpui_kit::test]

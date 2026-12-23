@@ -58,15 +58,15 @@ The rules of the contract:
 
 ## App icon
 
-[AppIcon.icon](macos/AppIcon.icon) is the editable Icon Composer document for the swell icon: a 6 by 6 lattice of cells on a 1024 px canvas, written by hand as SVG rectangles. The light, dark, and monochrome SVG layers use the same cells. The bundle uses the name `AppIcon` for both `CFBundleIconName` (the layered icon in `Assets.car`) and `CFBundleIconFile` (the `.icns` file for older systems).
+[AppIcon.icon](macos/AppIcon.icon) is the editable Icon Composer document for the swell icon: a wave whose lip breaks into four cells, on a 1024 px canvas, written by hand as SVG paths and rectangles. The light, dark, and monochrome SVG layers use the same shapes. The bundle uses the name `AppIcon` for both `CFBundleIconName` (the layered icon in `Assets.car`) and `CFBundleIconFile` (the `.icns` file for older systems).
 
-After you edit the icon, regenerate both files in `packaging/macos/icon-resources` from the repository root. Use Xcode 27.2 with the macOS SDK:
+After you edit the icon, regenerate both files in `packaging/macos/icon-resources` from the repository root. Use Xcode 27.3 with the macOS SDK. The path of the document is absolute because `actool` can resolve a relative path from the directory of an earlier run:
 
 ```sh
 icon_build=$(mktemp -d)
 xcrun actool --compile "$icon_build" --platform macosx --target-device mac \
     --minimum-deployment-target 27.0 --app-icon AppIcon \
-    --output-partial-info-plist "$icon_build/Info.plist" packaging/macos/AppIcon.icon
+    --output-partial-info-plist "$icon_build/Info.plist" "$PWD/packaging/macos/AppIcon.icon"
 cp "$icon_build/AppIcon.icns" "$icon_build/Assets.car" packaging/macos/icon-resources/
 ```
 

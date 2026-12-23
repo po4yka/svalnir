@@ -14,29 +14,11 @@
   ],
   "groups": [
     {
-      "name": "Swell",
+      "name": "cells",
       "layers": [
         {
-          "name": "Crest · mono",
-          "image-name": "Mono-23-Crest.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "dark",
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "name": "Crest · light",
-          "image-name": "Light-23-Crest.svg",
+          "name": "cells light",
+          "image-name": "cells-light.svg",
           "glass": true,
           "opacity-specializations": [
             {
@@ -53,8 +35,8 @@
           ]
         },
         {
-          "name": "Crest · dark",
-          "image-name": "23-Crest.svg",
+          "name": "cells dark",
+          "image-name": "cells-dark.svg",
           "glass": true,
           "opacity-specializations": [
             {
@@ -71,8 +53,8 @@
           ]
         },
         {
-          "name": "Swell lit · mono",
-          "image-name": "Mono-22-Swell-lit.svg",
+          "name": "cells mono",
+          "image-name": "cells-mono.svg",
           "glass": true,
           "opacity-specializations": [
             {
@@ -85,146 +67,6 @@
             {
               "appearance": "tinted",
               "value": 1
-            }
-          ]
-        },
-        {
-          "name": "Swell lit · light",
-          "image-name": "Light-22-Swell-lit.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 1
-            },
-            {
-              "appearance": "dark",
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
-            }
-          ]
-        },
-        {
-          "name": "Swell lit · dark",
-          "image-name": "22-Swell-lit.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "dark",
-              "value": 1
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
-            }
-          ]
-        },
-        {
-          "name": "Swell dim · mono",
-          "image-name": "Mono-21-Swell-dim.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "dark",
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "name": "Swell dim · light",
-          "image-name": "Light-21-Swell-dim.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 1
-            },
-            {
-              "appearance": "dark",
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
-            }
-          ]
-        },
-        {
-          "name": "Swell dim · dark",
-          "image-name": "21-Swell-dim.svg",
-          "glass": true,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "dark",
-              "value": 1
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
-            }
-          ]
-        }
-      ],
-      "lighting": "combined",
-      "shadow": {
-        "kind": "none",
-        "opacity": 0
-      },
-      "translucency": {
-        "enabled": true,
-        "value": 0.2
-      }
-    },
-    {
-      "name": "Lattice",
-      "layers": [
-        {
-          "name": "Lattice · mono",
-          "image-name": "Mono-11-Lattice.svg",
-          "glass": false,
-          "opacity-specializations": [
-            {
-              "value": 0
-            },
-            {
-              "appearance": "dark",
-              "value": 0
-            },
-            {
-              "appearance": "tinted",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "name": "Lattice",
-          "image-name": "11-Lattice.svg",
-          "glass": false,
-          "opacity-specializations": [
-            {
-              "value": 1
-            },
-            {
-              "appearance": "dark",
-              "value": 1
-            },
-            {
-              "appearance": "tinted",
-              "value": 0
             }
           ]
         }
@@ -236,7 +78,75 @@
       },
       "translucency": {
         "enabled": false,
-        "value": 0.0
+        "value": 0
+      }
+    },
+    {
+      "name": "wave",
+      "layers": [
+        {
+          "name": "wave light",
+          "image-name": "wave-light.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0
+            },
+            {
+              "appearance": "tinted",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "name": "wave dark",
+          "image-name": "wave-dark.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
+              "value": 1
+            },
+            {
+              "appearance": "tinted",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "name": "wave mono",
+          "image-name": "wave-mono.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 0
+            },
+            {
+              "appearance": "dark",
+              "value": 0
+            },
+            {
+              "appearance": "tinted",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "lighting": "combined",
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
       }
     }
   ],

@@ -85,6 +85,17 @@ To look at a GUI change, run the client with fixed data: `cargo run -p svalnir-g
 
 Portable domain logic, parsing, documentation, and appropriate fixture tests may be developed on another host once their targets exist. A portable pass does not establish that a macOS collector, signed IPC endpoint, helper, or GPUI application works. Report the native checks that remain unverified.
 
+On Linux, Clippy and rustdoc can check each crate except `svalnir-gui` for the macOS target, with no macOS SDK. The pinned toolchain includes the target. The commands need `pkg-config` and the SQLite development files of the host (`libsqlite3-dev` on Debian and Ubuntu):
+
+```sh
+export LIBSQLITE3_SYS_USE_PKG_CONFIG=1 PKG_CONFIG_ALLOW_CROSS=1
+cargo clippy --workspace --exclude svalnir-gui --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude svalnir-gui --no-deps --locked --target aarch64-apple-darwin
+cargo test -p svalnir-core --locked
+```
+
+The two variables make the build script of `libsqlite3-sys` use the SQLite of the host. Without them, it compiles the bundled SQLite for macOS, which needs the SDK. Set them only for these checks: do not set them on macOS or for a build that you link or run. The commands for the macOS target check types and lints only. They link nothing and run no test. `svalnir-gui` is not included, because the build script of its GPUI dependency prepares the Metal shaders only on a macOS host. `svalnir-agent` uses macOS interfaces, so it and the crates that depend on it do not compile for a Linux target. The macOS job of CI remains the check for the GUI, the link step, and the tests.
+
 A debug build of the CLI, the GPUI client, and the agent library uses a state directory, a log directory, and a `LaunchAgent` label of its own: `~/Library/Application Support/Svalnir Development/`, `~/Library/Logs/Svalnir Development/`, and `dev.po4yka.svalnir.development.agent`. A development run thus never reads or writes the journal of an installed release, and `agent install` of a debug build never replaces the service of a release. `SVALNIR_STATE_DIR` replaces the state directory of each build ([docs/INTERFACES.md](docs/INTERFACES.md) section 4); a test gives it a temporary directory.
 
 Ordinary development should use unprivileged, disposable fixtures. Installation, background-service registration, permission changes, signing identities, and privileged integration require an explicitly controlled environment. Permission granted to a terminal is not evidence of access for a separately installed worker. Record which component and identity were tested.
@@ -146,7 +157,7 @@ To permit one line, put `// design-lint: allow(REASON)` on the line or alone on 
 
 The `typos` and `links` steps do not check `.claude/skills/`. Those files are imported and stay identical to their upstream revision; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolchain, because the GPUI build compiles Metal shaders. If `xcrun -sdk macosx metal -v` fails, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`. The `design` and `evidence` steps need Perl 5, which macOS and the Linux runners of CI have. The `promotion` step needs macOS, because it builds and runs the `svalnir` executable. The other steps need these tools. `.github/workflows/ci.yml` pins their versions; Dependabot does not update them, so keep this list and the workflow the same:
+The Rust steps need macOS, the pinned toolchain, and Xcode with the Metal toolchain, because the GPUI build compiles Metal shaders. If `xcrun -sdk macosx metal -v` fails, install the Metal toolchain with `xcodebuild -downloadComponent MetalToolchain`. For a part of these checks on Linux, see [macOS and portable work](#macos-and-portable-work). The `design` and `evidence` steps need Perl 5, which macOS and the Linux runners of CI have. The `promotion` step needs macOS, because it builds and runs the `svalnir` executable. The other steps need these tools. `.github/workflows/ci.yml` pins their versions; Dependabot does not update them, so keep this list and the workflow the same:
 
 ```sh
 cargo install --locked cargo-deny@0.21.0 typos-cli@1.52.2 lychee@0.24.2 zizmor@1.32.0

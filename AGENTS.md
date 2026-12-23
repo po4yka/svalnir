@@ -60,7 +60,7 @@ Replace `PACKAGE` with the actual affected package. These are a command menu, no
 
 `scripts/check.sh [STEP...]` runs the static checks that CI runs: formatting, Clippy, tests, rustdoc, cargo-deny, typos, Markdown links, workflow lint, ShellCheck, and the skill pins. `CONTRIBUTING.md#static-checks` lists the steps, their configuration, and the required tools. A nightly workflow runs the tests on each GitHub-hosted macOS image; see `CONTRIBUTING.md#ci-and-releases`. Fix a lint at its cause. If a suppression is necessary, use `#[expect(lint, reason = "...")]` on the smallest item.
 
-macOS-native compilation and integration require a suitable macOS toolchain. On another host, run applicable portable checks and report the native checks that remain unverified. Do not represent a portable test pass as validation of a macOS helper or GPUI build.
+macOS-native compilation and integration require a suitable macOS toolchain. On another host, run applicable portable checks and report the native checks that remain unverified. `CONTRIBUTING.md#macos-and-portable-work` has the Clippy and rustdoc commands that check the macOS target on Linux. Do not represent a portable test pass as validation of a macOS helper or GPUI build.
 
 ## Architecture boundaries
 

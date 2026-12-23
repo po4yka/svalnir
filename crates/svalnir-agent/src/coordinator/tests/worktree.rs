@@ -100,7 +100,17 @@ fn subject(path: &Path) -> WorktreeSubject {
 
 /// The sealed plan of the worktree at `path` as it is now.
 fn worktree_plan(bench: &Bench, path: &Path) -> Plan {
+    plan_for_client(bench, path, principal().role)
+}
+
+fn plan_for_client(
+    bench: &Bench,
+    path: &Path,
+    client_role: svalnir_core::action::ClientRole,
+) -> Plan {
     let subject: WorktreeSubject = subject(path);
+    let mut client = principal();
+    client.role = client_role;
     let registry = ReviewedRules::with_fixture_lifecycle(&manual_action_validated()).unwrap();
     let rule = registry.worktrees().rule().reference.clone();
     let (directory, record) = subject.targets(&rule, user()).unwrap();
@@ -108,7 +118,7 @@ fn worktree_plan(bench: &Bench, path: &Path) -> Plan {
     let protections = protections_of(&[], &[]);
     let context: PlanContext<'_> = PlanContext {
         plan_id: PlanId::new("plan_worktree").unwrap(),
-        principal: principal(),
+        principal: client,
         authority: svalnir_core::authority::AuthorityBinding {
             policy_revision: svalnir_core::id::PolicyRevisionId::new("policy_1").unwrap(),
             action_grants: Vec::new(),
@@ -345,4 +355,30 @@ fn with_no_trusted_git_the_check_is_not_known_and_nothing_moves() {
         Some("git_unavailable")
     );
     assert!(worktree.exists());
+}
+
+#[test]
+fn coding_agent_checks_each_worktree_target_at_its_own_path() {
+    let (mut bench, worktree) = bench_with_worktree();
+    git(
+        &worktree,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    git(
+        &worktree,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let plan = plan_for_client(
+        &bench,
+        &worktree,
+        svalnir_core::action::ClientRole::CodingAgent,
+    );
+    let (state, results) = apply(&mut bench, &plan);
+    assert_eq!(state, OperationState::Completed, "{results:#?}");
+    assert!(!worktree.exists());
+    assert!(!record_of(&worktree).exists());
 }

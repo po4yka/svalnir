@@ -19,7 +19,7 @@ use svalnir_core::quantity::Nanoseconds;
 use svalnir_core::time::MonotonicNanos;
 
 use super::board::{OperationView, Phase, StopAcknowledgement, StopView, WorkTotals};
-use super::core::{Coordinator, lease_resources_of};
+use super::core::{CapacityDomains, Coordinator, lease_resources_of};
 use super::dispatch::{Fault, skipped, unknown_outcome};
 use super::error::{action_error, action_error_with, code};
 use super::ports::{CoordinatorJournal, FileProbe};
@@ -71,31 +71,30 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// that this lifetime did not admit. The pending reconciliation of the
     /// journal ends when each result is written.
     pub(super) fn reconcile(&mut self) {
-        let Ok(count) = self.journal.unsettled_operation_count() else {
+        let Ok(page) = self
+            .journal
+            .recovery_page(self.recovery_cursor, MAX_RECONCILED_OPERATIONS)
+        else {
             return;
         };
-        let limit: usize = usize::try_from(count)
-            .unwrap_or(MAX_RECONCILED_OPERATIONS)
-            .clamp(1, MAX_RECONCILED_OPERATIONS);
-        let Ok(records) = self.journal.recovery_records(limit) else {
-            return;
-        };
-        let Ok(unreadable) = self.journal.unreadable_operations(limit) else {
-            return;
-        };
-        let complete: bool = usize::try_from(count)
-            .is_ok_and(|count| count <= records.len().saturating_add(unreadable.len()));
+        let records = page.records;
+        let unreadable = page.unreadable;
         let mut written: bool = true;
+        let domains = CapacityDomains::new();
         for record in records {
             if self.is_of_this_lifetime(record.operation.operation_id()) {
                 continue;
             }
-            written &= self.reconcile_record(record);
+            written &= self.reconcile_record(record, &domains);
         }
         for operation in &unreadable {
-            self.hold_unreadable(operation);
+            self.hold_unreadable(operation, &domains);
         }
-        if !(written && complete) {
+        if !written {
+            return;
+        }
+        if let Some(next) = page.next {
+            self.recovery_cursor = next;
             return;
         }
         if self.start.reconciliation_pending
@@ -103,6 +102,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         {
             return;
         }
+        self.recovery_cursor = 0;
         self.start.reconciliation_pending = false;
         self.reconciliation_pending = false;
     }
@@ -115,15 +115,17 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// The record does not stop the reconciliation of the other
     /// operations: before, one such record left the reconciliation pending
     /// for good, and the agent started again and again.
-    fn hold_unreadable(&mut self, operation: &UnreadableOperation) {
+    fn hold_unreadable(&mut self, operation: &UnreadableOperation, domains: &CapacityDomains) {
         let Some(operation_id) = &operation.operation_id else {
             return;
         };
         if self.is_of_this_lifetime(operation_id) {
             return;
         }
-        self.ledger
-            .hold_unknown(operation_id, lease_resources_of(operation.targets.iter()));
+        self.ledger.hold_unknown(
+            operation_id,
+            lease_resources_of(operation.targets.iter(), domains),
+        );
     }
 
     /// Holds the resources of an `UnknownOutcome` operation of an earlier
@@ -136,6 +138,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         operation: &Operation,
         plan: Option<&Plan>,
         unsettled_steps: &[StepRecovery],
+        domains: &CapacityDomains,
     ) {
         let operation_id: &OperationId = operation.operation_id();
         if matches!(self.journal.acknowledgment(operation_id), Ok(Some(_))) {
@@ -145,12 +148,15 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         // The plan has each target. With no plan, the intents of the
         // steps have the targets that a call can have changed.
         let resources = match plan {
-            Some(plan) => lease_resources_of(plan.targets.iter().map(|target| &target.binding)),
+            Some(plan) => {
+                lease_resources_of(plan.targets.iter().map(|target| &target.binding), domains)
+            }
             None => lease_resources_of(
                 unsettled_steps
                     .iter()
                     .filter_map(|step| step.intent.as_ref())
                     .map(|intent| &intent.target.binding),
+                domains,
             ),
         };
         self.ledger.hold_unknown(operation_id, resources);
@@ -161,59 +167,70 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// since the last time. A reconciliation that settles an operation
     /// releases its resources. The call reads the journal one time; it
     /// issues no executor call.
-    pub(super) fn reconcile_held(&mut self, now: MonotonicNanos) {
-        if self.ledger.held_unknown().next().is_none() {
-            self.held_reconciliation_at = None;
+    pub(super) fn reconcile_held(&mut self, time: &super::ports::TimeReading) {
+        let now = time.clock.now;
+        if self.held_reconciliation_at.is_some_and(|at| now < at) {
             return;
         }
-        let next: MonotonicNanos = now
+        let held: std::collections::BTreeSet<OperationId> = self
+            .ledger
+            .held_unknown()
+            .cloned()
+            .chain(
+                self.parked
+                    .iter()
+                    .filter(|(_, a)| {
+                        !a.volatile
+                            && !a.unrecorded
+                            && a.operation.state() == &OperationState::UnknownOutcome
+                    })
+                    .map(|(id, _)| id.clone()),
+            )
+            .collect();
+        if held.is_empty() {
+            self.held_reconciliation_at = None;
+            self.recovery_cursor = 0;
+            self.held_missing.clear();
+            return;
+        }
+        let next = now
             .checked_add(HELD_RECONCILIATION_INTERVAL)
             .unwrap_or(MonotonicNanos::new(u64::MAX));
-        match self.held_reconciliation_at {
-            Some(at) if now >= at => {}
-            Some(_) => return,
-            None => {
-                self.held_reconciliation_at = Some(next);
-                return;
-            }
+        if self.held_reconciliation_at.replace(next).is_none() {
+            return;
         }
-        self.held_reconciliation_at = Some(next);
-        let held: std::collections::BTreeSet<OperationId> =
-            self.ledger.held_unknown().cloned().collect();
-        let Ok(count) = self.journal.unsettled_operation_count() else {
+        let Ok(page) = self
+            .journal
+            .recovery_page(self.recovery_cursor, MAX_RECONCILED_OPERATIONS)
+        else {
             return;
         };
-        let limit: usize = usize::try_from(count)
-            .unwrap_or(MAX_RECONCILED_OPERATIONS)
-            .clamp(1, MAX_RECONCILED_OPERATIONS);
-        let Ok(records) = self.journal.recovery_records(limit) else {
-            return;
-        };
-        let Ok(unreadable) = self.journal.unreadable_operations(limit) else {
-            return;
-        };
-        let complete: bool = usize::try_from(count)
-            .is_ok_and(|count| count <= records.len().saturating_add(unreadable.len()));
-        let mut found: std::collections::BTreeSet<OperationId> = std::collections::BTreeSet::new();
-        // An operation that cannot be read is not settled: it stays held.
-        for operation_id in unreadable
-            .iter()
-            .filter_map(|operation| operation.operation_id.as_ref())
-        {
-            if held.contains(operation_id) {
-                found.insert(operation_id.clone());
+        if self.recovery_cursor == 0 {
+            self.held_missing.clone_from(&held);
+        }
+        let domains = CapacityDomains::new();
+        for operation in &page.unreadable {
+            if let Some(id) = &operation.operation_id
+                && held.contains(id)
+            {
+                self.held_missing.remove(id);
+                self.hold_unreadable(operation, &domains);
             }
         }
-        for record in records {
-            if held.contains(record.operation.operation_id()) {
-                found.insert(record.operation.operation_id().clone());
-                self.reconcile_record(record);
+        for record in page.records {
+            let id = record.operation.operation_id().clone();
+            self.held_missing.remove(&id);
+            if held.contains(&id) {
+                self.reconcile_record(record, &domains);
             }
         }
-        // An operation that is not in a complete list is settled.
-        if complete {
-            for operation_id in held.difference(&found) {
-                self.ledger.release_unknown(operation_id);
+        if let Some(cursor) = page.next {
+            self.recovery_cursor = cursor;
+            self.held_reconciliation_at = Some(now);
+        } else {
+            self.recovery_cursor = 0;
+            for id in std::mem::take(&mut self.held_missing) {
+                self.release_acknowledged(&id, time);
             }
         }
     }
@@ -314,14 +331,18 @@ impl<J: CoordinatorJournal> Coordinator<J> {
 
     /// Settles what the evidence establishes for one operation. Returns
     /// false when a write of the journal failed.
-    fn reconcile_record(&mut self, record: RecoveryRecord) -> bool {
+    fn reconcile_record(&mut self, record: RecoveryRecord, domains: &CapacityDomains) -> bool {
         let RecoveryRecord {
             mut operation,
             stop_fence,
             unsettled_steps,
         } = record;
         let plan: Option<Plan> = self.journal.plan(operation.plan_id()).ok().flatten();
-        self.stop_owner_commands(&operation);
+        let of_this_lifetime = self.is_of_this_lifetime(operation.operation_id());
+        if !of_this_lifetime {
+            self.stop_owner_commands(&operation);
+        }
+        let recorded: Operation = operation.clone();
         let before_reconciliation: OperationState = operation.state().clone();
         let mut written: bool = true;
         for recovery in &unsettled_steps {
@@ -357,6 +378,13 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         {
             self.keep_settled(&operation, plan);
         }
+        if of_this_lifetime
+            && finished
+            && written
+            && before_reconciliation == OperationState::UnknownOutcome
+        {
+            self.keep_resolved(operation.operation_id());
+        }
         // A step whose dispatch was consumed and that has no settled
         // record possibly issued a call, also when the state machine
         // refused each result for it and the operation stays in an
@@ -369,9 +397,27 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                         .is_none_or(|step| !step.progress().state().is_settled())
             });
         if operation.state() == &OperationState::UnknownOutcome || consumed_unsettled {
-            self.hold_unknown(&operation, plan.as_ref(), &unsettled_steps);
+            self.hold_unknown(&operation, plan.as_ref(), &unsettled_steps, domains);
+            if of_this_lifetime && plan.is_some() {
+                self.ledger.release_leases(operation.operation_id());
+            }
         } else if finished {
             self.ledger.release_unknown(operation.operation_id());
+            if let Some(mut active) = self.parked.remove(operation.operation_id()) {
+                let time = self.clock.now();
+                active.operation = operation;
+                self.board.publish(active.view(Phase::Finished));
+                self.release(&mut active, time.as_ref());
+                return written;
+            }
+        }
+        if of_this_lifetime && operation == recorded {
+            return written;
+        }
+        if let Some(active) = self.parked.get_mut(operation.operation_id()) {
+            active.operation = operation;
+            self.board.publish(active.view(Phase::Finished));
+            return written;
         }
         let effects = self.journal.resource_effects(operation.operation_id());
         let degraded_recording = !written || effects.is_err();

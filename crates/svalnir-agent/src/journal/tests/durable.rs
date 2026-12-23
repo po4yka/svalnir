@@ -769,6 +769,13 @@ fn the_unsettled_operations_are_read_the_oldest_first_to_a_limit() {
         Ok(operations[..2].to_vec())
     );
     assert_eq!(journal.recovery_records(1).unwrap().len(), 1);
+    let page = journal.recovery_page(0, 2).unwrap();
+    assert_eq!(page.records.len(), 2);
+    let cursor = page.next.unwrap();
+    let tail = journal.recovery_page(cursor, 2).unwrap();
+    assert_eq!(tail.records.len(), 1);
+    assert_eq!(tail.records[0].operation, operations[2]);
+    assert_eq!(tail.next, None);
 
     // A settled operation is not in the list.
     let mut first = operations[0].clone();
@@ -781,6 +788,10 @@ fn the_unsettled_operations_are_read_the_oldest_first_to_a_limit() {
         .unwrap();
     assert_eq!(first.settle().unwrap(), &OperationState::NoAction);
     journal.record_operation(&first).unwrap();
+    assert_eq!(
+        journal.recovery_page(cursor, 2).unwrap().records[0].operation,
+        operations[2]
+    );
     assert_eq!(
         journal.unsettled_operations(10),
         Ok(operations[1..].to_vec())

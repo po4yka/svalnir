@@ -441,6 +441,7 @@ pub struct AppModel {
     /// The root that the Storage screen offers first. A background probe
     /// fills it once, so that `render` never touches the file system.
     default_root: Option<PathBuf>,
+    window_generation: u64,
     pending_scan: Option<PathBuf>,
     scan_records: Vec<ScanRecord>,
     rescan_once: bool,
@@ -555,6 +556,7 @@ impl AppModel {
             folder_choice: Loadable::Loading,
             trash_selection: None,
             default_root: None,
+            window_generation: 0,
             pending_scan: None,
             scan_records: Vec::new(),
             rescan_once: false,
@@ -661,6 +663,7 @@ impl AppModel {
     /// Reads the choice of the guarded folders again on a background thread.
     /// With `then_scan`, a scan of the default root starts after the read.
     pub fn read_folder_choice(&mut self, then_scan: bool, cx: &mut Context<Self>) {
+        let generation = self.window_generation;
         let source: Arc<dyn DataSource> = Arc::clone(&self.source);
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             let choice = cx
@@ -670,7 +673,10 @@ impl AppModel {
             let _alive: bool = this
                 .update(cx, |model, cx| {
                     model.folder_choice = loadable(choice);
-                    if then_scan && let Some(root) = model.default_root.clone() {
+                    if then_scan
+                        && generation == model.window_generation
+                        && let Some(root) = model.default_root.clone()
+                    {
                         model.start_scan(&root, cx);
                     }
                     cx.notify();
@@ -901,6 +907,7 @@ impl AppModel {
     /// control that waits for an answer takes no second request. After the
     /// answer, the model reads the topics again.
     pub fn run_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        let window_generation = self.window_generation;
         let slot: Slot = action.slot();
         // A stop comes from the stop dialog, which closes with it, also when
         // the slot is busy and no request is sent: a dialog that stays
@@ -937,7 +944,10 @@ impl AppModel {
                     // A new choice of the guarded folders is read again, and
                     // the scan that waited for it starts with it.
                     if folders {
-                        model.read_folder_choice(accepted, cx);
+                        model.read_folder_choice(
+                            accepted && model.window_generation == window_generation,
+                            cx,
+                        );
                     }
                     model.refresh_kinds(false, false, cx);
                     // A change of an exclusion makes a new revision: the
@@ -1201,6 +1211,11 @@ impl AppModel {
     /// cleanup plan and the folder-size scan are cancelled, and so is the
     /// inspection of the cleanup rules, which keeps no result.
     pub fn cancel_window_work(&mut self, cx: &mut Context<Self>) {
+        self.window_generation = self.window_generation.wrapping_add(1);
+        self.pending_scan = None;
+        self.rescan_once = false;
+        self.stop_remeasure();
+        self.close_detail(cx);
         self.close_cleanup(cx);
         self.close_queue(cx);
         self.cancel_scan();

@@ -33,7 +33,7 @@ use crate::executor::process::{
 use crate::journal::{
     Acknowledged, Acknowledgment, ClaimedRequest, CoordinationStart, CoordinatorLock,
     DescendantChange, IncidentUsage, OperationJournal, OperationJournalError, OwnerProcess,
-    RecoveryRecord, RequestCompletion, UnreadableOperation, VolatilePersistReport, VolatileRecord,
+    RecoveryPage, RequestCompletion, VolatilePersistReport, VolatileRecord,
 };
 use crate::platform::process::ProcessSource;
 use crate::protection::ProtectedLocations;
@@ -569,18 +569,11 @@ pub trait CoordinatorJournal: Journal {
     /// # Errors
     ///
     /// Returns the error of the journal.
-    fn recovery_records(&self, limit: usize) -> Result<Vec<RecoveryRecord>, OperationJournalError>;
-
-    /// The operations that are not settled and whose record cannot be
-    /// read. See [`OperationJournal::unreadable_operations`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of the journal.
-    fn unreadable_operations(
+    fn recovery_page(
         &self,
+        after: i64,
         limit: usize,
-    ) -> Result<Vec<UnreadableOperation>, OperationJournalError>;
+    ) -> Result<RecoveryPage, OperationJournalError>;
 
     /// The consumed budget of an incident. See
     /// [`OperationJournal::incident_usage`].
@@ -767,15 +760,12 @@ impl CoordinatorJournal for OperationJournal {
         Self::unsettled_operation_count(self)
     }
 
-    fn recovery_records(&self, limit: usize) -> Result<Vec<RecoveryRecord>, OperationJournalError> {
-        Self::recovery_records(self, limit)
-    }
-
-    fn unreadable_operations(
+    fn recovery_page(
         &self,
+        after: i64,
         limit: usize,
-    ) -> Result<Vec<UnreadableOperation>, OperationJournalError> {
-        Self::unreadable_operations(self, limit)
+    ) -> Result<RecoveryPage, OperationJournalError> {
+        Self::recovery_page(self, after, limit)
     }
 
     fn record_resource_effects(

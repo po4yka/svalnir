@@ -382,6 +382,7 @@ pub enum LeaseResource {
     ProcessGeneration(ProcessGenerationId),
     CleanupRoot(RootId),
     CapacityDomain(CapacityDomainId),
+    UnresolvedCapacity,
     Volume(VolumeId),
 }
 

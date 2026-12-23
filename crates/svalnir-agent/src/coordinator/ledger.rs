@@ -177,6 +177,15 @@ struct IncidentEntry {
     work_exhausted: bool,
 }
 
+fn unresolved_conflict(a: &LeaseResource, b: &LeaseResource) -> bool {
+    use LeaseResource::{CapacityDomain, UnresolvedCapacity, Volume};
+    matches!(
+        (a, b),
+        (UnresolvedCapacity, CapacityDomain(_) | Volume(_))
+            | (CapacityDomain(_) | Volume(_), UnresolvedCapacity)
+    )
+}
+
 /// The ledger of one executor lifetime.
 #[derive(Debug)]
 pub(super) struct Ledger {
@@ -675,10 +684,24 @@ impl Ledger {
             self.leases
                 .get(resource)
                 .is_some_and(|lease| &lease.owner != owner)
-                || self
-                    .held
-                    .iter()
-                    .any(|(holder, held)| holder != owner && held.contains(resource))
+                || match resource {
+                    LeaseResource::UnresolvedCapacity => {
+                        self.leases.iter().any(|(other, lease)| {
+                            &lease.owner != owner && unresolved_conflict(resource, other)
+                        })
+                    }
+                    LeaseResource::Volume(_) | LeaseResource::CapacityDomain(_) => self
+                        .leases
+                        .get(&LeaseResource::UnresolvedCapacity)
+                        .is_some_and(|lease| &lease.owner != owner),
+                    _ => false,
+                }
+                || self.held.iter().any(|(holder, held)| {
+                    holder != owner
+                        && held
+                            .iter()
+                            .any(|other| other == resource || unresolved_conflict(resource, other))
+                })
         }) {
             return Err(LedgerRefusal::new(code::LEASE_UNAVAILABLE));
         }

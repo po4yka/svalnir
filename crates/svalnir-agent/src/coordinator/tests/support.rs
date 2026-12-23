@@ -66,8 +66,7 @@ use crate::executor::process::{
 use crate::journal::{
     Acknowledged, Acknowledgment, ClaimedRequest, CoordinationStart, CoordinatorLock,
     IncidentUsage, JournalOptions, OperationJournal, OperationJournalError, QueuedRequest,
-    RecoveryPosition, RecoveryRecord, RequestBody, RequestCompletion, VolatilePersistReport,
-    VolatileRecord,
+    RecoveryPosition, RequestBody, RequestCompletion, VolatilePersistReport, VolatileRecord,
 };
 use crate::platform::process::{
     DarwinProcessSource, ProcessSource, QueryFailure, RawProcessInfo, RawUsage, RunningApplication,
@@ -1509,6 +1508,7 @@ pub(super) enum FailPoint {
     /// the position `Unrecognized`: the reconciliation writes nothing for
     /// the step, and the operation stays in its state.
     RecoveryUnrecognized,
+    SmallRecoveryPage,
     /// `incident_usage` finds the journal locked.
     IncidentUsageBusy,
     /// The storage of the journal fails in `incident_usage`.
@@ -1699,15 +1699,20 @@ impl CoordinatorJournal for FailingJournal {
         self.inner.unsettled_operation_count()
     }
 
-    fn unreadable_operations(
+    fn recovery_page(
         &self,
+        after: i64,
         limit: usize,
-    ) -> Result<Vec<crate::journal::UnreadableOperation>, OperationJournalError> {
-        self.inner.unreadable_operations(limit)
-    }
-
-    fn recovery_records(&self, limit: usize) -> Result<Vec<RecoveryRecord>, OperationJournalError> {
-        let mut records: Vec<RecoveryRecord> = self.inner.recovery_records(limit)?;
+    ) -> Result<crate::journal::RecoveryPage, OperationJournalError> {
+        let small = self
+            .failing
+            .lock()
+            .unwrap()
+            .contains(&FailPoint::SmallRecoveryPage);
+        let mut page = self
+            .inner
+            .recovery_page(after, if small { 1 } else { limit })?;
+        let records = &mut page.records;
         if self
             .failing
             .lock()
@@ -1738,7 +1743,7 @@ impl CoordinatorJournal for FailingJournal {
                 }
             }
         }
-        Ok(records)
+        Ok(page)
     }
 
     fn incident_usage(

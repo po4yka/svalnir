@@ -122,15 +122,16 @@ fn position_of(step: &Step, dispatch_consumed: bool) -> RecoveryPosition {
 /// acknowledged operations do not use the bound of a reconciliation.
 fn reconcilable_rows(
     connection: &rusqlite::Connection,
+    after: i64,
     limit: usize,
 ) -> Result<Vec<i64>, OperationJournalError> {
     let limit: i64 = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut statement = connection.prepare(
-        "SELECT seq FROM operation WHERE settled = 0 \
+        "SELECT seq FROM operation WHERE settled = 0 AND seq > ?2 \
          AND seq NOT IN (SELECT operation_seq FROM operation_acknowledgment) \
          ORDER BY seq LIMIT ?1",
     )?;
-    let rows = statement.query_map([limit], |row| row.get(0))?;
+    let rows = statement.query_map([limit, after], |row| row.get(0))?;
     let mut sequence: Vec<i64> = Vec::new();
     for seq in rows {
         sequence.push(seq?);
@@ -194,6 +195,13 @@ fn step_targets(
     Ok(targets)
 }
 
+#[derive(Debug, Default)]
+pub struct RecoveryPage {
+    pub records: Vec<RecoveryRecord>,
+    pub unreadable: Vec<UnreadableOperation>,
+    pub next: Option<i64>,
+}
+
 impl OperationJournal {
     /// Reads the operations that are not settled and not acknowledged,
     /// the oldest first, to a maximum of `limit`, each with its stop fence
@@ -212,17 +220,7 @@ impl OperationJournal {
         &self,
         limit: usize,
     ) -> Result<Vec<RecoveryRecord>, OperationJournalError> {
-        let transaction = self.read_transaction()?;
-        let mut records: Vec<RecoveryRecord> = Vec::new();
-        for seq in reconcilable_rows(&transaction, limit)? {
-            match recovery_record(&transaction, seq) {
-                Ok(record) => records.push(record),
-                // [`OperationJournal::unreadable_operations`] gives it.
-                Err(error) if is_record_error(&error) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(records)
+        Ok(self.recovery_page(0, limit)?.records)
     }
 
     /// Reads the operations of the same list as
@@ -238,11 +236,25 @@ impl OperationJournal {
         &self,
         limit: usize,
     ) -> Result<Vec<UnreadableOperation>, OperationJournalError> {
+        Ok(self.recovery_page(0, limit)?.unreadable)
+    }
+
+    pub(crate) fn recovery_page(
+        &self,
+        after: i64,
+        limit: usize,
+    ) -> Result<RecoveryPage, OperationJournalError> {
         let transaction = self.read_transaction()?;
-        let mut unreadable: Vec<UnreadableOperation> = Vec::new();
-        for seq in reconcilable_rows(&transaction, limit)? {
+        let mut page = RecoveryPage::default();
+        let rows = reconcilable_rows(&transaction, after, limit.saturating_add(1))?;
+        if rows.len() > limit {
+            page.next = limit
+                .checked_sub(1)
+                .and_then(|last| rows.get(last).copied());
+        }
+        for seq in rows.into_iter().take(limit) {
             match recovery_record(&transaction, seq) {
-                Ok(_) => {}
+                Ok(record) => page.records.push(record),
                 Err(error) if is_record_error(&error) => {
                     let operation_id: Option<OperationId> = transaction
                         .query_row(
@@ -253,7 +265,7 @@ impl OperationJournal {
                         .ok()
                         .and_then(|text| OperationId::new(text).ok());
                     let targets: Vec<TargetBinding> = step_targets(&transaction, seq)?;
-                    unreadable.push(UnreadableOperation {
+                    page.unreadable.push(UnreadableOperation {
                         operation_id,
                         targets,
                     });
@@ -261,7 +273,7 @@ impl OperationJournal {
                 Err(error) => return Err(error),
             }
         }
-        Ok(unreadable)
+        Ok(page)
     }
 
     /// The number of operations that are not settled and not

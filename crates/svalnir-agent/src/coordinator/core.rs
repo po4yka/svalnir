@@ -24,6 +24,7 @@ use svalnir_core::policy::{ContinuityGeneration, ProtectionFact};
 use svalnir_core::quantity::{Bytes, Nanoseconds};
 use svalnir_core::state::PressureState;
 use svalnir_core::time::MonotonicNanos;
+use svalnir_core::volume::{CapacityKey, VolumeIdentity};
 
 use super::board::{
     Board, CoordinatorHandle, OperationView, Phase, StopAcknowledgement, StopView, WaitOutcome,
@@ -149,6 +150,7 @@ enum Requester {
     ThisProcess,
     /// A different process, through the request queue of the journal.
     Queue,
+    AgentQueue,
 }
 
 /// The result of an apply request.
@@ -392,8 +394,8 @@ pub struct Coordinator<J: CoordinatorJournal> {
     /// True after [`Coordinator::stop_claims`]: this lifetime claims and
     /// executes no further request of the journal queue.
     pub(super) claims_stopped: bool,
-    /// The time of the next reconciliation of the `UnknownOutcome`
-    /// operations of an earlier lifetime whose resources the ledger holds.
+    pub(super) recovery_cursor: i64,
+    pub(super) held_missing: BTreeSet<OperationId>,
     pub(super) held_reconciliation_at: Option<MonotonicNanos>,
     /// A claimed rearm request that waits for the controller of the agent
     /// ([`Coordinator::take_rearm`]). No further request is claimed while
@@ -533,20 +535,80 @@ pub fn approved_roots_of(
 /// application target, and each cleanup root and each volume of a file
 /// target.
 fn lease_resources(plan: &Plan) -> Vec<LeaseResource> {
-    lease_resources_of(plan.targets.iter().map(|target| &target.binding))
+    lease_resources_of(
+        plan.targets.iter().map(|target| &target.binding),
+        &CapacityDomains::new(),
+    )
+}
+
+#[derive(Debug, Default)]
+pub(super) struct MountedVolumes {
+    pub(super) identities: Vec<VolumeIdentity>,
+    pub(super) complete: bool,
+}
+
+impl MountedVolumes {
+    pub(super) fn new(identities: Vec<VolumeIdentity>, none_rejected: bool) -> Self {
+        let complete = none_rejected
+            && identities.iter().all(|identity| {
+                identity.volume_uuid.is_some()
+                    || !matches!(identity.filesystem_type.as_str(), "apfs" | "hfs")
+            });
+        Self {
+            identities,
+            complete,
+        }
+    }
+
+    fn of_host() -> Self {
+        crate::platform::volume::enumerate_volumes().map_or_default(|inventory| {
+            Self::new(
+                inventory
+                    .volumes
+                    .into_iter()
+                    .map(|entry| entry.identity)
+                    .collect(),
+                inventory.rejected.is_empty(),
+            )
+        })
+    }
+}
+
+pub(super) type CapacityDomains = std::cell::OnceCell<MountedVolumes>;
+
+fn capacity_resource(domains: &CapacityDomains, volume: &VolumeId) -> Option<LeaseResource> {
+    let mounted = domains.get_or_init(MountedVolumes::of_host);
+    let mut matching = mounted
+        .identities
+        .iter()
+        .filter(|identity| &identity.volume_id == volume);
+    let Some(identity) = matching.next() else {
+        return (!mounted.complete).then_some(LeaseResource::UnresolvedCapacity);
+    };
+    if matching.next().is_some() {
+        return Some(LeaseResource::UnresolvedCapacity);
+    }
+    Some(match identity.capacity_key() {
+        Some(CapacityKey::Domain(domain)) => LeaseResource::CapacityDomain(domain.clone()),
+        Some(CapacityKey::Volume(id)) => LeaseResource::Volume(id.clone()),
+        None if identity.filesystem_type == "hfs" => LeaseResource::Volume(volume.clone()),
+        None => LeaseResource::UnresolvedCapacity,
+    })
 }
 
 /// The conflict domains of the target bindings `bindings`. See
 /// [`lease_resources`].
 pub(super) fn lease_resources_of<'a>(
     bindings: impl Iterator<Item = &'a TargetBinding>,
+    domains: &CapacityDomains,
 ) -> Vec<LeaseResource> {
     let mut resources: BTreeSet<LeaseResource> = BTreeSet::new();
+    let mut volumes: BTreeSet<&VolumeId> = BTreeSet::new();
     for binding in bindings {
         match binding {
             TargetBinding::File(file) => {
                 resources.insert(LeaseResource::CleanupRoot(file.root_id.clone()));
-                resources.insert(LeaseResource::Volume(file.volume_id.clone()));
+                volumes.insert(&file.volume_id);
             }
             TargetBinding::Application(application) => {
                 for member in &application.members {
@@ -564,9 +626,13 @@ pub(super) fn lease_resources_of<'a>(
             // operation on the same root.
             TargetBinding::OwnerOperation(owner) => {
                 resources.insert(LeaseResource::CleanupRoot(owner.root_id.clone()));
-                resources.insert(LeaseResource::Volume(owner.volume_id.clone()));
+                volumes.insert(&owner.volume_id);
             }
         }
+    }
+    for volume in volumes {
+        resources.insert(LeaseResource::Volume(volume.clone()));
+        resources.extend(capacity_resource(domains, volume));
     }
     resources.into_iter().collect()
 }
@@ -665,11 +731,20 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             held_request: None,
             unwritten_completion: None,
             claims_stopped: false,
+            recovery_cursor: 0,
+            held_missing: BTreeSet::new(),
             held_reconciliation_at: None,
             pending_rearm: None,
             after_sample_limits: super::settle::AfterSampleLimits::default(),
             settling: Vec::new(),
         })))
+    }
+
+    fn restart_reconciliation(&mut self) {
+        self.recovery_cursor = 0;
+        self.held_missing.clear();
+        self.reconciliation_pending = true;
+        self.start.reconciliation_pending = true;
     }
 
     /// The registration result of the journal: the coordinator before
@@ -902,6 +977,13 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 }
             }
         }
+        if requester == Requester::AgentQueue && self.config.role != CoordinatorRole::Agent {
+            return Err(Box::new(admission_error(
+                code::AGENT_NOT_RUNNING,
+                ErrorFamily::Evidence,
+                plan_id,
+            )));
+        }
         let mode = Self::executable_mode(plan, request)?;
         self.check_revisions(plan, &request.approval, mode, time)?;
         self.authorize_each(
@@ -913,7 +995,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             time,
         )?;
         self.check_protections(plan)?;
-        if requester == Requester::Queue {
+        if requester != Requester::ThisProcess {
             self.check_requester_access(plan)?;
         }
         if mode == PlanMode::Cleanup(svalnir_core::plan::CleanupMode::Restore) {
@@ -1573,8 +1655,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 Err(JournalError::Sequence) => {
                     // The journal has a pending reconciliation. The next
                     // step does it.
-                    self.reconciliation_pending = true;
-                    self.start.reconciliation_pending = true;
+                    self.restart_reconciliation();
                     return Err(Box::new(refused(action_error(
                         code::RECONCILIATION_PENDING,
                         ErrorFamily::Outcome,
@@ -1838,6 +1919,14 @@ impl<J: CoordinatorJournal> Coordinator<J> {
     /// target, the start of one application step, or one reading of an
     /// exit observation).
     pub fn step(&mut self) -> Progress {
+        self.advance_queue(true)
+    }
+
+    pub fn drain_step(&mut self) -> Progress {
+        self.advance_queue(false)
+    }
+
+    fn advance_queue(&mut self, schedule_reconciliation: bool) -> Progress {
         let Some(time) = self.clock.now() else {
             return Progress {
                 worked: false,
@@ -1851,7 +1940,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 wake_at: None,
             };
         }
-        self.reconcile_held(time.clock.now);
+        self.reconcile_held(&time);
         if !self.parked.is_empty() {
             self.retry_parked(&time);
         }
@@ -1886,7 +1975,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
         if let Some(at) = next_sample {
             wake_at = Some(wake_at.map_or(at, |wake| wake.min(at)));
         }
-        if let Some(at) = self.held_reconciliation_at {
+        if schedule_reconciliation && let Some(at) = self.held_reconciliation_at {
             wake_at = Some(wake_at.map_or(at, |wake| wake.min(at)));
         }
         Progress { worked, wake_at }
@@ -1966,8 +2055,12 @@ impl<J: CoordinatorJournal> Coordinator<J> {
             },
         };
         let request_id = claimed.request.request_id.clone();
+        let requester = match &claimed.request.body {
+            RequestBody::AgentApply { .. } => Requester::AgentQueue,
+            _ => Requester::Queue,
+        };
         let completion: RequestCompletion = match claimed.request.body.clone() {
-            RequestBody::Apply { approval } => {
+            RequestBody::AgentApply { approval } | RequestBody::Apply { approval } => {
                 let outcome: ApplyOutcome = self.apply_from(
                     ApplyRequest {
                         approval,
@@ -1975,7 +2068,7 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                         plan: None,
                         incident: None,
                     },
-                    Requester::Queue,
+                    requester,
                 );
                 match outcome {
                     ApplyOutcome::Admitted { operation_id } => {

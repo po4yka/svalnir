@@ -318,3 +318,65 @@ fn the_totals_count_each_class_and_year_and_a_prune_keeps_them() {
     assert_eq!(journal.prune(wall(100), 16, &[]).unwrap().operations, 0);
     assert_eq!(fixture.open().operation_totals().unwrap(), before);
 }
+
+#[test]
+fn a_failed_catalog_preview_reports_no_deletion() {
+    let fixture = Fixture::new();
+    drop(journal_with_history(&fixture));
+    let directory = fixture.directory.path();
+    std::fs::write(directory.join("catalog.sqlite"), b"invalid").unwrap();
+    let error = history::count(directory, wall(100), now()).unwrap_err();
+    assert!(matches!(error, HistoryPruneError::Preview(_)));
+    assert!(error.to_string().contains("Nothing was deleted"));
+    assert!(present(&fixture.open(), "operation_1"));
+    let error = history::prune(directory, wall(100), now()).unwrap_err();
+    assert!(matches!(error, HistoryPruneError::Store {journal, ..} if journal.operations == 1));
+    assert!(!present(&fixture.open(), "operation_1"));
+}
+
+#[test]
+fn a_failed_second_batch_preserves_the_committed_counts() {
+    let fixture = Fixture::new();
+    drop(fixture.open());
+    let db = rusqlite::Connection::open(fixture.path()).unwrap();
+    db.execute_batch("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 501)
+        INSERT INTO incident_usage SELECT printf('incident_%03d',n),1,0,0,0,1 FROM ids;
+        CREATE TRIGGER stop_last BEFORE DELETE ON incident_usage WHEN OLD.incident_id = 'incident_501'
+        BEGIN SELECT RAISE(ABORT, 'failed second batch'); END;").unwrap();
+    let error = history::prune(fixture.directory.path(), wall(100), now()).unwrap_err();
+    assert!(
+        matches!(error, HistoryPruneError::JournalBatch {committed, ..} if committed.incident_usage == 500)
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM incident_usage", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn the_store_error_includes_the_committed_sample_batches() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory.path();
+    let path = directory.join("catalog.sqlite");
+    let mut store = Store::open(&path, &StoreOptions::default()).unwrap();
+    insert_series(&mut store, 0..501);
+    drop(store);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER stop_last BEFORE DELETE ON metric_sample WHEN OLD.captured_unix_s = 500
+        BEGIN SELECT RAISE(ABORT, 'failed second batch'); END;",
+    )
+    .unwrap();
+    let error = history::prune(directory, wall(100), now()).unwrap_err();
+    assert!(
+        matches!(error, HistoryPruneError::Store {journal, ..} if journal.metric_samples == 500)
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM metric_sample", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}

@@ -129,7 +129,7 @@ pub trait CandidateSource: Send {
     /// The call does not wait for it: a source can run the discovery on a
     /// different thread and give the set that it has now. `None` means
     /// that the source has no set: the disk guard then makes no plan.
-    fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet>;
+    fn prepare(&mut self, request: &Preparation<'_>) -> std::io::Result<Option<CandidateSet>>;
 
     fn reserve_schedule(&mut self) -> bool {
         true

@@ -963,3 +963,34 @@ fn the_explanation_of_a_stop_plan_shows_the_members_and_the_strategy() {
         ErrorFamily::Eligibility
     );
 }
+
+#[test]
+fn a_graceful_plan_cannot_contain_only_followers() {
+    let fixture = Fixture::new();
+    let mut helper = candidate();
+    helper.processes.truncate(1);
+    let ProcessAssociation::Application { attribution, .. } = &mut helper.processes[0].association
+    else {
+        unreachable!()
+    };
+    *attribution = AttributionMethod::ResponsibleProcess;
+    for strategy in strategies() {
+        let result = build_stop_plan(&fixture.context(), &stop_request(&helper, strategy)).unwrap();
+        if strategy == StopStrategy::ImmediateForce {
+            assert!(result.plan.is_some());
+        } else {
+            assert!(result.plan.is_none());
+            assert_eq!(
+                reasons(&result),
+                [OmissionReason::ApplicationRequestUnavailable]
+            );
+        }
+    }
+
+    helper.membership_snapshot =
+        crate::process::individual_membership(&helper.processes[0].generation_id).unwrap();
+    for strategy in strategies() {
+        let result = build_stop_plan(&fixture.context(), &stop_request(&helper, strategy)).unwrap();
+        assert!(result.plan.is_some(), "{:?}", reasons(&result));
+    }
+}

@@ -51,6 +51,9 @@ pub enum RequestBody {
         /// The plan and the digest that the client reviewed.
         approval: PlanApproval,
     },
+    AgentApply {
+        approval: PlanApproval,
+    },
     /// Inhibit the future dispatch of an operation.
     Cancel {
         /// The operation.
@@ -278,7 +281,9 @@ impl OperationJournal {
         // when the queue of new work is full or the journal is at its size
         // limit, so it has a bound of its own and no capacity gate.
         let control: bool = match &request.body {
-            RequestBody::Apply { .. } | RequestBody::Rearm { .. } => false,
+            RequestBody::AgentApply { .. }
+            | RequestBody::Apply { .. }
+            | RequestBody::Rearm { .. } => false,
             RequestBody::Cancel { .. } | RequestBody::Acknowledge { .. } => true,
         };
         // A row that is not valid JSON counts as new work.

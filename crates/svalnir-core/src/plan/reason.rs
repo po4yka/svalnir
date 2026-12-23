@@ -23,6 +23,7 @@ pub enum OmissionReason {
     RuleExclusion,
     EligibilityNotSatisfied { predicate: EligibilityPredicate },
     MembershipNotVerified,
+    ApplicationRequestUnavailable,
     NoItems,
     OverlapsSelectedEntry,
     HomeDirectoryUnknown,
@@ -53,6 +54,7 @@ impl OmissionReason {
             | Self::ModeNotValidated
             | Self::RuleExclusion
             | Self::EligibilityNotSatisfied { .. }
+            | Self::ApplicationRequestUnavailable
             | Self::NoItems
             | Self::OverlapsSelectedEntry => ErrorFamily::Eligibility,
             Self::MembershipNotVerified

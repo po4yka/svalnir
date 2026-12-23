@@ -595,3 +595,98 @@ fn a_repository_created_after_admission_blocks_coding_agent_trash() {
         TargetEffect::Skipped
     );
 }
+
+#[test]
+fn uncertain_submission_is_reconciled_without_a_restart() {
+    let mut bench = Bench::new();
+    bench.uncertain_submission = true;
+    bench.tree.file("a");
+    let plan = cleanup_plan(
+        "uncertain",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["a"],
+        bench.clock.now(),
+    );
+    bench.store(&plan);
+    let mut coordinator = bench.start();
+    let id = admitted(&mut coordinator, stored_request(&plan));
+    assert_eq!(
+        run(&mut coordinator, &bench.clock, &id).operation.state(),
+        &OperationState::UnknownOutcome
+    );
+    let before = coordinator.operation(&id).unwrap().unwrap();
+    *bench.host.file_probe.lock().unwrap() = Some(super::super::FileProbe::Unknown);
+    let other_volume = |coordinator: &mut super::support::TestCoordinator| {
+        use svalnir_core::action::LeaseResource;
+        let epoch = svalnir_core::id::ExecutorEpochId::new("epoch_other").unwrap();
+        let owner = svalnir_core::id::OperationId::new("operation_other").unwrap();
+        let resource =
+            LeaseResource::Volume(svalnir_core::id::VolumeId::new("volume_other").unwrap());
+        let result = coordinator.ledger.acquire_leases(
+            &[resource],
+            &owner,
+            svalnir_core::time::MonotonicNanos::new(u64::MAX),
+            &mut crate::runtime::host::EpochIds::new(epoch),
+        );
+        coordinator.ledger.release_leases(&owner);
+        result.is_ok()
+    };
+    assert!(other_volume(&mut coordinator));
+    coordinator
+        .ledger
+        .acquire_leases(
+            &[svalnir_core::action::LeaseResource::UnresolvedCapacity],
+            &id,
+            svalnir_core::time::MonotonicNanos::new(u64::MAX),
+            &mut crate::runtime::host::EpochIds::new(
+                svalnir_core::id::ExecutorEpochId::new("epoch_unresolved").unwrap(),
+            ),
+        )
+        .unwrap();
+    assert!(!other_volume(&mut coordinator));
+    coordinator.step();
+    bench
+        .clock
+        .advance(super::super::HELD_RECONCILIATION_INTERVAL.get());
+    coordinator.step();
+    let after = coordinator.operation(&id).unwrap().unwrap();
+    assert_eq!(after.resource_effects, before.resource_effects);
+    assert_eq!(after.work, before.work);
+    assert_eq!(after.operation.state(), &OperationState::UnknownOutcome);
+    assert_eq!(coordinator.take_acknowledged(), []);
+    assert!(other_volume(&mut coordinator));
+    bench.tree.file("b");
+    let conflicting = cleanup_plan(
+        "conflicting",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["b"],
+        bench.clock.now(),
+    );
+    bench.store(&conflicting);
+    assert_eq!(
+        super::support::refusal(&mut coordinator, stored_request(&conflicting))
+            .code
+            .as_str(),
+        "lease_unavailable"
+    );
+    *bench.host.file_probe.lock().unwrap() = Some(super::super::FileProbe::Absent);
+    coordinator.step();
+    bench
+        .clock
+        .advance(super::super::HELD_RECONCILIATION_INTERVAL.get());
+    coordinator.step();
+    assert!(
+        open_journal(&bench.tree.database)
+            .operation(&id)
+            .unwrap()
+            .unwrap()
+            .state()
+            .is_settled()
+    );
+    assert!(!coordinator.parked.contains_key(&id));
+    assert_eq!(coordinator.take_acknowledged(), std::slice::from_ref(&id));
+    assert!(coordinator.ledger.held_unknown().next().is_none());
+    assert_eq!(bench.intents(), 1);
+}

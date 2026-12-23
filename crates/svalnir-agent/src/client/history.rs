@@ -77,7 +77,7 @@ impl HistoryPrune {
     }
 }
 
-/// Why a deletion cannot run. Nothing was removed.
+/// Why the count or deletion failed and which batches were committed.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryPruneError {
     /// The time is later than [`MIN_AGE`] before the present time.
@@ -90,16 +90,36 @@ pub enum HistoryPruneError {
     /// The journal gave an error.
     #[error("the journal gave an error")]
     Journal(#[source] OperationJournalError),
-    /// The catalog store gave an error. The journal part, which ran first,
-    /// removed `journal`.
-    #[error("the catalog store gave an error")]
+    #[error("the journal failed during deletion: {error}. {committed}")]
+    JournalBatch {
+        #[source]
+        error: OperationJournalError,
+        committed: Box<HistoryPrune>,
+    },
+    #[error("the catalog count failed: {0}. Nothing was deleted.")]
+    Preview(#[source] StoreError),
+    #[error("the catalog store failed: {error}. {journal}")]
     Store {
-        /// The error.
         #[source]
         error: StoreError,
-        /// What the journal part removed before the error.
         journal: Box<HistoryPrune>,
     },
+    #[error("the catalog limits are unavailable: {0}. Nothing was deleted.")]
+    Limits(String),
+}
+
+impl std::fmt::Display for HistoryPrune {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The journal deleted {} settled operations, {} plans, {} requests, and {} usage rows. The catalog deleted {} metric samples.",
+            self.operations,
+            self.rejected_plans.saturating_add(self.unused_plans),
+            self.requests,
+            self.incident_usage,
+            self.metric_samples
+        )
+    }
 }
 
 fn add(total: u64, count: usize) -> u64 {
@@ -145,9 +165,12 @@ fn journal_part(
         return Ok(());
     }
     for _ in 0..MAX_BATCHES {
-        let report: PruneReport = journal
-            .prune(before, BATCH_LIMIT, &open)
-            .map_err(HistoryPruneError::Journal)?;
+        let report: PruneReport = journal.prune(before, BATCH_LIMIT, &open).map_err(|error| {
+            HistoryPruneError::JournalBatch {
+                error,
+                committed: Box::new(*prune),
+            }
+        })?;
         add_report(prune, &report);
         let limit: usize = usize::try_from(BATCH_LIMIT).unwrap_or(usize::MAX);
         let full: bool = [
@@ -179,25 +202,33 @@ fn add_report(prune: &mut HistoryPrune, report: &PruneReport) {
 fn store_part(
     state_directory: &Path,
     before: WallTime,
-    commit: bool,
+    commit: Option<&StoreOptions>,
     prune: &mut HistoryPrune,
 ) -> Result<(), HistoryPruneError> {
     let path: PathBuf = state_directory.join(CATALOG_FILE);
     if !path.exists() {
         return Ok(());
     }
-    let journal: HistoryPrune = *prune;
-    let failed = |error: StoreError| HistoryPruneError::Store {
-        error,
-        journal: Box::new(journal),
+    let Some(options) = commit else {
+        prune.metric_samples = Store::open_read_only(&path)
+            .and_then(|store| store.count_samples_before(before))
+            .map_err(HistoryPruneError::Preview)?;
+        return Ok(());
     };
-    let mut store: Store = Store::open(&path, &StoreOptions::default()).map_err(failed)?;
-    prune.metric_samples = if commit {
-        store.delete_samples_before(before)
-    } else {
-        store.count_samples_before(before)
-    }
-    .map_err(failed)?;
+    let mut store = Store::open(&path, options).map_err(|error| HistoryPruneError::Store {
+        error,
+        journal: Box::new(*prune),
+    })?;
+    prune.metric_samples =
+        store
+            .delete_samples_before(before)
+            .map_err(|failure| HistoryPruneError::Store {
+                error: failure.error,
+                journal: Box::new(HistoryPrune {
+                    metric_samples: failure.deleted,
+                    ..*prune
+                }),
+            })?;
     Ok(())
 }
 
@@ -228,7 +259,7 @@ pub fn count(
     checked(before, now)?;
     let mut prune: HistoryPrune = HistoryPrune::default();
     journal_part(state_directory, before, false, &mut prune)?;
-    store_part(state_directory, before, false, &mut prune)?;
+    store_part(state_directory, before, None, &mut prune)?;
     Ok(prune)
 }
 
@@ -247,8 +278,10 @@ pub fn prune(
     now: WallTime,
 ) -> Result<HistoryPrune, HistoryPruneError> {
     checked(before, now)?;
+    let (options, _) = super::storage::effective_catalog_limits(state_directory)
+        .map_err(HistoryPruneError::Limits)?;
     let mut prune: HistoryPrune = HistoryPrune::default();
     journal_part(state_directory, before, true, &mut prune)?;
-    store_part(state_directory, before, true, &mut prune)?;
+    store_part(state_directory, before, Some(&options), &mut prune)?;
     Ok(prune)
 }

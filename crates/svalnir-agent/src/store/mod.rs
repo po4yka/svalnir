@@ -75,7 +75,9 @@ pub use self::error::StoreError;
 pub use self::migration::STATE_STORE_VERSION;
 use self::migration::{MIGRATIONS, Migration};
 pub use self::query::{QueryLimit, TimeOrder, TimeRange};
-pub use self::retention::{DEFAULT_MAX_BATCHES, RetentionPolicy, RetentionReport};
+pub use self::retention::{
+    DEFAULT_MAX_BATCHES, RetentionPolicy, RetentionReport, SampleDeletionError,
+};
 pub use self::rule_total::{
     InspectionSource, MAX_RULE_TOTALS, RULE_TOTAL_INTERVAL_S, RULE_TOTAL_RETENTION_S, RuleGrowth,
     RuleTotal,

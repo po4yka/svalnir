@@ -323,3 +323,23 @@ fn the_folder_table_sorts_and_opens_the_selected_folder(cx: &mut TestAppContext)
     assert_eq!(folder.root, scanned.root.join("Pictures"));
     assert!(folder.from_index());
 }
+
+#[gpui_kit::test]
+fn a_nested_remeasurement_survives_navigation(cx: &mut TestAppContext) {
+    let mut scanned = scanned(true, cx);
+    let library = scanned.root.join("Library");
+    let child = library.join("Containers");
+    let screen = scanned.screen.clone();
+    screen.update(&mut scanned.vcx, |screen, cx| {
+        screen.push(library.clone(), cx);
+    });
+    scanned.model.update(&mut scanned.vcx, |model, cx| {
+        model.mark_children_stale(&BTreeSet::from([child.clone()]), cx);
+    });
+    scanned.vcx.run_until_parked();
+    let after = done(&scanned);
+    assert!(after.remeasured.contains(&child));
+    screen.update(&mut scanned.vcx, |screen, cx| screen.pop_to(0, cx));
+    screen.update(&mut scanned.vcx, |screen, cx| screen.push(library, cx));
+    assert!(Arc::ptr_eq(&after, &done(&scanned)));
+}

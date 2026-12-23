@@ -512,8 +512,7 @@ fn before_time(text: &str, now: WallTime) -> Result<WallTime, ErrorBody> {
     Ok(time)
 }
 
-/// The error body of a failed count or deletion. Nothing was deleted,
-/// except the journal part of a deletion whose store part failed.
+/// The error body of a failed count or deletion, with the committed batches.
 fn prune_error(error: &HistoryPruneError) -> ErrorBody {
     match error {
         HistoryPruneError::TooRecent => ErrorBody::new(
@@ -533,18 +532,16 @@ fn prune_error(error: &HistoryPruneError) -> ErrorBody {
             ),
         ),
         HistoryPruneError::Journal(error) => journal_error(error),
-        HistoryPruneError::Store { error, journal } => ErrorBody::new(
+        HistoryPruneError::JournalBatch {error: cause, ..} => {
+            let mut body = journal_error(cause);
+            body.message = escape(&error.to_string());
+            body
+        }
+        HistoryPruneError::Store { .. } | HistoryPruneError::Limits(_) | HistoryPruneError::Preview(_) => ErrorBody::new(
             "catalog_store_error",
             ErrorFamily::Recording,
             ErrorStage::Execution,
-            format!(
-                "the catalog store gave an error: {}; the journal part deleted {} settled operations, {} plans, {} requests, and {} usage rows before it, and no metric sample was deleted",
-                escape(&error.to_string()),
-                journal.operations,
-                journal.rejected_plans.saturating_add(journal.unused_plans),
-                journal.requests,
-                journal.incident_usage,
-            ),
+            escape(&error.to_string()),
         ),
     }
 }

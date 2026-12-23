@@ -135,7 +135,10 @@ fn scans_of_different_roots_and_an_unreadable_record_are_not_comparable() {
     assert_eq!(outcome["reason"], "different_roots");
 
     let catalog: PathBuf = environment.catalog_path().unwrap();
-    let (options, _) = svalnir_agent::client::storage::catalog_limits();
+    let (options, _) = svalnir_agent::client::storage::effective_catalog_limits(
+        &environment.state_directory().unwrap(),
+    )
+    .unwrap();
     let mut store = svalnir_agent::store::Store::open(&catalog, &options).unwrap();
     let mut record = store
         .scan(&svalnir_core::id::ScanId::new(first.as_str()).unwrap())
@@ -185,4 +188,35 @@ fn the_list_is_empty_and_creates_nothing_with_no_state_directory() {
     let (status, _) = json(&environment, &["scan", "list", "--limit", "101"]);
     assert_eq!(status, ExitStatus::Usage);
     assert!(!environment.state_directory().unwrap().exists());
+}
+
+#[test]
+fn report_and_list_refuse_an_empty_catalog_without_initializing_it() {
+    let (environment, _directory) = environment();
+    let path = environment.catalog_path().unwrap();
+    write(path.clone(), 0);
+    for arguments in [&["report", "--scan", "scan_absent"][..], &["scan", "list"]] {
+        let (status, response) = json(&environment, arguments);
+        assert_eq!(status, ExitStatus::Failure, "{response}");
+        assert_eq!(response["error"]["code"], "state_store_unavailable");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn a_catalog_writer_uses_the_active_history_revision() {
+    let world = crate::intervention_tests::World::new();
+    let directory = world.environment.state_directory().unwrap();
+    world.activate(
+        "schema_version = 1\n[history]\nmax_database_size = \"32MiB\"\n",
+        "none",
+    );
+    let (options, retention) =
+        svalnir_agent::client::storage::effective_catalog_limits(&directory).unwrap();
+    let bytes = 32 * 1024 * 1024;
+    assert_eq!(options.max_database_size.unwrap().get(), bytes);
+    assert_eq!(
+        retention.unwrap().max_used_size.unwrap().get(),
+        bytes - bytes / 10
+    );
 }

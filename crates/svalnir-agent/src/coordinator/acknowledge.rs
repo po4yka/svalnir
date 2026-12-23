@@ -86,18 +86,22 @@ impl<J: CoordinatorJournal> Coordinator<J> {
                 _ => refusal(code::ACKNOWLEDGMENT_NOT_RECORDED, ErrorFamily::Recording),
             })?;
         self.release_acknowledged(operation_id, &time);
+        self.keep_resolved(operation_id);
+        Ok(acknowledged)
+    }
+
+    pub(super) fn keep_resolved(&mut self, operation_id: &OperationId) {
         if self.acknowledged.len() >= super::core::MAX_SETTLED_OPERATIONS {
             self.acknowledged.pop_front();
         }
         self.acknowledged.push_back(operation_id.clone());
-        Ok(acknowledged)
     }
 
     /// Releases the leases of an acknowledged operation: the resources
     /// that the ledger holds for an operation of an earlier lifetime, or
     /// the leases and the reservation of an `UnknownOutcome` operation of
     /// this lifetime.
-    fn release_acknowledged(&mut self, operation_id: &OperationId, time: &TimeReading) {
+    pub(super) fn release_acknowledged(&mut self, operation_id: &OperationId, time: &TimeReading) {
         self.ledger.release_unknown(operation_id);
         let unknown: bool = self.parked.get(operation_id).is_some_and(|active| {
             !active.unrecorded && active.operation.state() == &OperationState::UnknownOutcome

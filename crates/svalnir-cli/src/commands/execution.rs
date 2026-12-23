@@ -546,12 +546,7 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
             ..
         } => {
             check_queue_access(input, holder)?;
-            let request = QueuedRequest {
-                request_id: input.request_id.clone(),
-                principal,
-                body: RequestBody::Apply { approval },
-                enqueued_at: session::wall_now(),
-            };
+            let request = queued_apply(input, principal, approval);
             match journal
                 .enqueue_request(&request)
                 .map_err(|error| journal_error(&error))?
@@ -564,6 +559,23 @@ pub(crate) fn apply(input: &ExecutionInput<'_>) -> Result<Applied, ErrorBody> {
                 }))),
             }
         }
+    }
+}
+
+fn queued_apply(
+    input: &ExecutionInput<'_>,
+    principal: Principal,
+    approval: PlanApproval,
+) -> QueuedRequest {
+    QueuedRequest {
+        request_id: input.request_id.clone(),
+        principal,
+        body: if input.require_agent {
+            RequestBody::AgentApply { approval }
+        } else {
+            RequestBody::Apply { approval }
+        },
+        enqueued_at: session::wall_now(),
     }
 }
 
@@ -1095,7 +1107,7 @@ impl Running {
                 std::thread::sleep(AUTHORITY_READ_RETRY);
                 continue;
             }
-            let progress: Progress = self.coordinator.step();
+            let progress: Progress = self.coordinator.drain_step();
             if !progress.worked && progress.wake_at.is_none() {
                 break;
             }

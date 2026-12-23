@@ -10,7 +10,7 @@ For a document-only change, the check is the consistency check in "Edit the spec
 
 ## Read the specifications in sections
 
-`README.md` and each file in `docs/` are 30 KB to 65 KB. List the headings, then read the section that answers the question:
+`README.md` and most files in `docs/` are too long to read in one pass. List the headings, then read the section that answers the question:
 
 ```sh
 rg -n '^#{2,3} ' docs/POLICY_SPEC.md

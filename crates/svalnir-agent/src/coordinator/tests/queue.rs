@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use svalnir_core::action::{ActionClass, ErrorFamily, Journal as _, OperationState, StopFence};
 use svalnir_core::id::{OperationId, RequestId};
 
-use super::super::code;
+use super::super::{Start, code};
 use super::support::{
     Bench, Tree, admitted, approval, cleanup_plan, open_journal, queued, run, stored_request,
 };
@@ -199,6 +199,12 @@ fn a_request_that_a_pending_reconciliation_stopped_is_held_and_executed_after_it
 
 #[test]
 fn a_request_delivered_again_after_a_restart_answers_with_the_earlier_operation() {
+    for agent_only in [false, true] {
+        check_redelivery(agent_only);
+    }
+}
+
+fn check_redelivery(agent_only: bool) {
     let mut bench = Bench::new();
     bench.tree.file("a");
     let plan = cleanup_plan(
@@ -213,8 +219,11 @@ fn a_request_delivered_again_after_a_restart_answers_with_the_earlier_operation(
     let operation_id: OperationId = admitted(&mut first, stored_request(&plan));
     // The lifetime ends before it completes the request.
     drop(first);
-    let body = RequestBody::Apply {
-        approval: approval(&plan),
+    let approval = approval(&plan);
+    let body = if agent_only {
+        RequestBody::AgentApply { approval }
+    } else {
+        RequestBody::Apply { approval }
     };
     open_journal(&bench.tree.database)
         .enqueue_request(&queued("request_1", body, bench.clock.now()))
@@ -367,5 +376,54 @@ fn a_plan_with_a_guarded_target_that_the_client_applies_in_its_own_process_is_ad
     let mut coordinator = bench.start();
     let operation_id = admitted(&mut coordinator, stored_request(&plan));
     run(&mut coordinator, &bench.clock, &operation_id);
+    assert!(!file.exists());
+}
+
+#[test]
+fn only_the_agent_admits_an_agent_request() {
+    let mut bench = Bench::new();
+    let file = bench.tree.file("a");
+    let plan = cleanup_plan(
+        "plan_1",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["a"],
+        bench.clock.now(),
+    );
+    bench.store(&plan);
+    let body = RequestBody::AgentApply {
+        approval: approval(&plan),
+    };
+    open_journal(&bench.tree.database)
+        .enqueue_request(&queued("request_1", body, bench.clock.now()))
+        .unwrap();
+    let mut coordinator = bench.start();
+    coordinator.step();
+    let RequestCompletion::Rejected { error } = completion(&bench, "request_1") else {
+        panic!("client admitted agent-only work")
+    };
+    assert_eq!(error.code.as_str(), code::AGENT_NOT_RUNNING);
+    assert!(file.exists());
+    assert_eq!(bench.intents(), 0);
+    drop(coordinator);
+
+    let body = RequestBody::AgentApply {
+        approval: approval(&plan),
+    };
+    open_journal(&bench.tree.database)
+        .enqueue_request(&queued("request_2", body, bench.clock.now()))
+        .unwrap();
+    let Start::Coordinating(mut agent) = bench.start_with(|_, config| {
+        config.role = crate::journal::CoordinatorRole::Agent;
+    }) else {
+        panic!("a different coordinator holds the lock")
+    };
+    for _ in 0..4 {
+        agent.step();
+    }
+    let RequestCompletion::Operation { operation_id } = completion(&bench, "request_2") else {
+        panic!("the agent refused its request")
+    };
+    run(&mut agent, &bench.clock, &operation_id);
     assert!(!file.exists());
 }

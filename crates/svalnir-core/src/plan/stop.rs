@@ -146,6 +146,24 @@ fn target_reasons(
     if matches!(binding, Err(CandidateBindingError::Membership)) || other_boot {
         add(Reason::MembershipNotVerified);
     }
+    let individual = matches!(candidate.processes.as_slice(), [member]
+        if crate::process::individual_membership(&member.generation_id)
+            .is_ok_and(|membership| membership == candidate.membership_snapshot));
+    if request.strategy != StopStrategy::ImmediateForce
+        && !individual
+        && !candidate.processes.is_empty()
+        && candidate.processes.iter().all(|member| {
+            matches!(
+                member.association,
+                ProcessAssociation::Application {
+                    attribution: crate::process::AttributionMethod::ResponsibleProcess,
+                    ..
+                }
+            )
+        })
+    {
+        add(Reason::ApplicationRequestUnavailable);
+    }
     if user.home_unresolved {
         add(Reason::HomeDirectoryUnknown);
     }

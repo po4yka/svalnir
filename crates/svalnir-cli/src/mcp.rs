@@ -752,6 +752,9 @@ impl Server<'_> {
                 );
             }
         }
+        if let Some(outcome) = operation_outcome(&envelope["result"]) {
+            structured.insert("outcome".to_owned(), outcome);
+        }
         structured.insert("response".to_owned(), envelope);
         let summary: Option<Value> = structured.get("approval").cloned();
         let structured = Value::Object(structured);
@@ -767,6 +770,7 @@ impl Server<'_> {
             text = json!({
                 "exit_status": status.code(),
                 "approval": summary,
+                "outcome": structured["outcome"],
                 "plan_summary": plan_summary(&structured["response"]["result"]),
                 "error": structured["response"]["error"],
                 "note": "The result is large; the full result is in `structuredContent`. Show the user each target of the full result, or the number of targets and the largest targets, before an approval.",
@@ -779,6 +783,25 @@ impl Server<'_> {
             "isError": failed,
         }))
     }
+}
+
+fn operation_outcome(result: &Value) -> Option<Value> {
+    let operation = result
+        .get("operation")
+        .filter(|value| value.is_object())
+        .unwrap_or(result);
+    if operation.get("operation_id").is_none() && result.get("wait").is_none() {
+        return None;
+    }
+    Some(json!({
+        "operation_id":operation["operation_id"],
+        "request_id":result["request_id"],
+        "state":operation["state"],
+        "dispatch":operation["dispatch"],
+        "wait":result["wait"],
+        "settled":operation["settled"],
+        "effects":operation["effects"],
+    }))
 }
 
 /// The largest number of targets and of warnings in the summary of a large
@@ -1434,7 +1457,26 @@ static TOOLS: [Tool; 9] = [
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use std::io::Cursor;
+    #[test]
+    fn operation_status_is_independent_of_protocol_success() {
+        for state in ["UnknownOutcome", "Failed", "Completed", "NoAction"] {
+            let result = json!({"operation":{"operation_id":"op","state":state,"dispatch":"not_submitted"},"wait":"timed_out"});
+            let outcome = super::operation_outcome(&result).unwrap();
+            assert_eq!(outcome["operation_id"], "op");
+            assert_eq!(outcome["state"], state);
+            assert_eq!(outcome["wait"], "timed_out");
+            assert_eq!(outcome["dispatch"], "not_submitted");
+        }
+        assert_eq!(
+            super::operation_outcome(
+                &json!({"request_id":"r","operation":null,"wait":"timed_out"})
+            )
+            .unwrap()["request_id"],
+            "r"
+        );
+    }
 
     use super::{Input, MAX_LINE_BYTES, read_bounded_line};
 

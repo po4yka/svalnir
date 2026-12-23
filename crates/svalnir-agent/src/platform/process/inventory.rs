@@ -737,12 +737,6 @@ pub fn generation_id(
     ProcessGenerationId::new(format!("pg-{}-{}", pid.get(), start_time.get()))
 }
 
-pub fn individual_membership(
-    generation: &ProcessGenerationId,
-) -> Result<svalnir_core::id::MembershipSnapshotId, IdError> {
-    svalnir_core::id::MembershipSnapshotId::new(format!("ms-{generation}-1"))
-}
-
 pub(crate) fn application_instance(
     info: &RawProcessInfo,
 ) -> Result<ApplicationInstanceId, IdError> {

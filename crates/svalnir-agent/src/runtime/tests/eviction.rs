@@ -72,18 +72,24 @@ const LOW: u64 = 5 * GIBIBYTE;
 /// The candidate source of the agent, with a discovery that is complete
 /// when the request returns. The worker thread still runs the discovery.
 struct Synchronous {
+    refuse_next: bool,
     source: RuleCandidateSource,
     modes: Arc<Mutex<Vec<PreparationMode>>>,
 }
 
 impl CandidateSource for Synchronous {
-    fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet> {
+    fn prepare(&mut self, request: &Preparation<'_>) -> std::io::Result<Option<CandidateSet>> {
         self.modes.lock().unwrap().push(request.mode);
-        let set: Option<CandidateSet> = self.source.prepare(request);
-        if request.mode == PreparationMode::Refresh {
-            return self.source.wait_for_discovery();
+        if request.mode == PreparationMode::IncidentDiscovery
+            && std::mem::take(&mut self.refuse_next)
+        {
+            return Err(std::io::ErrorKind::ResourceBusy.into());
         }
-        set
+        let set = self.source.prepare(request)?;
+        if request.mode == PreparationMode::Refresh {
+            return Ok(self.source.wait_for_discovery());
+        }
+        Ok(set)
     }
 
     fn cancel(&mut self) {
@@ -125,6 +131,7 @@ impl Measurements for UnitMeasurements {
 }
 
 struct Bench {
+    refuse_next: bool,
     _temp: TempDir,
     base: PathBuf,
     home: PathBuf,
@@ -172,6 +179,7 @@ impl Bench {
             units: UNITS.iter().map(|unit| project.join(unit)).collect(),
             project,
             trash,
+            refuse_next: false,
             clock: TestClock::fixed(),
             registry,
             environment: FixtureEnvironment::days_later(30),
@@ -323,6 +331,7 @@ impl Bench {
                 DarwinProcessSource::new(),
             )),
             candidates: Box::new(Synchronous {
+                refuse_next: self.refuse_next,
                 source: RuleCandidateSource::new(
                     self.registry.clone(),
                     user(),
@@ -1169,5 +1178,32 @@ fn a_changed_configuration_removes_the_root_of_a_rule_that_is_not_approved() {
     bench.run_low(&mut driver, 20);
     assert_eq!(bench.remaining().len(), 3);
     assert_eq!(bench.operations().len(), 0);
+    stop(&bench, driver);
+}
+
+#[test]
+fn an_incident_retries_only_when_the_worker_could_not_start() {
+    let mut bench = Bench::validated(&[]);
+    bench.refuse_next = true;
+    bench.seed_authority();
+    let mut driver = bench.start();
+    for _ in 0..60 {
+        bench.run_low(&mut driver, 1);
+        if bench.requests(PreparationMode::IncidentDiscovery) > 0 {
+            break;
+        }
+    }
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 1);
+    assert!(!driver.controller_state().disk_incidents[0].discovery_requested);
+    let saved = bench
+        .journal()
+        .agent_record::<ControllerState>(AgentRecord::Controller)
+        .unwrap()
+        .unwrap()
+        .record;
+    assert!(!saved.disk_incidents[0].discovery_requested);
+    bench.run_low(&mut driver, 2);
+    assert_eq!(bench.requests(PreparationMode::IncidentDiscovery), 2);
+    assert!(driver.controller_state().disk_incidents[0].discovery_requested);
     stop(&bench, driver);
 }

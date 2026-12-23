@@ -154,7 +154,7 @@ impl LivePort {
             plan_id: plan.plan_id.clone(),
             digest: plan.digest().clone(),
         };
-        let request_id: RequestId = enqueue(&mut journal, RequestBody::Apply { approval })?;
+        let request_id: RequestId = enqueue(&mut journal, RequestBody::AgentApply { approval })?;
         let since: Instant = Instant::now();
         match client::wait_for_completion(&journal, &path, &request_id, self.admission_wait) {
             Ok(completion) => Ok(match admission_of(completion, Instant::now()) {
@@ -448,7 +448,7 @@ impl LivePort {
             plan_id: plan.plan_id.clone(),
             digest: plan.digest().clone(),
         };
-        let request_id: RequestId = enqueue(&mut journal, RequestBody::Apply { approval })?;
+        let request_id: RequestId = enqueue(&mut journal, RequestBody::AgentApply { approval })?;
         let since: Instant = Instant::now();
         match client::wait_for_completion(&journal, &path, &request_id, self.admission_wait) {
             Ok(completion) => Ok(admission_of(completion, Instant::now())),
@@ -556,13 +556,10 @@ fn prune_refusal(error: &client::history::HistoryPruneError) -> ActionState {
             "journal_error",
             format!("The journal gave an error: {error}. Nothing was deleted."),
         ),
-        HistoryPruneError::Store { error, journal } => (
-            "catalog_store_error",
-            format!(
-                "The catalog store gave an error: {error}. No metric sample was deleted; before it, the journal part deleted {} settled operations.",
-                journal.operations
-            ),
-        ),
+        HistoryPruneError::JournalBatch { .. } => ("journal_error", error.to_string()),
+        HistoryPruneError::Store { .. }
+        | HistoryPruneError::Limits(_)
+        | HistoryPruneError::Preview(_) => ("catalog_store_error", error.to_string()),
     };
     ActionState::Refused {
         code: code.to_owned(),
@@ -2838,9 +2835,11 @@ mod tests {
         let result = find_duplicates(
             &DetectionRequest {
                 result_id: &id,
-                source: DetectionSource::Root {
-                    root: &root,
-                    consent: None,
+                source: DetectionSource::Root { root: &root },
+                consent: &svalnir_agent::scan::ConsentGate {
+                    home: LosslessPath::from_path(home.path()).unwrap(),
+                    full_disk_access: svalnir_agent::scan::FullDiskAccess::Unknown,
+                    left_out: Vec::new(),
                 },
                 limits: DuplicateLimits {
                     min_size: DEFAULT_MIN_SIZE,

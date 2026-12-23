@@ -343,15 +343,14 @@ pub fn detect_live(
     let locations: ProtectedLocations =
         ProtectedLocations::resolve(home.as_deref(), state_directory);
     let excluded: ExcludedPaths = ExcludedPaths::resolve(config.protections(), home_text.as_ref());
-    let consent = super::live::consent_gate(state_directory);
+    let consent = super::live::consent_gate(state_directory)
+        .ok_or_else(|| "the home directory is not known".to_owned())?;
     let result_id: DuplicateResultId = DuplicateResultId::new(svalnir_agent::client::new_id("dup"))
         .map_err(|_| "no result identity can be made".to_owned())?;
     let request = DetectionRequest {
         result_id: &result_id,
-        source: DetectionSource::Root {
-            root: &lossless,
-            consent: consent.as_ref(),
-        },
+        source: DetectionSource::Root { root: &lossless },
+        consent: &consent,
         limits: DuplicateLimits {
             min_size: DEFAULT_MIN_SIZE,
             max_entries: EntryCount::new(20_000_000),

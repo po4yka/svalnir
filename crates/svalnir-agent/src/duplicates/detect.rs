@@ -40,8 +40,6 @@ pub enum DetectionSource<'a> {
     Root {
         /// The root.
         root: &'a LosslessPath,
-        /// The consent gate of the home directory, as for a scan.
-        consent: Option<&'a ConsentGate>,
     },
     /// The large files of a saved scan.
     Scan(&'a ScanResult),
@@ -54,6 +52,7 @@ pub struct DetectionRequest<'a> {
     pub result_id: &'a DuplicateResultId,
     /// The files to examine.
     pub source: DetectionSource<'a>,
+    pub consent: &'a ConsentGate,
     /// The bounds.
     pub limits: DuplicateLimits,
     /// The catalog of protected file locations.
@@ -279,7 +278,6 @@ struct Walked {
 fn walk_root(
     request: &DetectionRequest<'_>,
     root: &LosslessPath,
-    consent: Option<&ConsentGate>,
     cancel: &CancellationToken,
     clock: &dyn ScanClock,
 ) -> Result<Walked, DetectionError> {
@@ -300,7 +298,7 @@ fn walk_root(
         },
         volume: None,
         categories: None,
-        consent: consent.cloned(),
+        consent: Some(request.consent.clone()),
         deferred: Vec::new(),
     };
     let mut collector = Collector {
@@ -348,8 +346,38 @@ fn walk_root(
 fn examine_scan(
     request: &DetectionRequest<'_>,
     scan: &ScanResult,
-    cancel: &CancellationToken,
+    stops: &Stops<'_>,
 ) -> Result<Walked, DetectionError> {
+    let cancel = stops.cancel;
+    if let Some(area) = request.consent.closed_area_containing(scan.root.as_bytes()) {
+        return Err(ScanError::RootConsentRequired { area }.into());
+    }
+    let root = scan.root.to_path_buf();
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let blocked = |path: &LosslessPath| {
+        use std::os::unix::ffi::OsStrExt as _;
+        let gate = request.consent;
+        let check = |path: &Path, root: &Path| {
+            gate.closed_area_containing(path.as_os_str().as_bytes())
+                .or_else(|| {
+                    path.ancestors()
+                        .take_while(|above| *above != root)
+                        .find_map(|above| gate.left_out_area(above.as_os_str().as_bytes()))
+                })
+        };
+        let candidate = path.to_path_buf();
+        check(&candidate, &root).or_else(|| {
+            std::fs::canonicalize(&candidate)
+                .ok()
+                .filter(|canonical| canonical != &candidate)
+                .and_then(|canonical| check(&canonical, &canonical_root))
+        })
+    };
+    if let Some(area) = blocked(&scan.root) {
+        return Err(ScanError::RootConsentRequired { area }.into());
+    }
+    let mut regions = Vec::new();
+    let mut omitted = 0_u64;
     let metadata =
         std::fs::symlink_metadata(scan.root.to_path_buf()).map_err(|_| DetectionError::Stale)?;
     if !metadata.is_dir() || read::object_of(&metadata) != Some(scan.volume.root_object) {
@@ -366,8 +394,19 @@ fn examine_scan(
         limit_reached: false,
     };
     for file in &scan.largest_files {
-        if cancel.is_cancelled() || walk.is_cancelled() {
+        if stops.reason().is_some() || walk.is_cancelled() {
             break;
+        }
+        if blocked(&file.path).is_some() {
+            if regions.len() < MAX_REGIONS {
+                regions.push(DuplicateRegion {
+                    path: file.path.clone(),
+                    cause: "consent_required".to_owned(),
+                });
+            } else {
+                omitted = omitted.saturating_add(1);
+            }
+            continue;
         }
         let path: PathBuf = file.path.to_path_buf();
         match read::stamp_at(&path) {
@@ -397,8 +436,8 @@ fn examine_scan(
         candidates: collector.candidates,
         counts: collector.counts,
         completion,
-        regions: Vec::new(),
-        regions_omitted: 0,
+        regions,
+        regions_omitted: omitted,
         root_object: scan.volume.root_object,
     })
 }
@@ -560,7 +599,7 @@ pub fn find_duplicates(
 
     observer.stage(DetectionStage::Candidates, None);
     let (root, source): (LosslessPath, DuplicateSource) = match request.source {
-        DetectionSource::Root { root, .. } => (root.clone(), DuplicateSource::Root),
+        DetectionSource::Root { root } => (root.clone(), DuplicateSource::Root),
         DetectionSource::Scan(scan) => (
             scan.root.clone(),
             DuplicateSource::Scan {
@@ -569,10 +608,8 @@ pub fn find_duplicates(
         ),
     };
     let walked: Walked = match request.source {
-        DetectionSource::Root { root, consent } => {
-            walk_root(request, root, consent, cancel, clock)?
-        }
-        DetectionSource::Scan(scan) => examine_scan(request, scan, cancel)?,
+        DetectionSource::Root { root } => walk_root(request, root, cancel, clock)?,
+        DetectionSource::Scan(scan) => examine_scan(request, scan, &stops)?,
     };
     let mut counts: DuplicateCounts = walked.counts;
     let mut stopped: Option<DuplicateCompletion> = walked
@@ -689,9 +726,14 @@ pub fn find_duplicates(
         );
         for (digest, mut group) in confirmed {
             let unchanged: bool = group.iter().all(|examined| {
+                if stops.reason().is_some() { return false; }
                 observer.file_done(DetectionStage::Confirmation);
                 matches!(read::stamp_at(&examined.candidate.path), Ok(stamp) if stamp == examined.stamp)
             });
+            if let Some(reason) = stops.reason() {
+                stopped = Some(reason);
+                break;
+            }
             if !unchanged {
                 groups_dropped = groups_dropped.saturating_add(1);
                 continue;
@@ -724,7 +766,9 @@ pub fn find_duplicates(
             root_object: walked.root_object,
             started,
             finished: clock.now().wall,
-            completion: stopped
+            completion: stops
+                .reason()
+                .or(stopped)
                 .or(walked.completion)
                 .or_else(|| {
                     (!walked.regions.is_empty() || walked.regions_omitted > 0)

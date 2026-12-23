@@ -280,7 +280,7 @@ impl RuleCandidateSource {
         volumes: Vec<VolumeId>,
         request: &Preparation<'_>,
         incident: bool,
-    ) {
+    ) -> std::io::Result<()> {
         // The stream runs before the discovery starts, so each change after
         // the start of the discovery has an event, and the discovery is
         // the reconciliation of a new stream.
@@ -315,19 +315,16 @@ impl RuleCandidateSource {
                     environment.as_ref(),
                 )
             });
-        // With no thread, no discovery runs. The controller asks again
-        // when its set is old.
-        if let Ok(handle) = spawned {
-            self.worker = Some(Worker {
-                scheduled: request.scheduled,
-                cancel,
-                handle,
-                started_at: request.time.clock.now,
-                scope,
-                incident,
-                volumes: examined,
-            });
-        }
+        self.worker = Some(Worker {
+            scheduled: request.scheduled,
+            cancel,
+            handle: spawned?,
+            started_at: request.time.clock.now,
+            scope,
+            incident,
+            volumes: examined,
+        });
+        Ok(())
     }
 }
 
@@ -374,8 +371,10 @@ impl CandidateSource for RuleCandidateSource {
         }
     }
 
-    fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet> {
-        let rules = discovery_rules(request.config, request.scheduled)?;
+    fn prepare(&mut self, request: &Preparation<'_>) -> std::io::Result<Option<CandidateSet>> {
+        let Some(rules) = discovery_rules(request.config, request.scheduled) else {
+            return Ok(None);
+        };
         let host: DiscoveryHost =
             DiscoveryHost::automatic(self.principal, self.locations.clone(), request.config);
         let scope: Scope = (rules.clone(), host.user_exclusions.clone());
@@ -393,17 +392,23 @@ impl CandidateSource for RuleCandidateSource {
         // to end.
         if self.worker.is_none()
             && let Some(volumes) = self.pending_incident.take()
+            && let Err(error) =
+                self.start(host.clone(), rules.clone(), volumes.clone(), request, true)
         {
-            self.start(host.clone(), rules.clone(), volumes, request, true);
+            self.pending_incident = Some(volumes);
+            if request.mode != PreparationMode::KnownOnly {
+                return Err(error);
+            }
+            tracing::warn!("the discovery of the disk incident could not start");
         }
         match request.mode {
             PreparationMode::Refresh => {
                 if self.worker.is_none() {
-                    self.start(host, rules, request.volumes.to_vec(), request, false);
+                    self.start(host, rules, request.volumes.to_vec(), request, false)?;
                 }
             }
             PreparationMode::IncidentDiscovery => match &mut self.worker {
-                None => self.start(host, rules, request.volumes.to_vec(), request, true),
+                None => self.start(host, rules, request.volumes.to_vec(), request, true)?,
                 // A discovery that runs, was not stopped, has the same scope,
                 // and examines each volume of the request has the bounds and
                 // the result of the discovery of the incident.
@@ -443,11 +448,13 @@ impl CandidateSource for RuleCandidateSource {
                 self.record(discovery, request.time.clock.now, false);
             }
         }
-        if request.scheduled && request.mode == PreparationMode::Refresh {
-            None
-        } else {
-            self.latest.clone()
-        }
+        Ok(
+            if request.scheduled && request.mode == PreparationMode::Refresh {
+                None
+            } else {
+                self.latest.clone()
+            },
+        )
     }
 
     fn cancel(&mut self) {
@@ -578,6 +585,7 @@ mod tests {
                 time: &time,
                 config,
             })
+            .unwrap()
             .map(|set| (set.complete, set.candidates.len()))
     }
 
@@ -651,7 +659,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(source.prepare(&request).is_none());
+        assert!(source.prepare(&request).unwrap().is_none());
         assert_eq!(
             source.worker.as_ref().unwrap().scope.0,
             schedule.approved_rules
@@ -668,11 +676,11 @@ mod tests {
         assert_eq!(found.rules, schedule.approved_rules);
         assert_eq!(found.candidates.len(), 3);
         request.mode = PreparationMode::KnownOnly;
-        let checked = source.prepare(&request).unwrap();
+        let checked = source.prepare(&request).unwrap().unwrap();
         assert_eq!(checked.rules, schedule.approved_rules);
         assert_eq!(checked.candidates.len(), 3);
         request.scheduled = false;
-        let pressure = source.prepare(&request).unwrap();
+        let pressure = source.prepare(&request).unwrap().unwrap();
         assert_eq!(pressure.rules, config.disk_guard().approved_rules);
     }
 

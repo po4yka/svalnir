@@ -516,3 +516,140 @@ fn a_target_of_one_process_takes_the_lease_of_its_generation() {
     assert_eq!(error.code.as_str(), code::LEASE_UNAVAILABLE);
     assert_eq!(bench.host.calls().len(), 1);
 }
+
+fn volume_lease_case(
+    number: u32,
+    domain: Option<&str>,
+) -> (svalnir_core::volume::VolumeIdentity, TargetBinding) {
+    use crate::controller::tests::support::volume;
+    use svalnir_core::id::{CapacityDomainId, MountId, RootId, VolumeId};
+    use svalnir_core::volume::{CapacityDomainKind, CapacityDomainMembership};
+
+    let (_, plan, _) = bench_with_plan();
+    let mut identity = volume(Some(100), 1).identity;
+    identity.volume_id = VolumeId::new(format!("volume-{number}")).unwrap();
+    identity.mount_id = MountId::new(format!("mount-{number}")).unwrap();
+    identity.volume_uuid = Some(format!("uuid-{number}"));
+    identity.filesystem_type = "apfs".to_owned();
+    identity.capacity_domain = domain.map_or(CapacityDomainMembership::Unknown, |domain| {
+        CapacityDomainMembership::Shared {
+            domain_id: CapacityDomainId::new(domain).unwrap(),
+            domain_kind: CapacityDomainKind::ApfsContainer,
+        }
+    });
+    let mut binding = plan.targets[0].binding.clone();
+    let TargetBinding::File(ref mut file) = binding else {
+        panic!("expected a file binding")
+    };
+    file.volume_id = identity.volume_id.clone();
+    file.mount_id = identity.mount_id.clone();
+    file.root_id = RootId::new(format!("root-{number}")).unwrap();
+    (identity, binding)
+}
+
+fn leases_of(
+    binding: &TargetBinding,
+    mounted: super::super::core::MountedVolumes,
+) -> Vec<svalnir_core::action::LeaseResource> {
+    super::super::core::lease_resources_of(
+        std::iter::once(binding),
+        &super::super::core::CapacityDomains::from(mounted),
+    )
+}
+
+fn conflict(
+    held: &[svalnir_core::action::LeaseResource],
+    wanted: &[svalnir_core::action::LeaseResource],
+) -> bool {
+    use super::super::ledger::Ledger;
+    use crate::runtime::host::EpochIds;
+    use svalnir_core::id::{ExecutorEpochId, OperationId};
+    use svalnir_core::time::MonotonicNanos;
+
+    let epoch = ExecutorEpochId::new("epoch").unwrap();
+    let first = OperationId::new("op-1").unwrap();
+    let second = OperationId::new("op-2").unwrap();
+    let expiry = MonotonicNanos::new(100);
+    let refused = |recovered: bool| {
+        let mut ids = EpochIds::new(epoch.clone());
+        let mut ledger = Ledger::new(epoch.clone(), false, MonotonicNanos::new(0));
+        if recovered {
+            ledger.hold_unknown(&first, held.to_vec());
+        } else {
+            ledger
+                .acquire_leases(held, &first, expiry, &mut ids)
+                .unwrap();
+        }
+        match ledger.acquire_leases(wanted, &second, expiry, &mut ids) {
+            Ok(_) => false,
+            Err(refusal) => {
+                assert_eq!(refusal.code, code::LEASE_UNAVAILABLE);
+                true
+            }
+        }
+    };
+    let running = refused(false);
+    assert_eq!(running, refused(true));
+    running
+}
+
+#[test]
+fn volumes_in_one_container_conflict_for_running_and_recovered_operations() {
+    use super::super::core::MountedVolumes;
+    let cases = [
+        volume_lease_case(1, Some("shared")),
+        volume_lease_case(2, Some("shared")),
+        volume_lease_case(3, Some("other")),
+        volume_lease_case(4, None),
+    ];
+    let mounted = || {
+        MountedVolumes::new(
+            cases.iter().map(|(identity, _)| identity.clone()).collect(),
+            true,
+        )
+    };
+    let leases: Vec<_> = cases
+        .iter()
+        .map(|(_, binding)| leases_of(binding, mounted()))
+        .collect();
+    assert!(conflict(&leases[0], &leases[1]));
+    assert!(!conflict(&leases[0], &leases[2]));
+    for other in 0..3 {
+        assert!(conflict(&leases[3], &leases[other]));
+        assert!(conflict(&leases[other], &leases[3]));
+    }
+}
+
+#[test]
+fn an_operation_of_an_absent_volume_blocks_that_volume_only() {
+    use super::super::core::MountedVolumes;
+    let (gone, gone_binding) = volume_lease_case(1, Some("shared"));
+    let (present, present_binding) = volume_lease_case(2, Some("other"));
+    let without = |complete| MountedVolumes::new(vec![present.clone()], complete);
+    let wanted = leases_of(&present_binding, without(true));
+
+    let absent = leases_of(&gone_binding, without(true));
+    assert!(!conflict(&absent, &wanted));
+    assert!(conflict(&absent, &absent));
+
+    assert!(conflict(&leases_of(&gone_binding, without(false)), &wanted));
+    assert!(conflict(
+        &leases_of(&gone_binding, MountedVolumes::default()),
+        &wanted
+    ));
+    let mut unnamed = present.clone();
+    unnamed.volume_uuid = None;
+    assert!(!MountedVolumes::new(vec![present.clone(), unnamed], true).complete);
+
+    let mut remounted = gone;
+    remounted.mount_id = svalnir_core::id::MountId::new("mount-after-restart").unwrap();
+    let returned = leases_of(
+        &gone_binding,
+        MountedVolumes::new(vec![remounted, present.clone()], true),
+    );
+    assert!(!conflict(&returned, &wanted));
+    assert!(returned.iter().any(|lease| matches!(
+        lease,
+        svalnir_core::action::LeaseResource::CapacityDomain(_)
+    )));
+}

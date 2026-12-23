@@ -395,6 +395,7 @@ pub(crate) fn find(
         (None, Some(scan)) => Some(super::scan::load_scan(scan, environment)?),
         (Some(_), None) => None,
     };
+    let consent = super::scan::required_gate(environment)?;
     let root: Option<LosslessPath> = match &arguments.path {
         Some(path) => {
             let resolved: PathBuf = environment.resolve(path, &["path"])?;
@@ -419,7 +420,6 @@ pub(crate) fn find(
     } else {
         None
     };
-    let consent = super::scan::consent_gate(environment);
     let result_id: DuplicateResultId =
         DuplicateResultId::new(session::new_id("dup")).map_err(|_| session::identity_error())?;
     let limits = DuplicateLimits {
@@ -433,16 +433,14 @@ pub(crate) fn find(
         max_members: DEFAULT_MAX_MEMBERS,
     };
     let source: DetectionSource<'_> = match (&root, &scan) {
-        (Some(root), _) => DetectionSource::Root {
-            root,
-            consent: consent.as_ref(),
-        },
+        (Some(root), _) => DetectionSource::Root { root },
         (None, Some(scan)) => DetectionSource::Scan(scan),
         (None, None) => return Err(super::inspect::option_not_accepted().into()),
     };
     let request = DetectionRequest {
         result_id: &result_id,
         source,
+        consent: &consent,
         limits,
         locations: &locations,
         excluded: &excluded,

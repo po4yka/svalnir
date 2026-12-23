@@ -1582,8 +1582,19 @@ impl Driver {
                             time,
                             config: self.effective.as_ref().unwrap_or(&self.settings.proposal),
                         };
-                        self.observations.candidates = self.candidates.prepare(&request);
-                        acted = true;
+                        if let Ok(candidates) = self.candidates.prepare(&request) {
+                            self.observations.candidates = candidates;
+                            acted = true;
+                        } else {
+                            if mode == PreparationMode::IncidentDiscovery {
+                                self.withdraw_discovery_requests(&requested_before);
+                            }
+                            if scheduled && let Some(run) = &mut self.state.schedule {
+                                run.preparing = None;
+                            }
+                            self.sample_degraded
+                                .push("candidate_worker_unavailable".to_owned());
+                        }
                     } else if mode == PreparationMode::IncidentDiscovery {
                         self.withdraw_discovery_requests(&requested_before);
                     }

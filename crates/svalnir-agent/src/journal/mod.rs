@@ -182,8 +182,8 @@ pub use self::owner_process::{
 };
 pub use self::record::{AgentRecord, MAX_AGENT_RECORD_BYTES, StoredAgentRecord};
 pub use self::recovery::{
-    ConsumedDispatch, RecoveryPosition, RecoveryRecord, StepRecovery, UnreadableOperation,
-    UpgradeWork,
+    ConsumedDispatch, RecoveryPage, RecoveryPosition, RecoveryRecord, StepRecovery,
+    UnreadableOperation, UpgradeWork,
 };
 pub use self::request::{
     ClaimedRequest, Enqueued, MAX_OPEN_CONTROL_REQUESTS, MAX_OPEN_REQUESTS, QueuedRequest,

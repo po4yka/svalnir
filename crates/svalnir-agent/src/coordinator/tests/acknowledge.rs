@@ -2,13 +2,13 @@
 //! the coordinator reconciles it again at an interval, and an
 //! acknowledgment releases the leases.
 
-use svalnir_core::action::{ActionClass, ErrorFamily, Journal as _, OperationState};
+use svalnir_core::action::{ActionClass, ErrorFamily, Escalation, Journal as _, OperationState};
 use svalnir_core::id::{OperationId, RequestId};
 
 use super::super::{FileProbe, HELD_RECONCILIATION_INTERVAL, code};
 use super::support::{
     Bench, FailPoint, TestCoordinator, admitted, cleanup_plan, open_journal, principal, queued,
-    refusal, stored_request,
+    refusal, stop_plan, stored_request,
 };
 use crate::journal::{RequestBody, RequestCompletion, RequestStatus};
 
@@ -48,6 +48,98 @@ fn unknown_after_restart() -> (Bench, Box<TestCoordinator>, OperationId) {
     (bench, coordinator, operation_id)
 }
 
+#[test]
+fn a_reconciliation_of_more_than_one_page_reads_each_operation() {
+    let mut bench = Bench::new();
+    bench.tree.file("a");
+    let member = bench.host.spawn(4242);
+    let cleanup = cleanup_plan(
+        "plan_1",
+        &bench.tree,
+        &ActionClass::DeleteSelectedFiles,
+        &["a"],
+        bench.clock.now(),
+    );
+    let stop = stop_plan("plan_2", vec![member], Escalation::None, bench.clock.now());
+    bench.store(&cleanup);
+    bench.store(&stop);
+    let mut coordinator = bench.start();
+    let operations = [
+        admitted(&mut coordinator, stored_request(&cleanup)),
+        admitted(&mut coordinator, stored_request(&stop)),
+    ];
+    drop(coordinator);
+
+    bench.fail(FailPoint::SmallRecoveryPage);
+    let mut coordinator = bench.start();
+    coordinator.step();
+    assert!(coordinator.reconciliation_pending());
+    coordinator.step();
+    assert!(!coordinator.reconciliation_pending());
+    let journal = open_journal(&bench.tree.database);
+    for operation in &operations {
+        let stored = journal.operation(operation).unwrap().unwrap();
+        assert!(stored.state().is_settled(), "{:?}", stored.state());
+    }
+    assert_eq!(bench.intents(), 0);
+}
+
+#[test]
+fn a_held_operation_is_released_only_after_the_last_page() {
+    use crate::journal::{CoordinatorLock, CoordinatorRole};
+    use svalnir_core::id::ExecutorEpochId;
+
+    let mut bench = Bench::new();
+    *bench.host.file_probe.lock().unwrap() = Some(FileProbe::Unknown);
+    let wall = |bench: &Bench| super::support::wall(bench.clock.now());
+    let operations: Vec<OperationId> = {
+        let lock =
+            CoordinatorLock::try_acquire(&bench.tree.database, CoordinatorRole::Client).unwrap();
+        let mut journal = open_journal(&bench.tree.database);
+        let epoch = ExecutorEpochId::new("epoch_early").unwrap();
+        journal
+            .begin_coordination(&lock, &epoch, wall(&bench))
+            .unwrap();
+        (1..=3)
+            .map(|number| {
+                crate::journal::tests::acknowledgment::unknown_operation_of(
+                    &mut journal,
+                    &format!("plan_early_{number}"),
+                    &format!("operation_early_{number}"),
+                    epoch.as_str(),
+                )
+                .operation_id()
+                .clone()
+            })
+            .collect()
+    };
+
+    bench.fail(FailPoint::SmallRecoveryPage);
+    let mut coordinator = bench.start();
+    for _ in 0..4 {
+        coordinator.step();
+    }
+    assert!(!coordinator.reconciliation_pending());
+    let held = |coordinator: &TestCoordinator| -> Vec<OperationId> {
+        coordinator.ledger.held_unknown().cloned().collect()
+    };
+    assert_eq!(held(&coordinator), operations);
+
+    open_journal(&bench.tree.database)
+        .acknowledge_unknown_outcome(
+            &operations[0],
+            &principal(),
+            wall(&bench),
+            &ExecutorEpochId::new("epoch_1").unwrap(),
+        )
+        .unwrap();
+    bench.clock.advance(HELD_RECONCILIATION_INTERVAL.get());
+    coordinator.step();
+    assert_eq!(held(&coordinator), operations);
+    coordinator.step();
+    assert_eq!(held(&coordinator), operations[1..]);
+}
+
 /// A plan for the entry `name` below the same cleanup root.
 fn conflicting(bench: &Bench, plan: &str, name: &str) -> svalnir_core::action::Plan {
     bench.tree.file(name);
@@ -75,6 +167,10 @@ fn an_unknown_operation_of_an_earlier_lifetime_holds_its_lease_until_it_is_settl
     *bench.host.file_probe.lock().unwrap() = Some(FileProbe::Absent);
     let progress = coordinator.step();
     assert!(progress.wake_at.is_some());
+    let drained = coordinator.drain_step();
+    assert!(!drained.worked);
+    assert!(drained.wake_at.is_none());
+    assert!(coordinator.step().wake_at.is_some());
     bench.clock.advance(HELD_RECONCILIATION_INTERVAL.get() / 2);
     coordinator.step();
     let error = refusal(&mut coordinator, stored_request(&second));

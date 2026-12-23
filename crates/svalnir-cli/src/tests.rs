@@ -2094,3 +2094,24 @@ fn an_interrupted_write_of_an_error_ends_and_keeps_the_status_of_the_error() {
     assert_eq!(stdout.calls, 1);
     assert_ne!(status, ExitStatus::Success);
 }
+
+#[test]
+fn interactive_scans_require_a_known_home_even_without_a_save() {
+    let (mut environment, directory) = environment();
+    environment.seams.test.account_home = None;
+    environment.home = None;
+    let root = directory.path().to_str().unwrap();
+    for args in [
+        vec!["scan", root, "--format", "json"],
+        vec!["duplicates", "find", root, "--format", "json"],
+    ] {
+        let result = run_with(&environment, &args);
+        assert_eq!(
+            result.envelope()["error"]["code"],
+            "home_not_known",
+            "{}",
+            result.stdout
+        );
+    }
+    assert!(!state_directory_exists(&directory));
+}

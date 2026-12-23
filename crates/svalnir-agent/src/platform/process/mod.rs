@@ -114,7 +114,7 @@ pub(crate) use inventory::application_instance;
 pub use inventory::{
     ADAPTER_ID, ADAPTER_REVISION, CLOCK_DOMAIN, CollectError, CollectionContext, DISK_READ_METRIC,
     DISK_WRITTEN_METRIC, ForegroundState, Omissions, ProcessCollector, ProcessMetrics,
-    ProcessRecord, ProcessSnapshot, generation_id, individual_membership,
+    ProcessRecord, ProcessSnapshot, generation_id,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(target_os = "macos")]
@@ -132,6 +132,7 @@ pub use source::{
     RawProcessInfo, RawUsage, RawVnode, RunningApplication, SocketFamily, Timebase, VnodeObject,
     environment_names_in,
 };
+pub use svalnir_core::process::individual_membership;
 pub use uses::{
     InventoryGap, LinkedObjectUse, MAX_LINKED_OBJECTS, MAX_NAME_BYTES, MAX_UNKNOWN_PROCESSES,
     NO_CURRENT_NAME, PathInventory, PathUseKind, ProcessPathUse, ProcessUses, UnknownProcess,

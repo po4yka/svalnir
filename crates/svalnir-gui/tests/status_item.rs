@@ -498,3 +498,29 @@ fn an_open_cleanup_dialog_closes_with_the_last_window(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn closing_the_last_window_discards_arguments_and_pending_scans(cx: &mut TestAppContext) {
+    let model = model(FixtureScenario::Healthy, ActionScript::Accept, true, cx);
+    cx.update(|cx| {
+        model.update(cx, |model, cx| {
+            model.detail_dialog.command_line =
+                Some(svalnir_gui::actions::detail::CommandLineState::Read {
+                    line: "private arguments".to_owned(),
+                    truncated: false,
+                });
+            assert!(model.default_scan_root().is_some());
+            model.read_folder_choice(true, cx);
+        });
+        after_last_window_closed(true, &model, cx);
+        assert!(model.read(cx).detail_dialog.command_line.is_none());
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(matches!(
+            model.read(cx).scan,
+            svalnir_gui::data::model::ScanState::Idle
+        ));
+        assert!(model.read(cx).detail_dialog.command_line.is_none());
+    });
+}

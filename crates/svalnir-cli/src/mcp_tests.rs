@@ -1227,6 +1227,34 @@ fn stored_plan(mode: &str) -> (crate::intervention_tests::World, PathBuf, String
 }
 
 #[test]
+fn a_request_that_needs_the_agent_permits_no_other_executor() {
+    use svalnir_agent::journal::{RequestBody, RequestCompletion};
+    use svalnir_core::authority::Generation;
+
+    for agent_only in [false, true] {
+        let (world, _tree, plan, _digest) = stored_plan("trash");
+        let (claimed, agent) = crate::intervention_tests::serve_one_rearm(
+            world.path("state").join("operations.sqlite"),
+            RequestCompletion::Rearmed {
+                incident_id: svalnir_core::id::IncidentId::new("incident_1").unwrap(),
+                previous_generation: Generation::new(1),
+                new_generation: Generation::new(2),
+            },
+        );
+        let mut arguments = vec!["clean", "apply", "--plan", &plan, "--yes"];
+        if agent_only {
+            arguments.push("--require-agent");
+        }
+        run(&world.environment, &arguments);
+        agent.join().unwrap();
+        assert_eq!(
+            matches!(claimed.recv().unwrap().body, RequestBody::AgentApply { .. }),
+            agent_only
+        );
+    }
+}
+
+#[test]
 fn the_apply_tool_refuses_a_permanent_plan_and_needs_an_agent() {
     let (world, tree, plan, digest) = stored_plan("permanent");
     let session = serve(

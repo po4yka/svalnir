@@ -459,20 +459,25 @@ impl CandidateSource for TempCandidates {
         })
     }
 
-    fn prepare(&mut self, request: &Preparation<'_>) -> Option<CandidateSet> {
+    fn prepare(&mut self, request: &Preparation<'_>) -> std::io::Result<Option<CandidateSet>> {
         let Preparation { mode, time, .. } = *request;
         // A preparation is a complete discovery: it covers each change.
         if mode == PreparationMode::Refresh {
             self.invalidated.store(false, Ordering::SeqCst);
         }
         self.modes.lock().unwrap().push(mode);
-        let rule = self.registry.rules().first().copied()?.clone();
-        let mut names: Vec<String> = fs::read_dir(&self.root)
-            .ok()?
+        let rule = self
+            .registry
+            .rules()
+            .first()
+            .copied()
+            .ok_or(std::io::ErrorKind::NotFound)?
+            .clone();
+        let mut names: Vec<String> = fs::read_dir(&self.root)?
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
         names.sort();
-        Some(CandidateSet {
+        Ok(Some(CandidateSet {
             rules: vec![rule.reference.id.clone()],
             prepared_at: time.clock.now,
             complete: true,
@@ -492,7 +497,7 @@ impl CandidateSource for TempCandidates {
                 })
                 .collect(),
             invalidated: false,
-        })
+        }))
     }
 }
 

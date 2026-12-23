@@ -86,6 +86,14 @@ pub struct RetentionReport {
     pub work_remaining: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the catalog deleted {deleted} metric samples before the failure: {error}")]
+pub struct SampleDeletionError {
+    pub deleted: u64,
+    #[source]
+    pub error: StoreError,
+}
+
 impl Store {
     /// Applies the retention policy at the wall-clock time `now`.
     ///
@@ -253,10 +261,14 @@ impl Store {
     ///
     /// Returns a storage error. The batches that were deleted before the
     /// error stay deleted.
-    pub fn delete_samples_before(&mut self, before: WallTime) -> Result<u64, StoreError> {
+    pub fn delete_samples_before(&mut self, before: WallTime) -> Result<u64, SampleDeletionError> {
         let (seconds, nanoseconds) = wall_parts(before);
         let mut deleted: u64 = 0;
         loop {
+            let failed = |error| SampleDeletionError {
+                deleted,
+                error: StoreError::from(error),
+            };
             let batch: usize = self
                 .connection
                 .prepare_cached(
@@ -264,8 +276,10 @@ impl Store {
                      SELECT id FROM metric_sample \
                      WHERE (captured_unix_s, captured_subsec_ns) < (?1, ?2) \
                      ORDER BY captured_unix_s, captured_subsec_ns, id LIMIT ?3)",
-                )?
-                .execute(params![seconds, nanoseconds, SAMPLE_BATCH])?;
+                )
+                .map_err(failed)?
+                .execute(params![seconds, nanoseconds, SAMPLE_BATCH])
+                .map_err(failed)?;
             deleted = add(deleted, batch);
             if batch < batch_len() {
                 return Ok(deleted);

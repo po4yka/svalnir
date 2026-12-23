@@ -58,6 +58,13 @@ impl Fixture {
         path
     }
 
+    fn gate(&self) -> crate::scan::ConsentGate {
+        crate::scan::ConsentGate {
+            home: LosslessPath::from_path(&self.home).unwrap(),
+            full_disk_access: crate::scan::FullDiskAccess::Unknown,
+            left_out: Vec::new(),
+        }
+    }
     pub(crate) fn locations(&self) -> ProtectedLocations {
         ProtectedLocations::resolve(Some(&self.home), Some(&self.state))
     }
@@ -112,10 +119,8 @@ pub(crate) fn detect_with(
     find_duplicates(
         &DetectionRequest {
             result_id: &id,
-            source: DetectionSource::Root {
-                root: &root,
-                consent: None,
-            },
+            source: DetectionSource::Root { root: &root },
+            consent: &fixture.gate(),
             limits,
             locations: &locations,
             excluded,
@@ -267,10 +272,8 @@ fn a_file_of_the_state_directory_is_protected() {
     let result: DuplicateResult = find_duplicates(
         &DetectionRequest {
             result_id: &id,
-            source: DetectionSource::Root {
-                root: &root,
-                consent: None,
-            },
+            source: DetectionSource::Root { root: &root },
+            consent: &fixture.gate(),
             limits: limits(),
             locations: &locations,
             excluded: &ExcludedPaths::default(),
@@ -399,6 +402,7 @@ fn a_cancelled_detection_has_no_unconfirmed_group() {
         DetectionStage::Candidates,
         DetectionStage::Samples,
         DetectionStage::Content,
+        DetectionStage::Confirmation,
     ] {
         let cancel = CancellationToken::new();
         let result: DuplicateResult = detect_with(
@@ -465,8 +469,8 @@ fn the_bounds_of_the_members_and_of_the_groups_count_the_rest() {
 #[test]
 fn the_large_files_of_a_saved_scan_are_a_source() {
     let fixture = Fixture::new();
-    fixture.write("one.bin", &content(18, SIZE));
-    fixture.write("two.bin", &content(18, SIZE));
+    fixture.write("Downloads/one.bin", &content(18, SIZE));
+    fixture.write("Downloads/two.bin", &content(18, SIZE));
     let scan: ScanResult = run_scan(
         &ScanRequest {
             scan_id: ScanId::new("scan-dup").unwrap(),
@@ -484,10 +488,34 @@ fn the_large_files_of_a_saved_scan_are_a_source() {
     .unwrap();
     let locations: ProtectedLocations = fixture.locations();
     let id: DuplicateResultId = DuplicateResultId::new("dup-scan").unwrap();
+    let mut gate = fixture.gate();
+    gate.home = scan.root.clone();
+    gate.full_disk_access = crate::scan::FullDiskAccess::Granted;
+    gate.left_out
+        .push(svalnir_core::config::GuardedFolder::Downloads);
     let result: DuplicateResult = find_duplicates(
         &DetectionRequest {
             result_id: &id,
             source: DetectionSource::Scan(&scan),
+            consent: &gate,
+            limits: limits(),
+            locations: &locations,
+            excluded: &ExcludedPaths::default(),
+        },
+        &CancellationToken::new(),
+        &WallScanClock,
+        &mut NoDetectionObserver,
+    )
+    .unwrap();
+    assert_eq!(result.completion, DuplicateCompletion::Partial);
+    assert_eq!(result.counts.bytes_read, Bytes::ZERO);
+    assert_eq!(result.counts.files_examined, 0);
+    assert_eq!(result.regions.len(), 2);
+    let result: DuplicateResult = find_duplicates(
+        &DetectionRequest {
+            result_id: &id,
+            source: DetectionSource::Scan(&scan),
+            consent: &fixture.gate(),
             limits: limits(),
             locations: &locations,
             excluded: &ExcludedPaths::default(),
@@ -504,6 +532,34 @@ fn the_large_files_of_a_saved_scan_are_a_source() {
         }
     );
     assert_eq!(result.groups.len(), 1);
+
+    let folder = LosslessPath::from_path(&scan.root.to_path_buf().join("Downloads")).unwrap();
+    let mut inside = scan.clone();
+    inside.root = folder;
+    inside.volume.root_object = crate::duplicates::read::object_of(
+        &std::fs::symlink_metadata(inside.root.to_path_buf()).unwrap(),
+    )
+    .unwrap();
+    let result = find_duplicates(
+        &DetectionRequest {
+            result_id: &id,
+            source: DetectionSource::Scan(&inside),
+            consent: &gate,
+            limits: limits(),
+            locations: &locations,
+            excluded: &ExcludedPaths::default(),
+        },
+        &CancellationToken::new(),
+        &WallScanClock,
+        &mut NoDetectionObserver,
+    )
+    .unwrap();
+    assert!(
+        result
+            .regions
+            .iter()
+            .all(|region| region.cause != "consent_required")
+    );
 }
 
 #[test]

@@ -1099,6 +1099,17 @@ fn account_home(environment: &Environment) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn required_gate(environment: &Environment) -> Result<ConsentGate, ErrorBody> {
+    consent_gate(environment).ok_or_else(|| {
+        ErrorBody::new(
+            "home_not_known",
+            ErrorFamily::Native,
+            ErrorStage::Collection,
+            "the home directory is not known",
+        )
+    })
+}
+
 pub(crate) fn consent_gate(environment: &Environment) -> Option<ConsentGate> {
     let home: PathBuf = account_home(environment)?;
     // The choice of `[scan].guarded_folders` of the revision in effect;
@@ -1134,6 +1145,7 @@ pub(crate) fn scan_root(
     let lossless: LosslessPath =
         LosslessPath::from_path(root).map_err(|error| scan_error(&ScanError::RootPath(error)))?;
     let scan_id: ScanId = generate_scan_id()?;
+    let consent = required_gate(environment)?;
     // The store is opened before the scan, so that a store that is not
     // writable fails before the work and not after it.
     // A root that is not a directory cannot be scanned, so nothing is created
@@ -1167,7 +1179,7 @@ pub(crate) fn scan_root(
         },
         volume: volume::volume_at(root).ok().map(|mounted| mounted.identity),
         categories: Some(storage_context(environment, &mut warnings)),
-        consent: consent_gate(environment),
+        consent: Some(consent),
         deferred: Vec::new(),
     };
     let result: ScanResult = match run_with_interrupt(&request, clock, &environment.interrupt) {

@@ -33,7 +33,7 @@
 134 crates/svalnir-agent/src/client/cleanup/trash.rs
 82 crates/svalnir-agent/src/client/cleanup/uninstall.rs
 13 crates/svalnir-agent/src/client/cleanup/uninstall_tests.rs
-64 crates/svalnir-agent/src/client/history.rs
+60 crates/svalnir-agent/src/client/history.rs
 119 crates/svalnir-agent/src/client/link.rs
 39 crates/svalnir-agent/src/client/location.rs
 345 crates/svalnir-agent/src/client/mod.rs
@@ -53,14 +53,14 @@
 51 crates/svalnir-agent/src/controller/tests/support.rs
 32 crates/svalnir-agent/src/coordinator/acknowledge.rs
 82 crates/svalnir-agent/src/coordinator/board.rs
-494 crates/svalnir-agent/src/coordinator/core.rs
+492 crates/svalnir-agent/src/coordinator/core.rs
 285 crates/svalnir-agent/src/coordinator/dispatch.rs
 118 crates/svalnir-agent/src/coordinator/error.rs
 134 crates/svalnir-agent/src/coordinator/ledger.rs
 95 crates/svalnir-agent/src/coordinator/mod.rs
-311 crates/svalnir-agent/src/coordinator/ports.rs
+305 crates/svalnir-agent/src/coordinator/ports.rs
 23 crates/svalnir-agent/src/coordinator/rearm.rs
-103 crates/svalnir-agent/src/coordinator/recovery.rs
+101 crates/svalnir-agent/src/coordinator/recovery.rs
 57 crates/svalnir-agent/src/coordinator/settle.rs
 24 crates/svalnir-agent/src/coordinator/tests/acknowledge.rs
 32 crates/svalnir-agent/src/coordinator/tests/admission.rs
@@ -84,7 +84,7 @@
 8 crates/svalnir-agent/src/coordinator/tests/user_protections.rs
 13 crates/svalnir-agent/src/coordinator/tests/volatile.rs
 25 crates/svalnir-agent/src/coordinator/tests/worktree.rs
-84 crates/svalnir-agent/src/duplicates/detect.rs
+83 crates/svalnir-agent/src/duplicates/detect.rs
 22 crates/svalnir-agent/src/duplicates/mod.rs
 44 crates/svalnir-agent/src/duplicates/read.rs
 29 crates/svalnir-agent/src/duplicates/recheck.rs
@@ -137,7 +137,7 @@
 35 crates/svalnir-agent/src/journal/origin.rs
 59 crates/svalnir-agent/src/journal/owner_process.rs
 66 crates/svalnir-agent/src/journal/record.rs
-98 crates/svalnir-agent/src/journal/recovery.rs
+97 crates/svalnir-agent/src/journal/recovery.rs
 139 crates/svalnir-agent/src/journal/request.rs
 69 crates/svalnir-agent/src/journal/retention.rs
 69 crates/svalnir-agent/src/journal/revision.rs
@@ -284,7 +284,7 @@
 65 crates/svalnir-agent/src/rules/worktrees/tests.rs
 336 crates/svalnir-agent/src/rules/xcode.rs
 12 crates/svalnir-agent/src/rules/xcode_orphan_tests.rs
-154 crates/svalnir-agent/src/runtime/candidates.rs
+152 crates/svalnir-agent/src/runtime/candidates.rs
 379 crates/svalnir-agent/src/runtime/driver.rs
 93 crates/svalnir-agent/src/runtime/host.rs
 126 crates/svalnir-agent/src/runtime/invalidation.rs
@@ -359,7 +359,7 @@
 19 crates/svalnir-cli/src/commands/exclusions.rs
 282 crates/svalnir-cli/src/commands/execution.rs
 6 crates/svalnir-cli/src/commands/explain.rs
-54 crates/svalnir-cli/src/commands/history.rs
+53 crates/svalnir-cli/src/commands/history.rs
 32 crates/svalnir-cli/src/commands/home.rs
 113 crates/svalnir-cli/src/commands/inspect.rs
 35 crates/svalnir-cli/src/commands/monitor.rs

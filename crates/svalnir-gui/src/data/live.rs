@@ -143,7 +143,7 @@ fn account_home() -> Option<PathBuf> {
 impl LiveSource {
     /// Saves `result` in the catalog store of the state directory, as
     /// `svalnir scan --save` does: the `HOME` check first, then the private
-    /// state directory, the record, and the retention of the template.
+    /// state directory, the record, and the retention in effect.
     fn save_scan(&self, result: &ScanResult) -> Result<(), String> {
         let directory: &Path = self
             .state_directory
@@ -602,7 +602,10 @@ impl DataSource for LiveSource {
             )),
             // The window opens no consent-gated area without Full Disk
             // Access, so macOS shows no prompt for it.
-            consent: consent_gate(self.state_directory.as_deref()),
+            consent: Some(
+                consent_gate(self.state_directory.as_deref())
+                    .ok_or_else(|| "the home directory is not known".to_owned())?,
+            ),
             // The application containers come in a second phase, after a
             // provisional result (`SCAN-06`).
             deferred: account_home()
@@ -692,7 +695,10 @@ impl DataSource for LiveSource {
             },
             volume: None,
             categories: None,
-            consent: consent_gate(self.state_directory.as_deref()),
+            consent: Some(
+                consent_gate(self.state_directory.as_deref())
+                    .ok_or_else(|| "the home directory is not known".to_owned())?,
+            ),
             deferred: Vec::new(),
         };
         let result: ScanResult = match run_scan(&request, cancel, &WallScanClock, &mut NoObserver) {

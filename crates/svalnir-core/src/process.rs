@@ -3,7 +3,9 @@ use thiserror::Error;
 
 use crate::encoding::{unsigned_quantity, wire_enum};
 use crate::file::{FileObjectEvidence, LosslessPath};
-use crate::id::{ApplicationInstanceId, BootId, ProcessGenerationId};
+use crate::id::{
+    ApplicationInstanceId, BootId, IdError, MembershipSnapshotId, ProcessGenerationId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the process ID is not a positive integer")]
@@ -93,6 +95,12 @@ wire_enum! {
         ResponsibleProcess => "responsible_process",
         LaunchdJob => "launchd_job",
     }
+}
+
+pub fn individual_membership(
+    generation: &ProcessGenerationId,
+) -> Result<MembershipSnapshotId, IdError> {
+    MembershipSnapshotId::new(format!("ms-{generation}-1"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
